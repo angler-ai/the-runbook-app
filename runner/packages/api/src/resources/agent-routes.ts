@@ -5,6 +5,7 @@ import { withTransaction } from '@runbook/runner-shared/db';
 import { CoreError, coreJson, type components } from '@runbook/runner-shared/core-client';
 import { HttpError } from '@runbook/runner-shared/http';
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
+import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import { readToolCalls, type ArchiveReader } from '../retention/read.ts';
 import { authorize } from '../authorize.ts';
 import type { PublicRequest } from '../server.ts';
@@ -29,6 +30,35 @@ function invalid(): never {
 
 function absent(): never {
   throw new HttpError(404, 'agent.not_found', 'agent unavailable');
+}
+
+/**
+ * `env_value` puts a `secret` credential's real value into the sandbox
+ * environment. Only a person who is a project admin can turn it on, and only
+ * for a type that supports it. Returns the bindings whose setting changed.
+ */
+export async function checkEnvValues(client: pg.PoolClient, claims: PublicRequest['claims'], projectId: string,
+  current: AgentConfig | null | undefined, config: AgentConfig): Promise<[string, boolean][]> {
+  const ids = (items: AgentConfig['credentials'] | undefined) => new Set((items ?? [])
+    .filter((item) => item.env_value === true && item.delivery === 'proxy').map(({ credential_id }) => credential_id));
+  const before = ids(current?.credentials);
+  const after = ids(config.credentials);
+  const added = [...after].filter((id) => !before.has(id));
+  const removed = [...before].filter((id) => !after.has(id));
+  if (added.length) {
+    const projectAdmin = claims.principal === 'human' && claims.scopes.includes('runner:admin') &&
+      Object.hasOwn(claims.project_roles, projectId) && claims.project_roles[projectId] === 'admin';
+    if (!projectAdmin) {
+      throw new HttpError(403, 'agent.env_value_forbidden', 'only a project admin can put a real secret value in the sandbox environment');
+    }
+    const { rows } = await client.query<{ id: string; type: string }>(
+      'SELECT id, type FROM credentials WHERE id = ANY($1::text[]) AND org_id = $2', [added, claims.org_id]);
+    if (added.some((id) => !rows.some((row) => row.id === id &&
+        CREDENTIAL_TYPES[row.type as keyof typeof CREDENTIAL_TYPES]?.envValue === true))) {
+      throw new HttpError(422, 'agent.env_value_unsupported', 'only a secret credential can put its real value in the sandbox environment');
+    }
+  }
+  return [...added.map((id): [string, boolean] => [id, true]), ...removed.map((id): [string, boolean] => [id, false])];
 }
 
 export interface SkillDirectory {
@@ -168,9 +198,11 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
           config.skills.some((skill) => typeof skill !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(skill)) ||
           !Array.isArray(config.profiles) || config.profiles.some((profile) => typeof profile !== 'string') ||
           !Array.isArray(config.credentials) || config.credentials.some((entry) => !entry ||
-            typeof entry.credential_id !== 'string' || !DELIVERIES.includes(entry.delivery)) ||
+            typeof entry.credential_id !== 'string' || !DELIVERIES.includes(entry.delivery) ||
+            (entry.env_value !== undefined && (entry.env_value !== true || entry.delivery !== 'proxy'))) ||
           !config.limits || typeof config.limits !== 'object' ||
           !Array.isArray(config.mcp) || config.mcp.some((entry) => !entry || typeof entry.server_id !== 'string' || typeof entry.tool !== 'string')) invalid();
+      const enabled = await checkEnvValues(client, claims, projectId, current?.config, config);
       await applyEnvironment(client, claims.org_id, input, current?.config, config, action !== 'widen');
       config.egress = validateEgress(config.egress);
       let ceiling = current?.ceiling;
@@ -185,6 +217,13 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
            description = EXCLUDED.description, status = EXCLUDED.status`, [agentId, projectId, group, name, description, status],
       );
       const version = await saveAgentVersionInTransaction(client, { agentId, projectId, actorId: claims.user_id, config, ceiling });
+      for (const [credentialId, on] of enabled) {
+        await client.query(
+          `INSERT INTO audit_log(id, actor, action, resource_type, resource_id, detail) VALUES ($1,$2,$3,'credential',$4,$5)`,
+          [randomUUID(), JSON.stringify({ kind: claims.principal, id: claims.user_id }),
+            on ? 'credential.env_value_enabled' : 'credential.env_value_disabled', credentialId,
+            JSON.stringify({ agent_id: agentId, project_id: projectId, version_id: version.id })]);
+      }
       return { id: agentId, version_id: version.id, version: version.version };
     };
     const saved = transaction ? await write(transaction) : await withTransaction(pool, write);

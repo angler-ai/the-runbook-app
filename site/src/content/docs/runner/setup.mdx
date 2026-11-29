@@ -41,7 +41,7 @@ From the repository root, set the variables for your install and register the ru
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.1.2
+export RUNNER_VERSION=0.1.3
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .
@@ -117,7 +117,7 @@ Use the organization ID from your install and project and group IDs from your de
 
 1. **Check readiness.** `runbook runner status` should show an online runner with a recent heartbeat and a ready worker.
 2. **Allow a project.** Find the group with `runbook runner group list`. Run `runbook runner group projects "$GROUP_ID" --file projects.json` with `{"project_ids":["PROJECT_ID"]}`, including every project you want to keep. Use `runbook runner group update` for group limits.
-3. **Set limits.** Review `runbook runner policy get`, then apply the desired settings with `runbook runner policy update --file policy.json`. For example, `{"org_cost_per_day_usd":5}` sets a $5 daily organization cap. Give a first step a [small budget that leaves room for a working turn and a final answer](/runner/limits/).
+3. **Set limits.** Review `runbook runner policy get`, then apply settings with `runbook runner policy update --file policy.json`. Budget fields such as `org_cost_per_day_usd` (a daily organization cap) need a signed-in browser session: set them under Runner settings in the web app. Give a first step a [small budget that leaves room for a working turn and a final answer](/runner/limits/).
 4. **Set up a model.** For Vertex AI, you can [use a dedicated Vertex inference identity](/runner/models/#vertex-ai-with-the-runners-google-identity). For a stored key, use `runbook runner credential types`, then [create, seal and test a model-provider credential](/runner/credentials/#enter-a-secret-with-the-cli). Use the resulting credential ID in `runbook runner provider create --file provider.json`, then pass the resulting provider ID to `runbook runner profile create --file profile.json`. Share the credential, provider and profile with the project.
 5. **Add MCP tools if needed.** Run `runbook runner mcp-server create --file mcp.json` with the server's `name`, `url`, `transport`, and `sharing`. For an authenticated server, include the `credential_id` of a tested `mcp-bearer` credential bound to the same URL. Run `runbook runner mcp-server discover "$SERVER_ID" --json`, review the tools, then run `runbook runner mcp-server pin "$SERVER_ID" "$SNAPSHOT_ID"`. Set labels with `runbook runner mcp-server label-tools "$SERVER_ID" --file labels.json` using a `tool_labels` map. Use `never_allowed` on the server to exclude tools entirely.
 6. **Run a first step.** [Create an agent](/runner/agents/#create-an-agent) and grant the profile and any integrations it needs. If using the CLI to publish, add `runbooks:read`, `runbooks:write` and `runbooks:publish` to your login scopes. For a new runbook, use `runbook push first-step.yaml --project "$PROJECT_ID" --draft` followed by `runbook publish "$RUNBOOK_ID" --project "$PROJECT_ID"` with the draft's runbook ID. If starting from the CLI, request `executions:start` and `executions:read` as well. Start the published runbook and check the step result, transcript, usage and any wait reason on the run page.

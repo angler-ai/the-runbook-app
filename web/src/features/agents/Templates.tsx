@@ -5,7 +5,7 @@ import { runnerError, type Row } from '../runner/api';
 import { validateAgentName } from './AgentConfiguration';
 import type { Credential } from '../runner/Credentials';
 import type { Environment } from '../runner/resources';
-import { FieldError, RunnerForm } from '../runner/runnerForms';
+import { FieldError, RunnerForm, selectClasses } from '../runner/runnerForms';
 import { Field, panel } from '../runner/presentation';
 
 const templates = {
@@ -109,7 +109,7 @@ export function TemplateForm({
       <fieldset disabled={disabled || pending} className="grid gap-3">
         <Field label="Template">
           <select
-            className={fieldClasses + ' h-10'}
+            className={selectClasses}
             value={selected}
             onChange={(event) => select(event.target.value as typeof selected)}
           >
@@ -125,7 +125,7 @@ export function TemplateForm({
           <Input name="name" />
         </Field>
         <Field label="Runner group">
-          <select required className={fieldClasses + ' h-10'} name="group">
+          <select required className={selectClasses} name="group">
             {groups.map(({ id, name }) => (
               <option key={id} value={id}>
                 {name}
@@ -134,7 +134,7 @@ export function TemplateForm({
           </select>
         </Field>
         <Field label="Model profile">
-          <select className={fieldClasses + ' h-10'} name="profile">
+          <select className={selectClasses} name="profile">
             {profiles.map(({ id, name }) => (
               <option key={id} value={id}>
                 {name}
@@ -149,7 +149,7 @@ export function TemplateForm({
               name="environment"
               value={environmentId}
               onChange={(event) => setEnvironmentId(event.target.value)}
-              className={fieldClasses + ' h-10'}
+              className={selectClasses}
             >
               <option value="">Organization default</option>
               {environments.map((item) => (

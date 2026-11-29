@@ -7,6 +7,8 @@ import { vertexBinding } from '@runbook/runner-shared/vertex-binding';
 import { modelCachePricing } from '@runbook/runner-shared/model-pricing';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import type { SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
+import { appendAudit } from '@runbook/runner-shared/audit';
+import { CREDENTIAL_TYPES, type CredentialType } from '@runbook/runner-shared/credential-types';
 import { approvedImage, clusterApproved, environmentPin, registryList, seedEnvironment } from './environments.ts';
 import { sharedWith, validateEgress, type AgentConfig } from './agents.ts';
 
@@ -67,6 +69,29 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     return destructive || labels[id] === 'read' || labels[id] === 'write';
   }
 
+  async function credentialTypes(ids: string[]) {
+    if (!ids.length) return {};
+    const { rows } = await pool.query<{ id: string; type: CredentialType }>(
+      'SELECT id, type FROM credentials WHERE id = ANY($1::text[]) AND org_id = $2', [ids, orgId]);
+    return Object.fromEntries(rows.map(({ id, type }) => [id, type])) as Record<string, CredentialType>;
+  }
+
+  /**
+   * The credentials whose real value may go into the sandbox environment: a
+   * type that supports it, `env_value` on the agent version's proxy binding
+   * (only a project admin can set it), and allowed for this step. Decision
+   * steps never get one.
+   */
+  async function envValues(claims: GrantClaims, config: AgentConfig, allowed?: Record<string, Label>) {
+    if (claims.reach === 'read') return [];
+    const requested = [...new Set(config.credentials
+      .filter((item) => item.delivery === 'proxy' && item.env_value === true).map(({ credential_id }) => credential_id))];
+    if (!requested.length) return [];
+    const labelled = allowed ?? await labels(claims, config, 'proxy');
+    const types = await credentialTypes(requested.filter((id) => allowsCredential(labelled, id, claims.destructive)));
+    return Object.keys(types).filter((id) => CREDENTIAL_TYPES[types[id]!]?.envValue === true);
+  }
+
   async function sandboxEnvironment(claims: GrantClaims, config: AgentConfig, groupSize: SandboxEnvironment['size']) {
     const pinnedEnvironment = await environmentPin(pool, orgId, config.environment_id,
       config.environment_version_id, !config.environment_version_id);
@@ -77,12 +102,16 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     const { config: environment, image_digest } = pinnedEnvironment;
     const entries = Object.entries(environment.credential_env);
     const allowed = entries.length ? await labels(claims, config, 'proxy') : {};
-    const credential_names = entries
-      .filter(([, id]) => allowsCredential(allowed, id, claims.destructive)).map(([name]) => name);
+    const permitted = entries.filter(([, id]) => allowsCredential(allowed, id, claims.destructive));
+    const types = await credentialTypes([...new Set(permitted.map(([, id]) => id))]);
+    const real = permitted.length ? await envValues(claims, config, allowed) : [];
     return {
       image: image_digest, custom: environment.image !== null,
       size: config.sandbox?.size ?? (config.environment_version_id ? environment.size : groupSize),
-      env: environment.env, credential_names, setup: environment.setup, setup_timeout_s: environment.setup_timeout_s,
+      env: environment.env, credential_names: permitted.map(([name]) => name),
+      credential_variables: permitted.map(([name, credential_id]) => ({ name, credential_id, value: real.includes(credential_id),
+        substitute: CREDENTIAL_TYPES[types[credential_id]!]?.placeholder === 'substitute' })),
+      setup: environment.setup, setup_timeout_s: environment.setup_timeout_s,
     } satisfies SandboxEnvironment;
   }
 
@@ -228,13 +257,40 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const rules = (entries: typeof hosts) => Object.fromEntries(entries
         .filter(({ label }) => claims.reach !== 'read' || label === 'read')
         .map(({ host, label }) => [host, label])) as EgressPolicy['layers'][number];
+      const credentialLabels = await labels(claims, config, 'proxy');
+      const real = await envValues(claims, config, credentialLabels);
       const reply: EgressPolicy = {
         destructive: claims.destructive,
-        credentialLabels: await labels(claims, config, 'proxy'),
+        credentialLabels,
+        ...(real.length && { envValues: real }),
         layers: [rules(validateEgress(policy.default_egress)), rules(hosts),
           rules(hosts.filter(({ host }) => !narrowing || narrowing.includes(host)))],
       };
       return { body: reply };
+    },
+  }, {
+    method: 'POST', path: '/internal/egress/audit', callers: ['gateway'],
+    async handle({ body }) {
+      // The gateway reports what it did with a credential variable: a real
+      // value handed to a sandbox, or a request blocked because it carried a
+      // placeholder to a host the credential does not declare. Never values.
+      const input = body as { action?: unknown; credential_id?: unknown; detail?: unknown } | null;
+      const detail = input?.detail as Record<string, unknown> | undefined;
+      const valid = input?.action === 'credential.env_injected'
+        ? typeof detail?.variable === 'string' && /^[A-Z_][A-Z0-9_]{0,127}$/.test(detail.variable) && Object.keys(detail).length === 1
+        : input?.action === 'credential.placeholder_blocked' &&
+          typeof detail?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(detail.host) && Object.keys(detail).length === 1;
+      if (!valid || typeof input?.credential_id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.credential_id)) {
+        throw new HttpError(400, 'egress.invalid_audit', 'invalid egress audit record');
+      }
+      const { claims, config } = await pinned(body);
+      if (input.action === 'credential.env_injected' && !(await envValues(claims, config)).includes(input.credential_id)) denied();
+      await appendAudit(pool, {
+        actor: { kind: 'process', id: 'gateway' }, action: input.action as string, resource_type: 'credential',
+        resource_id: input.credential_id, group_id: claims.group_id, runner_id: claims.runner_id,
+        detail: { ...detail, step_run_id: claims.sub, agent_id: claims.agent_id, agent_version: claims.agent_version },
+      });
+      return { status: 204 };
     },
   }, {
     method: 'POST', path: '/internal/mcp/snapshot', callers: ['gateway'],

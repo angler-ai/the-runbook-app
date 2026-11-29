@@ -44,6 +44,19 @@ function endpoint(value: unknown, allowHttp = false): string {
   return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
+function bindingHosts(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length) return invalid();
+  return sortedUnique(value.map((host) => text(host).trim().toLowerCase().replace(/\.$/, '')));
+}
+
+function testRequest(value: unknown) {
+  const test = value as { method?: unknown; path?: unknown } | undefined;
+  const method = test?.method ?? 'GET';
+  const path = test?.path ?? '/';
+  if (method !== 'GET' && method !== 'HEAD') return invalid();
+  return { method, path: text(path) };
+}
+
 export function destinationBinding(input: DestinationConfig): Record<string, unknown> {
   const { type, config } = input;
   const groups = input.groups === 'all' ? 'all' : sortedUnique(input.groups);
@@ -52,26 +65,22 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
       ? {}
       : { secret_source: secretManagerReference(config.secret_source) };
   switch (type) {
-    case 'api-key': {
-      if (!Array.isArray(config.hosts) || !config.hosts.length) return invalid();
-      const hosts = sortedUnique(
-        config.hosts.map((value) => text(value).trim().toLowerCase().replace(/\.$/, '')),
-      );
-      const header_name = text(config.header_name).toLowerCase();
-      const header_format = text(config.header_format);
-      const test = config.test as { method?: unknown; path?: unknown } | undefined;
-      const method = test?.method ?? 'GET';
-      const path = test?.path ?? '/';
-      if (method !== 'GET' && method !== 'HEAD') return invalid();
+    case 'api-key':
       return {
-        hosts,
-        header_name,
-        header_format,
-        test: { method, path: text(path) },
+        hosts: bindingHosts(config.hosts),
+        header_name: text(config.header_name).toLowerCase(),
+        header_format: text(config.header_format),
+        test: testRequest(config.test),
         groups,
         ...source,
       };
-    }
+    case 'secret':
+      return {
+        hosts: bindingHosts(config.hosts),
+        test: testRequest(config.test),
+        groups,
+        ...source,
+      };
     case 'model-provider': {
       const provider = text(config.provider);
       if (!Object.hasOwn(providerHeaders, provider)) return invalid();

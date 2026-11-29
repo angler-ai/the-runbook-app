@@ -38,12 +38,21 @@ import hmac
 import json
 import os
 import re
+import socketserver
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Server(ThreadingHTTPServer):
+    # HTTPServer.server_bind looks up the host's name, which can stall for
+    # many seconds on a network with slow reverse DNS. Nothing here uses it.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 MAX_BODY = 1 << 20
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -243,7 +252,7 @@ def main():
     config = Config(os.environ)
     host = os.environ.get("RELAY_HOST", "0.0.0.0")
     port = int(os.environ.get("RELAY_PORT", "8080"))
-    server = ThreadingHTTPServer((host, port), make_handler(config))
+    server = Server((host, port), make_handler(config))
     print(f"listening on http://{host}:{server.server_address[1]}", flush=True)
     server.serve_forever()
 

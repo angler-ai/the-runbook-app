@@ -281,7 +281,7 @@ export function PolicyPage({
             rows={projects.map((project) => ({
               id: project.id,
               cells: [
-                <span id={`project-${project.id}`} className="font-medium">
+                <span id={`project-${project.id}`} className="inline-block font-medium sm:py-2">
                   {project.title}
                 </span>,
                 ...caps.map((key, index) => (

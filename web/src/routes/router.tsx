@@ -405,21 +405,64 @@ const agentsSearch = (search: Record<string, unknown>): { tab?: string; connecti
   ...(typeof search.tab === 'string' && { tab: search.tab }),
   ...(typeof search.connection === 'string' && { connection: search.connection }),
 });
+// Agents live in the Runner section. The project URLs they used to have
+// redirect, so links in older emails, notifications and bookmarks still work.
+const runnerProjectAgentsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/agents/$project',
+  validateSearch: agentsSearch,
+  component: runnerPage,
+});
+const runnerProjectAgentRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/agents/$project/$agent',
+  validateSearch: agentsSearch,
+  component: runnerPage,
+});
 const projectAgentsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/agents',
   validateSearch: agentsSearch,
-  component: lazyRouteComponent(() => import('../features/agents/AgentsPage'), 'AgentsPage'),
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: '/runner/agents/$project',
+      params: { project: params.project },
+      search,
+      replace: true,
+    });
+  },
 });
 const projectAgentRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/agents/$agent',
   validateSearch: agentsSearch,
-  component: lazyRouteComponent(() => import('../features/agents/AgentsPage'), 'AgentsPage'),
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: '/runner/agents/$project/$agent',
+      params: { project: params.project, agent: params.agent },
+      search,
+      replace: true,
+    });
+  },
+});
+const projectTranscriptRedirectRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/agents/transcripts/$step',
+  validateSearch: (search: Record<string, unknown>) => ({
+    claim_id: typeof search.claim_id === 'string' ? search.claim_id : undefined,
+  }),
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: '/runner/agents/$project/transcripts/$step',
+      params: { project: params.project, step: params.step },
+      search,
+      replace: true,
+    });
+  },
 });
 const runnerTranscriptRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
-  path: '/p/$project/agents/transcripts/$step',
+  path: '/runner/agents/$project/transcripts/$step',
   validateSearch: (search: Record<string, unknown>) => ({
     claim_id: typeof search.claim_id === 'string' ? search.claim_id : undefined,
   }),
@@ -492,6 +535,9 @@ const routeTree = rootRoute.addChildren([
     projectAgentsRoute,
     projectAgentRoute,
     runnerTranscriptRoute,
+    runnerProjectAgentsRoute,
+    runnerProjectAgentRoute,
+    projectTranscriptRedirectRoute,
     projectSkillsRoute,
     projectWebhooksRoute,
     projectMemoryRoute,

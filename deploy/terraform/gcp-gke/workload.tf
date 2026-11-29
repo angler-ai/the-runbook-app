@@ -283,6 +283,13 @@ resource "kubernetes_deployment" "runbook" {
       }
     }
   }
+
+  # GKE Autopilot adds a kubernetes.io/arch toleration to the pod template.
+  # This deployment sets no tolerations of its own, so ignoring the field only
+  # hides that drift from every plan.
+  lifecycle {
+    ignore_changes = [spec[0].template[0].spec[0].toleration]
+  }
 }
 
 resource "kubernetes_pod_disruption_budget_v1" "runbook_pdb" {

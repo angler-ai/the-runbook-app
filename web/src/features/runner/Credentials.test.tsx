@@ -351,3 +351,22 @@ it('names the rule when a dynamic client tries to set manual authentication', ()
   fields.set('secret-resource', 'not-a-resource');
   expect(() => readSource(fields)).toThrow(/Secret resource name must use projects/);
 });
+
+it('builds a secret destination from its hosts and a test path with one {}', () => {
+  const fields = new FormData();
+  fields.set('hosts', 'DB.example, api.example');
+  fields.set('test-method', 'GET');
+  fields.set('test-path', '/v1/check?token={}');
+  const destination = formDestination(fields, CREDENTIAL_TYPES.secret);
+  expect(destination.config).toEqual({
+    hosts: ['DB.example', 'api.example'],
+    test: { method: 'GET', path: '/v1/check?token={}' },
+  });
+  expect(destinationBinding({ ...destination, groups: 'all' })).toEqual({
+    hosts: ['api.example', 'db.example'],
+    test: { method: 'GET', path: '/v1/check?token={}' },
+    groups: 'all',
+  });
+  fields.set('test-path', '/{}/{}');
+  expect(() => formDestination(fields, CREDENTIAL_TYPES.secret)).toThrow(/at most once/);
+});

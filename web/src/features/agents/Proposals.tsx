@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { GitPullRequest } from 'lucide-react';
 import { EmptyState } from '../../ui/layout';
+import { useDirectoryNames } from '../context/names';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { Button } from '../../ui/primitives/button';
 import {
@@ -57,14 +58,19 @@ export function ProposalList({
   canDecide,
   decide,
   before,
+  nameOf,
 }: {
   items: Proposal[];
   canDecide: boolean;
   decide: (id: string, action: 'approve' | 'reject') => Promise<void>;
   before?: (item: Proposal) => Row | undefined;
+  /** A person's display name for a user ID. */
+  nameOf?: (id: string) => string;
 }) {
   const [pending, setPending] = useState<string>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
+  // People show by name; an agent or other proposer by its id.
+  const who = (id?: string) => (id?.startsWith('usr_') && nameOf ? nameOf(id) : id);
   if (!items.length)
     return (
       <EmptyState
@@ -104,8 +110,10 @@ export function ProposalList({
             />
           </div>
           <p className="my-2 text-sm text-fg-muted">
-            {typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id}
-            {item.sponsor_id && ` · Sponsored by ${item.sponsor_id}`}
+            Proposed by{' '}
+            {who(typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id) ??
+              'unknown'}
+            {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
             {item.expires_at && ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
           </p>
           {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
@@ -164,6 +172,7 @@ export function Proposals({
   before?: (item: Proposal) => Row | undefined;
 }) {
   const query = useRunnerQuery<Items<Proposal>>(status, '/proposals');
+  const { nameOf } = useDirectoryNames();
   const mutation = useRunnerMutation(status);
   const items = (query.data?.items ?? []).filter(
     (item) => !project || (item.kind === 'agent.change' && item.diff.project_id === project),
@@ -190,6 +199,7 @@ export function Proposals({
   return (
     <ProposalList
       items={items}
+      nameOf={nameOf}
       before={
         before ??
         ((item) => {

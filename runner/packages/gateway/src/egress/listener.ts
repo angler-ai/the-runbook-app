@@ -5,12 +5,22 @@ import https from 'node:https';
 import { TLSSocket } from 'node:tls';
 import type { Socket } from 'node:net';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
-import type { EgressPolicy } from '@runbook/runner-shared/contracts/internal';
+import type { EgressPolicy, MaterialPush } from '@runbook/runner-shared/contracts/internal';
+import type { SandboxCredentialVariable } from '@runbook/runner-shared/contracts/environments';
 import type { MaterialStore } from '../material.ts';
 import { sandboxCA } from './tls.ts';
 import { checkAuthority, checkMethod, connectHost, deny, pinnedAddress, policyForHost, type HostRules } from './rules.ts';
 import { injectHeader } from './inject.ts';
 import { responseGuard } from './guard.ts';
+import { MAX_SUBSTITUTION_BODY_BYTES, newPlaceholder, substituteSecrets, type SecretRelease } from './substitute.ts';
+
+export type ListenerVariable = SandboxCredentialVariable;
+
+/** Writes an audit entry through runner-api. Never given a value. */
+export type EgressAudit = (action: 'credential.env_injected' | 'credential.placeholder_blocked', credentialId: string,
+  detail: Record<string, string>) => Promise<void>;
+
+const isSecret = (release: MaterialPush) => typeof release.material.fields.value === 'string' && !release.material.mcp_oauth;
 
 
 export class ListenerSecret {
@@ -62,6 +72,8 @@ export async function sandboxListener(options: {
   publicHost: string;
   port?: number;
   onClose?: () => void;
+  variables?: readonly ListenerVariable[];
+  audit?: EgressAudit;
 }) {
   const { store } = options;
   const parent = activeContext();
@@ -72,24 +84,54 @@ export async function sandboxListener(options: {
   async function policy(): Promise<EgressPolicy> {
     return options.policy ? options.policy() : { layers: options.layers, destructive: false, credentialLabels: {} };
   }
+  function allowedReleases(current: EgressPolicy) {
+    return store.forStep(claims).filter(({ binding, delivery, credential_id }) => {
+      const label = Object.hasOwn(current.credentialLabels, credential_id) && current.credentialLabels[credential_id];
+      const allowed = claims.reach === 'read'
+        ? label === 'read' && claims.connections?.includes(credential_id)
+        : label === 'read' || label === 'write' || (label === 'destructive' && current.destructive === true);
+      return delivery === 'proxy' && allowed && Array.isArray(binding.hosts);
+    });
+  }
+  function secretReleases(allowed: readonly MaterialPush[]) {
+    return new Map<string, SecretRelease>(allowed.filter(isSecret).map((release) => [release.credential_id,
+      { value: release.material.fields.value!, hosts: release.binding.hosts as string[] }]));
+  }
   async function proxyPolicy(host: string) {
     const current = await policy();
     if (claims.reach === 'read' && (!claims.network?.includes(host) ||
         !current.layers.every((rules) => Object.hasOwn(rules, host) && rules[host] === 'read'))) deny();
     const releases = store.forStep(claims);
-    const candidates = releases.filter(({ binding, delivery, credential_id }) => {
-      const label = Object.hasOwn(current.credentialLabels, credential_id) && current.credentialLabels[credential_id];
-      const allowed = claims.reach === 'read'
-        ? label === 'read' && claims.connections?.includes(credential_id)
-        : label === 'read' || label === 'write' || (label === 'destructive' && current.destructive === true);
-      return delivery === 'proxy' && allowed &&
-        Array.isArray(binding.hosts) && binding.hosts.includes(host);
-    });
-    if (candidates.length !== 1) deny();
-    const release = candidates[0]!;
-    const access = policyForHost(host, current.layers, release.binding.hosts as string[]);
-    return { releases, release, access };
+    const allowed = allowedReleases(current);
+    const candidates = allowed.filter(({ binding }) => (binding.hosts as string[]).includes(host));
+    // At most one credential sets a header on a host. Any number of secrets
+    // may be substituted there, each only where its placeholder appears.
+    const headers = candidates.filter((release) => !isSecret(release));
+    if (!candidates.length || headers.length > 1) deny();
+    const access = policyForHost(host, current.layers, candidates[0]!.binding.hosts as string[]);
+    return { releases, release: headers[0], secrets: secretReleases(allowed), access };
   }
+  // The sandbox's placeholders for `secret` credentials, by placeholder.
+  const placeholders = new Map<string, string>();
+  const env: Record<string, string> = {};
+  async function credentialVariables(variables: readonly ListenerVariable[]) {
+    const current = await policy();
+    const secrets = secretReleases(allowedReleases(current));
+    for (const variable of variables) {
+      const release = secrets.get(variable.credential_id);
+      if (variable.value && release && options.audit && current.envValues?.includes(variable.credential_id)) {
+        // Every real value handed to a sandbox is audited first.
+        await options.audit('credential.env_injected', variable.credential_id, { variable: variable.name });
+        env[variable.name] = release.value;
+        continue;
+      }
+      // Refused or unavailable real values fall back to a placeholder.
+      const placeholder = newPlaceholder();
+      env[variable.name] = placeholder;
+      if (variable.substitute || variable.value) placeholders.set(placeholder, variable.credential_id);
+    }
+  }
+  const blocked = new Set<string>();
   const tunnels = new WeakMap<Socket, { host: string; address: Awaited<ReturnType<typeof pinnedAddress>> }>();
   const sockets = new Set<Socket>();
   async function proxyRequest(req: http.IncomingMessage, res: http.ServerResponse, traced: boolean) {
@@ -97,19 +139,31 @@ export async function sandboxListener(options: {
       const socket = req.socket as TLSSocket & { servername?: string };
       const { host, address } = tunnels.get(socket) ?? deny();
       checkAuthority(host, socket.servername, req.headers.host);
-      const path = req.url ?? '';
-      if (!/^\/(?![/\\])/.test(path) || /[\\#]/.test(path)) deny();
+      const target = req.url ?? '';
+      if (!/^\/(?![/\\])/.test(target) || /[\\#]/.test(target)) deny();
       const method = req.method ?? deny();
-      const body = await readBounded(req, 2 * 1024 * 1024);
-      const { releases, release, access } = await proxyPolicy(host);
+      const received = await readBounded(req, MAX_SUBSTITUTION_BODY_BYTES);
+      const { releases, release, secrets, access } = await proxyPolicy(host);
       checkMethod(access, method);
-      const key = release.material.fields.key ?? release.material.fields.access_token;
-      if (!key) deny();
       const headers = endToEnd(req.headers);
+      const substituted = substituteSecrets({ host, target, headers, body: received }, placeholders, secrets);
+      if (!substituted.ok) {
+        const key = `${substituted.credential_id} ${host}`;
+        if (!blocked.has(key) && blocked.size < 1000) {
+          blocked.add(key);
+          void options.audit?.('credential.placeholder_blocked', substituted.credential_id, { host }).catch(() => undefined);
+        }
+        deny();
+      }
+      const { target: path, body } = substituted;
       headers.set('host', host);
       headers.set('accept-encoding', 'identity');
       if (body.length) headers.set('content-length', String(body.length));
-      injectHeader(headers, release.binding, key);
+      if (release) {
+        const key = release.material.fields.key ?? release.material.fields.access_token;
+        if (!key) deny();
+        injectHeader(headers, release.binding, key);
+      }
 
       stripTraceHeaders(headers);
       const send = () => new Promise<http.IncomingMessage>((resolve, reject) => {
@@ -222,6 +276,14 @@ export async function sandboxListener(options: {
     close();
     deny();
   }
+  if (options.variables?.length) {
+    try {
+      await credentialVariables(options.variables);
+    } catch (error) {
+      close();
+      throw error;
+    }
+  }
   return {
     close,
     renew(next: GrantClaims) {
@@ -234,5 +296,6 @@ export async function sandboxListener(options: {
     proxy_url: `http://${options.publicHost}:${address.port}`,
     listener_secret: secret.value,
     ca_pem: ca.pem,
+    env,
   };
 }

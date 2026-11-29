@@ -1,5 +1,7 @@
 import { useQueries } from '@tanstack/react-query';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { Bot } from 'lucide-react';
+import { AgentsPage } from '../agents/AgentsPage';
 import { EmptyState } from '../../ui/layout';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { dollars } from '../execution/RunnerStep';
@@ -11,9 +13,63 @@ import {
   type Items,
   type RunnerStatus,
 } from './api';
-import { Rows, sentenceCase } from './presentation';
+import { projectAllowed, Rows, sentenceCase } from './presentation';
 import type { Connection, Environment, Project } from './resources';
-import { Problem, textLink } from './runnerForms';
+import { Problem, selectClasses, textLink } from './runnerForms';
+
+/**
+ * The Runner's Agents page: every agent across the allowed projects, or one
+ * project's agents (create, edit, proposals) when a project is chosen.
+ */
+export function AgentsSection({
+  status,
+  projects,
+  project,
+  agent,
+}: {
+  status: RunnerStatus;
+  projects: Project[];
+  project?: string;
+  agent?: string;
+}) {
+  const navigate = useNavigate();
+  const allowed = projects.filter((item) => projectAllowed(status, item.id));
+  const picker = (
+    <label className="grid w-full gap-1 text-sm sm:max-w-xs">
+      <span className="font-medium">Project</span>
+      <select
+        className={selectClasses}
+        value={project ?? ''}
+        onChange={(event) =>
+          void navigate(
+            event.target.value
+              ? { to: '/runner/agents/$project', params: { project: event.target.value } }
+              : { to: '/runner/agents' },
+          )
+        }
+      >
+        <option value="">All projects</option>
+        {allowed.map((item) => (
+          <option key={item.id} value={item.slug}>
+            {item.title}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  // One project: its agents, with the picker beside New agent. An agent's
+  // own page has a link back instead of the picker.
+  if (project) return <AgentsPage toolbar={agent ? undefined : picker} />;
+  return (
+    <div className="grid gap-4">
+      {picker}
+      <p className="text-sm text-fg-muted">
+        Choose a project to create an agent or review its proposals.
+      </p>
+      <OrgAgents status={status} projects={allowed} />
+    </div>
+  );
+}
 
 export function OrgAgents({ status, projects }: { status: RunnerStatus; projects: Project[] }) {
   const results = useQueries({
@@ -43,13 +99,20 @@ export function OrgAgents({ status, projects }: { status: RunnerStatus; projects
       return {
         id: agent.id,
         cells: [
-          <a className={textLink} href={`/p/${project.slug}/agents/${agent.id}`}>
+          <Link
+            className={textLink}
+            to="/runner/agents/$project/$agent"
+            params={{ project: project.slug, agent: agent.id }}
+          >
             {agent.name}
-          </a>,
-          <a className={textLink} href={`/p/${project.slug}/agents/${agent.id}?tab=configuration`}>
+          </Link>,
+          <Link
+            className={textLink}
+            to="/runner/agents/$project"
+            params={{ project: project.slug }}
+          >
             {project.title}
-            <span className="block text-xs">Project configuration</span>
-          </a>,
+          </Link>,
           <StatusPill
             status={agent.status === 'active' ? 'succeeded' : 'paused'}
             label={sentenceCase(agent.status)}
@@ -84,7 +147,7 @@ export function OrgAgents({ status, projects }: { status: RunnerStatus; projects
             action={
               <a
                 className={textLink}
-                href={projects[0] ? `/p/${projects[0].slug}/agents` : '/runner/overview'}
+                href={projects[0] ? `/runner/agents/${projects[0].slug}` : '/runner/overview'}
               >
                 {projects[0] ? 'Open project Agents' : 'Open runner setup'}
               </a>

@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 mod config;
+mod reads;
 use config::{CatalogCommand, GroupCommand, McpServerCommand, PolicyCommand};
+use reads::{BudgetScope, EnvironmentCommand, ProposalCommand, UsageLevel, UsagePeriod};
 
 const INFO: &str = "runbook-runner/seal/v1";
 const MAX_SECRET: usize = 64 * 1024;
@@ -76,6 +78,37 @@ enum RunnerCommand {
         about = "Manage runner groups, limits and allowed projects"
     )]
     Group(GroupCommand),
+    #[command(
+        subcommand,
+        about = "List, show and reject change proposals (approving needs the web app)"
+    )]
+    Proposal(ProposalCommand),
+    #[command(
+        subcommand,
+        about = "Read sandbox environments (changing them needs the web app)"
+    )]
+    Environment(EnvironmentCommand),
+    #[command(about = "Show budgets with their spend, caps and blocked steps (every page)")]
+    Budgets {
+        #[arg(long, value_enum, help = "Only budgets of this scope")]
+        scope: Option<BudgetScope>,
+        #[arg(long, help = "Only budgets that are blocking steps")]
+        blocked: bool,
+    },
+    #[command(about = "Show model and compute usage for a day or month")]
+    Usage {
+        #[arg(long, value_enum, default_value = "project", help = "Group usage by")]
+        level: UsageLevel,
+        #[arg(long, value_enum, default_value = "day", help = "Day or month")]
+        period: UsagePeriod,
+        #[arg(
+            long,
+            help = "A date in the period, YYYY-MM-DD (default: today in UTC)"
+        )]
+        date: Option<String>,
+    },
+    #[command(about = "Export the runner audit log, every page (org owners and admins)")]
+    Audit,
     /// Replace the profiles an agent is allowed to use.
     AgentProfiles {
         agent: String,
@@ -88,7 +121,12 @@ enum RunnerCommand {
 
 #[derive(Subcommand, Debug)]
 enum CredentialCommand {
-    #[command(about = "Create runner credential metadata from JSON")]
+    #[command(about = "List the runner credentials you can see (metadata only)")]
+    List,
+    #[command(
+        about = "Create runner credential metadata from JSON",
+        long_about = "Create runner credential metadata from JSON: name, type, config, groups and optional label (never the secret; enter it afterwards with `runbook runner credential set`).\n\nTypes:\n  api-key         A key the gateway sets as a declared header on requests to the bound hosts\n  model-provider  A model provider's API key, added by the gateway's model endpoint\n  mcp-bearer      A bearer token the gateway adds when it calls the MCP server\n  mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault\n  secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)"
+    )]
     Create {
         #[arg(long, help = "JSON file containing metadata only")]
         file: std::path::PathBuf,
@@ -200,6 +238,22 @@ enum AgentCommand {
     },
     #[command(about = "Pause a runner agent")]
     Pause { agent: String },
+    #[command(about = "Delete a runner agent")]
+    Delete { agent: String },
+    #[command(about = "List a runner agent's configuration versions")]
+    Versions { agent: String },
+    #[command(about = "List a runner agent's audit entries, every page (project admins)")]
+    Audit { agent: String },
+    #[command(about = "Show a runner agent's activity over the last 24 hours")]
+    Activity { agent: String },
+    #[command(about = "List a runner agent's tool calls")]
+    ToolCalls {
+        agent: String,
+        #[arg(long = "step-run", help = "Only calls made for this step run")]
+        step_run: Option<String>,
+    },
+    #[command(about = "List the MCP tools the project's agents can be given")]
+    McpTools,
 }
 
 fn segment(value: &str) -> Exit<&str> {
@@ -354,6 +408,35 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
             command.run(&api, &install(&api, org, args.install.as_deref())?)?
         }
         RunnerCommand::Group(command) => command.run(&api, org, args.install.as_deref())?,
+        RunnerCommand::Proposal(command) => {
+            let install = install(&api, org, args.install.as_deref())?;
+            reads::proposals(&api, &install, command, args.json)?;
+            return Ok(OK);
+        }
+        RunnerCommand::Environment(command) => {
+            let install = install(&api, org, args.install.as_deref())?;
+            reads::environments(&api, &install, command, args.json)?;
+            return Ok(OK);
+        }
+        RunnerCommand::Budgets { scope, blocked } => {
+            let install = install(&api, org, args.install.as_deref())?;
+            reads::budgets(&api, &install, scope, blocked, args.json)?;
+            return Ok(OK);
+        }
+        RunnerCommand::Usage {
+            level,
+            period,
+            date,
+        } => {
+            let install = install(&api, org, args.install.as_deref())?;
+            reads::usage_report(&api, &install, level, period, date.as_deref(), args.json)?;
+            return Ok(OK);
+        }
+        RunnerCommand::Audit => {
+            let install = install(&api, org, args.install.as_deref())?;
+            reads::audit(&api, &install, args.json)?;
+            return Ok(OK);
+        }
         RunnerCommand::AgentProfiles {
             agent,
             project,
@@ -368,6 +451,10 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
         RunnerCommand::Credential(command) => {
             let install = install(&api, org, args.install.as_deref())?;
             match command {
+                CredentialCommand::List => {
+                    reads::credentials(&api, &install, args.json)?;
+                    return Ok(OK);
+                }
                 CredentialCommand::Status { credential } => proxy(
                     &api,
                     &install,
@@ -558,20 +645,70 @@ fn run_agents(env: &Env, args: AgentsArgs) -> Exit<i32> {
         "project",
     )?;
     let path = format!("projects/{project}/agents");
+    let agent_path = |agent: &str| -> Exit<String> { Ok(format!("{path}/{}", segment(agent)?)) };
     let (method, suffix, body) = match args.command {
-        AgentCommand::List => ("GET", path, None),
-        AgentCommand::Get { agent } => ("GET", format!("{path}/{}", segment(&agent)?), None),
-        AgentCommand::Create { file } => ("POST", path, Some(file_json(&file)?)),
-        AgentCommand::Update { agent, file } => (
-            "PATCH",
-            format!("{path}/{}", segment(&agent)?),
-            Some(file_json(&file)?),
-        ),
+        AgentCommand::List => {
+            let page = proxy(&api, &install, "GET", &path, None)?;
+            reads::print_items(
+                page["items"].as_array().cloned().unwrap_or_default(),
+                &["id", "name", "status", "version", "group_id"],
+                args.json,
+            );
+            return Ok(OK);
+        }
+        AgentCommand::Get { agent } => ("GET", agent_path(&agent)?, None),
+        AgentCommand::Create { file } => ("POST", path.clone(), Some(file_json(&file)?)),
+        AgentCommand::Update { agent, file } => {
+            ("PATCH", agent_path(&agent)?, Some(file_json(&file)?))
+        }
         AgentCommand::Pause { agent } => (
             "POST",
-            format!("{path}/{}/pause", segment(&agent)?),
+            format!("{}/pause", agent_path(&agent)?),
             Some(json!({})),
         ),
+        AgentCommand::Delete { agent } => {
+            let suffix = agent_path(&agent)?;
+            proxy(&api, &install, "DELETE", &suffix, None)?;
+            if args.json {
+                print_json(&json!({"deleted": true, "id": agent}));
+            } else {
+                println!("deleted {agent}");
+            }
+            return Ok(OK);
+        }
+        AgentCommand::Versions { agent } => {
+            let page = proxy(
+                &api,
+                &install,
+                "GET",
+                &format!("{}/versions", agent_path(&agent)?),
+                None,
+            )?;
+            reads::print_items(
+                page["items"].as_array().cloned().unwrap_or_default(),
+                &["version", "id", "created_at", "run_count"],
+                args.json,
+            );
+            return Ok(OK);
+        }
+        AgentCommand::Audit { agent } => {
+            let (items, _) =
+                reads::audit_pages(&api, &install, &format!("{}/audit", agent_path(&agent)?))?;
+            reads::print_items(items, &["seq", "at", "action", "resource_id"], args.json);
+            return Ok(OK);
+        }
+        AgentCommand::Activity { agent } => {
+            ("GET", format!("{}/activity", agent_path(&agent)?), None)
+        }
+        AgentCommand::ToolCalls { agent, step_run } => {
+            let mut suffix = format!("{}/tool-calls", agent_path(&agent)?);
+            if let Some(step_run) = step_run {
+                let step_run = crate::agent::parse_step(&step_run)?;
+                suffix.push_str(&format!("?step_run_id={step_run}"));
+            }
+            ("GET", suffix, None)
+        }
+        AgentCommand::McpTools => ("GET", format!("projects/{project}/mcp-tools"), None),
     };
     display(
         &proxy(&api, &install, method, &suffix, body.as_ref())?,
@@ -830,7 +967,9 @@ fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
         json!(groups)
     };
     match kind {
-        "api-key" => {
+        // A secret binds like an API key without the header fields: the
+        // gateway substitutes its placeholder anywhere in the request.
+        "api-key" | "secret" => {
             let mut hosts = config["hosts"]
                 .as_array()
                 .filter(|hosts| !hosts.is_empty())
@@ -861,6 +1000,11 @@ fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
             } else {
                 bound_text(path)?
             };
+            if kind == "secret" {
+                return Ok(json!({
+                    "hosts": hosts, "test": { "method": method, "path": path }, "groups": groups,
+                }));
+            }
             Ok(json!({
                 "hosts": hosts, "header_name": bound_text(&config["header_name"])?.to_lowercase(),
                 "header_format": bound_text(&config["header_format"])?,

@@ -90,6 +90,12 @@ pub struct SkillListArgs {
     pub limit: Option<u32>,
     #[arg(long, help = "Pagination cursor")]
     pub cursor: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["limit", "cursor"],
+        help = "Read every page (--json prints the combined items)"
+    )]
+    pub all: bool,
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
 }
@@ -251,14 +257,23 @@ fn list(env: &Env, a: SkillListArgs) -> Exit<i32> {
         query.push(("cursor".into(), c.clone()));
     }
     let path = format!("/v1/projects/{project}/skills");
-    let reply = client(env)?
-        .send(&Request {
-            method: "GET",
-            path: &path,
-            query: &query,
-            ..Default::default()
-        })
-        .map_err(|e| api_failed_json(e, a.json))?;
+    let reply = if a.all {
+        let items = crate::cliutil::list_all_query(&client(env)?, &path, &[("limit", "100")])?;
+        crate::api::Reply {
+            status: 200,
+            body: serde_json::json!({ "items": items }),
+            etag: None,
+        }
+    } else {
+        client(env)?
+            .send(&Request {
+                method: "GET",
+                path: &path,
+                query: &query,
+                ..Default::default()
+            })
+            .map_err(|e| api_failed_json(e, a.json))?
+    };
 
     if a.json {
         print_json(&reply.body);

@@ -4,10 +4,11 @@ import {
 } from '../../../../runner/packages/shared/src/credential-manifest';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Plus } from 'lucide-react';
 import { OAUTH_EXTRA_PARAMETERS } from '../../../../runner/packages/shared/src/oauth-binding';
 import type { OAuthDiscoveryCandidate } from '../../../../runner/packages/shared/src/credential-source';
 import { Button } from '../../ui/primitives/button';
-import { Input, fieldClasses } from '../../ui/primitives/input';
+import { Input } from '../../ui/primitives/input';
 import {
   runnerError,
   runnerRequest,
@@ -76,6 +77,13 @@ function bindingPreview(input?: Parameters<typeof destinationBinding>[0]) {
     return null;
   }
 }
+
+const deliveryNames: Record<string, string> = {
+  model: 'Model requests',
+  mcp: 'MCP',
+  proxy: 'Sandbox proxy',
+  token: 'Token',
+};
 
 export function Credentials({
   status,
@@ -165,9 +173,11 @@ export function Credentials({
         </p>
       )}
       {editable && !selectedCredential && !providerKey && (
-        <Button className="w-fit" disabled={locked} onClick={() => choose('new')}>
-          Add credential
-        </Button>
+        <div className="flex justify-end">
+          <Button disabled={locked} onClick={() => choose('new')}>
+            <Plus aria-hidden /> Add credential
+          </Button>
+        </div>
       )}
       {!selectedCredential && !providerKey && (
         <Rows
@@ -177,12 +187,17 @@ export function Credentials({
           rows={(data.data?.items ?? []).map((row) => ({
             id: row.id,
             cells: [
-              <Button variant="link" size="sm" disabled={pending} onClick={() => choose(row.id)}>
+              <Button
+                variant="link"
+                size="inline"
+                disabled={pending}
+                onClick={() => choose(row.id)}
+              >
                 {row.name}
               </Button>,
-              row.type,
-              destination(row),
-              row.delivery.join(', '),
+              CREDENTIAL_TYPES[row.type as keyof typeof CREDENTIAL_TYPES]?.title ?? row.type,
+              <span className="break-all">{destination(row)}</span>,
+              row.delivery.map((mode) => deliveryNames[mode] ?? mode).join(', '),
               Array.isArray(row.sharing.projects)
                 ? projects
                     .filter((project) => (row.sharing.projects as string[]).includes(project.id))
@@ -215,7 +230,7 @@ export function Credentials({
           {selected === 'new' && !providerKey && (
             <Field label="Credential type">
               <select
-                className={fieldClasses + ' h-10'}
+                className={selectClasses}
                 value={type}
                 disabled={locked}
                 onChange={(event) => {
@@ -414,6 +429,13 @@ export function Credentials({
                         <Field label="Test path">
                           <Input name="test-path" defaultValue={value?.path ?? '/'} />
                         </Field>
+                        {manifest.type === 'secret' && (
+                          <p className="text-xs text-fg-muted sm:col-span-2">
+                            A {'{}'} in the path is replaced by the value, for example
+                            /v1/check?token={'{}'}. Without one, Test only checks that the host
+                            answers.
+                          </p>
+                        )}
                       </div>
                     );
                   }
@@ -456,7 +478,7 @@ export function Credentials({
                       <Field label={field.label}>
                         {field.options ? (
                           <select
-                            className={fieldClasses + ' h-10'}
+                            className={selectClasses}
                             name={field.name}
                             required={field.required}
                             defaultValue={initial}
@@ -518,7 +540,7 @@ export function Credentials({
                 <ShareFields initial={credential?.sharing} projects={projects} />
                 <Field label="Label">
                   <select
-                    className={fieldClasses + ' h-10'}
+                    className={selectClasses}
                     name="label"
                     defaultValue={credential?.label ?? manifest.defaultLabel}
                   >

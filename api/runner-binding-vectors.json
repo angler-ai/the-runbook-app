@@ -170,5 +170,38 @@
       ]
     },
     "hash": "dAHzynxhKn04AhFhR0c-z-5AEnUobj742vyDctsIj4w"
+  },
+  {
+    "type": "secret",
+    "config": {
+      "hosts": [
+        "DB.Example.",
+        "api.example",
+        "api.example"
+      ],
+      "test": {
+        "method": "GET",
+        "path": "/v1/check?token={}"
+      }
+    },
+    "groups": [
+      "rg_b",
+      "rg_a"
+    ],
+    "binding": {
+      "hosts": [
+        "api.example",
+        "db.example"
+      ],
+      "test": {
+        "method": "GET",
+        "path": "/v1/check?token={}"
+      },
+      "groups": [
+        "rg_a",
+        "rg_b"
+      ]
+    },
+    "hash": "et6wF6d1ztMWzT8qIRd4Z9fos2Lj6xo9ze6pYA8_tag"
   }
 ]

@@ -187,6 +187,26 @@ pub fn client(env: &Env) -> Exit<ApiClient> {
     }
 }
 
+/// Every item of a cursor-paginated list (`items`, `next_cursor`), with
+/// extra query parameters sent on each page.
+pub fn list_all_query(client: &ApiClient, path: &str, query: &[(&str, &str)]) -> Exit<Vec<Value>> {
+    let mut items = vec![];
+    let mut cursor: Option<String> = None;
+    for _ in 0..10_000 {
+        let mut q: Vec<(&str, &str)> = query.to_vec();
+        if let Some(c) = &cursor {
+            q.push(("cursor", c.as_str()));
+        }
+        let page = client.get_json_query(path, &q).map_err(api_failed)?;
+        items.extend(page["items"].as_array().cloned().unwrap_or_default());
+        match page["next_cursor"].as_str() {
+            Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+            _ => break,
+        }
+    }
+    Ok(items)
+}
+
 pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }

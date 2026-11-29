@@ -5,6 +5,7 @@ import { Field, resourceName } from './presentation';
 import { Button } from '../../ui/primitives/button';
 import { runnerError, useRunnerQuery, type RunnerStatus } from './api';
 import { Rows } from './presentation';
+import { useDirectoryNames } from '../context/names';
 
 interface AuditEntry {
   seq: string;
@@ -16,6 +17,10 @@ interface AuditEntry {
 }
 export function Audit({ status }: { status: RunnerStatus }) {
   const [filter, setFilter] = useState('');
+  const { nameOf } = useDirectoryNames();
+  // People show by name; other actors (agents, the runner) by kind or id.
+  const actorName = (actor: AuditEntry['actor']) =>
+    actor?.id?.startsWith('usr_') ? nameOf(actor.id) : (actor?.id ?? actor?.kind ?? '—');
   const [after, setAfter] = useState('0');
   const query = useRunnerQuery<{ chain?: { ok?: boolean }; items: AuditEntry[] }>(
     status,
@@ -30,6 +35,7 @@ export function Audit({ status }: { status: RunnerStatus }) {
       entry.resource_type,
       entry.actor?.kind,
       entry.actor?.id,
+      actorName(entry.actor),
     ].some((value) => value?.toLowerCase().includes(search)),
   );
   return (
@@ -68,7 +74,7 @@ export function Audit({ status }: { status: RunnerStatus }) {
           id: entry.seq,
           cells: [
             new Date(entry.at).toLocaleString(),
-            entry.actor?.id ?? entry.actor?.kind ?? '—',
+            actorName(entry.actor),
             eventName(entry.action),
             resourceName(entry.resource_type),
           ],

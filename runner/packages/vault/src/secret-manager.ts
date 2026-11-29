@@ -8,9 +8,11 @@ import { host, httpsUrl, record } from './types/common.ts';
 const endpoint = 'https://secretmanager.googleapis.com';
 const maxResponseBytes = 2 * MAX_SECRET_BYTES;
 
-type CredentialType = 'api-key' | 'mcp-bearer' | 'model-provider';
+type CredentialType = 'api-key' | 'secret' | 'mcp-bearer' | 'model-provider';
 const isSupportedType = (type: unknown): type is CredentialType =>
-  type === 'api-key' || type === 'mcp-bearer' || type === 'model-provider';
+  type === 'api-key' || type === 'secret' || type === 'mcp-bearer' || type === 'model-provider';
+/** Types whose destinations are bare host names. */
+const hostTypes = ['api-key', 'secret'] as const;
 
 interface ResourcePolicy {
   resource: string;
@@ -30,8 +32,9 @@ export function secretManagerResources(configured: string | undefined): Resource
       const allowed: ResourcePolicy['destinations'] = {};
       for (const destination of destinations as unknown[]) {
         if (typeof destination !== 'string') throw new Error();
-        if (!destination.includes('://') && types.includes('api-key')) {
-          (allowed['api-key'] ??= []).push(host(destination, 'destinations'));
+        const hostTyped = hostTypes.filter((type) => types.includes(type));
+        if (!destination.includes('://') && hostTyped.length) {
+          for (const type of hostTyped) (allowed[type] ??= []).push(host(destination, 'destinations'));
           continue;
         }
         if (!destination.includes('://')) throw new Error();
@@ -71,7 +74,7 @@ export class SecretManager {
     if (!isSupportedType(type) || !policies.length) {
       throw new VaultError(403, 'secret_manager.not_allowed', 'the referenced resource, version or credential type is not enabled for release');
     }
-    const destinations = type === 'api-key' ? binding.hosts :
+    const destinations = type === 'api-key' || type === 'secret' ? binding.hosts :
       [type === 'mcp-bearer' ? binding.url : binding.endpoint];
     const permitted = Array.isArray(destinations) && destinations.length > 0 &&
       policies.some((entry) => destinations.every((destination: unknown) =>

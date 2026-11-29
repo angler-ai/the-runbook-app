@@ -65,7 +65,7 @@ export type Agent = {
         skills?: string[];
         profiles?: string[];
         mcp?: ToolBinding[];
-        credentials?: { credential_id: string; delivery: string }[];
+        credentials?: { credential_id: string; delivery: string; env_value?: true }[];
         environment_id?: string | null;
         environment_version_id?: string;
         environment_overrides?: AgentOverrides;
@@ -273,6 +273,46 @@ export function AgentConfiguration({
     return credential ? [{ ...binding, name: credential.name, label: credential.label }] : [];
   });
 
+  // Secrets bound with proxy delivery: a project admin can put the real value
+  // in the sandbox environment instead of a placeholder.
+  const secretBindings = [...(config?.credentials ?? []), ...requiredBindings].flatMap(
+    (binding) => {
+      const credential = credentials.find((item) => item.id === binding.credential_id);
+      return binding.delivery === 'proxy' && credential?.type === 'secret'
+        ? [
+            {
+              id: credential.id,
+              name: credential.name,
+              checked: 'env_value' in binding && binding.env_value === true,
+              variables: Object.entries(environment?.credential_env ?? {})
+                .filter(([, id]) => id === credential.id)
+                .map(([name]) => name),
+            },
+          ]
+        : [];
+    },
+  );
+  function withEnvValues(data: FormData) {
+    const real = new Set(data.getAll('env-value').map(String));
+    const current = config?.credentials ?? [];
+    const next = [...current, ...requiredBindings].map((binding) => {
+      const { credential_id, delivery } = binding;
+      if (!secretBindings.some((item) => item.id === credential_id) || delivery !== 'proxy')
+        return binding;
+      return real.has(credential_id)
+        ? { credential_id, delivery, env_value: true as const }
+        : { credential_id, delivery };
+    });
+    const changed =
+      requiredBindings.length > 0 ||
+      next.some(
+        (binding, index) =>
+          ('env_value' in binding && binding.env_value === true) !==
+          (current[index]?.env_value === true),
+      );
+    return changed ? { credentials: next } : {};
+  }
+
   async function perform(action: () => Promise<void>, text: string) {
     setPending(true);
     setFeedback(undefined);
@@ -396,9 +436,7 @@ export function AgentConfiguration({
       sandbox: size ? { size } : environment ? null : { size: config?.sandbox?.size ?? 'small' },
       egress,
       mcp: selectedTools,
-      ...(requiredBindings.length > 0 && {
-        credentials: [...(config?.credentials ?? []), ...requiredBindings],
-      }),
+      ...withEnvValues(data),
     };
   }
   const profileOptions = [
@@ -464,6 +502,33 @@ export function AgentConfiguration({
               Ask a runner administrator to share the required credentials with this project.
             </p>
           )}
+        </FormSection>
+      )}
+      {secretBindings.length > 0 && (
+        <FormSection
+          id="agent-secret-values"
+          title="Secret values in the sandbox"
+          description="By default the sandbox gets a placeholder, and the gateway swaps in the real value only on requests to the secret's declared hosts. Turn this on only for tools that cannot use HTTPS through the gateway, such as database drivers."
+        >
+          {secretBindings.map((item) => (
+            <label key={item.id} className="flex gap-2 text-sm">
+              <input
+                name="env-value"
+                type="checkbox"
+                className="accent-accent"
+                value={item.id}
+                defaultChecked={item.checked}
+              />
+              <span>
+                Put the real value of {item.name} in the sandbox environment
+                {item.variables.length > 0 && ` as ${item.variables.join(', ')}`}
+                <span className="block text-xs text-fg-muted">
+                  Destructive: the agent can read the value and send it anywhere it can reach. Every
+                  use is audited, and revoking the credential stops new sandboxes from getting it.
+                </span>
+              </span>
+            </label>
+          ))}
         </FormSection>
       )}
     </>

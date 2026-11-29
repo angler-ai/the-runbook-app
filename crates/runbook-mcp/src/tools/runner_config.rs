@@ -123,8 +123,172 @@ pub(super) fn definitions() -> Vec<Value> {
             false, json!({"install_id": install(), "project_id":s("Project ID"), "agent_id":s("Agent ID"),
                 "profiles":string_list("Full list of allowed profile IDs")}),
             &["install_id", "project_id", "agent_id", "profiles"]),
+        tool("list_runner_credentials", "List the runner credentials this credential can see: metadata, label, sharing and status, never a secret. Requires runner:read.",
+            true, json!({"install_id": install()}), &["install_id"]),
+        tool("list_runner_proposals", "List change proposals awaiting review: agent proposals of your projects, and credential and catalog proposals for org admins. Approving or rejecting one is for a person. Requires runner:read.",
+            true, json!({"install_id": install()}), &["install_id"]),
+        tool("get_runner_proposal", "Read one change proposal with its diff and status. Requires runner:read.",
+            true, json!({"install_id": install(), "proposal_id": s("Proposal ID")}), &["install_id", "proposal_id"]),
+        tool("list_runner_environments", "List sandbox environments with their image and whether it is approved. Creating or changing one needs a person in the web app. Requires runner:read.",
+            true, json!({"install_id": install()}), &["install_id"]),
+        tool("get_runner_environment", "Read one sandbox environment. Requires runner:read.",
+            true, json!({"install_id": install(), "environment_id": s("Environment ID")}), &["install_id", "environment_id"]),
+        tool("list_runner_environment_registries", "List the image registries sandbox environments may use. Requires runner:read.",
+            true, json!({"install_id": install()}), &["install_id"]),
+        tool("list_runner_budgets", "List budgets with their spend, caps and blocked steps (every page). Requires runner:read; org admins see all, others their projects.",
+            true, json!({"install_id": install(),
+                "scope": {"enum": ["org","group","environment","project","agent","run","step"], "description": "Only budgets of this scope"},
+                "blocked": {"type": "boolean", "description": "Only budgets that are blocking steps"}}),
+            &["install_id"]),
+        tool("get_runner_usage", "Read model and compute usage for a day or month, grouped by level. Requires runner:read; org admins see all, others their projects.",
+            true, json!({"install_id": install(),
+                "level": {"enum": ["org","group","runner","project","agent","step"], "description": "Group usage by (default project)"},
+                "period": {"enum": ["day","month"], "description": "Default day"},
+                "date": pattern("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "A date in the period, YYYY-MM-DD (default today)")}),
+            &["install_id"]),
+        tool("list_runner_audit", "Export the runner audit log with its hash-chain check (every page). Requires runner:read and an org owner or admin.",
+            true, json!({"install_id": install()}), &["install_id"]),
+        removing(tool("delete_runner_agent", "Delete a runner agent. Requires runner:admin and project admin.",
+            false, json!({"install_id": install(), "project_id": s("Project ID"), "agent_id": s("Agent ID")}),
+            &["install_id", "project_id", "agent_id"])),
+        tool("list_runner_agent_versions", "List a runner agent's configuration versions with the runs that used each. Requires runner:read.",
+            true, json!({"install_id": install(), "project_id": s("Project ID"), "agent_id": s("Agent ID")}),
+            &["install_id", "project_id", "agent_id"]),
+        tool("list_runner_agent_audit", "List a runner agent's audit entries (every page). Requires runner:read and project admin.",
+            true, json!({"install_id": install(), "project_id": s("Project ID"), "agent_id": s("Agent ID")}),
+            &["install_id", "project_id", "agent_id"]),
+        tool("get_runner_agent_activity", "Read a runner agent's activity over the last 24 hours. Requires runner:read.",
+            true, json!({"install_id": install(), "project_id": s("Project ID"), "agent_id": s("Agent ID")}),
+            &["install_id", "project_id", "agent_id"]),
+        tool("list_runner_agent_tool_calls", "List a runner agent's tool calls, optionally for one step run. Requires runner:read.",
+            true, json!({"install_id": install(), "project_id": s("Project ID"), "agent_id": s("Agent ID"),
+                "step_run_id": pattern("^sr_[0-7][0-9A-HJKMNP-TV-Z]{25}$", "Only calls for this step run")}),
+            &["install_id", "project_id", "agent_id"]),
+        tool("list_runner_project_mcp_tools", "List the MCP tools the project's agents can be given, by server. Requires runner:read.",
+            true, json!({"install_id": install(), "project_id": s("Project ID")}), &["install_id", "project_id"]),
+        tool("list_runner_mcp_server_tools", "List an MCP server's tools in its pinned snapshot, with their labels. Requires runner:read.",
+            true, json!({"install_id": install(), "id": s("MCP server ID")}), &["install_id", "id"]),
+        tool("get_runner_mcp_server_drift", "Compare an MCP server's live tools with its pinned snapshot. Requires runner:read.",
+            true, json!({"install_id": install(), "id": s("MCP server ID")}), &["install_id", "id"]),
     ]);
     definitions
+}
+
+fn removing(mut def: Value) -> Value {
+    def["annotations"]["destructiveHint"] = json!(true);
+    def
+}
+
+/// Runner reads that take a query or span several pages.
+pub(super) fn paged(name: &str) -> bool {
+    matches!(
+        name,
+        "list_runner_budgets"
+            | "get_runner_usage"
+            | "list_runner_audit"
+            | "list_runner_agent_audit"
+            | "list_runner_agent_tool_calls"
+    )
+}
+
+pub(super) async fn paged_read<B: AsyncBackend + ?Sized>(
+    b: &mut B,
+    name: &str,
+    a: &Args<'_>,
+) -> Result<Outcome, BackendError> {
+    let install = ops::runner_segment(a.str("install_id"))?;
+    let base = format!("/v1/runners/{install}/proxy/runner/v1");
+    let agent = || -> Result<String, BackendError> {
+        Ok(format!(
+            "{base}/projects/{}/agents/{}",
+            ops::runner_segment(a.str("project_id"))?,
+            ops::runner_segment(a.str("agent_id"))?
+        ))
+    };
+    let mut items = vec![];
+    let mut extra = Value::Null;
+    match name {
+        "list_runner_budgets" => {
+            let mut cursor: Option<String> = None;
+            for _ in 0..100 {
+                let mut call = HttpCall::get(format!("{base}/budgets")).query("limit", "100");
+                if let Some(scope) = a.opt("scope") {
+                    call = call.query("scope", scope);
+                }
+                if a.0["blocked"] == true {
+                    call = call.query("blocked", "1");
+                }
+                if let Some(c) = &cursor {
+                    call = call.query("cursor", c.clone());
+                }
+                let page = b.call(call).await?.body;
+                if extra.is_null() {
+                    extra = json!({"time_zone": page["time_zone"]});
+                }
+                items.extend(page["items"].as_array().cloned().unwrap_or_default());
+                match page["next_cursor"].as_str() {
+                    Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+                    _ => break,
+                }
+            }
+        }
+        "get_runner_usage" => {
+            let mut call = HttpCall::get(format!("{base}/usage"))
+                .query("level", a.opt("level").unwrap_or("project"))
+                .query("period", a.opt("period").unwrap_or("day"));
+            if let Some(date) = a.opt("date") {
+                call = call.query("date", date);
+            }
+            let page = b.call(call).await?.body;
+            items = page["items"].as_array().cloned().unwrap_or_default();
+        }
+        "list_runner_audit" | "list_runner_agent_audit" => {
+            let path = if name == "list_runner_audit" {
+                format!("{base}/audit")
+            } else {
+                format!("{}/audit", agent()?)
+            };
+            let mut after = "0".to_owned();
+            for _ in 0..1000 {
+                let page = b
+                    .call(HttpCall::get(path.clone()).query("after", after.clone()))
+                    .await?
+                    .body;
+                if extra.is_null() && !page["chain"].is_null() {
+                    extra = json!({"chain": page["chain"]});
+                }
+                let batch = page["items"].as_array().cloned().unwrap_or_default();
+                let last = batch
+                    .last()
+                    .and_then(|e| e["seq"].as_str())
+                    .map(str::to_owned);
+                let full = batch.len() >= 1000;
+                items.extend(batch);
+                match last {
+                    Some(seq) if full && seq != after => after = seq,
+                    _ => break,
+                }
+            }
+        }
+        _ => {
+            let mut call = HttpCall::get(format!("{}/tool-calls", agent()?));
+            if let Some(sr) = a.opt("step_run_id") {
+                call = call.query("step_run_id", sr);
+            }
+            let page = b.call(call).await?.body;
+            if !page["items"].is_array() {
+                return Ok(Outcome::new(json!({"ok": true})).data(page));
+            }
+            items = page["items"].as_array().cloned().unwrap_or_default();
+        }
+    }
+    let mut control = json!({"count": items.len()});
+    if let Value::Object(more) = extra {
+        for (k, v) in more {
+            control[k] = v;
+        }
+    }
+    Ok(Outcome::new(control).data(json!({ "items": items })))
 }
 
 type Operation = (&'static str, String, Value);
@@ -176,6 +340,49 @@ pub(super) fn proxy_operation(name: &str, a: &Args<'_>) -> Result<Operation, Bac
             )
         }
         "get_runner_credential" => ("GET", credential()?, Value::Null),
+        "list_runner_credentials" => ("GET", "credentials".into(), Value::Null),
+        "list_runner_proposals" => ("GET", "proposals".into(), Value::Null),
+        "get_runner_proposal" => (
+            "GET",
+            format!("proposals/{}", ops::runner_segment(a.str("proposal_id"))?),
+            Value::Null,
+        ),
+        "list_runner_environments" => ("GET", "environments".into(), Value::Null),
+        "get_runner_environment" => (
+            "GET",
+            format!(
+                "environments/{}",
+                ops::runner_segment(a.str("environment_id"))?
+            ),
+            Value::Null,
+        ),
+        "list_runner_environment_registries" => {
+            ("GET", "environment-registries".into(), Value::Null)
+        }
+        "list_runner_project_mcp_tools" => (
+            "GET",
+            format!(
+                "projects/{}/mcp-tools",
+                ops::runner_segment(a.str("project_id"))?
+            ),
+            Value::Null,
+        ),
+        "list_runner_mcp_server_tools" => {
+            ("GET", format!("mcp-servers/{}/tools", id()?), Value::Null)
+        }
+        "get_runner_mcp_server_drift" => {
+            ("GET", format!("mcp-servers/{}/drift", id()?), Value::Null)
+        }
+        "delete_runner_agent" | "list_runner_agent_versions" | "get_runner_agent_activity" => {
+            let project = ops::runner_segment(a.str("project_id"))?;
+            let agent = ops::runner_segment(a.str("agent_id"))?;
+            let path = format!("projects/{project}/agents/{agent}");
+            match name {
+                "delete_runner_agent" => ("DELETE", path, Value::Null),
+                "list_runner_agent_versions" => ("GET", format!("{path}/versions"), Value::Null),
+                _ => ("GET", format!("{path}/activity"), Value::Null),
+            }
+        }
         "list_runner_credential_types" => ("GET", "credentials".into(), Value::Null),
         "label_runner_credential" => ("PATCH", credential()?, json!({"label":a.str("label")})),
         "share_runner_credential" => {

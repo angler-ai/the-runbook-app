@@ -44,10 +44,19 @@ import hmac
 import json
 import os
 import re
+import socketserver
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Server(ThreadingHTTPServer):
+    # HTTPServer.server_bind looks up the host's name, which can stall for
+    # many seconds on a network with slow reverse DNS. Nothing here uses it.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 MAX_BODY = 1 << 20
 ULID = r"[0-7][0-9A-HJKMNP-TV-Z]{25}"
@@ -288,7 +297,7 @@ def main():
     config = Config(os.environ)
     host = os.environ.get("RECEIVER_HOST", "127.0.0.1")
     port = int(os.environ.get("RECEIVER_PORT", "9000"))
-    server = ThreadingHTTPServer((host, port), make_handler(config))
+    server = Server((host, port), make_handler(config))
     print("listening on http://%s:%d" % (host, server.server_address[1]), flush=True)
     server.serve_forever()
 

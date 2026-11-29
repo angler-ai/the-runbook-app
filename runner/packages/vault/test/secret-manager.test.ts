@@ -14,6 +14,7 @@ const reference = { type: 'gcp-secret-manager', resource: 'projects/test-project
 it('binds the Secret Manager resource and version for all supported credential types', () => {
   const configurations = {
     'api-key': DATADOG_CONFIG,
+    secret: { hosts: ['db.example'] },
     'mcp-bearer': { url: 'https://mcp.example/tenant' },
     'model-provider': { provider: 'anthropic', endpoint: 'https://api.anthropic.com' },
   };
@@ -42,6 +43,7 @@ it('explains the JSON policy format when loading a legacy resource list', () => 
 
 it.each([
   ['api-key', { hosts: ['api.datadoghq.com', 'alternate.example'] }, { hosts: ['api.datadoghq.com', 'outside.example'] }],
+  ['secret', { hosts: ['db.example'] }, { hosts: ['db.example', 'outside.example'] }],
   ['mcp-bearer', { url: 'https://mcp.example/tenant' }, { url: 'https://mcp.example/tenant/other' }],
   ['model-provider', { endpoint: 'https://model.example/v1' }, { endpoint: 'https://model.example/v2' }],
 ])('checks the type, version and exact destinations for %s', (type, binding, outside) => {

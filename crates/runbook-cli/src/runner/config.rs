@@ -56,6 +56,10 @@ pub(super) enum McpServerCommand {
     Discover { id: String },
     /// Pin a previously discovered tool snapshot.
     Pin { id: String, snapshot_id: String },
+    /// List the server's tools in its pinned snapshot, with their labels.
+    Tools { id: String },
+    /// Compare the server's live tools with the pinned snapshot.
+    Drift { id: String },
     /// Replace tool labels from JSON containing a tool_labels map.
     LabelTools {
         id: String,
@@ -68,6 +72,14 @@ impl McpServerCommand {
     pub(super) fn run(self, api: &ApiClient, install: &str) -> Exit<Value> {
         let (method, id, suffix, body) = match self {
             Self::Catalog(command) => return command.run(api, install, "mcp-servers"),
+            Self::Tools { id } => {
+                let path = format!("mcp-servers/{}/tools", segment(&id)?);
+                return proxy(api, install, "GET", &path, None);
+            }
+            Self::Drift { id } => {
+                let path = format!("mcp-servers/{}/drift", segment(&id)?);
+                return proxy(api, install, "GET", &path, None);
+            }
             Self::Discover { id } => ("POST", id, "/discover", json!({})),
             Self::Pin { id, snapshot_id } => (
                 "POST",

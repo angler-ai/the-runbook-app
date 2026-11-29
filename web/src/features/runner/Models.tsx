@@ -64,7 +64,7 @@ const sonnet = {
   id: 'claude-sonnet-5-5',
   input_usd_per_million: 2,
   output_usd_per_million: 10,
-  cached_usd_per_million: 0.2,
+  cached_usd_per_million: 0.1,
   cache_write_usd_per_million: 2.5,
 };
 const providerPresets = {
@@ -142,6 +142,14 @@ function modelEndpoint(raw: string, type: string) {
 
 const providerName = (type: string) =>
   providerPresets[type as keyof typeof providerPresets]?.name ?? type;
+/** A price per million tokens, always with cents ($0.10, not $0.1); unset means the runner's default. */
+export function usd(value: number | undefined) {
+  if (value === undefined || value === null) return 'Default';
+  return (
+    '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+  );
+}
+const longContextModel = (id: string) => /(?:^|\/)claude-haiku-5-5(?:[-@]|$)/.test(id);
 const priceFields = [
   ['input_usd_per_million', 'Input'],
   ['output_usd_per_million', 'Output'],
@@ -200,7 +208,7 @@ export function Models({
         {providers.isPending ? (
           <p role="status">Loading model providers…</p>
         ) : options.length ? (
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid gap-3">
             {options.map((provider) => (
               <article key={provider.id} className={panel + ' grid min-w-0 gap-3'}>
                 <div className="flex items-start justify-between gap-2">
@@ -222,16 +230,30 @@ export function Models({
                 </div>
                 <Rows
                   label={provider.name + ' prices in USD per million tokens'}
-                  columns={['Model', 'Input / 1M', 'Output / 1M']}
+                  columns={[
+                    'Model',
+                    'Input / 1M',
+                    'Output / 1M',
+                    'Cache read / 1M',
+                    'Cache write / 1M',
+                  ]}
                   rows={provider.models.map((item) => ({
                     id: item.id,
                     cells: [
-                      <span className="break-all">{item.id}</span>,
-                      `$${item.input_usd_per_million}`,
-                      `$${item.output_usd_per_million}`,
+                      <span className="break-words">{item.id}</span>,
+                      usd(item.input_usd_per_million),
+                      usd(item.output_usd_per_million),
+                      usd(item.cached_usd_per_million),
+                      usd(item.cache_write_usd_per_million),
                     ],
                   }))}
                 />
+                {provider.models.some((item) => longContextModel(item.id)) && (
+                  <p className="mt-2 text-xs text-fg-muted">
+                    Claude Haiku 5.5 prompts over 100K input tokens cost 5× these rates. The runner
+                    applies this tier automatically.
+                  </p>
+                )}
               </article>
             ))}
           </div>
@@ -283,7 +305,7 @@ export function Models({
               cells: [
                 editable ? (
                   <Button
-                    className="h-auto p-0"
+                    size="inline"
                     variant="link"
                     onClick={() => setEditor({ kind: 'profile', item: profile })}
                   >

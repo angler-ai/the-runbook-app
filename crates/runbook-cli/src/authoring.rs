@@ -34,6 +34,44 @@ pub enum AuthoringCommands {
         about = "Compare a local spec file with the published runbook, or two published versions"
     )]
     Diff(DiffArgs),
+    #[command(subcommand, about = "List a runbook's published versions or read one")]
+    Versions(VersionsCommands),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VersionsCommands {
+    #[command(about = "List every published version of a runbook")]
+    List(GetArgs),
+    #[command(about = "Print a published version's source (--json adds its IDs)")]
+    Get(VersionGetArgs),
+}
+
+impl VersionsCommands {
+    pub fn json(&self) -> bool {
+        match self {
+            Self::List(a) => a.json,
+            Self::Get(a) => a.json,
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+pub struct VersionGetArgs {
+    #[arg(help = "Runbook (rb_ ID, or slug with --project)")]
+    pub runbook: String,
+    #[arg(
+        value_name = "VERSION",
+        help = "Version: a number, an rbv_ ID or latest"
+    )]
+    pub selector: String,
+    #[arg(
+        long,
+        env = "RUNBOOK_PROJECT",
+        help = "Project ID or slug (to resolve a slug)"
+    )]
+    pub project: Option<String>,
+    #[arg(long, help = "Output the version and its source as JSON")]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -150,6 +188,12 @@ pub fn handle(env: Env, command: AuthoringCommands) -> i32 {
         AuthoringCommands::Push(a) => (a.json, !a.draft, push(b, &a, store.as_ref())),
         AuthoringCommands::Publish(a) => (a.json, true, publish(b, &a)),
         AuthoringCommands::Diff(a) => (a.json, false, diff(b, &a, store.as_ref())),
+        AuthoringCommands::Versions(VersionsCommands::List(a)) => {
+            (a.json, false, versions_list(b, &a))
+        }
+        AuthoringCommands::Versions(VersionsCommands::Get(a)) => {
+            (a.json, false, versions_get(b, &a))
+        }
     };
     result.unwrap_or_else(|e| failed(&e, json, publishing))
 }
@@ -227,6 +271,48 @@ fn list(b: &mut dyn Backend, a: &ListArgs) -> Result<i32, BackendError> {
     }
     if let Some(next) = page["next_cursor"].as_str() {
         println!("next cursor: {next}");
+    }
+    Ok(0)
+}
+
+fn versions_list(b: &mut dyn Backend, a: &GetArgs) -> Result<i32, BackendError> {
+    let rb = ops::resolve_runbook(b, &a.runbook, a.project.as_deref())?;
+    let items = ops::list_versions(b, &rb)?;
+    if a.json {
+        print_json(&json!({"runbook_id": rb, "items": items}));
+        return Ok(0);
+    }
+    for v in &items {
+        let number = v["runbook_version"]
+            .as_u64()
+            .map_or_else(|| "-".to_owned(), |n| n.to_string());
+        let git = match (v["branch"].as_str(), v["commit_sha"].as_str()) {
+            (Some(branch), Some(sha)) => format!("  {branch}@{}", &sha[..sha.len().min(12)]),
+            _ => String::new(),
+        };
+        println!(
+            "{number}  {}{git}",
+            v["runbook_version_id"].as_str().unwrap_or("")
+        );
+    }
+    Ok(0)
+}
+
+fn versions_get(b: &mut dyn Backend, a: &VersionGetArgs) -> Result<i32, BackendError> {
+    let selector = if a.selector == "latest" {
+        "latest".to_owned()
+    } else {
+        match crate::selector::parse_version_selector(&a.selector).map_err(BackendError::Usage)? {
+            Value::Number(n) => n.to_string(),
+            other => other.as_str().unwrap_or_default().to_owned(),
+        }
+    };
+    let rb = ops::resolve_runbook(b, &a.runbook, a.project.as_deref())?;
+    let view = ops::get_version(b, &rb, &selector)?;
+    if a.json {
+        print_json(&view);
+    } else {
+        print!("{}", view["source"].as_str().unwrap_or_default());
     }
     Ok(0)
 }

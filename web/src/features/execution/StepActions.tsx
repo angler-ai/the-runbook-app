@@ -539,7 +539,7 @@ export function StepActions({
             }
             transcriptHref={
               project
-                ? `/p/${encodeURIComponent(project)}/agents/transcripts/${encodeURIComponent(stepRunId)}`
+                ? `/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(stepRunId)}`
                 : undefined
             }
             now={documentAt}

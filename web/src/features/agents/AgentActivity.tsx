@@ -151,7 +151,7 @@ export function AgentDecisions({ rows, project }: { rows: AgentDecisionRow[]; pr
             cells: [
               <a
                 key="run"
-                className="text-accent underline"
+                className="font-medium text-accent underline-offset-4 hover:underline"
                 href={`/x/${encodeURIComponent(row.executionId)}`}
               >
                 {row.approval} · {row.runTitle}
@@ -174,8 +174,8 @@ export function AgentDecisions({ rows, project }: { rows: AgentDecisionRow[]; pr
               project ? (
                 <a
                   key="transcript"
-                  className="text-accent underline"
-                  href={`/p/${encodeURIComponent(project)}/agents/transcripts/${encodeURIComponent(row.stepRunId)}`}
+                  className="font-medium text-accent underline-offset-4 hover:underline"
+                  href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(row.stepRunId)}`}
                 >
                   Transcript
                 </a>
@@ -232,7 +232,7 @@ export function Activity({
           cells: [
             step.execution_id ? (
               <a
-                className="text-accent underline"
+                className="font-medium text-accent underline-offset-4 hover:underline"
                 href={`/x/${encodeURIComponent(step.execution_id)}`}
               >
                 {step.title ?? step.step_run_id}
@@ -244,8 +244,8 @@ export function Activity({
             step.cost_usd == null ? '—' : dollars(step.cost_usd),
             project ? (
               <a
-                className="text-accent underline"
-                href={`/p/${encodeURIComponent(project)}/agents/transcripts/${encodeURIComponent(step.step_run_id)}`}
+                className="font-medium text-accent underline-offset-4 hover:underline"
+                href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(step.step_run_id)}`}
               >
                 Transcript
               </a>

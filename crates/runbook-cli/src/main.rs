@@ -56,10 +56,19 @@ pub enum Commands {
     Step(StepCommands),
     #[command(about = "Show which credentials and host the CLI uses")]
     Whoami(WhoamiArgs),
-    #[command(subcommand, about = "Current user tasks and inbox")]
+    #[command(
+        subcommand,
+        about = "Your tasks and inbox, display name and email preferences"
+    )]
     Me(runbook_cli::me::MeCommands),
+    #[command(subcommand, about = "Organizations and their security policy")]
+    Org(admin::OrgCommands),
     #[command(subcommand, about = "Pilot administration: users")]
     User(admin::UserCommands),
+    #[command(subcommand, about = "Invite people to the organization by email")]
+    Invitation(admin::InvitationCommands),
+    #[command(about = "Search the runbooks, runs, open steps, memory and skills you can read")]
+    Search(admin::SearchArgs),
     #[command(subcommand, about = "Pilot administration: projects and project roles")]
     Project(admin::ProjectCommands),
     #[command(subcommand, about = "Pilot administration: teams and team members")]
@@ -129,10 +138,13 @@ impl Commands {
                     RunFieldsCommands::Set(a) => a.json,
                 },
                 RunCommands::Token(args) => args.json,
+                RunCommands::RevokeToken(args) => args.json,
+                RunCommands::Evidence(args) => args.json,
             },
             Commands::Step(step_cmd) => match step_cmd {
                 StepCommands::Next(args) => args.json,
                 StepCommands::Get(args) => args.json,
+                StepCommands::Logs(args) => args.json,
                 StepCommands::SkillFile(args) => args.json,
                 StepCommands::Claim(args) => args.post.json,
                 StepCommands::Heartbeat(args) => args.post.json,
@@ -146,31 +158,13 @@ impl Commands {
                 StepCommands::Exec(args) => args.post.json,
             },
             Commands::Whoami(args) => args.json,
-            Commands::Me(me_cmd) => match me_cmd {
-                runbook_cli::me::MeCommands::Tasks(args) => args.json,
-            },
-            Commands::User(user_cmd) => match user_cmd {
-                admin::UserCommands::Create(args) => args.common.json,
-                admin::UserCommands::Deactivate(args) => args.common.json,
-                admin::UserCommands::List(args) => args.json,
-            },
-            Commands::Project(proj_cmd) => match proj_cmd {
-                admin::ProjectCommands::Create(args) => args.common.json,
-                admin::ProjectCommands::List(args) => args.json,
-                admin::ProjectCommands::Member(member_cmd) => match member_cmd {
-                    admin::ProjectMemberCommands::Add(args) => args.common.json,
-                    admin::ProjectMemberCommands::Remove(args) => args.json,
-                    admin::ProjectMemberCommands::List(args) => args.json,
-                },
-            },
-            Commands::Team(team_cmd) => match team_cmd {
-                admin::TeamCommands::Create(args) => args.common.json,
-                admin::TeamCommands::List(args) => args.json,
-                admin::TeamCommands::Member(member_cmd) => match member_cmd {
-                    admin::TeamMemberCommands::Add(args) => args.common.json,
-                    admin::TeamMemberCommands::Remove(args) => args.json,
-                },
-            },
+            Commands::Me(cmd) => cmd.json(),
+            Commands::Org(cmd) => cmd.json(),
+            Commands::User(cmd) => cmd.json(),
+            Commands::Invitation(cmd) => cmd.json(),
+            Commands::Search(args) => args.json,
+            Commands::Project(cmd) => cmd.json(),
+            Commands::Team(cmd) => cmd.json(),
             Commands::Login(args) => args.json,
             Commands::Logout(args) => args.json,
             Commands::Token(tok_cmd) => match tok_cmd {
@@ -187,6 +181,7 @@ impl Commands {
             Commands::Webhook(whk_cmd) => match whk_cmd {
                 webhooks::WebhookCommands::Create(args) => args.json,
                 webhooks::WebhookCommands::List(args) => args.json,
+                webhooks::WebhookCommands::Get(args) => args.json,
                 webhooks::WebhookCommands::Update(args) => args.json,
                 webhooks::WebhookCommands::Delete(args) => args.json,
                 webhooks::WebhookCommands::Test(args) => args.json,
@@ -218,6 +213,7 @@ impl Commands {
                 runbook_cli::authoring::AuthoringCommands::Push(args) => args.json,
                 runbook_cli::authoring::AuthoringCommands::Publish(args) => args.json,
                 runbook_cli::authoring::AuthoringCommands::Diff(args) => args.json,
+                runbook_cli::authoring::AuthoringCommands::Versions(cmd) => cmd.json(),
             },
             Commands::Mcp(_) => false,
             Commands::Skill(cmd) => cmd.is_json(),
@@ -349,6 +345,13 @@ pub enum RunCommands {
     Fields(RunFieldsArgs),
     #[command(name = "token", about = "Mint an execution access/refresh pair")]
     Token(RunTokenArgs),
+    #[command(
+        name = "revoke-token",
+        about = "Revoke an execution credential family (its access and refresh tokens)"
+    )]
+    RevokeToken(RunRevokeTokenArgs),
+    #[command(name = "evidence", about = "List an execution's evidence files")]
+    Evidence(RunEvidenceArgs),
 }
 
 #[derive(Args, Debug)]
@@ -507,6 +510,27 @@ pub struct RunReportArgs {
         help = "Write the report to FILE instead of stdout (a PDF needs this unless stdout is redirected)"
     )]
     pub out: Option<std::path::PathBuf>,
+
+    #[arg(long, help = "Output response as JSON")]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RunRevokeTokenArgs {
+    #[arg(help = "Execution ID")]
+    pub execution_id: String,
+
+    #[arg(help = "Credential family ID (fam_…), as `run token --json` prints it")]
+    pub family: String,
+
+    #[arg(long, help = "Output response as JSON")]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RunEvidenceArgs {
+    #[arg(help = "Execution ID")]
+    pub execution_id: String,
 
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
@@ -1178,6 +1202,63 @@ fn handle_run_report(client: &ApiClient, args: RunReportArgs) -> Result<i32, Str
     Ok(0)
 }
 
+fn handle_run_revoke_token(client: &ApiClient, args: RunRevokeTokenArgs) -> i32 {
+    let Ok(exe_id) = args.execution_id.parse::<runbook_model::ExecutionId>() else {
+        eprintln!("error: invalid execution ID: '{}'", args.execution_id);
+        return 2;
+    };
+    let family = &args.family;
+    let valid = family.starts_with("fam_")
+        && family.len() <= 64
+        && family
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        eprintln!("error: invalid credential family ID: '{family}'");
+        return 2;
+    }
+    if let Err(e) = client.delete(&format!("/v1/executions/{exe_id}/credentials/{family}")) {
+        return runbook_cli::cliutil::api_failed_json(e, args.json);
+    }
+    if args.json {
+        println!(
+            "{}",
+            serde_json::json!({"revoked": true, "execution_id": exe_id.to_string(), "family": family})
+        );
+    } else {
+        println!("revoked {family}");
+    }
+    0
+}
+
+fn handle_run_evidence(client: &ApiClient, args: RunEvidenceArgs) -> i32 {
+    let Ok(exe_id) = args.execution_id.parse::<runbook_model::ExecutionId>() else {
+        eprintln!("error: invalid execution ID: '{}'", args.execution_id);
+        return 2;
+    };
+    let page = match client.get_json(&format!("/v1/executions/{exe_id}/evidence")) {
+        Ok(page) => page,
+        Err(e) => return runbook_cli::cliutil::api_failed_json(e, args.json),
+    };
+    if args.json {
+        runbook_cli::cliutil::print_json(&page);
+        return 0;
+    }
+    for e in page["items"].as_array().into_iter().flatten() {
+        let text = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+        println!(
+            "{}  {}  {}  {}  {} bytes  {}",
+            text("id"),
+            text("step_run_id"),
+            text("state"),
+            text("type"),
+            e["size"],
+            text("name")
+        );
+    }
+    0
+}
+
 fn handle_run_control(
     client: &ApiClient,
     args: RunControlArgs,
@@ -1570,7 +1651,10 @@ fn run() -> i32 {
             Err(code) => code,
         },
         Commands::Me(cmd) => with_env(&cli_env, |env| runbook_cli::me::handle_me(env, cmd)),
+        Commands::Org(cmd) => with_env(&cli_env, |env| admin::handle_org(env, cmd)),
         Commands::User(cmd) => with_env(&cli_env, |env| admin::handle_user(env, cmd)),
+        Commands::Invitation(cmd) => with_env(&cli_env, |env| admin::handle_invitation(env, cmd)),
+        Commands::Search(args) => with_env(&cli_env, |env| admin::handle_search(env, args)),
         Commands::Project(cmd) => with_env(&cli_env, |env| admin::handle_project(env, cmd)),
         Commands::Team(cmd) => with_env(&cli_env, |env| admin::handle_team(env, cmd)),
         Commands::Token(cmd) => with_env(&cli_env, |env| tokens::handle_token(env, cmd)),
@@ -1767,6 +1851,8 @@ fn run() -> i32 {
                         2
                     }
                 },
+                RunCommands::RevokeToken(args) => handle_run_revoke_token(&client, args),
+                RunCommands::Evidence(args) => handle_run_evidence(&client, args),
                 RunCommands::Cancel(args) => match handle_run_control(&client, args, "cancel") {
                     Ok(code) => code,
                     Err(msg) => {

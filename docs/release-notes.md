@@ -2,6 +2,62 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.1.3
+
+### Highlights
+
+- **Generic secrets for agents.** A new runner credential type, `secret`,
+  holds one value (a token, password or connection string) for the hosts
+  you declare. By default the sandbox gets a random placeholder in an
+  environment variable, and the gateway puts the real value in its place
+  in HTTPS requests to those hosts: in headers, HTTP Basic credentials,
+  the path and query, and JSON, form or text bodies. A placeholder sent
+  to any other host blocks the request and is audited. For tools that
+  don't speak HTTP, such as database drivers, a project admin can let an
+  agent receive the real value in its sandbox environment. Each such
+  handoff is audited, and revoking the credential stops new sandboxes from
+  receiving it. See
+  [Use a secret in a sandbox](https://docs.therunbook.app/runner/credentials/).
+- **The CLI and MCP cover the API.** New CLI commands and MCP tools for
+  organizations, teams and members, invitations, project settings and
+  variables, project rename and archive, webhooks, skills, runbook
+  versions, step logs, run evidence and run controls, and the runner's
+  credentials, proposals, environments, budgets, usage and audit log.
+  Changes that need a signed-in browser (approving proposals,
+  environment writes, organization security) stay in the web app, and
+  MCP leaves out access changes and anything that would show a secret.
+
+- **Agents live in the Runner section.** **Runner › Agents** lists the
+  agents of every allowed project; choose a project to create agents, edit
+  them and decide their proposals. The project sidebar's separate Agents
+  entry is gone, and old `/p/<project>/agents` links redirect. The audit
+  log and proposals show people by name, and the runner pages share one
+  layout for tables, actions and forms.
+
+### Fixes
+
+- Model prices show cents ($0.10, not $0.1), and the provider table shows
+  cache read and write rates. A provider with Claude Haiku 5.5 notes that
+  prompts over 100K input tokens cost 5x, which the runner already
+  charges. The Claude Sonnet 5.5 preset's cache read rate is now $0.10.
+- The GKE Terraform module no longer shows Kubernetes-filled LimitRange
+  defaults or GKE Autopilot's arch toleration as changes in every plan.
+
+### Changed output
+
+- `runbook user list --json`, `runbook team list --json` and
+  `runbook project member list --json` read every page and return
+  `{"items": [...]}` without `next_cursor`.
+- `runbook agents list` without `--json` prints one line per agent instead
+  of raw JSON.
+
+### Upgrade order
+
+No migrations. Upgrade the core and the runner in either order. Upgrade
+all runner processes together; sandbox-ctl still works with a 0.1.2
+gateway but gives secret placeholders without substitution until the
+gateway is upgraded.
+
 ## 0.1.2
 
 ### Fixes
