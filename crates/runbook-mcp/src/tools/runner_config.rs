@@ -227,7 +227,10 @@ pub(super) async fn paged_read<B: AsyncBackend + ?Sized>(
                 }
                 items.extend(page["items"].as_array().cloned().unwrap_or_default());
                 match page["next_cursor"].as_str() {
-                    Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+                    // A repeated cursor would only fetch the same page again.
+                    Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {
+                        cursor = Some(next.to_owned())
+                    }
                     _ => break,
                 }
             }
@@ -262,10 +265,10 @@ pub(super) async fn paged_read<B: AsyncBackend + ?Sized>(
                     .last()
                     .and_then(|e| e["seq"].as_str())
                     .map(str::to_owned);
-                let full = batch.len() >= 1000;
                 items.extend(batch);
+                // Page until a page adds nothing, whatever the server's page size.
                 match last {
-                    Some(seq) if full && seq != after => after = seq,
+                    Some(seq) if seq != after => after = seq,
                     _ => break,
                 }
             }

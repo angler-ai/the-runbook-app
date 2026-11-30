@@ -837,7 +837,10 @@ async fn walk_with_query<B: AsyncBackend + ?Sized>(b: &mut B, path: &str) -> Res
         let page = b.call(call).await?.body;
         items.extend(page["items"].as_array().cloned().unwrap_or_default());
         match page["next_cursor"].as_str() {
-            Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+            // A repeated cursor would only fetch the same page again.
+            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {
+                cursor = Some(next.to_owned())
+            }
             _ => break,
         }
     }

@@ -109,7 +109,8 @@ pub(super) fn cursor_pages(api: &ApiClient, install: &str, path: &str) -> Exit<V
                 if !next.is_empty()
                     && next
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && cursor.as_deref() != Some(next) =>
             {
                 cursor = Some(next.to_owned())
             }
@@ -119,8 +120,7 @@ pub(super) fn cursor_pages(api: &ApiClient, install: &str, path: &str) -> Exit<V
     Ok(all)
 }
 
-/// Every page of an audit log the runner pages by sequence (`after`, at
-/// most 1000 entries a page).
+/// Every page of an audit log the runner pages by sequence (`after`).
 pub(super) fn audit_pages(api: &ApiClient, install: &str, path: &str) -> Exit<(Vec<Value>, Value)> {
     let mut all = vec![];
     let mut chain = Value::Null;
@@ -136,10 +136,10 @@ pub(super) fn audit_pages(api: &ApiClient, install: &str, path: &str) -> Exit<(V
             .and_then(|e| e["seq"].as_str())
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
             .map(str::to_owned);
-        let full = batch.len() >= 1000;
         all.extend(batch);
+        // Page until a page adds nothing, whatever the server's page size.
         match last {
-            Some(seq) if full && seq != after => after = seq,
+            Some(seq) if seq != after => after = seq,
             _ => break,
         }
     }

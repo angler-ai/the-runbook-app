@@ -131,7 +131,10 @@ pub fn resolve_runbook_id(
             }
         }
         match reply.body["next_cursor"].as_str() {
-            Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+            // A repeated cursor would only fetch the same page again.
+            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {
+                cursor = Some(next.to_owned())
+            }
             _ => break,
         }
     }
@@ -200,7 +203,10 @@ pub fn list_all_query(client: &ApiClient, path: &str, query: &[(&str, &str)]) ->
         let page = client.get_json_query(path, &q).map_err(api_failed)?;
         items.extend(page["items"].as_array().cloned().unwrap_or_default());
         match page["next_cursor"].as_str() {
-            Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+            // A repeated cursor would only fetch the same page again.
+            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {
+                cursor = Some(next.to_owned())
+            }
             _ => break,
         }
     }

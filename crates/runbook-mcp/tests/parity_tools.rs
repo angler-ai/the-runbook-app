@@ -402,12 +402,15 @@ fn runner_reads_use_the_proxy_and_page_budgets_and_audit() {
     let full: Vec<Value> = (1..=1000).map(|n| json!({"seq": n.to_string()})).collect();
     let mut b = fake(move |call| match query(call, "after") {
         Some("0") => reply(json!({"chain": {"ok": true}, "items": full.clone()})),
-        _ => reply(json!({"chain": {"ok": true}, "items": [{"seq": "1001"}]})),
+        Some("1000") => reply(json!({"chain": {"ok": true}, "items": [{"seq": "1001"}]})),
+        // Pages until one adds nothing, whatever the server's page size.
+        _ => reply(json!({"chain": {"ok": true}, "items": []})),
     });
     let result = call_tool(&mut b, "list_runner_audit", &json!({"install_id": "ri_1"}));
     ok(&result);
-    assert_eq!(b.calls.len(), 2);
+    assert_eq!(b.calls.len(), 3);
     assert_eq!(query(&b.calls[1], "after"), Some("1000"));
+    assert_eq!(query(&b.calls[2], "after"), Some("1001"));
     assert!(
         text(&result).contains("\"count\":1001"),
         "{}",

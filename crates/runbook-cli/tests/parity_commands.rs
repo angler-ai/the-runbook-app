@@ -359,12 +359,15 @@ fn runner_reads_page_and_print_compact_lines() {
         vec![
             Reply::json(200, json!({"chain":{"ok":true},"items":full})),
             Reply::json(200, json!({"chain":{"ok":true},"items":[{"seq":"1001"}]})),
+            // Pages until one adds nothing, whatever the server's page size.
+            Reply::json(200, json!({"chain":{"ok":true},"items":[]})),
         ],
         &runner(&["--json", "audit"]),
         None,
     );
     assert_eq!(json_out(&o)["items"].as_array().unwrap().len(), 1001);
     assert_eq!(line(&seen[1]), format!("GET {}", proxy("audit?after=1000")));
+    assert_eq!(line(&seen[2]), format!("GET {}", proxy("audit?after=1001")));
 }
 
 #[test]
