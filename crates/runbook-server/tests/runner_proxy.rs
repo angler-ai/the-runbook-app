@@ -272,7 +272,16 @@ async fn sampled_trace_round_trips_through_native_runner_proxy() {
                 )
                 .await;
             assert_eq!(reply.status, 200);
-            assert!(dropped.0.lock().unwrap().is_empty());
+            // The unauthenticated request must not continue the caller's trace.
+            // Other tests in this binary run concurrently against the same
+            // global provider, so only spans in that trace are this request's.
+            assert!(
+                dropped.0.lock().unwrap().iter().all(|span| span
+                    .span_context
+                    .trace_id()
+                    .to_string()
+                    != trace_id)
+            );
         },
     )
     .await;
