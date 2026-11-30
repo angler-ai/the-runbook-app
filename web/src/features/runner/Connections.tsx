@@ -284,7 +284,9 @@ function HostConnectionCard({
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border pt-3 text-xs">
         <div>
           <dt className="text-fg-muted">Sign-in</dt>
-          <dd className="mt-0.5 font-medium">API key</dd>
+          <dd className="mt-0.5 font-medium">
+            {credential.type === 'secret' ? 'Secret' : 'API key'}
+          </dd>
         </div>
         <div>
           <dt className="text-fg-muted">Delivery</dt>
@@ -309,7 +311,9 @@ export function Connections({ status, editable, projects }: Props) {
   const query = useRunnerQuery<Items<Connection>>(status, '/mcp-servers');
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials');
   const incomplete = credentials.isPending || Boolean(credentials.error);
-  const hosts = credentials.data?.items.filter((item) => item.type === 'api-key') ?? [];
+  const hosts =
+    credentials.data?.items.filter((item) => item.type === 'api-key' || item.type === 'secret') ??
+    [];
   const connections = query.data?.items ?? [];
   const action = (
     <Button asChild>
@@ -1061,7 +1065,7 @@ function ConnectionDetail({
                   <Link
                     key={project.id}
                     className={textLink + ' w-fit text-sm'}
-                    to="/p/$project/agents"
+                    to="/runner/agents/$project"
                     params={{ project: project.slug }}
                     search={{ connection: connection.id }}
                   >

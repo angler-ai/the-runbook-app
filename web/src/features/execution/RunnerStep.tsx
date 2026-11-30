@@ -67,7 +67,7 @@ export function RunnerStep({
             {project ? (
               <a
                 className="font-mono text-accent underline"
-                href={`/p/${encodeURIComponent(project)}/agents/${encodeURIComponent(runner.agent_id)}`}
+                href={`/runner/agents/${encodeURIComponent(project)}/${encodeURIComponent(runner.agent_id)}`}
               >
                 {runner.agent_name}
               </a>
@@ -90,7 +90,7 @@ export function RunnerStep({
           {project && step && (
             <a
               className="text-accent underline"
-              href={`/p/${encodeURIComponent(project)}/agents/transcripts/${encodeURIComponent(step.id)}`}
+              href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(step.id)}`}
             >
               Transcript
             </a>

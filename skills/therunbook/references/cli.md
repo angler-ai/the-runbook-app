@@ -38,8 +38,21 @@ output carries the same `next_action` as the matching tool.
 | `get_execution` | `runbook run get <exe> --json` | Status, result and resume brief. Use `--wait` to wait for completion; `--fail-on <status>` waits and exits 1 if the run reaches any of the given statuses. |
 | `search_executions` | `runbook run list --project <p> [--status <s>] [--tag <t>] [--runbook <rb>] [--field <k=v>] --json` | Supports `--all` for all pages, and `--jsonl` for streaming JSON objects one per line. |
 | `update_fields` | `runbook run fields set <exe> <k=v> --json` | |
+| `get_execution_report` | `runbook run report <exe> --json` | Sections, outputs and verdicts. Needs `executions:read`. |
+| `list_execution_evidence` | `runbook run evidence <exe> --json` | Every evidence file with its step run, type, size and state. |
+| `get_step_logs` | `runbook step logs <sr> --json` | The step's stored (redacted) log lines, every page. Needs `executions:read` on a person's or service's token: execution credentials cannot read logs. MCP puts the lines in the data block. |
+| `cancel_execution` | `runbook run cancel <exe> --json` | Needs `executions:admin`. |
+| `pause_execution` | `runbook run pause <exe> --json` | No new steps start until it is resumed. Needs `executions:admin`. |
+| `resume_execution` | `runbook run resume <exe> --json` | Needs `executions:admin`. |
+| `rerun_execution` | `runbook run rerun <exe> [--version <n\|rbv_id>] --json` | A new run with the same inputs. Needs `executions:start`. |
+| `send_execution_signal` | `runbook run signal <exe> <name> [--payload <k=v>] --json` | For a run that waits for the signal. Needs `executions:act`. |
 
 Streaming commands like `runbook run watch <exe>` and `runbook run list --all` support `--jsonl` to stream newline-delimited JSON objects.
+
+`runbook run revoke-token <exe> <family> [--json]` (CLI only, for people)
+revokes an execution credential family that `runbook run token --json`
+minted (its `family_id`): both tokens stop working at once. The person or
+service that minted it, or a project admin, may revoke it.
 
 The `run` commands authenticate with `RUNBOOK_TOKEN`, or else the stored
 `runbook login`, which is the person's own and not for agent work. An agent
@@ -58,15 +71,49 @@ permissions.
 - `runbook token list [--json]`: lists active tokens.
 - `runbook token revoke <id>`: revokes a token.
 
-## Administration (people only)
+## Organization, projects and teams
 
-- `runbook user list [--org <id>] [--json]`: lists users in the organization.
-- `runbook team list [--org <id>] [--json]`: lists teams in the organization.
-- `runbook project member list <project> [--json]`: lists members of a project.
+Every list reads all pages. Directory commands use the only organization the
+credential sees; pass `--org <id>` (MCP `org_id`) when it sees several. A
+project or team argument takes an ID or a slug.
 
-## User inbox (people only)
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `list_orgs` | `runbook org list --json` | |
+| `get_org_security` | `runbook org security --json` | The sign-in security policy. Organization owners only. Changing it needs the web app. |
+| `list_users` | `runbook user list --json` | Org role and whether each user is active. |
+| `list_teams` | `runbook team list --json` | |
+| `list_team_members` | `runbook team member list <team> --json` | |
+| `list_project_members` | `runbook project member list <project> --json` | User IDs and project roles. |
+| `list_invitations` | `runbook invitation list --json` | Organization owners and admins, with a person's own credential. |
+| `create_project` | `runbook project create --slug <s> --title <t> --json` | You become the project's admin. |
+| `update_project` | `runbook project update <project> [--title <t>] [--archive] [--restore] [--default-agent <name>] [--clear-default-agent] --json` | Renaming and the default runner agent need project admin; archiving and restoring need an org owner or admin. An archived project is hidden and read-only. |
+| `create_team` | `runbook team create --slug <s> --title <t> --json` | |
+| `list_project_vars` | `runbook project var list <project> --json` | `declarations` and `values`. Needs `runbooks:read` on the project. MCP puts them in the data block. |
+| `get_project_var` | `runbook project var get <project> <name> --json` | |
+| `set_project_var` | `runbook project var set <project> <name> <value> [--declaration <json>] --json` | Project admins. Without a declaration the existing one is kept, and a new variable gets its value's type. The CLI stores text that parses as JSON as JSON (`--string` keeps it a string). Values that look like secrets are refused (`vars.secret_like`). |
+| `delete_project_var` | `runbook project var unset <project> <name> --json` | Project admins. |
+| `get_project_slack` | `runbook project slack get <project> --json` | Whether notifications go to Slack, and where. A webhook URL is never shown. |
+| `update_project_slack` | `runbook project slack set <project> [--channel <id>] [--notify-run-started <bool>] --json` | Project admins. A channel needs the server's Slack app. |
+| `remove_project_slack` | `runbook project slack remove <project> --json` | Project admins. |
 
-- `runbook me tasks [--kind <k>] [--limit <n>] [--cursor <c>] [--json]`: lists assigned tasks/inbox.
+Changing who has access is for people, with the CLI or the web app; agents
+do not do it (people only):
+- `runbook user create --name <n>`, `runbook user deactivate <user>` and `runbook user reactivate <user>`.
+- `runbook project member add <project> <user> [--role viewer|operator|editor|admin]` and `runbook project member remove <project> <user>`.
+- `runbook team member add <team> <user>` and `runbook team member remove <team> <user>`.
+- `runbook invitation create --email <e> [--role member|admin|owner] [--project <p>=<role>] [--name <n>]` and `runbook invitation revoke <inv>`: invite an email address with an org role and project roles; signing in with that verified email accepts it. Admins cannot invite owners.
+- `runbook project var replace <project> --file <json>`: replace every variable from a file with `declarations` and `values` (as `project var list --json` prints them).
+- `runbook project slack set <project> --webhook-url-stdin`: read a Slack incoming-webhook URL from stdin. The URL is a credential, so it never goes through MCP.
+
+## User inbox and settings
+
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `list_my_tasks` | `runbook me tasks [--kind <k>] --all --json` | Open tasks and approvals assigned to the person behind the credential. Without `--all` the CLI reads one page (`--limit`, `--cursor`). |
+
+- `runbook me update --name <n> [--json]` (people only): changes your display name.
+- `runbook me email-preferences [--set all|approvals-only|daily-summary|none] [--json]` (people only): shows or sets how much notification email you get.
 
 ## Memory
 
@@ -88,9 +135,13 @@ accept, reject and archive, and only a person's own credentials
 - `runbook memory revert <mem> --to <n> --json`: restore revision `n`'s content as a new revision; it unarchives, and the step ID is not checked again.
 - `runbook memory lock <mem> --json` and `runbook memory unlock <mem> --json`: stop agents editing an entry, and allow it again.
 
-## Archives (people only)
+## Archives
 
-- `runbook archive list <runbook> [--project <p>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]`: lists a runbook's daily archives. A slug needs `--project`; an `rb_` ID does not.
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `list_runbook_archives` | `runbook archive list <runbook> [--project <p>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] --json` | A runbook's daily archives. A slug needs `--project`; an `rb_` ID does not. |
+
+Downloading is for people:
 - `runbook archive download <runbook> [--project <p>] --date YYYY-MM-DD [--include-evidence] [--out <file>]`: downloads a single UTC day's archive ZIP. Refuses binary output to a terminal; defaults to writing to disk.
 - `runbook archive download <runbook> [--project <p>] --from YYYY-MM-DD --to YYYY-MM-DD [--include-evidence] [--out <file>]`: downloads a date-range bundle ZIP across multiple days.
 
@@ -105,6 +156,8 @@ accept, reject and archive, and only a person's own credentials
 | `validate_runbook` | `runbook spec validate <file> --json` | The CLI validates offline and reports teams, users, skills and called runbooks it cannot resolve; the tool validates on the server and resolves them (pass `project`). |
 | `save_runbook_draft` | `runbook push <file> --draft --project <p> [--revision <n>]` | `--revision` is the expected revision: the save fails without writing if the draft moved. Leave it out for a new runbook (MCP: `expected_revision: 0`). |
 | `publish_runbook` | `runbook publish <runbook> [--project <p>] [--revision <n>]` | Needs `runbooks:publish`; without it, 403 and `next_action: ask_human_to_publish`. |
+| `list_runbook_versions` | `runbook versions list <runbook> [--project <p>] --json` | Every published version: number, `rbv_` ID, and Git branch and commit for synced runbooks. |
+| `get_runbook_version` | `runbook versions get <runbook> <version> [--project <p>] --json` | A version by number, `rbv_` ID or `latest`. The CLI prints its source (`--json` adds its IDs); MCP puts the source in the data block. |
 
 `runbook push <file> --project <p>` without `--draft` saves and then
 publishes; without `runbooks:publish` it fails before changing anything and
@@ -131,16 +184,41 @@ are read-only; when you run runbooks, use the tools and commands above.
 
 | MCP tool | CLI command | Notes |
 | --- | --- | --- |
-| `search` | `runbook list --project <p> --json` | Searches the runbooks, runs and memory the credential can read, across its projects, and returns `{results: [{id, title, url}]}` (at most 20). The CLI has no single search: list runbooks, find runs with `runbook run list --project <p> --json` and memory with `runbook memory search <runbook> [query] --json`. |
+| `search` | `runbook search <query> --json` | Searches the runbooks, runs and memory the credential can read, across its projects, and returns `{results: [{id, title, url}]}` (at most 20). `runbook search` returns the server's grouped result instead: `runbooks`, `runs`, open `steps`, `memory` and `skills`, at most 8 of each. |
 | `fetch` | `runbook get <runbook> --json` | One search result in full by its `rb_`, `exe_` or `mem_` id: `{id, title, text, url, metadata}`, the item's text inside a RUNBOOK DATA block. For a run use `runbook run get <exe> --json`. |
 
 ## Skills
 
-- `runbook skill list [--project <p>] [--limit <n>] [--cursor <c>] [--json]`: lists project skills and versions with runbook usages (`runbook_id`, `step_ids`).
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `list_skills` | `runbook skill list --project <p> --all --json` | Every skill version with its hash, files and runbook usages (`runbook_id`, `step_ids`). Without `--all` the CLI reads one page (`--limit`, `--cursor`). |
+| `get_skill` | `runbook skill pull <name>[@version] --project <p> --json` | MCP reads one version by its hash; the CLI writes the files to a folder. |
+
+- `runbook skill list [--project <p>] [--limit <n>] [--cursor <c>] [--all] [--json]`: lists project skills and versions with runbook usages (`runbook_id`, `step_ids`).
 - `runbook skill push <dir> [--project <p>] [--json]`: uploads a skill directory (validates `SKILL.md`, name matching folder name, lowercase letters/digits/hyphens, size within limit).
 - `runbook skill pull <name>[@version] [--project <p>] [--out <dir>] [--force] [--json]`: downloads a skill folder from the project to disk. Refuses to overwrite non-empty target directory unless `--force`.
 - `runbook skill install [--agent claude|codex|cursor] [--project <p>] [--skill <name>] [--scope user|project] [--force] [--json]`: installs a skill from the project into the agent's skills directory. Without `--agent`, into every agent set up in the home directory.
 - `runbook skill install [--agent claude|codex|cursor] --therunbook [--scope user|project] [--force] [--json]`: installs the embedded `therunbook` skill offline; an earlier install of it is replaced without `--force`.
+
+## Webhooks
+
+Webhook commands need `webhooks:manage`. A project argument takes an ID or
+a slug.
+
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `list_webhooks` | `runbook webhook list --project <p> --json` | |
+| `get_webhook` | `runbook webhook get <id> --project <p> --json` | Never shows the signing secret. |
+| `update_webhook` | `runbook webhook update <id> --project <p> [--url <u>] [--event <e>] [--enable] [--disable] --json` | Omitted fields are unchanged. Enabling resets its delivery health. |
+| `delete_webhook` | `runbook webhook delete <id> --project <p> --json` | Also deletes its delivery log. |
+| `test_webhook` | `runbook webhook test <id> --project <p> --json` | Sends a `webhook.test` event. |
+| `list_webhook_deliveries` | `runbook webhook deliveries <id> --project <p> --all --json` | Newest first, with attempts. Without `--all` the CLI reads one page (`--limit`, `--cursor`). |
+| `redeliver_webhook` | `runbook webhook redeliver <delivery> --webhook <id> --project <p> --json` | Sends the event again under a new delivery ID. |
+
+Creating a subscription and rotating its secret print the signing secret
+once, so they are for people and have no MCP tool:
+`runbook webhook create --project <p> --url <u> --event <e> [--json]` and
+`runbook webhook rotate-secret <id> --project <p> [--json]`.
 
 ## Authentication (people only)
 
@@ -191,6 +269,36 @@ are read-only; when you run runbooks, use the tools and commands above.
 | `label_runner_credential` | `runbook runner credential label <credential> <label> --json` | Changes the access label through the vault. |
 | `share_runner_credential` | `runbook runner credential share <credential> --file <json> --json` | Pass sharing.projects as all, none, or project IDs. |
 | `set_runner_agent_profiles` | `runbook runner agent-profiles <agent> --project <p> --file <json> --json` | Pass the full profiles array. Widening changes may create proposals. |
+| `delete_runner_agent` | `runbook agents delete <agent> --project <p> --json` | Requires `runner:admin` and project admin. |
+| `list_runner_agent_versions` | `runbook agents versions <agent> --project <p> --json` | Configuration versions with the runs that used each. |
+| `list_runner_agent_audit` | `runbook agents audit <agent> --project <p> --json` | Every page. Project admins. |
+| `get_runner_agent_activity` | `runbook agents activity <agent> --project <p> --json` | The last 24 hours. |
+| `list_runner_agent_tool_calls` | `runbook agents tool-calls <agent> --project <p> [--step-run <sr>] --json` | |
+| `list_runner_project_mcp_tools` | `runbook agents mcp-tools --project <p> --json` | The MCP tools the project's agents can be given. |
+| `list_runner_credentials` | `runbook runner credential list --json` | Metadata, label, sharing and status; never a secret. |
+| `list_runner_mcp_server_tools` | `runbook runner mcp-server tools <server> --json` | The pinned snapshot's tools and labels. |
+| `get_runner_mcp_server_drift` | `runbook runner mcp-server drift <server> --json` | Live tools compared with the pinned snapshot. |
+| `list_runner_proposals` | `runbook runner proposal list --json` | Agent proposals of your projects; credential and catalog proposals for org admins. |
+| `get_runner_proposal` | `runbook runner proposal get <proposal> --json` | The proposal's diff and status. |
+| `list_runner_environments` | `runbook runner environment list --json` | Sandbox environments with their image and whether it is approved. |
+| `get_runner_environment` | `runbook runner environment get <environment> --json` | |
+| `list_runner_environment_registries` | `runbook runner environment registries --json` | The image registries sandbox environments may use. |
+| `list_runner_budgets` | `runbook runner budgets [--scope <s>] [--blocked] --json` | Every page: spend, cap and blocked steps of each budget. Org admins see all; others see their projects. |
+| `get_runner_usage` | `runbook runner usage [--level <l>] [--period day\|month] [--date YYYY-MM-DD] --json` | Cost and tokens grouped by `org`, `group`, `runner`, `project` (default), `agent` or `step`. |
+| `list_runner_audit` | `runbook runner audit --json` | Every page, with the hash-chain check. Org owners and admins. |
+
+People review proposals: `runbook runner proposal reject <proposal> [--json]`
+rejects one, and approving needs the web app (the server refuses tokens).
+Creating and changing sandbox environments, an agent's limits or
+`environment_id`, and budget or group cost fields also need the web app.
+
+Credential types (`runbook runner credential types --json` lists their
+fields): `api-key`, a key the gateway sets as a declared header on requests
+to the bound hosts; `model-provider`, a model provider's API key;
+`mcp-bearer`, a bearer token for an MCP server; `mcp-oauth`, an organization
+OAuth connection to an MCP server; and `secret`, a generic secret the gateway
+substitutes into requests to declared hosts (or, if a project admin allows
+it, puts in the sandbox environment).
 
 People enter secrets with `runbook runner credential set <credential> <field>`.
 The CLI reads a hidden prompt or stdin, seals the value locally and sends only

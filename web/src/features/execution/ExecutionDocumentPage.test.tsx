@@ -434,7 +434,7 @@ describe('execution document actions', () => {
     expect(card).toHaveTextContent('Runner-reported evidence: [call 1]');
     expect(within(card).getByRole('link', { name: 'Runner transcript' })).toHaveAttribute(
       'href',
-      expect.stringMatching(/^\/p\/prj_1\/agents\/transcripts\/sr_/),
+      expect.stringMatching(/^\/runner\/agents\/prj_1\/transcripts\/sr_/),
     );
   });
 

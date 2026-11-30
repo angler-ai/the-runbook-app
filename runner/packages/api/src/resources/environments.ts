@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { Environment, EnvironmentConfig } from '@runbook/runner-shared/contracts/environments';
 import { CREDENTIAL_ENV } from '@runbook/runner-shared/credential-source';
+import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { HttpError } from '@runbook/runner-shared/http';
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
@@ -155,8 +156,9 @@ async function validateCredentials(client: Db, org: string, config: EnvironmentC
   if (!ids.length) return;
   const { rowCount } = await client.query(
     `SELECT id FROM credentials WHERE org_id = $1 AND id = ANY($2::text[]) AND status <> 'revoked'
-      AND delivery ? $3 AND type = 'api-key'
-      AND jsonb_typeof(config->'hosts') = 'array' AND config->'hosts' <> '[]'::jsonb`, [org, ids, CREDENTIAL_ENV.required_delivery],
+      AND delivery ? $3 AND type = ANY($4::text[])
+      AND jsonb_typeof(config->'hosts') = 'array' AND config->'hosts' <> '[]'::jsonb`, [org, ids, CREDENTIAL_ENV.required_delivery,
+      Object.values(CREDENTIAL_TYPES).filter((manifest) => manifest.credential_env).map(({ type }) => type)],
   );
   if (rowCount !== ids.length) invalid('credential_env', 'requires a proxy credential with bound hosts');
 }

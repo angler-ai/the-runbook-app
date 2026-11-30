@@ -7,7 +7,7 @@ sidebar:
 
 ## Create an agent
 
-Open **Agents** in an allowed project and choose **New agent**. Start with the post-deploy checker, data QA, or incident triage template, or enter your own instructions. Choose a runner group and a model profile. You can save a draft before choosing a model.
+Open **Runner › Agents**, choose an allowed project, and choose **New agent**. Start with the post-deploy checker, data QA, or incident triage template, or enter your own instructions. Choose a runner group and a model profile. You can save a draft before choosing a model.
 
 A project admin manages the tools, credentials, egress and limits an agent can use. Project editors can edit descriptions, instructions, and skills when their credential has runner write access. Operators and viewers can inspect agents and their work. Assign tools and credentials on the assumption that any editor in the project can steer the agent through a runbook or its instructions.
 
@@ -103,7 +103,9 @@ Run data and tool results can try to talk the agent into an option. The decision
 
 On a run, the step card shows the target agent, wait reason, and reported cost when those are available. Open **Transcript** to read the entries retained by the runner. The agent's **Tools** tab shows its tool allow-list and recorded calls. **Credentials** shows destinations and delivery modes. The **Versions** tab shows how the saved configuration changed.
 
-A widening request from an agent credential becomes a proposal. A project admin can open **Proposals** on the Agents page, review the diff, and approve or reject it. Organization catalog and credential proposals appear in the Runner settings. Each saved change creates an immutable version, and each runner claim records the version it used.
+A widening request from an agent credential becomes a proposal. A project admin can open **Proposals** on that project's Agents page (**Runner › Agents**, then the project), review the diff, and approve or reject it. Organization catalog and credential proposals appear in the Runner settings. Each saved change creates an immutable version, and each runner claim records the version it used.
+
+From the CLI, `runbook runner proposal list` and `runbook runner proposal get <id>` show proposals, and `runbook runner proposal reject <id>` rejects one; approving one needs the browser. `runbook agents versions <agent>`, `runbook agents activity <agent>`, `runbook agents tool-calls <agent>` and `runbook agents audit <agent>` read the same history as the agent's tabs.
 
 ## How the agent works a step
 

@@ -21,6 +21,8 @@ export const buttonVariants = cva(
         default: 'h-11 px-4 sm:h-9',
         sm: 'h-11 px-3 text-xs sm:h-8',
         icon: 'size-11 sm:size-9',
+        // A link-style button inside text or a table cell: no box of its own.
+        inline: 'h-auto p-0',
       },
     },
     defaultVariants: { variant: 'primary', size: 'default' },

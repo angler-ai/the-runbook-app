@@ -6,6 +6,7 @@ use crate::ops;
 use crate::render::{Outcome, render, split};
 use serde_json::{Value, json};
 
+mod admin;
 mod runner_config;
 
 const EXE_ID: &str = "^exe_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
@@ -13,6 +14,13 @@ const SR_ID: &str = "^sr_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const CLAIM_ID: &str = "^clm_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const RBV_ID: &str = "^rbv_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const SEGMENT: &str = "^[A-Za-z0-9_-]{1,128}$";
+/// The runner credential types, one line each (`list_runner_credential_types`
+/// returns their config and secret fields).
+const CREDENTIAL_TYPES: &str = "api-key: a key the gateway sets as a declared header on requests to the bound hosts. \
+model-provider: a model provider's API key, added by the gateway's model endpoint. \
+mcp-bearer: a bearer token the gateway adds when it calls the MCP server. \
+mcp-oauth: an organization OAuth connection to an MCP server, managed by the vault. \
+secret: a generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment).";
 
 fn s(description: &str) -> Value {
     json!({"type": "string", "description": description})
@@ -382,6 +390,7 @@ pub fn definitions() -> Vec<Value> {
             &["step_run_id", "claim", "reason", "question"],
         ),
     ];
+    definitions.extend(admin::definitions());
     definitions.extend(runner_definitions());
     definitions.extend(runner_config::definitions());
     definitions
@@ -440,7 +449,8 @@ fn runner_definitions() -> Vec<Value> {
             "Create credential metadata or propose it for approval. Requires runner:admin. Hand the returned URL and CLI command to a person for secret entry.",
             false,
             json!({"install_id": install(), "name": s("Credential name"),
-                "type": {"enum":["api-key","model-provider","mcp-bearer","mcp-oauth"]},
+                "type": {"enum":["api-key","model-provider","mcp-bearer","mcp-oauth","secret"],
+                    "description": CREDENTIAL_TYPES},
 
                 "config": {
                     "type": "object", "description": "Public destination configuration only",
@@ -587,6 +597,8 @@ pub async fn call<B: AsyncBackend + ?Sized>(
         | "create_runner_credential"
         | "revoke_runner_credential" => runner_proxy(b, name, &a).await,
         "set_runner_group_projects" => runner_config::set_group_projects(b, &a).await,
+        name if admin::handles(name) => admin::call(b, name, &a, &mut keys).await,
+        name if runner_config::paged(name) => runner_config::paged_read(b, name, &a).await,
         "list_projects" => list_projects(b, &a).await,
         "list_runbooks" => list_runbooks(b, &a).await,
         "get_runbook" => get_runbook(b, &a).await,
@@ -1853,6 +1865,7 @@ fn credential_handoff<B: AsyncBackend + ?Sized>(
         "api-key" => "key",
         "model-provider" => "api_key",
         "mcp-bearer" => "token",
+        "secret" => "value",
         "mcp-oauth" => return Ok(Outcome::new(json!({"credential_id": id}))
             .data(reply).next(json!("connect_oauth_in_browser"), "Discover and confirm the OAuth endpoints in Runner settings, then connect in a browser.")),
         _ => return Err(BackendError::Usage("unsupported credential type".into())),

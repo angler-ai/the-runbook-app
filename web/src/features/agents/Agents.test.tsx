@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/msw/server';
 import type { Credential } from '../runner/Credentials';
-import type { Connection } from '../runner/resources';
+import type { Connection, Environment } from '../runner/resources';
 import { AgentConfiguration } from './AgentConfiguration';
 import { Bindings } from './AgentBindings';
 import { ProposalList } from './Proposals';
@@ -123,6 +123,69 @@ test('publishes checked tools only after their named credential grant is selecte
         profiles: ['p'],
         mcp: [{ server_id: 'workspace', tool: 'search' }],
         credentials: [{ credential_id: 'oauth_key', delivery: 'mcp' }],
+      }),
+    ),
+  );
+});
+
+test('only a project admin can put a secret value in the sandbox environment', async () => {
+  const save = vi.fn(async () => {});
+  const secret: Credential = {
+    id: 'sec',
+    name: 'Warehouse password',
+    type: 'secret',
+    groups: 'all',
+    status: 'active',
+    label: 'destructive',
+    sharing: { projects: 'all' },
+    delivery: ['proxy'],
+    config: { hosts: ['db.example'] },
+    secret_meta: {},
+  };
+  const environment = {
+    id: 'env',
+    name: 'Data',
+    is_default: true,
+    credential_env: { DB_PASSWORD: 'sec' },
+    env: {},
+    size: 'small',
+    timeout_s: 600,
+    egress: null,
+    budgets: {},
+  } as unknown as Environment;
+  const agent = {
+    id: 'agent',
+    name: 'loader',
+    description: '',
+    status: 'active',
+    group_id: 'g',
+    config: { credentials: [{ credential_id: 'sec', delivery: 'proxy' }] },
+  };
+  const props = {
+    agent,
+    canEdit: true,
+    groups: [{ id: 'g', name: 'Default' }],
+    profiles: [],
+    environments: [environment],
+    credentials: [secret],
+    save,
+    operate: async () => {},
+  };
+  const view = render(<AgentConfiguration {...props} admin={false} />);
+  expect(screen.queryByRole('checkbox', { name: /real value of Warehouse password/ })).toBeNull();
+  view.unmount();
+  render(<AgentConfiguration {...props} admin />);
+  const toggle = screen.getByRole('checkbox', {
+    name: /Put the real value of Warehouse password in the sandbox environment as DB_PASSWORD/,
+  });
+  expect(toggle).not.toBeChecked();
+  expect(toggle.closest('label')).toHaveTextContent('Destructive');
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        credentials: [{ credential_id: 'sec', delivery: 'proxy', env_value: true }],
       }),
     ),
   );
@@ -319,7 +382,7 @@ test('agent_page_lists_recent_decisions_and_abstentions', () => {
   expect(table).toHaveTextContent('No canary data yet.');
   expect(
     screen.getAllByRole('link', { name: 'Transcript' }).map((link) => link.getAttribute('href')),
-  ).toContain('/p/web/agents/transcripts/sr_gate');
+  ).toContain('/runner/agents/web/transcripts/sr_gate');
 });
 
 test('agent_page_says_when_there_are_no_decisions', () => {

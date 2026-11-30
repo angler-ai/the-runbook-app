@@ -41,6 +41,23 @@ export interface SandboxEnvironment {
   size: SandboxSize;
   env: Record<string, string>;
   credential_names: string[];
+  /**
+   * The credential variables, by name. `value` is true only where a project
+   * admin turned on the real value for the agent's binding; the gateway
+   * still checks that against the egress policy before handing it out.
+   * Absent from older runner APIs.
+   */
+  credential_variables?: SandboxCredentialVariable[];
   setup: string | null;
   setup_timeout_s: number;
+}
+
+/** One credential variable, as sandbox-ctl asks the gateway for it. */
+export interface SandboxCredentialVariable {
+  name: string;
+  credential_id: string;
+  /** A project admin turned on the real value for this binding. */
+  value: boolean;
+  /** The placeholder is replaced in requests (a `secret`), not used for a header. */
+  substitute: boolean;
 }

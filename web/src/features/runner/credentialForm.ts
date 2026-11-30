@@ -61,6 +61,8 @@ export function formDestination(
           'test-path',
           'Test path must start with one slash and use at most 512 visible ASCII characters without backslashes or a fragment.',
         );
+      if (manifest.type === 'secret' && path.split('{}').length > 2)
+        throw new FieldError('test-path', 'Test path can contain {} at most once.');
       if (method || path) config.test = { method: method || 'GET', path: path || '/' };
       continue;
     }

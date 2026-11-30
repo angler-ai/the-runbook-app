@@ -24,8 +24,11 @@ These work with every command.
 - [`run`](#runbook-run): Manage and inspect executions
 - [`step`](#runbook-step): Agent loop: next, claim, heartbeat, log, report
 - [`whoami`](#runbook-whoami): Show which credentials and host the CLI uses
-- [`me`](#runbook-me): Current user tasks and inbox
+- [`me`](#runbook-me): Your tasks and inbox, display name and email preferences
+- [`org`](#runbook-org): Organizations and their security policy
 - [`user`](#runbook-user): Pilot administration: users
+- [`invitation`](#runbook-invitation): Invite people to the organization by email
+- [`search`](#runbook-search): Search the runbooks, runs, open steps, memory and skills you can read
 - [`project`](#runbook-project): Pilot administration: projects and project roles
 - [`team`](#runbook-team): Pilot administration: teams and team members
 - [`login`](#runbook-login): Store a personal access token for the current host
@@ -43,6 +46,7 @@ These work with every command.
 - [`push`](#runbook-push): Create or update a runbook from a file and publish it (--draft saves only)
 - [`publish`](#runbook-publish): Publish a runbook's current draft
 - [`diff`](#runbook-diff): Compare a local spec file with the published runbook, or two published versions
+- [`versions`](#runbook-versions): List a runbook's published versions or read one
 - [`mcp`](#runbook-mcp): Model Context Protocol server
 - [`skill`](#runbook-skill): Manage and install agent skills
 - [`sync`](#runbook-sync): Sync a repository folder of runbooks with a project (push from CI, pull to start)
@@ -167,6 +171,8 @@ runbook run <COMMAND>
 - [`rerun`](#runbook-run-rerun): Rerun an execution
 - [`fields`](#runbook-run-fields): Manage execution fields
 - [`token`](#runbook-run-token): Mint an execution access/refresh pair
+- [`revoke-token`](#runbook-run-revoke-token): Revoke an execution credential family (its access and refresh tokens)
+- [`evidence`](#runbook-run-evidence): List an execution's evidence files
 
 ### `runbook run start`
 
@@ -422,6 +428,39 @@ runbook run token <EXECUTION_ID> [OPTIONS]
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
 - `--json`: Print the pair once as JSON instead of storing it (the caller installs it)
 
+### `runbook run revoke-token`
+
+Revoke an execution credential family (its access and refresh tokens)
+
+```text
+runbook run revoke-token <EXECUTION_ID> <FAMILY> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Execution ID Required.
+- `FAMILY`: Credential family ID (fam_…), as `run token --json` prints it Required.
+
+**Options**
+
+- `--json`: Output response as JSON
+
+### `runbook run evidence`
+
+List an execution's evidence files
+
+```text
+runbook run evidence <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Execution ID Required.
+
+**Options**
+
+- `--json`: Output response as JSON
+
 ## `runbook step`
 
 Agent loop: next, claim, heartbeat, log, report
@@ -438,6 +477,7 @@ runbook step <COMMAND>
 - [`claim`](#runbook-step-claim): Claim a ready step run (then read it with `step get`)
 - [`heartbeat`](#runbook-step-heartbeat): Extend the current claim's lease
 - [`log`](#runbook-step-log): Append stdin lines to the step's log
+- [`logs`](#runbook-step-logs): Print a step's stored (redacted) log lines, every page (needs executions:read)
 - [`report`](#runbook-step-report): Report the step's result
 - [`evidence`](#runbook-step-evidence): Upload an evidence file for the step run
 - [`checklist`](#runbook-step-checklist): Set the step's checklist (ticked items complete, the rest open)
@@ -551,6 +591,22 @@ runbook step log <STEP_RUN_ID> [OPTIONS]
 
 - `--claim <CLAIM>`: Claim reference &#60;claim_id&#62;:&#60;generation&#62; (default: stored)
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--json`: Output response as JSON
+
+### `runbook step logs`
+
+Print a step's stored (redacted) log lines, every page (needs executions:read)
+
+```text
+runbook step logs <STEP_RUN_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `STEP_RUN_ID`: Step run ID Required.
+
+**Options**
+
 - `--json`: Output response as JSON
 
 ### `runbook step report`
@@ -711,7 +767,7 @@ runbook whoami [OPTIONS]
 
 ## `runbook me`
 
-Current user tasks and inbox
+Your tasks and inbox, display name and email preferences
 
 ```text
 runbook me <COMMAND>
@@ -720,6 +776,8 @@ runbook me <COMMAND>
 **Commands**
 
 - [`tasks`](#runbook-me-tasks): List open tasks and approvals for the current user
+- [`update`](#runbook-me-update): Change your display name
+- [`email-preferences`](#runbook-me-email-preferences): Show or set how much notification email you get
 
 ### `runbook me tasks`
 
@@ -734,6 +792,71 @@ runbook me tasks [OPTIONS]
 - `--kind <KIND>`: Filter by item kind: approval, human_task
 - `--limit <LIMIT>`: Page limit (1-100)
 - `--cursor <CURSOR>`: Pagination cursor
+- `--all`: Read every page (--json prints the combined items)
+- `--json`: Output response as JSON
+
+### `runbook me update`
+
+Change your display name
+
+```text
+runbook me update [OPTIONS]
+```
+
+**Options**
+
+- `--name <NAME>`: Display name (1 to 100 characters) Required.
+- `--json`: Output response as JSON
+
+### `runbook me email-preferences`
+
+Show or set how much notification email you get
+
+```text
+runbook me email-preferences [OPTIONS]
+```
+
+**Options**
+
+- `--set <SET>`: Set the preference (default: show it) One of `all`, `approvals-only`, `daily-summary`, `none`.
+- `--json`: Output response as JSON
+
+## `runbook org`
+
+Organizations and their security policy
+
+```text
+runbook org <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-org-list): List the organizations this credential can see
+- [`security`](#runbook-org-security): Show the organization's sign-in security policy (owners only)
+
+### `runbook org list`
+
+List the organizations this credential can see
+
+```text
+runbook org list [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output response as JSON
+
+### `runbook org security`
+
+Show the organization's sign-in security policy (owners only)
+
+```text
+runbook org security [OPTIONS]
+```
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
 - `--json`: Output response as JSON
 
 ## `runbook user`
@@ -748,6 +871,7 @@ runbook user <COMMAND>
 
 - [`create`](#runbook-user-create): Create a user in the organization
 - [`deactivate`](#runbook-user-deactivate): Deactivate a user
+- [`reactivate`](#runbook-user-reactivate): Reactivate a deactivated user
 - [`list`](#runbook-user-list): List users in the organization
 
 ### `runbook user create`
@@ -783,6 +907,24 @@ runbook user deactivate <USER> [OPTIONS]
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
 - `--json`: Output response as JSON
 
+### `runbook user reactivate`
+
+Reactivate a deactivated user
+
+```text
+runbook user reactivate <USER> [OPTIONS]
+```
+
+**Arguments**
+
+- `USER`: User ID (usr_…) Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--json`: Output response as JSON
+
 ### `runbook user list`
 
 List users in the organization
@@ -790,6 +932,85 @@ List users in the organization
 ```text
 runbook user list [OPTIONS]
 ```
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+## `runbook invitation`
+
+Invite people to the organization by email
+
+```text
+runbook invitation <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-invitation-list): List the organization's invitations
+- [`create`](#runbook-invitation-create): Invite an email address to the organization
+- [`revoke`](#runbook-invitation-revoke): Revoke a pending invitation
+
+### `runbook invitation list`
+
+List the organization's invitations
+
+```text
+runbook invitation list [OPTIONS]
+```
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook invitation create`
+
+Invite an email address to the organization
+
+```text
+runbook invitation create [OPTIONS]
+```
+
+**Options**
+
+- `--email <EMAIL>`: Email address to invite Required.
+- `--role <ROLE>`: Organization role One of `member`, `admin`, `owner`. Default `member`.
+- `--project <PROJECT=ROLE>`: Grant a project role on sign-in, e.g. ops=operator (repeatable) Repeatable.
+- `--name <NAME>`: The invitee's display name
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--json`: Output response as JSON
+
+### `runbook invitation revoke`
+
+Revoke a pending invitation
+
+```text
+runbook invitation revoke <INVITATION> [OPTIONS]
+```
+
+**Arguments**
+
+- `INVITATION`: Invitation ID (inv_…) Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+## `runbook search`
+
+Search the runbooks, runs, open steps, memory and skills you can read
+
+```text
+runbook search <QUERY> [OPTIONS]
+```
+
+**Arguments**
+
+- `QUERY`: Text to search for Required.
 
 **Options**
 
@@ -808,7 +1029,10 @@ runbook project <COMMAND>
 
 - [`create`](#runbook-project-create): Create a project
 - [`list`](#runbook-project-list): List the projects you can see in the organization
+- [`update`](#runbook-project-update): Rename, archive or restore a project, or set its default runner agent
 - [`member`](#runbook-project-member): Grant or revoke project roles
+- [`var`](#runbook-project-var): Read and change project variables
+- [`slack`](#runbook-project-slack): Show or change the project's Slack notifications
 
 ### `runbook project create`
 
@@ -837,6 +1061,27 @@ runbook project list [OPTIONS]
 **Options**
 
 - `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook project update`
+
+Rename, archive or restore a project, or set its default runner agent
+
+```text
+runbook project update <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--title <TITLE>`: New display name (1 to 100 characters)
+- `--archive`: Archive the project (org owners and admins): it is hidden and read-only
+- `--restore`: Restore an archived project (org owners and admins)
+- `--default-agent <NAME>`: Runner agent that unnamed agent steps target in runbooks published from now on (`external` keeps them open to external agents)
+- `--clear-default-agent`: Clear the default runner agent
 - `--json`: Output response as JSON
 
 ### `runbook project member`
@@ -908,6 +1153,181 @@ runbook project member list <PROJECT> [OPTIONS]
 - `--org <ORG>`: Organization ID (default: the only one visible)
 - `--json`: Output response as JSON
 
+### `runbook project var`
+
+Read and change project variables
+
+```text
+runbook project var <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-project-var-list): List the project's variables with their declarations and values
+- [`get`](#runbook-project-var-get): Show one project variable
+- [`set`](#runbook-project-var-set): Create or change one project variable
+- [`unset`](#runbook-project-var-unset): Remove one project variable
+- [`replace`](#runbook-project-var-replace): Replace every project variable from a JSON file
+
+#### `runbook project var list`
+
+List the project's variables with their declarations and values
+
+```text
+runbook project var list <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+#### `runbook project var get`
+
+Show one project variable
+
+```text
+runbook project var get <PROJECT> <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+- `NAME`: Variable name Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+#### `runbook project var set`
+
+Create or change one project variable
+
+```text
+runbook project var set <PROJECT> <NAME> <VALUE> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+- `NAME`: Variable name Required.
+- `VALUE`: Value. Text that parses as JSON is stored as JSON (42, true, ["a"]); anything else is stored as a string Required.
+
+**Options**
+
+- `--string`: Store the value as a string even if it parses as JSON
+- `--declaration <JSON>`: The variable's declaration, e.g. &#123;"type":"string"&#125; (default: the existing one, or the value's type)
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+#### `runbook project var unset`
+
+Remove one project variable
+
+```text
+runbook project var unset <PROJECT> <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+- `NAME`: Variable name Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+#### `runbook project var replace`
+
+Replace every project variable from a JSON file
+
+```text
+runbook project var replace <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--file <FILE>`: JSON file with `declarations` and `values` objects (as `project var list --json` prints) Required.
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook project slack`
+
+Show or change the project's Slack notifications
+
+```text
+runbook project slack <COMMAND>
+```
+
+**Commands**
+
+- [`get`](#runbook-project-slack-get): Show whether Slack notifications are set up
+- [`set`](#runbook-project-slack-set): Post to a Slack channel or an incoming webhook (the URL is read from stdin)
+- [`remove`](#runbook-project-slack-remove): Stop posting the project's notifications to Slack
+
+#### `runbook project slack get`
+
+Show whether Slack notifications are set up
+
+```text
+runbook project slack get <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+#### `runbook project slack set`
+
+Post to a Slack channel or an incoming webhook (the URL is read from stdin)
+
+```text
+runbook project slack set <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--channel <CHANNEL>`: Slack channel ID (C… or G…); needs the server's Slack app
+- `--webhook-url-stdin`: Read a Slack incoming-webhook URL (https://hooks.slack.com/…) from stdin
+- `--notify-run-started <BOOL>`: Also post when a run starts (true or false; default: unchanged) One of `true`, `false`.
+- `--json`: Output response as JSON
+
+#### `runbook project slack remove`
+
+Stop posting the project's notifications to Slack
+
+```text
+runbook project slack remove <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
 ## `runbook team`
 
 Pilot administration: teams and team members
@@ -920,7 +1340,7 @@ runbook team <COMMAND>
 
 - [`create`](#runbook-team-create): Create a team
 - [`list`](#runbook-team-list): List teams in the organization
-- [`member`](#runbook-team-member): Add or remove team members
+- [`member`](#runbook-team-member): Add, remove or list team members
 
 ### `runbook team create`
 
@@ -953,7 +1373,7 @@ runbook team list [OPTIONS]
 
 ### `runbook team member`
 
-Add or remove team members
+Add, remove or list team members
 
 ```text
 runbook team member <COMMAND>
@@ -963,6 +1383,7 @@ runbook team member <COMMAND>
 
 - [`add`](#runbook-team-member-add): Add a user to a team
 - [`remove`](#runbook-team-member-remove): Remove a user from a team
+- [`list`](#runbook-team-member-list): List a team's members
 
 #### `runbook team member add`
 
@@ -995,6 +1416,23 @@ runbook team member remove <GROUP> <USER> [OPTIONS]
 
 - `GROUP`: Project or team ID or slug Required.
 - `USER`: User ID (usr_…) Required.
+
+**Options**
+
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+#### `runbook team member list`
+
+List a team's members
+
+```text
+runbook team member list <TEAM> [OPTIONS]
+```
+
+**Arguments**
+
+- `TEAM`: Team ID or slug Required.
 
 **Options**
 
@@ -1149,6 +1587,7 @@ runbook webhook <COMMAND>
 **Commands**
 
 - [`list`](#runbook-webhook-list): List a project's webhook subscriptions
+- [`get`](#runbook-webhook-get): Show one subscription (never its secret)
 - [`create`](#runbook-webhook-create): Create a subscription (prints its signing secret once)
 - [`update`](#runbook-webhook-update): Update a subscription; omitted options are unchanged
 - [`delete`](#runbook-webhook-delete): Delete a subscription and its delivery log
@@ -1164,6 +1603,23 @@ List a project's webhook subscriptions
 ```text
 runbook webhook list [OPTIONS]
 ```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+
+### `runbook webhook get`
+
+Show one subscription (never its secret)
+
+```text
+runbook webhook get <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Webhook ID (whk_…) Required.
 
 **Options**
 
@@ -1268,6 +1724,7 @@ runbook webhook deliveries <ID> [OPTIONS]
 - `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
 - `--limit <LIMIT>`: Page limit (1-100)
 - `--cursor <CURSOR>`: Pagination cursor
+- `--all`: Read every page (--json prints the combined items)
 - `--json`: Output response as JSON
 
 ### `runbook webhook redeliver`
@@ -1332,6 +1789,11 @@ runbook runner [OPTIONS] <COMMAND>
 - [`mcp-server`](#runbook-runner-mcp-server): Manage upstream MCP servers and trusted tool snapshots
 - [`policy`](#runbook-runner-policy): Manage runner policy and budgets
 - [`group`](#runbook-runner-group): Manage runner groups, limits and allowed projects
+- [`proposal`](#runbook-runner-proposal): List, show and reject change proposals (approving needs the web app)
+- [`environment`](#runbook-runner-environment): Read sandbox environments (changing them needs the web app)
+- [`budgets`](#runbook-runner-budgets): Show budgets with their spend, caps and blocked steps (every page)
+- [`usage`](#runbook-runner-usage): Show model and compute usage for a day or month
+- [`audit`](#runbook-runner-audit): Export the runner audit log, every page (org owners and admins)
 - [`agent-profiles`](#runbook-runner-agent-profiles): Replace the profiles an agent is allowed to use
 
 ### `runbook runner bootstrap`
@@ -1376,6 +1838,7 @@ runbook runner credential <COMMAND>
 
 **Commands**
 
+- [`list`](#runbook-runner-credential-list): List the runner credentials you can see (metadata only)
 - [`create`](#runbook-runner-credential-create): Create runner credential metadata from JSON
 - [`set`](#runbook-runner-credential-set): Seal a secret from stdin or a hidden prompt and store it in the vault
 - [`revoke`](#runbook-runner-credential-revoke): Revoke a runner credential
@@ -1389,9 +1852,26 @@ runbook runner credential <COMMAND>
 - [`label`](#runbook-runner-credential-label): Set the credential's access label
 - [`share`](#runbook-runner-credential-share): Replace project sharing from JSON containing sharing.projects
 
+#### `runbook runner credential list`
+
+List the runner credentials you can see (metadata only)
+
+```text
+runbook runner credential list
+```
+
 #### `runbook runner credential create`
 
 Create runner credential metadata from JSON
+
+Create runner credential metadata from JSON: name, type, config, groups and optional label (never the secret; enter it afterwards with `runbook runner credential set`).
+
+Types:
+  api-key         A key the gateway sets as a declared header on requests to the bound hosts
+  model-provider  A model provider's API key, added by the gateway's model endpoint
+  mcp-bearer      A bearer token the gateway adds when it calls the MCP server
+  mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault
+  secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)
 
 ```text
 runbook runner credential create [OPTIONS]
@@ -1719,6 +2199,8 @@ runbook runner mcp-server <COMMAND>
 - [`delete`](#runbook-runner-mcp-server-delete): Delete a catalog entry
 - [`discover`](#runbook-runner-mcp-server-discover): Discover tools on the configured upstream MCP server
 - [`pin`](#runbook-runner-mcp-server-pin): Pin a previously discovered tool snapshot
+- [`tools`](#runbook-runner-mcp-server-tools): List the server's tools in its pinned snapshot, with their labels
+- [`drift`](#runbook-runner-mcp-server-drift): Compare the server's live tools with the pinned snapshot
 - [`label-tools`](#runbook-runner-mcp-server-label-tools): Replace tool labels from JSON containing a tool_labels map
 
 #### `runbook runner mcp-server list`
@@ -1805,6 +2287,30 @@ runbook runner mcp-server pin <ID> <SNAPSHOT_ID>
 
 - `ID`: Required.
 - `SNAPSHOT_ID`: Required.
+
+#### `runbook runner mcp-server tools`
+
+List the server's tools in its pinned snapshot, with their labels
+
+```text
+runbook runner mcp-server tools <ID>
+```
+
+**Arguments**
+
+- `ID`: Required.
+
+#### `runbook runner mcp-server drift`
+
+Compare the server's live tools with the pinned snapshot
+
+```text
+runbook runner mcp-server drift <ID>
+```
+
+**Arguments**
+
+- `ID`: Required.
 
 #### `runbook runner mcp-server label-tools`
 
@@ -1922,6 +2428,129 @@ runbook runner group projects <GROUP> [OPTIONS]
 
 - `--file <FILE>`: Required.
 
+### `runbook runner proposal`
+
+List, show and reject change proposals (approving needs the web app)
+
+```text
+runbook runner proposal <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-runner-proposal-list): List proposals you can review (agent proposals of your projects; credential and catalog proposals for org admins)
+- [`get`](#runbook-runner-proposal-get): Show one proposal and its diff
+- [`reject`](#runbook-runner-proposal-reject): Reject an open proposal. Approving needs the web app
+
+#### `runbook runner proposal list`
+
+List proposals you can review (agent proposals of your projects; credential and catalog proposals for org admins)
+
+```text
+runbook runner proposal list
+```
+
+#### `runbook runner proposal get`
+
+Show one proposal and its diff
+
+```text
+runbook runner proposal get <PROPOSAL>
+```
+
+**Arguments**
+
+- `PROPOSAL`: Required.
+
+#### `runbook runner proposal reject`
+
+Reject an open proposal. Approving needs the web app
+
+```text
+runbook runner proposal reject <PROPOSAL>
+```
+
+**Arguments**
+
+- `PROPOSAL`: Required.
+
+### `runbook runner environment`
+
+Read sandbox environments (changing them needs the web app)
+
+```text
+runbook runner environment <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-runner-environment-list): List sandbox environments. Creating and changing them needs the web app
+- [`get`](#runbook-runner-environment-get): Show one sandbox environment
+- [`registries`](#runbook-runner-environment-registries): List the image registries sandbox environments may use
+
+#### `runbook runner environment list`
+
+List sandbox environments. Creating and changing them needs the web app
+
+```text
+runbook runner environment list
+```
+
+#### `runbook runner environment get`
+
+Show one sandbox environment
+
+```text
+runbook runner environment get <ENVIRONMENT>
+```
+
+**Arguments**
+
+- `ENVIRONMENT`: Required.
+
+#### `runbook runner environment registries`
+
+List the image registries sandbox environments may use
+
+```text
+runbook runner environment registries
+```
+
+### `runbook runner budgets`
+
+Show budgets with their spend, caps and blocked steps (every page)
+
+```text
+runbook runner budgets [OPTIONS]
+```
+
+**Options**
+
+- `--scope <SCOPE>`: Only budgets of this scope One of `org`, `group`, `environment`, `project`, `agent`, `run`, `step`.
+- `--blocked`: Only budgets that are blocking steps
+
+### `runbook runner usage`
+
+Show model and compute usage for a day or month
+
+```text
+runbook runner usage [OPTIONS]
+```
+
+**Options**
+
+- `--level <LEVEL>`: Group usage by One of `org`, `group`, `runner`, `project`, `agent`, `step`. Default `project`.
+- `--period <PERIOD>`: Day or month One of `day`, `month`. Default `day`.
+- `--date <DATE>`: A date in the period, YYYY-MM-DD (default: today in UTC)
+
+### `runbook runner audit`
+
+Export the runner audit log, every page (org owners and admins)
+
+```text
+runbook runner audit
+```
+
 ### `runbook runner agent-profiles`
 
 Replace the profiles an agent is allowed to use
@@ -1961,6 +2590,12 @@ runbook agents [OPTIONS] <COMMAND>
 - [`create`](#runbook-agents-create): Create a runner agent from JSON
 - [`update`](#runbook-agents-update): Update a runner agent from a JSON patch
 - [`pause`](#runbook-agents-pause): Pause a runner agent
+- [`delete`](#runbook-agents-delete): Delete a runner agent
+- [`versions`](#runbook-agents-versions): List a runner agent's configuration versions
+- [`audit`](#runbook-agents-audit): List a runner agent's audit entries, every page (project admins)
+- [`activity`](#runbook-agents-activity): Show a runner agent's activity over the last 24 hours
+- [`tool-calls`](#runbook-agents-tool-calls): List a runner agent's tool calls
+- [`mcp-tools`](#runbook-agents-mcp-tools): List the MCP tools the project's agents can be given
 
 ### `runbook agents list`
 
@@ -2021,6 +2656,78 @@ runbook agents pause <AGENT>
 **Arguments**
 
 - `AGENT`: Required.
+
+### `runbook agents delete`
+
+Delete a runner agent
+
+```text
+runbook agents delete <AGENT>
+```
+
+**Arguments**
+
+- `AGENT`: Required.
+
+### `runbook agents versions`
+
+List a runner agent's configuration versions
+
+```text
+runbook agents versions <AGENT>
+```
+
+**Arguments**
+
+- `AGENT`: Required.
+
+### `runbook agents audit`
+
+List a runner agent's audit entries, every page (project admins)
+
+```text
+runbook agents audit <AGENT>
+```
+
+**Arguments**
+
+- `AGENT`: Required.
+
+### `runbook agents activity`
+
+Show a runner agent's activity over the last 24 hours
+
+```text
+runbook agents activity <AGENT>
+```
+
+**Arguments**
+
+- `AGENT`: Required.
+
+### `runbook agents tool-calls`
+
+List a runner agent's tool calls
+
+```text
+runbook agents tool-calls <AGENT> [OPTIONS]
+```
+
+**Arguments**
+
+- `AGENT`: Required.
+
+**Options**
+
+- `--step-run <STEP_RUN>`: Only calls made for this step run
+
+### `runbook agents mcp-tools`
+
+List the MCP tools the project's agents can be given
+
+```text
+runbook agents mcp-tools
+```
 
 ## `runbook memory`
 
@@ -2415,6 +3122,54 @@ runbook diff <FILE|RUNBOOK@VERSION> [RUNBOOK@VERSION] [OPTIONS]
 - `--text`: Also show a unified diff of the two sources
 - `--json`: Output as JSON
 
+## `runbook versions`
+
+List a runbook's published versions or read one
+
+```text
+runbook versions <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-versions-list): List every published version of a runbook
+- [`get`](#runbook-versions-get): Print a published version's source (--json adds its IDs)
+
+### `runbook versions list`
+
+List every published version of a runbook
+
+```text
+runbook versions list <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Runbook (rb_ ID, or slug with --project) Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (to resolve a slug) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+
+### `runbook versions get`
+
+Print a published version's source (--json adds its IDs)
+
+```text
+runbook versions get <RUNBOOK> <VERSION> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Runbook (rb_ ID, or slug with --project) Required.
+- `VERSION`: Version: a number, an rbv_ ID or latest Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (to resolve a slug) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output the version and its source as JSON
+
 ## `runbook mcp`
 
 Model Context Protocol server
@@ -2463,6 +3218,7 @@ runbook skill list [OPTIONS]
 - `--project <PROJECT>`: Project ID or slug (default: "default") Environment: `RUNBOOK_PROJECT`.
 - `--limit <LIMIT>`: Page limit (1-100)
 - `--cursor <CURSOR>`: Pagination cursor
+- `--all`: Read every page (--json prints the combined items)
 - `--json`: Output response as JSON
 
 ### `runbook skill push`

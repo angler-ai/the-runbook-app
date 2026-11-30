@@ -1,7 +1,7 @@
 import type { Delivery, Label } from './contracts/core.ts';
 import { CREDENTIAL_ENV } from './credential-source.ts';
 
-export type CredentialType = 'api-key' | 'model-provider' | 'mcp-bearer' | 'mcp-oauth';
+export type CredentialType = 'api-key' | 'secret' | 'model-provider' | 'mcp-bearer' | 'mcp-oauth';
 
 export interface ConfigFieldSpec {
   name: string;
@@ -25,6 +25,18 @@ export interface CredentialTypeManifest {
   deliveries: readonly Delivery[];
   /** Present for types eligible to back a sandbox placeholder. */
   credential_env?: typeof CREDENTIAL_ENV;
+  /**
+   * How a placeholder for this type is used at the gateway: `header` sets the
+   * declared header and ignores what the sandbox sent; `substitute` replaces
+   * the placeholder wherever it appears in a request to a declared host.
+   */
+  placeholder?: 'header' | 'substitute';
+  /**
+   * The real value may be put into the sandbox environment instead of a
+   * placeholder, when a project admin turns it on for an agent's binding
+   * (`env_value` on the agent's credential entry). Off by default.
+   */
+  envValue?: true;
   /** Optional alternatives to entering the secret value. */
   secretSources?: readonly ['gcp-secret-manager'];
   /** The safest mode the type supports (design §7.6). */
@@ -52,10 +64,33 @@ export const CREDENTIAL_TYPES: Record<CredentialType, CredentialTypeManifest> = 
     bindingFields: ['hosts', 'header_name', 'header_format', 'test', 'secret_source'],
     secretSources: ['gcp-secret-manager'],
     credential_env: CREDENTIAL_ENV,
+    placeholder: 'header',
     deliveries: ['proxy'],
     defaultDelivery: 'proxy',
     defaultLabel: 'destructive',
     test: 'Sends the test request to the first host with the key set.',
+  },
+  secret: {
+    type: 'secret',
+    title: 'Secret',
+    description: 'A single secret value, such as a token, password or connection string. The sandbox gets a placeholder, '
+      + 'and the gateway swaps in the real value on requests to the declared hosts.',
+    configFields: [
+      { name: 'hosts', label: 'Hosts', kind: 'host-list', required: true,
+        help: 'Host names only, e.g. api.example.com. The value is only ever sent to these hosts.' },
+      { name: 'test', label: 'Test request', kind: 'object', required: false,
+        help: '{method: GET|HEAD, path}. A {} in the path is replaced by the value.' },
+    ],
+    secretFields: [{ name: 'value', label: 'Value' }],
+    bindingFields: ['hosts', 'test', 'secret_source'],
+    secretSources: ['gcp-secret-manager'],
+    credential_env: CREDENTIAL_ENV,
+    placeholder: 'substitute',
+    envValue: true,
+    deliveries: ['proxy'],
+    defaultDelivery: 'proxy',
+    defaultLabel: 'destructive',
+    test: 'Sends the test request to the first host. A {} in the path is replaced by the value; without one, Test only checks that the host answers.',
   },
   'model-provider': {
     type: 'model-provider',

@@ -21,7 +21,8 @@ import { runnerError } from './api';
 import { Field, panel } from './presentation';
 import type { EgressRule, Limits, Project, Share } from './resources';
 
-export const selectClasses = fieldClasses + ' h-10';
+// The same heights as Input, so a select and an input line up in one row.
+export const selectClasses = fieldClasses + ' h-11 sm:h-9';
 export const textLink = 'font-medium text-accent underline-offset-4 hover:underline';
 
 export function Problem({ children }: { children?: ReactNode }) {
@@ -432,7 +433,7 @@ export function BudgetFields({
               inputMode={key === 'concurrency' ? 'numeric' : 'decimal'}
               name={prefix + key}
               defaultValue={initial?.[key] ?? ''}
-              placeholder="No cap"
+              placeholder={key === 'alert_threshold_percent' ? 'No alert' : 'No cap'}
             />
           </Field>
         ))}

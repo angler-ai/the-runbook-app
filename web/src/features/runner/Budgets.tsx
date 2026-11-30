@@ -26,7 +26,7 @@ function editLink(budget: Budget, projects: Project[]) {
       return `/runner/policy#project-${budget.id}`;
     case 'agent':
       return project
-        ? `/p/${project.slug}/agents/${budget.id}?tab=configuration`
+        ? `/runner/agents/${project.slug}/${budget.id}?tab=configuration`
         : '/runner/agents';
     case 'run':
       return `/x/${budget.id}`;
@@ -77,7 +77,9 @@ function BudgetTrend({ budget, name }: { budget: Budget; name: string }) {
       : `Daily spend ${first < last ? 'rose' : 'fell'} from ${dollars(first)} to ${dollars(last)}. Peak ${dollars(peak)}.`;
   return (
     <div className="grid gap-1">
-      <Sparkline series={days.map((day) => day.spend_usd)} label={`${name} daily spend`} />
+      {days.length > 1 && (
+        <Sparkline series={days.map((day) => day.spend_usd)} label={`${name} daily spend`} />
+      )}
       <details className="text-xs">
         <summary className="cursor-pointer">{summary}</summary>
         <ul className="mt-2 max-h-44 overflow-auto">

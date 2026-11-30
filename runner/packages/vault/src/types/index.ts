@@ -10,6 +10,7 @@ import { VaultError } from '../errors.ts';
 import { apiKey } from './api-key.ts';
 import { mcpBearer } from './mcp-bearer.ts';
 import { modelProvider } from './model-provider.ts';
+import { secret } from './secret.ts';
 import { canonicalGroups, record, type Groups } from './common.ts';
 
 export { canonicalGroups, groupAllowed, type Groups } from './common.ts';
@@ -31,7 +32,7 @@ const mcpOAuth: CredentialTypeImpl = {
   binding: (config, groups) => oauthBinding(record(config), canonicalGroups(groups)),
 };
 
-const TYPES = new Map<string, CredentialTypeImpl>([apiKey, modelProvider, mcpBearer, mcpOAuth].map((t) => [t.type, t]));
+const TYPES = new Map<string, CredentialTypeImpl>([apiKey, secret, modelProvider, mcpBearer, mcpOAuth].map((t) => [t.type, t]));
 
 export function registerType(impl: CredentialTypeImpl): void {
   TYPES.set(impl.type, impl);
@@ -47,7 +48,7 @@ export function credentialBinding(type: string, config: unknown, groups: Groups)
   const binding = typeImpl(type).binding(config, groups);
   const source = record(config).secret_source;
   if (source === undefined) return binding;
-  if (type !== 'api-key' && type !== 'model-provider' && type !== 'mcp-bearer') {
+  if (type !== 'api-key' && type !== 'secret' && type !== 'model-provider' && type !== 'mcp-bearer') {
     throw new VaultError(400, 'credential.invalid', 'Secret Manager is unavailable for this credential type');
   }
   return { ...binding, secret_source: secretManagerReference(source) };

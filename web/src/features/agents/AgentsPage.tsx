@@ -1,8 +1,8 @@
 import { useQueries } from '@tanstack/react-query';
 import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Plus } from 'lucide-react';
 import { useMe } from '../../api/hooks';
-import { PageHeader } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../../ui/primitives/tabs';
 import { useOrgContext } from '../context/OrgContext';
@@ -25,7 +25,8 @@ import {
   type Connection,
   type Environment,
 } from '../runner/resources';
-import { OfflineBanner, projectAllowed, Rows } from '../runner/presentation';
+import { OfflineBanner, projectAllowed, Rows, sentenceCase } from '../runner/presentation';
+import { StatusPill } from '../../ui/status/StatusPill';
 import {
   Activity,
   decisionRows,
@@ -115,7 +116,7 @@ const detailTabs = [
   ['audit', 'Audit'],
 ] as const;
 
-export function AgentsPage() {
+export function AgentsPage({ toolbar }: { toolbar?: ReactNode } = {}) {
   const params = useParams({ strict: false }) as { project?: string; agent?: string };
   const { tab, connection } = useSearch({ strict: false }) as { tab?: string; connection?: string };
   const { resolveProject, isLoading } = useOrgContext();
@@ -149,6 +150,7 @@ export function AgentsPage() {
       admin={Boolean(canWrite && role === 'admin')}
       edit={Boolean(canWrite && (role === 'admin' || role === 'editor'))}
       projectAdmin={role === 'admin'}
+      toolbar={toolbar}
     />
   );
 }
@@ -163,6 +165,7 @@ function ProjectAgents({
   admin,
   edit,
   projectAdmin,
+  toolbar,
 }: {
   project: { id: string; slug: string; title: string };
   status: RunnerStatus;
@@ -173,6 +176,8 @@ function ProjectAgents({
   admin: boolean;
   edit: boolean;
   projectAdmin: boolean;
+  /** Controls shown left of New agent, such as the Runner's project switcher. */
+  toolbar?: ReactNode;
 }) {
   const navigate = useNavigate();
   const path = `/projects/${project.id}/agents`;
@@ -226,22 +231,26 @@ function ProjectAgents({
   const mutation = useRunnerMutation(status);
   const online = status.status === 'online';
   return (
-    <div className="w-full">
-      <PageHeader
-        title={selected?.name ?? 'Agents'}
-        description={selected?.description || undefined}
-      />
+    <div className="grid w-full gap-4">
       {!online && <OfflineBanner offline>{null}</OfflineBanner>}
       {selectedId ? (
         <div className="grid gap-3">
           <Link
-            to="/p/$project/agents"
+            to="/runner/agents/$project"
             params={{ project: project.slug }}
             search={guidedConnection ? { connection: guidedConnection } : {}}
-            className="w-fit text-sm text-accent underline"
+            className="w-fit text-sm font-medium text-accent underline-offset-4 hover:underline"
           >
-            All agents
+            {project.title} agents
           </Link>
+          {selected && (
+            <div>
+              <h2 className="text-lg font-semibold">{selected.name}</h2>
+              {selected.description && (
+                <p className="text-sm text-fg-muted">{selected.description}</p>
+              )}
+            </div>
+          )}
           {selected ? (
             <AgentDetail
               key={selected.id}
@@ -292,11 +301,20 @@ function ProjectAgents({
             </p>
           )}
           {listQuery.isLoading && <p role="status">Loading agents…</p>}
-          {admin && (
-            <Button className="w-fit" disabled={!online} onClick={() => setNewAgent(!newAgent)}>
-              {newAgent ? 'Cancel new agent' : 'New agent'}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            {toolbar ?? <span />}
+            {admin && (
+              <Button disabled={!online} onClick={() => setNewAgent(!newAgent)}>
+                {newAgent ? (
+                  'Cancel new agent'
+                ) : (
+                  <>
+                    <Plus aria-hidden /> New agent
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
           {newAgent && admin && (
             <TemplateForm
               groups={groups}
@@ -313,7 +331,7 @@ function ProjectAgents({
                   body: input,
                 })) as { id: string };
                 await navigate({
-                  to: '/p/$project/agents/$agent',
+                  to: '/runner/agents/$project/$agent',
                   params: { project: project.slug, agent: result.id },
                   search: guidedConnection
                     ? { tab: 'configuration', connection: guidedConnection }
@@ -325,6 +343,7 @@ function ProjectAgents({
           )}
           <Rows
             label="Project agents"
+            stackOnMobile
             columns={['Name', 'Status', 'Model', 'Running', 'Success rate', '7-day cost']}
             rows={visible.map((agent, index) => {
               const activity = summaries[index]?.data;
@@ -335,16 +354,19 @@ function ProjectAgents({
                 id: agent.id,
                 cells: [
                   <Link
-                    to="/p/$project/agents/$agent"
+                    to="/runner/agents/$project/$agent"
                     params={{ project: project.slug, agent: agent.id }}
                     search={
                       guidedConnection ? { tab: 'configuration', connection: guidedConnection } : {}
                     }
-                    className="font-medium text-accent underline"
+                    className="font-medium text-accent underline-offset-4 hover:underline"
                   >
                     {agent.name}
                   </Link>,
-                  agent.status,
+                  <StatusPill
+                    status={agent.status === 'active' ? 'succeeded' : 'paused'}
+                    label={sentenceCase(agent.status)}
+                  />,
                   profile
                     ? `${profile.name} (${profile.model})`
                     : agent.config?.profiles?.length
@@ -436,7 +458,7 @@ function AgentDetail({
   edit: boolean;
   projectAdmin: boolean;
 }) {
-  const navigate = useNavigate({ from: '/p/$project/agents/$agent' });
+  const navigate = useNavigate({ from: '/runner/agents/$project/$agent' });
   const selectedTab = detailTabs.some(([id]) => id === tab) ? tab : 'activity';
   const activity = useRunnerQuery<ActivityData>(
     status,
@@ -560,20 +582,26 @@ function AgentDetail({
           <section className="mt-4 grid gap-2" aria-label="Archived tool calls">
             <h3 className="text-sm font-medium">Archived tool calls</h3>
             <ul className="grid gap-2">
-              {calls.data.items.filter((call) => call.archived).map((call) => (
-                <li key={call.id} className="rounded-md border border-border p-3 text-sm">
-                  <p>{call.tool} · {call.error ? 'Failed' : 'Succeeded'}</p>
-                  <Link
-                    to="/p/$project/agents/transcripts/$step"
-                    params={{ project: slug, step: call.step_run_id }}
-                    search={{ claim_id: undefined }}
-                    className="text-accent underline"
-                  >
-                    {call.step_run_id}
-                  </Link>
-                  <p className="text-xs text-fg-muted">Archived on {call.archived_at}; read-only.</p>
-                </li>
-              ))}
+              {calls.data.items
+                .filter((call) => call.archived)
+                .map((call) => (
+                  <li key={call.id} className="rounded-md border border-border p-3 text-sm">
+                    <p>
+                      {call.tool} · {call.error ? 'Failed' : 'Succeeded'}
+                    </p>
+                    <Link
+                      to="/runner/agents/$project/transcripts/$step"
+                      params={{ project: slug, step: call.step_run_id }}
+                      search={{ claim_id: undefined }}
+                      className="font-medium text-accent underline-offset-4 hover:underline"
+                    >
+                      {call.step_run_id}
+                    </Link>
+                    <p className="text-xs text-fg-muted">
+                      Archived on {call.archived_at}; read-only.
+                    </p>
+                  </li>
+                ))}
             </ul>
           </section>
         )}

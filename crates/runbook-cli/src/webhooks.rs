@@ -21,6 +21,8 @@ const NAME_MAX: usize = 100;
 pub enum WebhookCommands {
     #[command(about = "List a project's webhook subscriptions")]
     List(ListArgs),
+    #[command(about = "Show one subscription (never its secret)")]
+    Get(TargetArgs),
     #[command(about = "Create a subscription (prints its signing secret once)")]
     Create(CreateArgs),
     #[command(about = "Update a subscription; omitted options are unchanged")]
@@ -156,6 +158,12 @@ pub struct DeliveriesArgs {
     pub limit: Option<u32>,
     #[arg(long, help = "Pagination cursor")]
     pub cursor: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["limit", "cursor"],
+        help = "Read every page (--json prints the combined items)"
+    )]
+    pub all: bool,
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
 }
@@ -177,6 +185,7 @@ pub struct RedeliverArgs {
 pub fn handle_webhook(env: &Env, command: WebhookCommands) -> i32 {
     let result = match command {
         WebhookCommands::List(a) => list(env, a),
+        WebhookCommands::Get(a) => get(env, a),
         WebhookCommands::Create(a) => create(env, a),
         WebhookCommands::Update(a) => update(env, a),
         WebhookCommands::Delete(a) => delete(env, a),
@@ -266,6 +275,35 @@ fn list(env: &Env, a: ListArgs) -> Exit<i32> {
             events.join(",")
         );
     }
+    Ok(OK)
+}
+
+fn get(env: &Env, a: TargetArgs) -> Exit<i32> {
+    let id = parse_id::<WebhookId>(&a.id, "webhook")?;
+    let path = format!("{}/{id}", base(&a.project)?);
+    let view = client(env)?.get_json(&path).map_err(api_failed)?;
+    if a.json {
+        print_json(&view);
+        return Ok(OK);
+    }
+    let events: Vec<&str> = view["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let state = if view["enabled"].as_bool() == Some(true) {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    println!(
+        "{}  {state}  {}  {}  {}",
+        text(&view, "id"),
+        text(&view, "name"),
+        text(&view, "url"),
+        events.join(",")
+    );
     Ok(OK)
 }
 
@@ -359,9 +397,13 @@ fn deliveries(env: &Env, a: DeliveriesArgs) -> Exit<i32> {
     if let Some(cursor) = &a.cursor {
         query.push(("cursor", cursor));
     }
-    let page = client(env)?
-        .get_json_query(&path, &query)
-        .map_err(api_failed)?;
+    let page = if a.all {
+        json!({ "items": crate::cliutil::list_all_query(&client(env)?, &path, &[("limit", "100")])? })
+    } else {
+        client(env)?
+            .get_json_query(&path, &query)
+            .map_err(api_failed)?
+    };
     if a.json {
         print_json(&page);
         return Ok(OK);

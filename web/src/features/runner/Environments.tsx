@@ -293,7 +293,7 @@ export function Environments({
   return (
     <div className="grid gap-5">
       {editable && (
-        <div>
+        <div className="flex justify-end">
           <Button asChild>
             <Link to="/runner/environments/$environment" params={{ environment: 'new' }}>
               <Plus aria-hidden /> New environment
@@ -668,7 +668,9 @@ function EnvironmentForm({
         >
           <p className="text-xs text-fg-muted">
             For example, map <code>GH_TOKEN</code> to a GitHub credential bound to{' '}
-            <code>api.github.com</code> before running <code>gh repo view</code>.
+            <code>api.github.com</code> before running <code>gh repo view</code>. For a secret
+            credential, the gateway replaces the placeholder wherever it appears in a request to the
+            secret&apos;s hosts, and blocks requests that carry it anywhere else.
           </p>
           {credentials ? (
             <VariableFields

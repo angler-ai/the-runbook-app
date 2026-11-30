@@ -40,6 +40,10 @@ pub enum StepCommands {
     Heartbeat(ClaimedArgs),
     #[command(about = "Append stdin lines to the step's log")]
     Log(ClaimedArgs),
+    #[command(
+        about = "Print a step's stored (redacted) log lines, every page (needs executions:read)"
+    )]
+    Logs(StepArgs),
     #[command(about = "Report the step's result")]
     Report(ReportArgs),
     #[command(about = "Upload an evidence file for the step run")]
@@ -560,6 +564,7 @@ pub fn handle_step(env: &Env, command: StepCommands) -> i32 {
         StepCommands::Claim(a) => step_claim(env, a),
         StepCommands::Heartbeat(a) => step_heartbeat(env, a),
         StepCommands::Log(a) => step_log(env, a),
+        StepCommands::Logs(a) => step_logs(env, a),
         StepCommands::Report(a) => step_report(env, a),
         StepCommands::Evidence(a) => step_evidence(env, a),
         StepCommands::Checklist(a) => step_checklist(env, a),
@@ -606,6 +611,39 @@ fn step_next(env: &Env, a: NextArgs) -> Result<i32, i32> {
                 item["title"].as_str().unwrap_or(""),
                 item["actor_kind"].as_str().unwrap_or("")
             );
+        }
+    }
+    Ok(0)
+}
+
+/// F46: every page of a step's persisted log lines. Execution credentials
+/// cannot read logs, so this uses the person's or service's token.
+fn step_logs(env: &Env, a: StepArgs) -> Result<i32, i32> {
+    let sr = parse_step(&a.step_run_id)?;
+    let client = crate::cliutil::client(&crate::auth::with_login(env.clone()))?;
+    let mut lines = vec![];
+    let mut cursor = "0".to_owned();
+    loop {
+        let page = client
+            .get_json_query(
+                &format!("/v1/step-runs/{sr}/logs"),
+                &[("cursor", cursor.as_str()), ("limit", "1000")],
+            )
+            .map_err(|e| crate::cliutil::api_failed_json(e, a.json))?;
+        let batch = page["lines"].as_array().cloned().unwrap_or_default();
+        let next = page["next_cursor"].as_str().unwrap_or_default().to_owned();
+        let more = page["has_more"].as_bool() == Some(true) && !batch.is_empty() && next != cursor;
+        lines.extend(batch);
+        if !more {
+            break;
+        }
+        cursor = next;
+    }
+    if a.json {
+        print_json(&json!({ "step_run_id": sr, "lines": lines }));
+    } else {
+        for line in &lines {
+            println!("{}", line["line"].as_str().unwrap_or_default());
         }
     }
     Ok(0)

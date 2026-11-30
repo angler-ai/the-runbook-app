@@ -74,6 +74,21 @@ describe('credential types', () => {
     expect(() => credentialBinding('api-key', { ...DATADOG_CONFIG, header_format: 'x {}\r\nInjected: {}' }, 'all')).toThrow();
   });
 
+  it('secret_binding_is_hosts_and_test_request', () => {
+    const config = { hosts: ['DB.Example.', 'api.example'], test: { method: 'GET', path: '/v1/check?token={}' } };
+    const binding = credentialBinding('secret', config, 'all');
+    expect(binding).toEqual({ hosts: ['api.example', 'db.example'], test: { method: 'GET', path: '/v1/check?token={}' }, groups: 'all' });
+    const base = hash('secret', config);
+    expect(hash('secret', { ...config, hosts: ['api.example', 'db.example', 'evil.example'] })).not.toBe(base);
+    expect(hash('secret', { ...config, test: { method: 'GET', path: '/v1/other?token={}' } })).not.toBe(base);
+    expect(credentialBinding('secret', { hosts: ['api.example'] }, 'all').test).toEqual({ method: 'GET', path: '/' });
+    expect(typeImpl('secret').testRequest(binding, config)).toEqual({ method: 'GET', url: 'https://api.example/v1/check?token={}' });
+    expect(() => typeImpl('secret').testRequest(binding, { ...config, test: { method: 'GET', path: '/' } })).toThrow();
+    expect(() => credentialBinding('secret', { ...config, test: { path: '/{}/{}' } }, 'all')).toThrow(/test.path/);
+    expect(() => credentialBinding('secret', { hosts: ['https://db.example/x'] }, 'all')).toThrow(/hosts/);
+    expect(() => credentialBinding('secret', { hosts: [] }, 'all')).toThrow(/hosts/);
+  });
+
   it('model_provider_binding_is_endpoint', () => {
     const config = { provider: 'anthropic', endpoint: 'https://api.anthropic.com/', models: ['claude-sonnet-5-5'] };
     expect(credentialBinding('model-provider', config, 'all')).toEqual({

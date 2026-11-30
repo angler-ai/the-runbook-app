@@ -223,6 +223,11 @@ resource "kubernetes_limit_range_v1" "sandbox" {
       max  = local.sandbox_limits
     }
   }
+  # Kubernetes copies max into default (and default into defaultRequest) when
+  # they are unset; ignoring them keeps every plan from showing that drift.
+  lifecycle {
+    ignore_changes = [spec[0].limit[0].default, spec[0].limit[0].default_request]
+  }
 }
 
 resource "kubernetes_resource_quota_v1" "sandboxes" {

@@ -22,7 +22,6 @@ import { CreateProjectDialog } from '../admin/CreateProjectDialog';
 import { StartRunDialog } from '../start/StartRunDialog';
 import {
   BookOpen,
-  Bot,
   Brain,
   House,
   Inbox,
@@ -56,7 +55,6 @@ import { OrgProvider, useOrgContext } from './OrgContext';
 import { pickProject, rememberProject, useLastProject } from './currentProject';
 
 import { useRunnerStatus } from '../runner/api';
-import { projectAllowed } from '../runner/presentation';
 
 function ShellChrome({ children }: { children?: ReactNode }) {
   const me = useMe();
@@ -213,17 +211,6 @@ function ShellChrome({ children }: { children?: ReactNode }) {
             active:
               pathname.startsWith(`/p/${current.slug}/executions`) || pathname.startsWith('/x/'),
           },
-          ...(projectAllowed(runner.data, current.id)
-            ? [
-                {
-                  id: 'agents',
-                  label: 'Agents',
-                  href: `/p/${current.slug}/agents`,
-                  icon: Bot,
-                  active: pathname.startsWith(`/p/${current.slug}/agents`),
-                },
-              ]
-            : []),
           {
             id: 'skills',
             label: 'Skills',
@@ -454,7 +441,7 @@ export function switchTarget(
   const base = from ? `/p/${from}` : null;
   if (base && pathname.startsWith(`${base}/runbooks`)) return `/p/${to}/runbooks`;
   if (base && pathname.startsWith(`${base}/executions`)) return `/p/${to}/executions`;
-  if (base && pathname.startsWith(`${base}/agents`)) return `/p/${to}/agents`;
+  if (from && pathname.startsWith(`/runner/agents/${from}`)) return `/runner/agents/${to}`;
   if (base && pathname.startsWith(`${base}/skills`)) return `/p/${to}/skills`;
   if (base && pathname.startsWith(`${base}/webhooks`)) return `/p/${to}/webhooks`;
   if (base && pathname.startsWith(`${base}/settings`)) return `/p/${to}/settings`;
@@ -589,7 +576,6 @@ const PROJECT_ROUTES = {
   home: '/p/$project',
   runbooks: '/p/$project/runbooks',
   executions: '/p/$project/executions',
-  agents: '/p/$project/agents',
   skills: '/p/$project/skills',
   webhooks: '/p/$project/webhooks',
   memory: '/p/$project/memory',

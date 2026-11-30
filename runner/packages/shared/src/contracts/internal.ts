@@ -94,6 +94,8 @@ export interface EgressPolicy {
   destructive: boolean;
   layers: readonly Record<string, 'read' | 'write'>[];
   credentialLabels: Record<string, Label>;
+  /** Credentials whose real value may go into the sandbox environment (a `secret` with `env_value` on the agent's binding). */
+  envValues?: string[];
 }
 
 export const TRANSCRIPT_ROLES = ['system', 'input', 'model', 'tool', 'output'] as const;
@@ -238,6 +240,8 @@ export interface SandboxListenerResponse {
   proxy_url: string;
   listener_secret: string;
   ca_pem: string;
+  /** The sandbox's credential variables: placeholders made by the gateway, or a real value where allowed. */
+  env?: Record<string, string>;
 }
 
 // api (scheduler and ledger)

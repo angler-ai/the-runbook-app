@@ -218,6 +218,30 @@ describe.skipIf(!hasTestDatabase)('vault releases', () => {
     )).rows).toEqual([{ destroyed: true }]);
   });
 
+  it('releases a secret value for proxy delivery and stops releasing it after revocation', async () => {
+    const value = 'p@ss w0rd&="x"';
+    const secret = await insertCredential(h, { name: 'warehouse-password', type: 'secret', config: { hosts: ['db.example'] } });
+    const key = (await h.call('GET', '/internal/ingest-key')).json;
+    const blob = await sealSecret(key, {
+      orgId: ORG, credentialId: secret.id, field: 'value', expectedVersion: 0, bindingHash: secret.hash, value, now: h.clock.now,
+    });
+    expect((await h.call('POST', '/internal/seal', { blob })).status).toBe(200);
+    await h.db.admin().query('UPDATE agent_versions SET config = $2 WHERE id = $1',
+      [VERSION, JSON.stringify({ credentials: [{ credential_id: secret.id, delivery: 'proxy', env_value: true }] })]);
+    core.lease('sr_secret', { credentials: [secret.id] });
+    const cap = await capability('sr_secret');
+    const res = await release(cap.json.capability, secret.id);
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(res.json)).not.toContain(value);
+    expect(gateway.material.get(res.json.release_id)).toMatchObject({
+      credential_id: secret.id, delivery: 'proxy', material: { fields: { value } },
+      binding: { hosts: ['db.example'], test: { method: 'GET', path: '/' }, groups: 'all' },
+    });
+    expect((await h.call('POST', '/internal/revoke', { credential_id: secret.id, destroy: false }, TOKENS.api)).status).toBe(204);
+    expect(gateway.material.has(res.json.release_id)).toBe(false);
+    expect((await release(cap.json.capability, secret.id)).status).toBe(403);
+  });
+
   it('creates or updates credential label and sharing together and reuses a successful create on retry', async () => {
     const path = '/internal/credential-metadata';
     const input = { type: 'model-provider', name: 'atomically initialized model', label: 'destructive',

@@ -182,6 +182,16 @@ pub async fn get_version<B: AsyncBackend + ?Sized>(
     .body)
 }
 
+/// Every published version of a runbook, newest first as the API orders
+/// them (`VersionView`: ID, number, Git branch and commit; no source).
+pub async fn list_versions<B: AsyncBackend + ?Sized>(
+    b: &mut B,
+    runbook_id: &str,
+) -> Result<Vec<Value>, BackendError> {
+    let runbook_id = check_segment("runbook", runbook_id)?;
+    crate::catalog::walk(b, &format!("/v1/runbooks/{runbook_id}/versions")).await
+}
+
 pub async fn get_draft<B: AsyncBackend + ?Sized>(
     b: &mut B,
     runbook_id: &str,
@@ -383,6 +393,16 @@ pub mod blocking {
         selector: &str,
     ) -> Result<Value, BackendError> {
         block_on(super::get_version(&mut Blocking(b), runbook_id, selector))
+    }
+    pub fn list_versions(
+        b: &mut dyn Backend,
+        runbook_id: &str,
+    ) -> Result<Vec<Value>, BackendError> {
+        block_on(super::list_versions(&mut Blocking(b), runbook_id))
+    }
+    /// Every item of a paginated collection (`items`, `next_cursor`).
+    pub fn walk(b: &mut dyn Backend, path: &str) -> Result<Vec<Value>, BackendError> {
+        block_on(crate::catalog::walk(&mut Blocking(b), path))
     }
     pub fn get_draft(b: &mut dyn Backend, runbook_id: &str) -> Result<Draft, BackendError> {
         block_on(super::get_draft(&mut Blocking(b), runbook_id))

@@ -139,15 +139,17 @@ test.each([
   ['/runner/audit', 'Runner audit', 'table'],
   ['/runner/credentials', 'Credentials', 'table'],
   ['/runner/proposals', 'Change runner catalog', 'heading'],
-  ['/p/operations/agents/agent_sample?tab=configuration', 'Connections and tools', 'heading'],
+  ['/runner/agents/operations/agent_sample?tab=configuration', 'Connections and tools', 'heading'],
 ])('renders %s from runner resources', async (path, name, role) => {
   openPage(path);
   expect(await screen.findByRole(role, { name })).toBeVisible();
-  if (path.startsWith('/p/')) {
-    expect(screen.getByRole('link', { name: 'Agents' })).toHaveAttribute(
-      'href',
-      '/p/operations/agents',
-    );
+  if (path.startsWith('/runner/agents/')) {
+    // Agents open inside the Runner section, which highlights its Agents page.
+    expect(
+      within(screen.getByRole('navigation', { name: 'Runner pages' })).getByRole('link', {
+        name: 'Agents',
+      }),
+    ).toHaveAttribute('aria-current', 'page');
   }
 });
 
@@ -155,6 +157,13 @@ test('the old Runner settings address opens the corresponding Runner page', asyn
   const router = openPage('/settings/organization/runner?tab=providers');
   expect(await screen.findByRole('heading', { name: 'Models' })).toBeVisible();
   expect(router.state.location.pathname).toBe('/runner/models');
+});
+
+test('old project agent addresses open the agent inside the Runner section', async () => {
+  const router = openPage('/p/operations/agents/agent_sample?tab=configuration');
+  expect(await screen.findByRole('heading', { name: 'Connections and tools' })).toBeVisible();
+  expect(router.state.location.pathname).toBe('/runner/agents/operations/agent_sample');
+  expect(router.state.location.search).toEqual({ tab: 'configuration' });
 });
 
 test('a runner reader can view connections without the connect action', async () => {
@@ -321,9 +330,14 @@ test('R09 groups Runner destinations', async () => {
   openPage('/runner/overview');
   const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
   expect(within(nav).getByRole('group', { name: 'Monitoring' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'All agents' })).toHaveAttribute(
+  const agents = within(nav).getByRole('group', { name: 'Agents' });
+  expect(within(agents).getByRole('link', { name: 'Agents' })).toHaveAttribute(
     'href',
     '/runner/agents',
+  );
+  expect(within(agents).getByRole('link', { name: 'Proposals' })).toHaveAttribute(
+    'href',
+    '/runner/proposals',
   );
 });
 
@@ -459,21 +473,23 @@ test('shows archived tool calls on the agent Tools tab with their step links', a
     [path]: {
       archived: true,
       archived_at: '2026-11-23',
-      items: [{
-        id: '42',
-        server_id: 'warehouse',
-        tool: 'search',
-        step_run_id: 'step_archive',
-        created_at: '2026-10-21T00:00:00Z',
-        archived: true,
-        archived_at: '2026-11-23',
-      }],
+      items: [
+        {
+          id: '42',
+          server_id: 'warehouse',
+          tool: 'search',
+          step_run_id: 'step_archive',
+          created_at: '2026-10-21T00:00:00Z',
+          archived: true,
+          archived_at: '2026-11-23',
+        },
+      ],
     },
   });
   const history = await screen.findByRole('region', { name: 'Archived tool calls' });
   expect(within(history).getByText('Archived on 2026-11-23; read-only.')).toBeVisible();
   expect(within(history).getByRole('link', { name: 'step_archive' })).toHaveAttribute(
     'href',
-    '/p/operations/agents/transcripts/step_archive',
+    '/runner/agents/operations/transcripts/step_archive',
   );
 });

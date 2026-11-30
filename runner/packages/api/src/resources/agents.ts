@@ -18,7 +18,8 @@ export interface AgentConfig {
   skills?: string[];
   skill_pins?: components['schemas']['RunnerSkillPin'][];
   sandbox?: { size: 'small' | 'medium' | 'large' };
-  credentials: { credential_id: string; delivery: Delivery }[];
+  /** `env_value` puts a `secret` credential's real value into the sandbox environment (project admins only). */
+  credentials: { credential_id: string; delivery: Delivery; env_value?: true }[];
   limits: Pick<AgentCeiling, 'max_cost_usd' | 'max_tokens' | 'timeout_s'> & AgentLimits & {
     max_turns?: number; idle_timeout_s?: number; tool_timeout_s?: number; stream_stall_s?: number;
   };

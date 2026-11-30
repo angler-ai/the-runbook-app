@@ -145,10 +145,14 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         network = await backend.allocateNetwork(id);
         signal.throwIfAborted();
         if (!options.kubernetes && !network.gatewayAddress) throw unavailable();
+        // The gateway makes the credential variables: placeholders it
+        // recognizes, or a real value where a project admin allowed it.
+        let credentialEnv: Record<string, string> | undefined;
+        const variables = environment?.credential_variables;
         const provision = async () => {
           listenerRequested = true;
           const reply = await gateway('POST', '', {
-            sandbox_id: id, capability, listen_host: network!.gatewayAddress,
+            sandbox_id: id, capability, listen_host: network!.gatewayAddress, ...(variables?.length && { variables }),
           });
           if (!reply.ok) throw unavailable();
           const listener = await reply.json() as SandboxListenerResponse;
@@ -157,6 +161,9 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
             ? !isIPv4(proxy.hostname) || Number(proxy.port) < 20000 || Number(proxy.port) > 29999
             : proxy.hostname !== network!.gatewayAddress) || proxy.username || proxy.password ||
             !proxy.port || !listener.listener_secret || !listener.ca_pem) throw unavailable();
+          if (listener.env !== undefined && (typeof listener.env !== 'object' || listener.env === null ||
+              Object.values(listener.env).some((value) => typeof value !== 'string'))) throw unavailable();
+          credentialEnv = listener.env;
           return listener;
         };
         const dockerListener = options.kubernetes ? undefined : await provision();
@@ -213,7 +220,10 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         if (!live.has(id)) throw missing();
         if (environment) sandbox.env = {
           ...environment.env,
-          ...Object.fromEntries(environment.credential_names.map((name) => [name, `${CREDENTIAL_PLACEHOLDER_PREFIX}${randomUUID()}`])),
+          // An older gateway makes no variables: those get a local placeholder,
+          // which the gateway never replaces.
+          ...Object.fromEntries(environment.credential_names.map((name) => [name,
+            credentialEnv && Object.hasOwn(credentialEnv, name) ? credentialEnv[name]! : `${CREDENTIAL_PLACEHOLDER_PREFIX}${randomUUID()}`])),
         };
         await compute.sandbox(id, 'ready');
         signal.throwIfAborted();

@@ -56,7 +56,7 @@ export function Checklist({
     {
       done: hasAgent,
       label: 'A first agent exists',
-      href: projectUrl ? `${projectUrl}/agents` : `${docs}/agents/`,
+      href: project ? `/runner/agents/${project}` : '/runner/agents',
     },
     {
       done: hasTool,
@@ -319,7 +319,7 @@ export function Overview({
             runId={runId}
             connectionLink={
               setupConnection && project && agent
-                ? `/p/${project.slug}/agents/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`
+                ? `/runner/agents/${project.slug}/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`
                 : undefined
             }
             projectControl={

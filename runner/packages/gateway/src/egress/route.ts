@@ -6,7 +6,26 @@ import type { EgressPolicy } from '@runbook/runner-shared/contracts/internal';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import type { CapabilityVerifier } from '../capability.ts';
 import type { MaterialStore } from '../material.ts';
-import { sandboxListener } from './listener.ts';
+import { sandboxListener, type EgressAudit, type ListenerVariable } from './listener.ts';
+
+const VARIABLE_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+const CREDENTIAL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function listenerVariables(value: unknown): ListenerVariable[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 256) throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
+  const names = new Set<string>();
+  return value.map((item: unknown) => {
+    const { name, credential_id, value: real, substitute, ...extra } = (item ?? {}) as Record<string, unknown>;
+    if (Object.keys(extra).length || typeof name !== 'string' || !VARIABLE_NAME.test(name) || names.has(name) ||
+        typeof credential_id !== 'string' || !CREDENTIAL_ID.test(credential_id) ||
+        typeof real !== 'boolean' || typeof substitute !== 'boolean') {
+      throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
+    }
+    names.add(name);
+    return { name, credential_id, value: real, substitute };
+  });
+}
 
 export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, publicHost: string) {
   const listeners = new Map<string, { listener: Awaited<ReturnType<typeof sandboxListener>>; capability: string }>();
@@ -16,14 +35,23 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
   const ports = new Set<number>();
 
   async function authenticate(body: unknown, routeId?: string) {
-    const input = body as { capability?: unknown; sandbox_id?: unknown; listen_host?: unknown } | undefined;
+    const input = body as { capability?: unknown; sandbox_id?: unknown; listen_host?: unknown; variables?: unknown } | undefined;
     const id = routeId ?? input?.sandbox_id;
     if (typeof input?.capability !== 'string' || typeof id !== 'string') {
       throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
     }
     const claims = await verifier.verifyCapability(input.capability);
     if (id !== sandboxIdForClaim(claims)) throw new HttpError(403, 'egress.sandbox_denied', 'sandbox listener unavailable');
-    return { id, claims, capability: input.capability, listenHost: input.listen_host };
+    return { id, claims, capability: input.capability, listenHost: input.listen_host, variables: input.variables };
+  }
+
+  async function audit(capability: string, action: Parameters<EgressAudit>[0], credentialId: string, detail: Record<string, string>) {
+    const response = await fetch(`${config.urls.api}/internal/egress/audit`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${config.outboundTokens.api}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ capability, action, credential_id: credentialId, detail }), redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error('audit unavailable');
   }
 
   async function policy(capability: string): Promise<EgressPolicy> {
@@ -48,11 +76,15 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
 
   const details = ({ proxy_url, listener_secret, ca_pem }: Awaited<ReturnType<typeof sandboxListener>>) =>
     ({ proxy_url, listener_secret, ca_pem });
+  // Only the creating call gets the sandbox's credential variables.
+  const created = (listener: Awaited<ReturnType<typeof sandboxListener>>, variables: unknown) =>
+    ({ ...details(listener), ...(variables !== undefined && { env: listener.env }) });
 
   const route: Route = {
     method: 'POST', path: '/internal/sandboxes', callers: ['sandbox-ctl'],
     async handle({ body }) {
-      const { id, claims, capability, listenHost } = await authenticate(body);
+      const { id, claims, capability, listenHost, variables: requested } = await authenticate(body);
+      const variables = listenerVariables(requested);
       if (creating.has(id) || listeners.has(id) || closing) {
         throw new HttpError(409, 'egress.listener_exists', 'sandbox listener unavailable');
       }
@@ -69,7 +101,8 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
         }
         const entry = { capability };
         const options = {
-          claims, store, layers: [], policy: () => policy(entry.capability),
+          claims, store, layers: [], policy: () => policy(entry.capability), variables,
+          audit: ((action, credentialId, detail) => audit(entry.capability, action, credentialId, detail)) satisfies EgressAudit,
           listenHost: typeof listenHost === 'string' ? listenHost : config.listen.host,
           publicHost: typeof listenHost === 'string' ? listenHost : publicHost,
           onClose: () => { listeners.delete(id); },
@@ -99,7 +132,7 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
           throw new Error();
         }
         listeners.set(id, Object.assign(entry, { listener }));
-        return { status: 201, body: details(listener) };
+        return { status: 201, body: created(listener, variables) };
       } catch {
         throw new HttpError(503, 'egress.unavailable', 'sandbox listener unavailable');
       } finally {

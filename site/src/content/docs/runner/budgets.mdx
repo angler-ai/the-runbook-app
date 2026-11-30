@@ -5,6 +5,8 @@ description: Read runner spend, tune caps, and find work waiting on a budget.
 
 Open **Runner → Budgets** to see caps, spend, percentage used, and the last 30 days of daily spend. Concurrency rows show the number of active slots against the cap. Expand **Blocked now** to see the steps waiting on a budget. The run page and `runbook run get` show the budget named by the scheduler. A compute reservation rejected after admission names the budget in the attempt summary.
 
+From the CLI, `runbook runner budgets` lists the same budgets with their spend and caps (`--blocked` keeps the ones blocking steps, `--json` adds daily spend and the blocked steps), and `runbook runner usage` shows cost and tokens for a day or a month, grouped by organization, group, runner, project, agent or step.
+
 | Scope | Spend | Concurrency |
 | --- | --- | --- |
 | Organization | Day and month | Yes |

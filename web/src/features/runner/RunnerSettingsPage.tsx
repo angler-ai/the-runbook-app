@@ -10,7 +10,7 @@ import { PolicyPage } from './Policy';
 import { ConnectionPage, Connections } from './Connections';
 import { Credentials } from './Credentials';
 import { Overview } from './Overview';
-import { OrgAgents } from './OrgAgents';
+import { AgentsSection } from './OrgAgents';
 import { Budgets } from './Budgets';
 import { EnvironmentPage, Environments } from './Environments';
 import { SetupCard } from './presentation';
@@ -23,17 +23,17 @@ const pages = [
   ['environments', 'Environments', 'Configure the sandboxes in which your agents work.'],
   ['budgets', 'Budgets', 'Track spend, concurrency and blocked work across every budget.'],
   ['policy', 'Policy', 'Set organization limits and agent defaults.'],
-  ['agents', 'All agents', 'See runner agents across your projects.'],
+  ['agents', 'Agents', 'Create and manage the agents in each project.'],
   ['credentials', 'Credentials', 'Manage the credentials your runner uses to sign in.'],
   ['audit', 'Audit', 'Review changes to runner configuration and access.'],
   ['proposals', 'Proposals', 'Review changes proposed by agents.'],
 ] as const;
 
 const sections = [
-  ['Monitoring', ['overview', 'budgets', 'audit', 'agents']],
+  ['Monitoring', ['overview', 'budgets', 'audit']],
+  ['Agents', ['agents', 'proposals']],
   ['Integrations', ['connections', 'credentials']],
   ['Configuration', ['models', 'environments', 'policy']],
-  ['Review', ['proposals']],
 ] as const;
 
 function labelFor(id: string) {
@@ -48,9 +48,16 @@ export function RunnerSettingsPage() {
   const query = useRunnerStatus(org);
   const status = query.data;
   const pathname = useLocation({ select: (location) => location.pathname });
-  const { environment, connection } = useParams({ strict: false }) as {
+  const {
+    environment,
+    connection,
+    project: agentProject,
+    agent: agentId,
+  } = useParams({ strict: false }) as {
     environment?: string;
     connection?: string;
+    project?: string;
+    agent?: string;
   };
   const {
     tab,
@@ -83,7 +90,8 @@ export function RunnerSettingsPage() {
     );
   if (!status?.install_id || status.status === 'none') return <SetupCard admin={admin} />;
   const content = () => {
-    if (status.status !== 'online' && page !== 'overview') return null;
+    // Agents show cached details while the runner is offline.
+    if (status.status !== 'online' && page !== 'overview' && page !== 'agents') return null;
     switch (page) {
       case 'overview':
         return (
@@ -125,7 +133,14 @@ export function RunnerSettingsPage() {
       case 'policy':
         return <PolicyPage status={status} editable={editable} projects={projects} />;
       case 'agents':
-        return <OrgAgents status={status} projects={projects} />;
+        return (
+          <AgentsSection
+            status={status}
+            projects={projects}
+            project={agentProject}
+            agent={agentId}
+          />
+        );
       case 'audit':
         return <Audit status={status} />;
       case 'proposals':
@@ -211,7 +226,7 @@ export function RunnerSettingsPage() {
           All environments
         </Link>
       )}
-      {status.status === 'offline' && page !== 'overview' && (
+      {status.status === 'offline' && page !== 'overview' && page !== 'agents' && (
         <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
           Runner offline. {title} details are unavailable until it reconnects.{' '}
           <Link className={textLink} to="/runner/overview" hash="runner-heartbeat">
@@ -219,7 +234,8 @@ export function RunnerSettingsPage() {
           </Link>
         </p>
       )}
-      {status.status === 'online' && !editable && (
+      {/* Agents pages check project roles themselves: a project admin edits its agents. */}
+      {status.status === 'online' && !editable && page !== 'agents' && (
         <p
           className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
           role="status"
