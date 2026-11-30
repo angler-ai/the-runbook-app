@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@runbook/runner-shared": "0.1.2",
+    "@runbook/runner-shared": "0.1.3",
     "ai": "7.0.178",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1"
