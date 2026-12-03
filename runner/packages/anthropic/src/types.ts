@@ -279,6 +279,7 @@ export interface SessionLookup {
 
 /** `POST /internal/runners/{id}/state` body. */
 export interface RunnerState {
+  decision_contract?: number;
   status: string;
   running: number;
   capacity: number;

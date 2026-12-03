@@ -276,16 +276,6 @@ pub async fn runner_claim<S: SessionStore>(
         record_waiting(work, step_run_id, "agent_paused", None).await?;
         return Err(ActorError::rejected("claim.agent_paused"));
     }
-    if policy.decision && runner.kind == RunnerKind::Anthropic {
-        record_waiting(
-            work,
-            step_run_id,
-            "agent_outside_ceiling",
-            Some("Anthropic runners cannot make approval decisions"),
-        )
-        .await?;
-        return Err(ActorError::rejected("runner.decision_unsupported"));
-    }
     if !fits_policy(&policy, entry) {
         record_waiting(work, step_run_id, "agent_outside_ceiling", None).await?;
         return Err(ActorError::rejected("claim.outside_ceiling"));
@@ -374,7 +364,7 @@ pub async fn issue<S: SessionStore>(
     let index = work.step_index(step_run_id)?;
     let policy = policy_of(&work, step_run_id)?;
     let step = &work.runtime.state.steps[index];
-    if policy.decision && (!context.decision_supported || runner_kind == RunnerKind::Anthropic) {
+    if policy.decision && !context.decision_supported {
         return Err(not_allowed());
     }
     if claim.released

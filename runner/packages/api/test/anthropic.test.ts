@@ -42,7 +42,7 @@ describe.skipIf(!hasTestDatabase)('anthropic internal routes', () => {
   const claims = {
     sub: 'sr_1', claim_id: 'cl_1', generation: 1, runner_id: RUNNER, group_id: GROUP, project_id: 'p', agent_id: 'a',
     agent_version: '', connections: null as string[] | null, destructive: false, reach: undefined as 'read' | undefined,
-    model_profile: null as string | null, max_tokens: 5000, timeout_ms: 300_000, network: null as string[] | null,
+    model_id: null as string | null, model_profile: null as string | null, max_tokens: 5000, timeout_ms: 300_000, network: null as string[] | null,
   };
 
   beforeAll(async () => {
@@ -111,6 +111,27 @@ describe.skipIf(!hasTestDatabase)('anthropic internal routes', () => {
     call('POST', '/internal/anthropic/sessions/{step_run_id}/supersede', { step_run_id: stepRunId }, body);
   const step = (body: Record<string, unknown> = {}) => call('POST', '/internal/anthropic/step', {},
     { step_run_id: 'sr_1', claim_id: 'cl_1', capability: 'fixture', ...body });
+
+  it('projects a read-only decision grant into a tool-free session environment', async () => {
+    claims.reach = 'read';
+    claims.model_profile = 'deep';
+    claims.model_id = 'claude-sonnet-5-5';
+    try {
+      const view = (await step()).body;
+      expect(view).toMatchObject({
+        step: { profile: 'deep', has_mcp: false, credentials: [],
+          limits: { max_cost_usd: 1.5, max_tokens: 5000, timeout_s: 300 } },
+        environment: { sandbox: 'cloud', network: { unrestricted: false, hosts: [] } },
+        vault_ids: [], mcp_vault_servers: [], vault_env_credentials: [],
+      });
+      claims.model_id = 'a-different-model';
+      await expect(step()).rejects.toMatchObject({ status: 403 });
+    } finally {
+      claims.reach = undefined;
+      claims.model_profile = null;
+      claims.model_id = null;
+    }
+  });
 
   it('step_view_includes_mapping_after_sync', async () => {
     now = 500_000;
@@ -259,6 +280,29 @@ describe.skipIf(!hasTestDatabase)('anthropic internal routes', () => {
   const pending = async (environmentId: string) =>
     ((await call('GET', '/internal/anthropic/environments/pending', {})).body as { environments: { environment_id: string }[] })
       .environments.filter((row) => row.environment_id === environmentId);
+
+  it('keeps a decision cloud mapping out of self-hosted queue discovery', async () => {
+    await db.admin().query(`INSERT INTO environments(id,org_id,name) VALUES ('decision_hosted','org','Decision hosted');
+      INSERT INTO environment_versions(id,environment_id,version,config)
+      VALUES ('decision_hosted_v1','decision_hosted',1,'{"sandbox":"self_hosted"}')`);
+    await pinnedTo('decision_hosted', 'decision_hosted_v1', async () => {
+      claims.reach = 'read';
+      claims.model_id = 'claude-sonnet-5-5';
+      try {
+        const decision = (await step()).body as { environment: { version_id: string; sandbox: string } };
+        expect(decision.environment).toMatchObject({ version_id: 'envv', sandbox: 'cloud' });
+        const hash = anthropicEnvironmentHash({
+          type: 'cloud', networking: { type: 'limited', allowed_hosts: [], allow_mcp_servers: false, allow_package_managers: false },
+        });
+        await record(decision.environment.version_id, { ma_environment_id: 'env_decision', config_hash: hash });
+        expect((await claimCreation('decision_hosted_v1', null)).body).toHaveProperty('claim_id');
+      } finally {
+        claims.reach = undefined;
+        claims.model_id = null;
+        await db.admin().query("DELETE FROM anthropic_environments WHERE ma_environment_id = 'env_decision'");
+      }
+    });
+  });
 
   it('proactive_sync_creates_queue_once_across_replicas', async () => {
     now = 2_000_000;
@@ -734,8 +778,8 @@ describe.skipIf(!hasTestDatabase)('anthropic internal routes', () => {
     const own = anthropicResources({ pool, ledger: db.pool('scheduler'), verifier, orgId: 'org', states, now: () => now });
     const invoke = (path: string, params: Record<string, string>, body: unknown, ctx: Partial<RouteContext> = {}) =>
       own.find((route) => route.path === path)!.handle({ caller: 'anthropic', runnerId: RUNNER, params, body, ...ctx });
-    await invoke('/internal/runners/{runner_id}/state', { runner_id: RUNNER }, { status: 'ready', running: 2, capacity: 20 });
-    expect(states.get(RUNNER, now)).toEqual({ status: 'ready', running: 2, capacity: 20 });
+    await invoke('/internal/runners/{runner_id}/state', { runner_id: RUNNER }, { status: 'ready', running: 2, capacity: 20, decision_contract: 1 });
+    expect(states.get(RUNNER, now)).toEqual({ status: 'ready', running: 2, capacity: 20, decision_contract: 1 });
     await expect(invoke('/internal/runners/{runner_id}/state', { runner_id: 'rn_native' },
       { status: 'ready', running: 0, capacity: 1 })).rejects.toMatchObject({ status: 403 });
     await expect(invoke('/internal/runners/{runner_id}/state', { runner_id: RUNNER },

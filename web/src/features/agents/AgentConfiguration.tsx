@@ -694,7 +694,6 @@ export function AgentConfiguration({
                 <div className="grid gap-1 text-sm">
                   <p className="font-medium">Anthropic runner limits</p>
                   <ul className="grid list-disc gap-1 pl-5 text-fg-muted">
-                    <li>Approvals are not available on the Anthropic runner.</li>
                     <li>
                       Step network options must stay within the environment allowed hosts in
                       Anthropic cloud.

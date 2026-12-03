@@ -3,9 +3,14 @@ import type { AddressInfo } from 'node:net';
 import type { FixtureEvent } from './fixtures.ts';
 
 export type FakePlatform = 'claude-api' | 'google-cloud';
+type FakeCustomToolUse = { name: string; input: unknown };
+
 export type FakeTurn =
   | { agentMessage: string }
-  | { customToolUse: { name: string; input: unknown } }
+  | { customToolUse: FakeCustomToolUse }
+  | { customToolUses: FakeCustomToolUse[] }
+  /** Simulates an unexpected tool event despite the session override. */
+  | { unexpectedToolUse: 'agent.tool_use' | 'agent.mcp_tool_use' }
   | { builtinToolUse: { name: 'bash' | 'read' | 'write' | 'edit' | 'glob' | 'grep'; input: unknown } }
   /**
    * A call through Anthropic's MCP proxy (design §6.6), evaluated against the session's tools as the API does:
@@ -71,8 +76,8 @@ export interface FakeSession {
   pending: string[];
   turns: FakeTurn[];
   scripted: boolean;
-  /** `agent_with_overrides` at create: the session's own `tools` / `mcp_servers` (full replacements). */
-  overrides: { tools?: unknown[]; mcp_servers?: unknown[] };
+  /** `agent_with_overrides` at create: the session's own `tools` / `mcp_servers` / `system` / `skills` (full replacements). */
+  overrides: { tools?: unknown[]; mcp_servers?: unknown[]; system?: string | null; skills?: unknown[] };
   /** MCP calls waiting on `user.tool_confirmation`, by `agent.mcp_tool_use` event ID. */
   asks: Map<string, { result: string; isError: boolean; server: string; name: string }>;
   [key: string]: unknown;
@@ -630,15 +635,18 @@ export class FakeManagedAgents {
   }
 
   private sessionView(session: FakeSession): Json {
-    const agent = this.agents.get(session.agent.id);
+    // As the live API: the pinned version's fields, with the session's overrides in their place (seen live in v0.2.1).
+    const latest = this.agents.get(session.agent.id);
+    const agent = latest?.versions.find((v) => v.version === session.agent.version) ?? latest;
+    const { overrides } = session;
     return {
       id: session.id, type: 'session',
       agent: {
         type: 'agent', id: session.agent.id, version: session.agent.version,
         name: agent?.name ?? '', description: agent?.description ?? null,
-        model: agent?.model ?? null, system: agent?.system ?? null,
-        tools: agent?.tools ?? [], mcp_servers: agent?.mcp_servers ?? [],
-        skills: agent?.skills ?? [], execution_identity: { type: 'service_account' }, multiagent: null,
+        model: agent?.model ?? null, system: overrides.system !== undefined ? overrides.system : agent?.system ?? null,
+        tools: overrides.tools ?? agent?.tools ?? [], mcp_servers: overrides.mcp_servers ?? agent?.mcp_servers ?? [],
+        skills: overrides.skills ?? agent?.skills ?? [], execution_identity: { type: 'service_account' }, multiagent: null,
       },
       environment_id: session.environment_id, status: session.status,
       budget: session.budget, metadata: session.metadata, title: session.title,
@@ -719,20 +727,26 @@ export class FakeManagedAgents {
     session.status = 'running';
     session.stop_reason = null;
     this.emit(session, { type: 'session.status_running' });
+    this.emit(session, { type: 'span.model_request_start' });
     while (session.turns.length > 0) {
       const turn = session.turns.shift()!;
       if ('agentMessage' in turn) {
         this.emit(session, { type: 'agent.message', content: textContent(turn.agentMessage) });
-      } else if ('customToolUse' in turn) {
-        const input = asRecord(turn.customToolUse.input);
-        const event = this.emit(session, {
-          type: 'agent.custom_tool_use', name: turn.customToolUse.name,
-          input: Object.keys(input).length ? input : turn.customToolUse.input,
-        });
-        session.pending = [event['id'] as string];
+      } else if ('customToolUse' in turn || 'customToolUses' in turn) {
+        const uses = 'customToolUses' in turn ? turn.customToolUses : [turn.customToolUse];
+        session.pending = uses.map(({ name, input }) => this.emit(session, {
+          type: 'agent.custom_tool_use', name, input,
+        })['id'] as string);
         this.setIdle(session, { type: 'requires_action', event_ids: [...session.pending] });
         return;
+      } else if ('unexpectedToolUse' in turn) {
+        this.emit(session, { type: turn.unexpectedToolUse, name: 'unexpected', input: {}, evaluated_permission: 'deny' });
       } else if ('builtinToolUse' in turn) {
+        // Explicit session overrides fully replace the pinned toolset.
+        const toolset = this.sessionTools(session).tools.map(asRecord).find((tool) => tool['type'] === 'agent_toolset_20260401');
+        const config = asArray(toolset?.['configs']).map(asRecord).find((tool) => tool['name'] === turn.builtinToolUse.name);
+        if (toolset && (config?.['enabled'] ?? asRecord(toolset['default_config'])['enabled']) === false) continue;
+        if (!toolset && session.overrides.tools !== undefined) continue;
         const event = this.emit(session, {
           type: 'agent.tool_use', name: turn.builtinToolUse.name,
           input: turn.builtinToolUse.input, evaluated_permission: 'allow', evaluation: { type: 'always_allow' },
@@ -809,6 +823,8 @@ export class FakeManagedAgents {
         if (ref['type'] === 'agent_with_overrides') {
           if ('tools' in ref) overrides.tools = asArray(ref['tools']);
           if ('mcp_servers' in ref) overrides.mcp_servers = asArray(ref['mcp_servers']);
+          if ('system' in ref) overrides.system = (ref['system'] as string | null) ?? null;
+          if ('skills' in ref) overrides.skills = asArray(ref['skills']);
         }
       }
       const envId = String(b['environment_id'] ?? '');

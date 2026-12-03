@@ -80,6 +80,7 @@ locals {
   runner_role_env = {
     api = merge({
       RUNNER_INTERNAL_LISTEN         = "0.0.0.0:8094"
+      RUNNER_DECISION_GATEWAY_URL    = local.runner_peer_urls.gateway
       RUNNER_GKE_WORKER_URL          = local.runner_peer_urls.worker
       RUNNER_INSTALL_WORKER_CAPACITY = tostring(var.runner_worker_capacity)
       RUNNER_DATABASE_URL            = try(local.runner_database_urls.api, "")

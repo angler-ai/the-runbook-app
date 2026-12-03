@@ -169,8 +169,9 @@ export function anthropicResources(options: Options): Route[] {
         (requested !== undefined && typeof requested !== 'string')) invalid('step request');
     const claims = await verifier.verifyCapability(capability);
     if (claims.sub !== stepRunId || claims.claim_id !== claimId || claims.runner_id !== runner(ctx) ||
-        claims.reach === 'read' || (claims.step_deadline_ms != null && claims.step_deadline_ms <= now()) ||
+        (claims.step_deadline_ms != null && claims.step_deadline_ms <= now()) ||
         (claims.model_profile != null && requested !== undefined && requested !== claims.model_profile)) denied();
+    const decision = claims.reach === 'read';
     const slot = await liveSlot(claims);
     if (!slot) denied();
     const { rows: [agent] } = await pool.query<{ name: string; config: AgentConfig }>(
@@ -194,6 +195,7 @@ export function anthropicResources(options: Options): Route[] {
     const name = claims.model_profile ?? requested ?? fallback?.name;
     const selected = usable.find((row) => row.name === name);
     if (!fallback || !selected || selected.provider_id !== fallback.provider_id ||
+        (decision && claims.model_id !== selected.model) ||
         !(ANTHROPIC_PROVIDER_TYPES as readonly string[]).includes(selected.provider_type)) denied();
 
     // The provider's API key must name this group explicitly ("all groups" doesn't count here). The provider's
@@ -208,10 +210,19 @@ export function anthropicResources(options: Options): Route[] {
         'the provider API key must be active, shared with no project and shared with this runner group by name');
     }
 
-    const pinned = await environmentPin(pool, orgId, config.environment_id, config.environment_version_id,
+    const agentEnvironment = await environmentPin(pool, orgId, config.environment_id, config.environment_version_id,
       !config.environment_version_id);
-    if (!pinned) throw new HttpError(409, 'anthropic.environment_unavailable', 'the agent has no environment');
-    const environment = pinned.config as typeof pinned.config & { sandbox?: 'cloud' | 'self_hosted' };
+    if (!agentEnvironment) throw new HttpError(409, 'anthropic.environment_unavailable', 'the agent has no environment');
+    // A decision needs a Managed Agents environment ID but has no sandbox tools.
+    // Record its cloud environment against a cloud version so self-hosted queue
+    // discovery never picks it in place of a self-hosted environment.
+    const pinned = decision && agentEnvironment.config.sandbox === 'self_hosted'
+      ? await environmentPin(pool, orgId, undefined, undefined, true)
+      : agentEnvironment;
+    if (!pinned || (decision && pinned.config.sandbox === 'self_hosted')) {
+      throw new HttpError(409, 'anthropic.environment_unavailable', 'the installation has no default cloud environment');
+    }
+    const environment = pinned.config;
     const sandbox = environment.sandbox ?? 'cloud';
 
     const { rows: [policy] } = await pool.query<{ web_tools: boolean; cloud_unrestricted_network: boolean }>(
@@ -222,16 +233,18 @@ export function anthropicResources(options: Options): Route[] {
     // A step that narrows its network (the grant's `network`) narrows its cloud sandbox too, which stays limited
     // whatever the org policy: a distinct host set has its own Managed Agents environment (by config hash).
     const narrowing = claims.network?.map((host) => host.toLowerCase()) ?? null;
-    const network = narrowing
+    const network = decision ? { unrestricted: false, hosts: [] } : narrowing
       ? { unrestricted: false, hosts: hosts.filter(({ host }) => narrowing.includes(host)) }
       : { unrestricted: policy.cloud_unrestricted_network, hosts };
     // Design §6.6: the session's vaults and the MCP servers reached through Anthropic's MCP proxy.
     // The runbook's selected vaults must still resolve and hold no key twice (the core checked at publish, perhaps
     // against an older directory or none): refused here, before any reservation or session.
-    await checkVaultSelection(pool, selected.provider_id, claims.project_id, claims.anthropic_vaults);
-    const vaults = await stepVaults(pool, orgId, claims, config, selected.provider_id);
+    if (!decision) await checkVaultSelection(pool, selected.provider_id, claims.project_id, claims.anthropic_vaults);
+    const vaults = decision ? { vault_ids: [], mcp_vault_servers: [] }
+      : await stepVaults(pool, orgId, claims, config, selected.provider_id);
     // The vault MCP servers' hosts are allowed in the step's environment (Managed Agents requires it).
-    const params = anthropicEnvironmentParams({ sandbox, image: environment.image, setup: environment.setup, ...network,
+    const environmentConfig = { ...environment, sandbox, ...(decision && { image: null, setup: null, env: {}, credential_env: {} }) };
+    const params = anthropicEnvironmentParams({ sandbox, image: environmentConfig.image, setup: environmentConfig.setup, ...network,
       mcpServers: vaults.mcp_vault_servers });
     const environmentHash = params ? anthropicEnvironmentHash(params) : null;
 
@@ -275,7 +288,7 @@ export function anthropicResources(options: Options): Route[] {
     const keyProblem = environmentKeyProblem(boundKey, [claims.group_id]);
 
     const credentials: { credential_id: string; delivery: Delivery }[] = [];
-    for (const delivery of ['proxy', 'mcp'] as const) {
+    for (const delivery of decision ? [] : ['proxy', 'mcp'] as const) {
       const allowed = await credentialLabels(pool, orgId, claims, config, delivery);
       for (const credential of Object.keys(allowed)) {
         if (allowsCredential(allowed, credential, claims.destructive)) credentials.push({ credential_id: credential, delivery });
@@ -293,8 +306,8 @@ export function anthropicResources(options: Options): Route[] {
         // The step's cap from admission, else the agent's: the session budget is always bounded.
         max_cost_usd: slot.max_cost_usd === null ? config.limits.max_cost_usd
           : Math.min(Number(slot.max_cost_usd), config.limits.max_cost_usd ?? Infinity) },
-      size: config.sandbox?.size ?? environment.size, has_mcp: Boolean(config.mcp?.length),
-      environment: { image: pinned.image_digest, has_setup: Boolean(environment.setup) },
+      size: config.sandbox?.size ?? environment.size, has_mcp: !decision && Boolean(config.mcp?.length),
+      environment: { image: decision ? null : pinned.image_digest, has_setup: !decision && Boolean(environment.setup) },
     };
     return {
       step,
@@ -309,7 +322,7 @@ export function anthropicResources(options: Options): Route[] {
         config_hash: recorded?.config_hash ?? null,
       },
       environment: {
-        id: pinned.id, version_id: pinned.version_id, sandbox, config: { ...environment, sandbox },
+        id: pinned.id, version_id: pinned.version_id, sandbox, config: environmentConfig,
         config_hash: mappedEnvironment ? environmentHash : null, network,
       },
       provider: {
@@ -332,7 +345,7 @@ export function anthropicResources(options: Options): Route[] {
       // What the synced agent declares (its ceiling, the same for every step of this version); sessions narrow it.
       agent_vault_servers: await agentVaultServers(pool, orgId, claims.project_id, config, selected.provider_id),
       // A self-hosted sandbox can't use these: the coordinator fails such a step before its session.
-      vault_env_credentials: await vaultEnvCredentials(pool, orgId, config, vaults.vault_ids),
+      vault_env_credentials: decision ? [] : await vaultEnvCredentials(pool, orgId, config, vaults.vault_ids),
     };
   }
 
@@ -722,8 +735,10 @@ export function anthropicResources(options: Options): Route[] {
         const body = isRecord(ctx.body) ? ctx.body : {};
         if (ctx.params.runner_id !== runner(ctx)) denied();
         if (typeof body.status !== 'string' || !/^[a-z_]{1,32}$/.test(body.status) || !count(body.running) ||
-            !count(body.capacity) || body.capacity > 10_000) invalid('runner state');
-        states.report(runner(ctx), { status: body.status, running: body.running, capacity: body.capacity }, now());
+            !count(body.capacity) || body.capacity > 10_000 ||
+            (body.decision_contract !== undefined && !count(body.decision_contract))) invalid('runner state');
+        states.report(runner(ctx), { status: body.status, running: body.running, capacity: body.capacity,
+          ...(body.decision_contract !== undefined && { decision_contract: body.decision_contract }) }, now());
         return { status: 204 };
       } },
     { method: 'POST', path: '/internal/anthropic/audit', callers: ['anthropic', 'anthropic-sandbox'],

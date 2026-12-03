@@ -437,7 +437,7 @@ async fn advertise_decisions(f: &Fixture, reg: &Registered, runner: &str) {
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; owned databases only"]
-async fn anthropic_runner_cannot_claim_decision_step() {
+async fn anthropic_runner_claims_decision_with_contract() {
     with_fixture(async |f| {
         let run = setup_decision(f).await;
         let group = "rg_0000000000000000000000ANTH";
@@ -457,11 +457,40 @@ async fn anthropic_runner_cannot_claim_decision_step() {
         updated["ceiling"]["profile_models"] = json!({"deep":"review-model"});
         updated["ceiling"]["runner_kind"] = json!("anthropic");
         sync(f, &run.reg, updated).await;
-        let denied = claim(f, joined.body["claim_token"].as_str().unwrap(), &run.check).await;
-        assert_eq!((denied.status, denied.code()), (409, "runner.decision_unsupported"));
-        let waiting = step(f, &run, "review").await;
-        assert_eq!(waiting["runner"]["waiting_reason"], "agent_outside_ceiling");
+        let token = joined.body["claim_token"].as_str().unwrap();
+        let claimed = claim(f, token, &run.check).await;
+        assert_eq!(claimed.status, 200, "{}", claimed.code());
+        let initial = grant(f, &run, &run.check, &claimed.body, json!({"runner_id":joined.body["runner_id"]})).await;
+        assert_eq!(initial.status, 200, "{}", initial.code());
+        let renewal = grant(f, &run, &run.check, &claimed.body, json!({"runner_id":joined.body["runner_id"]})).await;
+        assert_eq!(renewal.status, 200, "{}", renewal.code());
+        let signed = jwks(f).await;
+        for response in [initial, renewal] {
+            let claims: GrantClaims = verify(
+                &signed,
+                response.body["grant"].as_str().unwrap(),
+                GRANT_TYP,
+                now_ms() / 1000,
+            )
+            .unwrap();
+            assert_eq!(claims.reach, Some(runbook_model::RunnerLabel::Read));
+            assert_eq!(claims.model_id.as_deref(), Some("review-model"));
+        }
     }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn runner_without_decision_contract_still_refused() {
+    with_fixture(async |f| {
+        let run = setup_decision(f).await;
+        let denied = claim(f, &run.reg.claim, &run.check).await;
+        assert_eq!(
+            (denied.status, denied.code()),
+            (409, "runner.decision_unsupported")
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

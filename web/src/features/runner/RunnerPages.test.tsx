@@ -1230,11 +1230,13 @@ const twoRunnerReads = {
   '/providers': { items: [fixture.provider, googleProvider] },
 };
 
-test('two_runners_render_two_roots_with_nested_pages', async () => {
+test('runner pages expand only the current runner and link to the other overview', async () => {
   openPage('/runner/group_claude/overview', undefined, twoRunnerReads, twoRunners);
   const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
-  const native = within(nav).getByRole('group', { name: 'Runbook runner' });
   const claude = await within(nav).findByRole('group', { name: 'Anthropic (Google Cloud)' });
+  expect(within(nav).queryByRole('group', { name: 'Runbook runner' })).toBeNull();
+  const nativeLink = within(nav).getByRole('link', { name: 'Runbook runner' });
+  expect(nativeLink).toHaveAttribute('href', `/runner/${fixture.group}/overview`);
   for (const [page, label] of [
     ['overview', 'Overview'],
     ['agents', 'Agents'],
@@ -1247,23 +1249,15 @@ test('two_runners_render_two_roots_with_nested_pages', async () => {
     ['policy', 'Policy'],
     ['audit', 'Audit'],
   ] as const) {
-    expect(within(native).getByRole('link', { name: label })).toHaveAttribute(
-      'href',
-      `/runner/${fixture.group}/${page}`,
-    );
     expect(within(claude).getByRole('link', { name: label })).toHaveAttribute(
       'href',
       `/runner/group_claude/${page}`,
     );
   }
-  // Vaults belong to the Anthropic runner only.
-  expect(within(native).queryByRole('link', { name: 'Vaults' })).toBeNull();
+  expect(within(nav).getAllByRole('link')).toHaveLength(12);
   expect(within(claude).getByRole('link', { name: 'Overview' })).toHaveAttribute(
     'aria-current',
     'page',
-  );
-  expect(within(native).getByRole('link', { name: 'Overview' })).not.toHaveAttribute(
-    'aria-current',
   );
   // The page is titled by its runner and shows that runner's own status.
   expect(screen.getAllByText('Anthropic (Google Cloud)').length).toBeGreaterThan(0);
@@ -1274,7 +1268,69 @@ test('two_runners_render_two_roots_with_nested_pages', async () => {
   fireEvent.click(within(claude).getByRole('link', { name: 'Vaults' }));
   expect(await screen.findByRole('heading', { name: 'Vaults' })).toBeVisible();
   await expectNoAxeViolations(document.body);
+
+  fireEvent.click(within(nav).getByRole('link', { name: 'Runbook runner' }));
+  const native = await within(nav).findByRole('group', { name: 'Runbook runner' });
+  expect(within(native).getByRole('link', { name: 'Overview' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  expect(within(native).queryByRole('link', { name: 'Vaults' })).toBeNull();
+  expect(within(nav).getByRole('link', { name: 'Anthropic (Google Cloud)' })).toHaveAttribute(
+    'href',
+    '/runner/group_claude/overview',
+  );
+  await expectNoAxeViolations(document.body);
 });
+
+test.each([
+  ['Google Cloud', 'group_claude', googleProvider, 'gke', 'Claude on Google Cloud'],
+  ['Claude API', 'group_claude', claudeProvider, 'gke', 'Claude API'],
+  ['native GKE', fixture.group, googleProvider, 'gke', 'GKE'],
+  ['native Docker', fixture.group, googleProvider, 'docker', 'Docker'],
+] as const)(
+  'runner health shows the platform for %s',
+  async (_, group, provider, backend, label) => {
+    openPage(
+      `/runner/${group}/overview`,
+      undefined,
+      {
+        ...proxyReads,
+        '/providers': { items: [fixture.provider, provider] },
+        '/groups': {
+          items: [
+            { group_id: 'group_claude', sandbox: { backend: 'managed-agents' } },
+            { group_id: fixture.group, sandbox: { backend } },
+          ],
+        },
+      },
+      twoRunners,
+    );
+    const heading = await screen.findByRole('heading', { name: 'Runner health' });
+    expect(await within(heading.closest('section')!).findByText(`v0.1.1 · ${label}`)).toBeVisible();
+    await expectNoAxeViolations(document.body);
+  },
+);
+
+test.each([true, false])(
+  'allowed projects uses the runner display name (all projects: %s)',
+  async (allProjects) => {
+    openPage('/runner/group_claude/overview', undefined, twoRunnerReads, {
+      ...twoRunners,
+      groups: twoRunners.groups.map((group) => ({ ...group, all_projects: allProjects })),
+    });
+    const heading = await screen.findByRole('heading', { name: 'Allowed projects' });
+    const section = within(heading.closest('section')!);
+    if (allProjects) {
+      expect(
+        await section.findByText(/^Anthropic \(Google Cloud\) is available to all projects\./),
+      ).toBeVisible();
+    } else {
+      expect(await section.findByRole('group', { name: 'Anthropic (Google Cloud)' })).toBeVisible();
+    }
+    await expectNoAxeViolations(document.body);
+  },
+);
 
 test('single_runner_renders_one_root', async () => {
   const router = openPage('/runner/overview');
@@ -1597,10 +1653,14 @@ test('side_nav_shows_configured_runners_with_status_dots', async () => {
   const nav = await runnersNav();
   const native = within(nav).getByRole('link', { name: /Runbook runner/ });
   expect(native).toHaveAttribute('href', `/runner/${fixture.group}/overview`);
-  expect(within(native).getByText('Online')).toBeInTheDocument();
+  expect(within(native).getByRole('img', { name: 'Online' })).toHaveClass('bg-status-succeeded-fg');
+  expect(native).toHaveAccessibleName(/Runbook runner.*Online|Online.*Runbook runner/);
   const claude = await within(nav).findByRole('link', { name: /Anthropic \(Google Cloud\)/ });
   expect(claude).toHaveAttribute('href', '/runner/group_claude/overview');
-  expect(within(claude).getByText('Offline')).toBeInTheDocument();
+  expect(within(claude).getByRole('img', { name: 'Offline' })).toHaveClass('border-fg-muted');
+  expect(claude).toHaveAccessibleName(
+    /Anthropic \(Google Cloud\).*Offline|Offline.*Anthropic \(Google Cloud\)/,
+  );
   expect(screen.queryByRole('link', { name: 'Set up a runner' })).toBeNull();
   await expectNoAxeViolations(document.body);
 });
@@ -1624,11 +1684,19 @@ test('no_runners_shows_setup_link_only', async () => {
   await expectNoAxeViolations(document.body);
 });
 
-test('runner_entry_shows_running_count', async () => {
+test('runner entries show running counts in nontruncating badges', async () => {
   openPage('/tasks', undefined, twoRunnerReads, twoRunners);
   const nav = await runnersNav();
-  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toHaveTextContent('3 running');
-  expect(within(nav).getByRole('link', { name: /Anthropic/ })).toHaveTextContent('1 running');
+  for (const [name, count] of [
+    [/Runbook runner/, '3 running'],
+    [/Anthropic/, '1 running'],
+  ] as const) {
+    const link = within(nav).getByRole('link', { name });
+    const badge = await within(link).findByText(count);
+    expect(badge).toHaveClass('rounded-full', 'whitespace-nowrap', 'shrink-0');
+    expect(badge.closest('.truncate')).toBeNull();
+  }
+  await expectNoAxeViolations(document.body);
 });
 
 test('runner_entry_shows_pending_proposals', async () => {
@@ -1661,8 +1729,11 @@ test('runner_entry_shows_pending_proposals', async () => {
   );
   const nav = await runnersNav();
   const native = within(nav).getByRole('link', { name: /Runbook runner/ });
-  await waitFor(() => expect(native).toHaveTextContent('2 pending proposals'));
-  expect(within(nav).getByRole('link', { name: /Anthropic/ })).not.toHaveTextContent(/pending/);
+  const badge = await within(native).findByText('2 proposals');
+  expect(badge.closest('.rounded-full')).toHaveClass('whitespace-nowrap', 'shrink-0');
+  expect(badge.closest('.truncate')).toBeNull();
+  expect(native).toHaveAccessibleName(/2 pending proposals/);
+  expect(within(nav).getByRole('link', { name: /Anthropic/ })).not.toHaveAccessibleName(/pending/);
   await expectNoAxeViolations(document.body);
 });
 
@@ -1870,15 +1941,16 @@ test('side_nav_proposal_count_matches_the_proposals_page', async () => {
   const nav = await runnersNav();
   // Catalog and credential proposals show under both runners; the agent one under Claude.
   await waitFor(() =>
-    expect(within(nav).getByRole('link', { name: /Anthropic/ })).toHaveTextContent(
-      '3 pending proposals',
+    expect(within(nav).getByRole('link', { name: /Anthropic/ })).toHaveAccessibleName(
+      /3 pending proposals/,
     ),
   );
-  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toHaveTextContent(
-    '2 pending proposals',
+  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toHaveAccessibleName(
+    /2 pending proposals/,
   );
   expect(await screen.findByText('A Claude agent')).toBeVisible();
   expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(3);
+  await expectNoAxeViolations(document.body);
 });
 
 test('side_nav_waits_for_runner_status', async () => {

@@ -331,3 +331,28 @@ it('session_object_has_no_stop_reason', async () => {
   expect(fetched.status).toBe('idle');
   expect(fetched).not.toHaveProperty('stop_reason');
 });
+
+it('session_echoes_agent_overrides_like_the_live_api', async () => {
+  // Seen live (v0.2.1 decision sessions, Claude API and Google Cloud): the session's `agent` echoes the overrides
+  // (`system`, `tools`, `mcp_servers`, `skills`) as `type: "agent"` with the pinned version, not the agent's own.
+  const { client } = await setup();
+  const agent = await client.beta.agents.create({ name: 'Overrides', model: 'claude-haiku-5-5', system: 'agent system',
+    tools: [{ type: 'agent_toolset_20260401' }, { type: 'custom', name: 'submit_result', description: 'Finish.',
+      input_schema: { type: 'object', properties: {} } }],
+    mcp_servers: [{ type: 'url', name: 'records', url: 'https://records.example/mcp' }],
+    skills: [{ type: 'anthropic', skill_id: 'xlsx' }] });
+  const updated = await client.beta.agents.update(agent.id, { version: 1, system: 'agent system v2' });
+  const { env } = await makeAgentAndEnv(client);
+  const decide = { type: 'custom' as const, name: 'decide', description: 'Decide.', input_schema: { type: 'object' as const, properties: {} } };
+  const created = await client.beta.sessions.create({ environment_id: env.id,
+    agent: { type: 'agent_with_overrides', id: agent.id, version: 1, system: 'decision system', tools: [decide], mcp_servers: [], skills: [] } });
+  const expected = { type: 'agent', id: agent.id, version: 1, system: 'decision system', tools: [decide], mcp_servers: [], skills: [] };
+  expect(created.agent).toMatchObject(expected);
+  expect((await client.beta.sessions.retrieve(created.id)).agent).toMatchObject(expected);
+  // Without overrides: the pinned version's own fields (not the latest version's).
+  const plain = await client.beta.sessions.create({ environment_id: env.id, agent: { type: 'agent', id: agent.id, version: 1 } });
+  expect(updated.version).toBe(2);
+  expect(plain.agent).toMatchObject({ version: 1, system: 'agent system', mcp_servers: [expect.objectContaining({ name: 'records' })],
+    skills: [expect.objectContaining({ skill_id: 'xlsx' })] });
+  expect(plain.agent.tools).toHaveLength(2);
+});

@@ -15,6 +15,8 @@ import {
 } from './roots';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+const badgeClasses =
+  'shrink-0 whitespace-nowrap rounded-full border border-border bg-surface-raised px-1.5 font-mono text-2xs text-fg-muted tabular-nums';
 
 export function RunnerSideNav({
   status,
@@ -67,18 +69,19 @@ export function RunnerSideNav({
           // The same proposals as this runner's Proposals page: its agents' and org-wide ones.
           const pending =
             open?.filter((item) => proposalShown(groupOf(item), root, allRoots)).length ?? 0;
+          const pendingLabel = plural(pending, 'pending proposal', 'pending proposals');
           const active = pathname.startsWith(`/runner/${root.key}`);
           // Filled for online, a ring for offline: the state is never color alone.
           const dot = (
             <span
-              aria-hidden="true"
+              role="img"
+              aria-label={online ? 'Online' : 'Offline'}
               className={cn(
-                'inline-block size-2 shrink-0 rounded-full',
-                online ? 'bg-success' : 'border border-fg-muted',
+                'block size-2 shrink-0 rounded-full',
+                online ? 'bg-status-succeeded-fg' : 'border border-fg-muted',
               )}
             />
           );
-          const state = <span className="sr-only">{online ? 'Online' : 'Offline'}</span>;
           return (
             <Link
               key={root.key}
@@ -98,34 +101,29 @@ export function RunnerSideNav({
               {compact ? (
                 <>
                   <Server className="size-[18px]" aria-hidden="true" />
-                  <span className="absolute right-1 bottom-1">{dot}</span>
                   <span className="sr-only">{root.title}, </span>
-                  {state}
+                  <span className="absolute right-1 bottom-1">{dot}</span>
                   {running > 0 && <span className="sr-only">, {running} running</span>}
-                  {pending > 0 && (
-                    <span className="sr-only">
-                      , {plural(pending, 'pending proposal', 'pending proposals')}
-                    </span>
-                  )}
+                  {pending > 0 && <span className="sr-only">, {pendingLabel}</span>}
                 </>
               ) : (
-                <>
-                  {dot}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{root.title}</span>
-                    {(running > 0 || pending > 0) && (
-                      <span className="block truncate font-mono text-2xs text-fg-muted tabular-nums">
-                        {[
-                          running > 0 && `${running} running`,
-                          pending > 0 && plural(pending, 'pending proposal', 'pending proposals'),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    )}
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center gap-2">
+                    {dot}
+                    <span className="truncate">{root.title}</span>
                   </span>
-                  {state}
-                </>
+                  {(running > 0 || pending > 0) && (
+                    <span className="ml-4 flex flex-wrap gap-1">
+                      {running > 0 && <span className={badgeClasses}>{running} running</span>}
+                      {pending > 0 && (
+                        <span className={badgeClasses}>
+                          <span aria-hidden="true">{plural(pending, 'proposal', 'proposals')}</span>
+                          <span className="sr-only">{pendingLabel}</span>
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </span>
               )}
             </Link>
           );

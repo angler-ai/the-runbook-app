@@ -51,39 +51,50 @@ function labelFor(id: string) {
   return pages.find(([page]) => page === id)?.[1];
 }
 
-/** The nested sidebar: one group per runner, its pages grouped by section. */
+/** The current runner's pages and an overview link for each other runner. */
 function RunnerNav({ roots, current, page }: { roots: RunnerRoot[]; current: string; page: Page }) {
   return (
     <nav aria-label="Runner pages" className="hidden w-52 shrink-0 sm:block">
       <div className="grid gap-5">
-        {roots.map((root) => (
-          <div role="group" aria-label={root.title} key={root.key} className="grid gap-2">
-            <p aria-hidden="true" className="px-2 text-sm font-semibold text-fg">
+        {roots.map((root) =>
+          root.key !== current ? (
+            <Link
+              key={root.key}
+              to="/runner/$runner/overview"
+              params={{ runner: root.key }}
+              className="rounded-md px-2 py-1.5 text-sm font-medium text-fg-muted hover:bg-surface-raised hover:text-fg"
+            >
               {root.title}
-            </p>
-            {sectionsFor(root.kind).map(([section, ids]) => (
-              <div role="group" aria-label={section} key={section} className="grid gap-0.5">
-                <p aria-hidden="true" className="px-2 text-xs text-fg-muted">
-                  {section}
-                </p>
-                {ids.map((id) => {
-                  const active = root.key === current && id === page;
-                  return (
-                    <Link
-                      key={id}
-                      to={`/runner/$runner/${id}`}
-                      params={{ runner: root.key }}
-                      aria-current={active ? 'page' : undefined}
-                      className={`rounded-md px-2 py-1.5 text-sm font-medium ${active ? 'bg-accent-subtle text-accent' : 'text-fg-muted hover:bg-surface-raised hover:text-fg'}`}
-                    >
-                      {labelFor(id)}
-                    </Link>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        ))}
+            </Link>
+          ) : (
+            <div role="group" aria-label={root.title} key={root.key} className="grid gap-2">
+              <p aria-hidden="true" className="px-2 text-sm font-semibold text-fg">
+                {root.title}
+              </p>
+              {sectionsFor(root.kind).map(([section, ids]) => (
+                <div role="group" aria-label={section} key={section} className="grid gap-0.5">
+                  <p aria-hidden="true" className="px-2 text-xs text-fg-muted">
+                    {section}
+                  </p>
+                  {ids.map((id) => {
+                    const active = id === page;
+                    return (
+                      <Link
+                        key={id}
+                        to={`/runner/$runner/${id}`}
+                        params={{ runner: root.key }}
+                        aria-current={active ? 'page' : undefined}
+                        className={`rounded-md px-2 py-1.5 text-sm font-medium ${active ? 'bg-accent-subtle text-accent' : 'text-fg-muted hover:bg-surface-raised hover:text-fg'}`}
+                      >
+                        {labelFor(id)}
+                      </Link>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          ),
+        )}
       </div>
     </nav>
   );

@@ -42,28 +42,20 @@ pub(crate) fn resolve(
                 directory,
                 false,
                 &mut errors,
-            ) {
-                if entry.ceiling.runner_kind == Some(RunnerKind::Anthropic) {
-                    let code = "spec.agent_runner_cannot_decide";
-                    errors.push(diagnostic(
-                        code,
-                        format!("{path}/agent/name"),
-                        Some(crate::messages::message_for(code, "")),
-                    ));
-                } else if let Some(limits) = &approval.agent_limits {
-                    check_limits(
-                        limits,
-                        entry,
-                        &|key, message| {
-                            diagnostic(
-                                "spec.agent_outside_ceiling",
-                                format!("{path}/{key}"),
-                                Some(message),
-                            )
-                        },
-                        &mut errors,
-                    );
-                }
+            ) && let Some(limits) = &approval.agent_limits
+            {
+                check_limits(
+                    limits,
+                    entry,
+                    &|key, message| {
+                        diagnostic(
+                            "spec.agent_outside_ceiling",
+                            format!("{path}/{key}"),
+                            Some(message),
+                        )
+                    },
+                    &mut errors,
+                );
             }
             return;
         }

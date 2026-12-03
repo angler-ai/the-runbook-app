@@ -398,7 +398,6 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     runners: [],
   };
 
-  // The page links to the Runner area once a runner exists.
   function renderRouted() {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -441,6 +440,15 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
       }),
     );
   }
+
+  it('uses the Runners tab without a redundant Runner link', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupRunners(structuredClone(runnerStatus));
+    const { container } = renderRouted();
+    expect(await screen.findByRole('tab', { name: 'Runners' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Runner' })).toBeNull();
+    await expectNoAxeViolations(container);
+  });
 
   it('org_settings_lists_runners_default_all_projects', async () => {
     tokenStore.set('trb_pat_owner');

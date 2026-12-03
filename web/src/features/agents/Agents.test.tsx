@@ -414,7 +414,7 @@ test('agent_on_anthropic_group_limits_profiles_and_shows_limits', async () => {
       />
     </QueryClientProvider>,
   );
-  expect(screen.getByText(/Approvals are not available/)).toBeVisible();
+  expect(screen.getByText('Anthropic runner limits')).toBeVisible();
   const groupSelect = screen.getByLabelText('Runner group');
   // The provider types name the Anthropic runner's platform.
   expect(

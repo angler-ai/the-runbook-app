@@ -120,6 +120,7 @@ export async function main(): Promise<void> {
   void sync();
   const stopHeartbeat = heartbeatRunners(runners).length ? startInstallationHeartbeat({
     coreUrl, installId, token, runners, states: runnerStates, pool: ledger,
+    gatewayUrl: config.decisionGatewayUrl, vaultUrl: config.urls.vault,
   }, () => log.error('runner installation heartbeat failed')) : undefined;
   const close = () => {
     clearInterval(timer);

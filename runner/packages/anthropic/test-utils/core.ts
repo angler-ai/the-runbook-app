@@ -8,6 +8,13 @@ import type { components } from '@runbook/runner-shared/core-client';
 
 type ClaimedStep = components['schemas']['ClaimedStepRead'];
 
+export function claimedDecision(): components['schemas']['ClaimedDecisionRead'] {
+  return { kind: 'decision', step_run_id: 'sr_1', decision: {
+    prompt: 'Ship this release?', options: [{ id: 'ship', title: 'Ship', auto: false }, { id: 'hold', title: 'Hold', auto: false }],
+    model_profile: 'review', max_tokens: 500,
+  } };
+}
+
 export interface CoreCall { method: string; path: string; body: unknown }
 
 export function claimedStep(overrides: Partial<ClaimedStep> = {}): ClaimedStep {
@@ -27,7 +34,7 @@ export class FakeCoreApi {
   readonly calls: CoreCall[] = [];
   readonly ticked: string[] = [];
   readonly logs: string[] = [];
-  step: ClaimedStep;
+  step: ClaimedStep | components['schemas']['ClaimedDecisionRead'];
   orientation: RunOrientation;
   /** Answers `search_memory` (GET …/context/memory). */
   memory: (signal: AbortSignal) => Promise<unknown> = async () => ({ items: [] });

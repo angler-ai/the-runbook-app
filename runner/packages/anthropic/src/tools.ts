@@ -9,8 +9,9 @@
 // so a reconnect that relists events never renumbers or reruns a call.
 import { randomBytes } from 'node:crypto';
 import { Ajv, type ValidateFunction } from 'ajv';
+import type { DecisionFinish } from '@runbook/runner-shared/agent/claim';
 import { evidenceReference } from '@runbook/runner-shared/agent/evidence';
-import { finishTools, validateSubmitResult, type BlockKind, type VERDICTS } from '@runbook/runner-shared/agent/finish';
+import { finishTools, object, string, validateSubmitResult, type BlockKind, type VERDICTS } from '@runbook/runner-shared/agent/finish';
 import { OAuthBlocked, StepStopped } from '@runbook/runner-shared/agent/limits';
 import { whileActive } from '@runbook/runner-shared/agent/lease';
 import { presentResult, renderResult, resultError, TOOL_BYTES } from '@runbook/runner-shared/agent/native-results';
@@ -43,6 +44,25 @@ export function finishAgentTools(): AgentTool[] {
   });
 }
 
+export function decisionAgentTools(options: readonly string[]): AgentTool[] {
+  return [
+    {
+      name: 'decide',
+      description: 'Choose the exact option ID supported by current evidence. Cite successful tool calls as [call N].',
+      schema: object({
+        option: { type: 'string', enum: [...options] },
+        comment: { type: 'string', minLength: 1, maxLength: 4096 },
+        evidence: { type: 'array', minItems: 1, maxItems: 64, items: string },
+      }),
+    },
+    {
+      name: 'abstain',
+      description: 'Abstain and leave the approval open for a person. Explain the evidence or access that is missing.',
+      schema: object({ reason: { type: 'string', minLength: 1, maxLength: 4096 } }),
+    },
+  ].map((tool) => ({ ...tool, call: async () => { throw new Error('finish tools are answered by the session runner'); } }));
+}
+
 /** submit_result as the native loop's `withChecklist` makes it for a step with a checklist. */
 function stepSubmitSchema(schema: unknown, checklist: readonly string[]): unknown {
   if (!checklist.length) return schema;
@@ -63,11 +83,13 @@ export type SessionFinish =
   | { status: 'succeeded'; outputs: Record<string, unknown>; summary: string; completed?: string[];
     verdict?: typeof VERDICTS[number]; zeroToolCalls: boolean }
   | { status: 'blocked'; summary: string; blockKind: BlockKind }
-  | { status: 'failed'; summary: string };
+  | { status: 'failed'; summary: string }
+  | { status: 'decision'; summary: string; decision: DecisionFinish };
 
 export interface SessionToolsOptions {
   /** Working tools: runbook context tools, update_checklist and MCP tools. */
   tools: readonly AgentTool[];
+  decisionOptions?: readonly string[];
   outputSchema: unknown;
   checklist: readonly string[];
   check: boolean;
@@ -96,6 +118,8 @@ export class SessionTools {
   readonly delimiter = randomBytes(16).toString('hex');
   private readonly references = new Map<string, string>();
   private readonly usedIds = new Set<string>();
+  private readonly pendingReferences = new Set<string>();
+  private readonly successfulReferences = new Set<string>();
   private readonly usedReferences = new Set<string>();
   private readonly work = new Map<string, { tool: AgentTool; validate: ValidateFunction | undefined }>();
   private readonly finishValidators = new Map<string, ValidateFunction>();
@@ -107,7 +131,7 @@ export class SessionTools {
   constructor(options: SessionToolsOptions) {
     this.options = options;
     const ajv = new Ajv({ strict: false, allErrors: true, addUsedSchema: false });
-    for (const tool of finishAgentTools()) {
+    for (const tool of options.decisionOptions ? decisionAgentTools(options.decisionOptions) : finishAgentTools()) {
       const schema = tool.name === 'submit_result' ? stepSubmitSchema(tool.schema, options.checklist) : tool.schema;
       this.finishValidators.set(tool.name, ajv.compile(schema as object));
     }
@@ -163,6 +187,22 @@ export class SessionTools {
 
   hasEvidence = (id: string) => this.usedIds.has(id) || this.usedReferences.has(evidenceReference(id));
 
+  /** Evidence is eligible after the successful result enters a subsequent model request. */
+  noteCustomResult(useId: string, isError: boolean): void {
+    if (this.options.decisionOptions && !isError && this.usedIds.has(useId)) {
+      this.pendingReferences.add(this.reference(useId));
+    }
+  }
+
+  startModelRequest(): void {
+    for (const reference of this.pendingReferences) this.successfulReferences.add(reference);
+    this.pendingReferences.clear();
+  }
+
+  isFinishTool(name: string): boolean {
+    return this.finishValidators.has(name);
+  }
+
   invalidSubmission(error: unknown) {
     if (++this.invalid >= 3) this.final = { status: 'failed', summary: 'invalid_result' };
     return issue('invalid_result', error);
@@ -188,6 +228,7 @@ export class SessionTools {
     if (validator) {
       if (!isRecord(input)) return this.invalidSubmission('Tool input was not a JSON object.');
       if (!validator(input)) return this.invalidSubmission(validator.errors);
+      if (options.decisionOptions) return this.finishDecision(name, input, replay);
       if (name === 'report_blocked') {
         if (!replay) await options.record('tool', { tool: name, kind: input.kind, reason: input.reason, details: input.details });
         this.final = { status: 'blocked', summary: String(input.reason), blockKind: input.kind as BlockKind };
@@ -229,6 +270,27 @@ export class SessionTools {
         'Outcome unknown: check before retrying.' : error instanceof Error ? error.message : undefined);
     }
   }
+
+  private async finishDecision(name: string, input: Record<string, unknown>, replay: boolean) {
+    let decision: DecisionFinish;
+    let summary: string;
+    if (name === 'abstain') {
+      summary = String(input.reason).trim();
+      if (!summary || Buffer.byteLength(summary) > 4096) return this.invalidSubmission('Provide a brief reason for abstaining.');
+      decision = { reason: summary };
+    } else {
+      const evidence = input.evidence as string[];
+      summary = String(input.comment).trim();
+      if (!summary || Buffer.byteLength(summary) > 4096 ||
+          evidence.some((ref) => !/^\[call [1-9]\d*\]$/.test(ref) || !this.successfulReferences.has(ref.slice(1, -1)))) {
+        return this.invalidSubmission('Cite only successful earlier tool calls as [call N] and explain the decision.');
+      }
+      decision = { option: String(input.option), comment: summary, evidence: [...new Set(evidence)] };
+    }
+    if (!replay) await this.options.record('tool', { tool: name, ...decision });
+    this.final = { status: 'decision', summary, decision };
+    return { ok: true };
+  }
 }
 
 export function sessionTools(options: SessionToolsOptions): SessionTools {
@@ -241,13 +303,15 @@ export async function answerToolUse(tools: SessionTools, use: ToolUse, signal: A
   const value = await tools.execute(use, reference, signal) ?? null;
   const result = await tools.options.sanitize(value);
   const tool = tools.workTool(use.name);
-  if (!FINISH_TOOL_NAMES.includes(use.name as typeof FINISH_TOOL_NAMES[number])) {
+  // Persist failed or empty reads as errors so replay cannot make them citable.
+  const isError = resultError(result) || (tools.options.decisionOptions !== undefined && result == null);
+  if (!tools.isFinishTool(use.name)) {
     await tools.options.record('tool', { tool: use.name, tool_call_id: use.id, reference, result }, { sanitized: true });
   }
   const body = renderResult(use.name, result, tool?.source);
   return { tool_use_id: use.id,
     content: presentResult(body, TOOL_BYTES, reference, undefined, tool?.source, tools.delimiter, use.name),
-    is_error: resultError(result) };
+    is_error: isError };
 }
 
 /** A tool use event as the confirmation rules read it. */
