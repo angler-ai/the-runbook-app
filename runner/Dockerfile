@@ -46,7 +46,7 @@ RUN --mount=type=cache,id=runbook-npm-cache,target=/root/.npm,sharing=locked \
 COPY runner/ ./
 RUN npx tsc -b \
  && npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
- && mkdir -p packages/worker/node_modules packages/anthropic/node_modules
+ && for p in shared api worker sandbox-ctl vault gateway anthropic; do mkdir -p packages/$p/node_modules; done
 
 FROM ${NODE_IMAGE} AS runtime
 # tini: PID 1 that forwards SIGTERM and reaps children.
@@ -62,19 +62,24 @@ COPY --from=build /src/runner/bin ./bin
 COPY --from=build /src/runner/packages/api/package.json ./packages/api/
 COPY --from=build /src/runner/packages/api/migrations ./packages/api/migrations
 COPY --from=build /src/runner/packages/api/dist ./packages/api/dist
+COPY --from=build /src/runner/packages/api/node_modules ./packages/api/node_modules
 COPY --from=build /src/runner/packages/shared/package.json ./packages/shared/
 COPY --from=build /src/runner/packages/shared/dist ./packages/shared/dist
+COPY --from=build /src/runner/packages/shared/node_modules ./packages/shared/node_modules
 COPY --from=wasm /out/runbook_redact.wasm ./packages/shared/wasm/runbook_redact.wasm
 COPY --from=build /src/runner/packages/worker/package.json ./packages/worker/
 COPY --from=build /src/runner/packages/worker/dist ./packages/worker/dist
-# npm can keep the worker's Ajv version under the workspace after pruning.
+# npm can keep a workspace's own dependency versions (e.g. Ajv 8) under the workspace after pruning.
 COPY --from=build /src/runner/packages/worker/node_modules ./packages/worker/node_modules
 COPY --from=build /src/runner/packages/sandbox-ctl/package.json ./packages/sandbox-ctl/
 COPY --from=build /src/runner/packages/sandbox-ctl/dist ./packages/sandbox-ctl/dist
+COPY --from=build /src/runner/packages/sandbox-ctl/node_modules ./packages/sandbox-ctl/node_modules
 COPY --from=build /src/runner/packages/vault/package.json ./packages/vault/
 COPY --from=build /src/runner/packages/vault/dist ./packages/vault/dist
+COPY --from=build /src/runner/packages/vault/node_modules ./packages/vault/node_modules
 COPY --from=build /src/runner/packages/gateway/package.json ./packages/gateway/
 COPY --from=build /src/runner/packages/gateway/dist ./packages/gateway/dist
+COPY --from=build /src/runner/packages/gateway/node_modules ./packages/gateway/node_modules
 COPY --from=build /src/runner/packages/anthropic/package.json ./packages/anthropic/
 COPY --from=build /src/runner/packages/anthropic/dist ./packages/anthropic/dist
 # npm keeps the Anthropic runner's Ajv 8 under the workspace (the hoisted one is 6.x).
