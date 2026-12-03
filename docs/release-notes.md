@@ -2,6 +2,39 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.2
+
+- **Claude on Google Cloud egress on GKE.** The Anthropic Runner now reaches
+  `claude.googleapis.com` on the private Google API VIP (`199.36.153.8/30`)
+  using standard Kubernetes NetworkPolicy. This works with both VPC DNS
+  and pod host aliases, including shared Autopilot clusters without GKE
+  FQDN network policy. Ensure your node subnet can reach the private VIP
+  through Private Google Access. The `claude-api` platform still requires
+  GKE FQDN network policy for `api.anthropic.com`. The new Terraform variable
+  `enable_fqdn_network_policy` configures the feature on module-managed clusters.
+- **Runner overview.** A completed setup checklist collapses to one line,
+  and the pending-review card counts only the selected runner's proposals.
+
+### Fixes
+
+- **Docker Compose startup.** The server starts with email disabled when the SMTP settings are blank.
+
+### Upgrade order
+
+Update the core and sign-in service first, then roll all runner processes to
+the new release together. On GKE, apply the updated Terraform module.
+
+If `create_cluster = true` and FQDN network policy is already enabled (for
+example, via `gcloud` as shown in the v0.2.1 guide), set
+`enable_fqdn_network_policy = true` before planning, including with
+`google-cloud`. GKE cannot disable the feature in place. Omitting the setting
+or setting it to `false` makes Terraform plan a cluster replacement, which
+`deletion_protection` blocks by default.
+
+For existing `google-cloud` installs, Terraform deletes the old
+`FQDNNetworkPolicy` and switches to the private VIP. Claude calls can fail
+briefly until the Anthropic pods finish rolling out.
+
 ## 0.2.1
 
 - **Approval decisions on the Anthropic Runner.** Runbooks can opt in to

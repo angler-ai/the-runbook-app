@@ -34,6 +34,18 @@ resource "google_dns_record_set" "runner_googleapis_alias" {
   rrdatas      = [google_dns_record_set.runner_googleapis_vip[0].name]
 }
 
+# Claude on Google Cloud is served on the private VIP. This exact record
+# takes precedence over the restricted VIP wildcard.
+resource "google_dns_record_set" "runner_claude_googleapis" {
+  count        = local.runner_anthropic_google_cloud && var.runner_google_api_dns == "vpc" ? 1 : 0
+  project      = var.project_id
+  managed_zone = google_dns_managed_zone.runner_googleapis[0].name
+  name         = "claude.googleapis.com."
+  type         = "A"
+  ttl          = 300
+  rrdatas      = local.runner_private_vip
+}
+
 # Dataplane V2 checks the translated destination. Discover the API
 # endpoints rather than matching the kubernetes Service's ClusterIP.
 data "kubernetes_endpoints_v1" "runner_kubernetes" {
@@ -65,6 +77,11 @@ locals {
   runner_google_api_host_aliases = var.runner_google_api_dns == "pods" ? {
     hostAliases = [for ip in local.runner_restricted_vip : { ip = ip, hostnames = local.runner_google_api_hosts }]
   } : {}
+  runner_private_vip_cidr = "199.36.153.8/30"
+  runner_private_vip      = [for i in range(4) : cidrhost(local.runner_private_vip_cidr, i)]
+  runner_claude_host_aliases = local.runner_anthropic_google_cloud && var.runner_google_api_dns == "pods" ? [
+    for ip in local.runner_private_vip : { ip = ip, hostnames = ["claude.googleapis.com"] }
+  ] : []
   runner_google_cidrs = {
     "199.36.153.4/30"    = 443
     "169.254.169.254/32" = 80
@@ -240,8 +257,9 @@ resource "kubernetes_network_policy_v1" "runner" {
       for_each = contains(local.runner_google_identities, each.key) ? merge(local.runner_google_cidrs, {
         ("${google_sql_database_instance.postgres.private_ip_address}/32") = 3307
         }) : contains(local.runner_anthropic_google_roles, each.key) ? {
-        "169.254.169.254/32" = 80
-        "169.254.169.252/32" = 988
+        (local.runner_private_vip_cidr) = 443
+        "169.254.169.254/32"            = 80
+        "169.254.169.252/32"            = 988
       } : {}
       content {
         to {
@@ -402,19 +420,19 @@ resource "kubernetes_network_policy_v1" "vault_core" {
 }
 
 
-# Standard NetworkPolicy handles the DNS and in-cluster peers. This GKE CRD
-# follows the selected upstream's DNS records for the external HTTPS rule.
-# On google-cloud the pods also reach the GKE metadata server for their
-# Workload Identity tokens (see the runner policy). Assumption, unverified in
-# Google's documentation: with runner_google_api_dns = "vpc", the private
-# googleapis.com zone resolves claude.googleapis.com to the restricted VIP,
-# which serves only VPC Service Controls-supported APIs. Allowing the FQDN
-# follows whatever it resolves to; if the restricted VIP doesn't serve
-# claude.googleapis.com, use "pods" (which aliases only the listed Google API
-# hosts, so claude.googleapis.com resolves publicly) or add a private.googleapis.com
-# record for it. The phase 2 live test on prd confirms which.
+# The direct Claude API has no Google API VIP. GKE follows its DNS records
+# for the external HTTPS rule. Standard NetworkPolicy handles the other peers.
 resource "kubernetes_manifest" "runner_anthropic_egress" {
-  count = local.runner_anthropic_enabled ? 1 : 0
+  count = local.runner_anthropic_enabled && var.runner_anthropic.platform == "claude-api" ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition = var.create_cluster ? google_container_cluster.autopilot[0].enable_fqdn_network_policy == true : (
+        data.google_container_cluster.existing[0].enable_fqdn_network_policy == true
+      )
+      error_message = "runner_anthropic.platform = \"claude-api\" requires GKE FQDN Network Policy on the cluster. Enable it first using enable_fqdn_network_policy = true for a module-managed cluster or gcloud container clusters update CLUSTER --enable-fqdn-network-policy for an existing cluster."
+    }
+  }
 
   manifest = {
     apiVersion = "networking.gke.io/v1alpha1"
@@ -429,7 +447,7 @@ resource "kubernetes_manifest" "runner_anthropic_egress" {
         }]
       }
       egress = [{
-        matches = [{ name = local.runner_anthropic_google_cloud ? "claude.googleapis.com" : "api.anthropic.com" }]
+        matches = [{ name = "api.anthropic.com" }]
         ports   = [{ protocol = "TCP", port = 443 }]
       }]
     }

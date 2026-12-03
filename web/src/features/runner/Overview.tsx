@@ -1,8 +1,16 @@
-import { CheckCircle2, Circle, Coins, Layers3, Server, TriangleAlert } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  Coins,
+  Layers3,
+  Server,
+  TriangleAlert,
+} from 'lucide-react';
 import { StatusPill } from '../../ui/status/StatusPill';
 import type { AgentToolCall, BudgetOverview, Connection, Share, ToolConnection } from './resources';
 import type { Credential } from './Credentials';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import type { Agent } from '../agents/AgentConfiguration';
 import type { ActivityData } from '../agents/AgentActivity';
@@ -11,6 +19,7 @@ import { selectClasses, textLink } from './runnerForms';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
 import { Button } from '../../ui/primitives/button';
+import { cn } from '../../ui/primitives/cn';
 import { dollars } from '../execution/RunnerStep';
 import {
   runnerError,
@@ -29,10 +38,17 @@ import {
   sentenceCase,
   VaultIdentityFingerprint,
 } from './presentation';
-import { ALL_RUNNERS, useRunnerRoot } from './roots';
+import {
+  ALL_RUNNERS,
+  proposalShown,
+  useProposalGroups,
+  useRunnerRoot,
+  type ProposalSummary,
+} from './roots';
 import { ConsoleLinks } from './ClaudeConsole';
 
 export function Checklist({
+  pending = false,
   online,
   profiles,
   hasProject,
@@ -43,6 +59,7 @@ export function Checklist({
   connectionLink,
   projectControl,
 }: {
+  pending?: boolean;
   online: boolean;
   profiles?: readonly { verified_at?: string | null }[];
   hasProject: boolean;
@@ -55,6 +72,10 @@ export function Checklist({
 }) {
   const projectUrl = project ? `/p/${project}` : undefined;
   const { href } = useRunnerRoot();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  if (pending) return null;
+
   const items = [
     { done: online, label: 'Runner is online', href: `${docs}/setup/` },
     {
@@ -84,36 +105,53 @@ export function Checklist({
     },
   ];
   const next = items.find((item) => !item.done);
+  const complete = !next;
   return (
-    <section className={panel}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">Setup checklist</h2>
-        <span className="font-mono text-xs text-fg-muted">
-          {items.filter((item) => item.done).length} of {items.length} complete
-        </span>
+    <section className={cn(panel, complete && !expanded && 'p-1')}>
+      {complete && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full justify-start text-fg"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <CheckCircle2 className="text-success" aria-hidden />
+          Setup complete
+          <ChevronDown className={cn('ml-auto', expanded && 'rotate-180')} aria-hidden />
+        </Button>
+      )}
+      <div id={detailsId} hidden={complete && !expanded}>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">Setup checklist</h2>
+          <span className="font-mono text-xs text-fg-muted">
+            {items.filter((item) => item.done).length} of {items.length} complete
+          </span>
+        </div>
+        {projectControl}
+        <ul className="grid divide-y divide-border text-sm">
+          {[...items]
+            .sort((a, b) => Number(b === next) - Number(a === next))
+            .map(({ done, label, href }) => (
+              <li
+                key={label}
+                className={`flex items-center gap-3 py-2 ${label === next?.label ? 'font-medium' : ''}`}
+              >
+                {done ? (
+                  <CheckCircle2 className="size-4 text-success" aria-hidden />
+                ) : (
+                  <Circle className="size-4 text-fg-muted" aria-hidden />
+                )}
+                <span className="sr-only">{done ? 'Done' : 'To do'}</span>
+                <a className="text-accent underline" href={href}>
+                  {label}
+                </a>
+                {label === next?.label && <span className="text-xs text-fg-muted">Next</span>}
+              </li>
+            ))}
+        </ul>
       </div>
-      {projectControl}
-      <ul className="grid divide-y divide-border text-sm">
-        {[...items]
-          .sort((a, b) => Number(b === next) - Number(a === next))
-          .map(({ done, label, href }) => (
-            <li
-              key={label}
-              className={`flex items-center gap-3 py-2 ${label === next?.label ? 'font-medium' : ''}`}
-            >
-              {done ? (
-                <CheckCircle2 className="size-4 text-success" aria-label="Done" />
-              ) : (
-                <Circle className="size-4 text-fg-muted" aria-label="To do" />
-              )}
-              <span className="sr-only">{done ? 'Done' : 'To do'}</span>
-              <a className="text-accent underline" href={href}>
-                {label}
-              </a>
-              {label === next?.label && <span className="text-xs text-fg-muted">Next</span>}
-            </li>
-          ))}
-      </ul>
     </section>
   );
 }
@@ -122,6 +160,7 @@ export function Overview({
   status,
   org,
   projects,
+  projectsLoading,
   editable,
   setupProject,
   setupAgent,
@@ -130,6 +169,7 @@ export function Overview({
   status: RunnerStatus;
   org: string;
   projects: Schemas['ProjectView'][];
+  projectsLoading: boolean;
   editable: boolean;
   setupProject?: string;
   setupAgent?: string;
@@ -137,7 +177,7 @@ export function Overview({
 }) {
   const client = useQueryClient();
   const navigate = useNavigate();
-  const { root, scoped, href } = useRunnerRoot();
+  const { root, roots, scoped, href } = useRunnerRoot();
   // Several runners: this runner's own runners, group and spend.
   const runners = scoped && root ? root.runners : status.runners;
   const groupsShown = scoped && root ? [root.group] : status.groups;
@@ -268,9 +308,11 @@ export function Overview({
             ),
         )),
   )?.execution_id;
-  const proposals = useRunnerQuery<Items<{ status: string }>>(status, '/proposals');
+  const proposals = useRunnerQuery<Items<ProposalSummary>>(status, '/proposals');
+  const open = proposals.data?.items.filter((proposal) => proposal.status === 'open');
+  const groupOf = useProposalGroups(status, open);
   const pending =
-    proposals.data?.items.filter((proposal) => proposal.status === 'open').length ?? 0;
+    open?.filter((proposal) => proposalShown(groupOf(proposal), root, roots)).length ?? 0;
   const assignment = useMutation({
     mutationFn: async ({ group, projectIds }: { group: string; projectIds: string[] }) => {
       const install = status.install_id;
@@ -332,49 +374,6 @@ export function Overview({
               'Version unavailable'}
           </p>
         </section>
-        <div className="sm:order-last sm:col-span-3">
-          <Checklist
-            online={status.status === 'online'}
-            profiles={profiles.data?.items.filter(
-              (profile) => !project || sharedWith(profile.sharing, project.id),
-            )}
-            hasProject={Boolean(project)}
-            project={project?.slug}
-            hasAgent={Boolean(agent)}
-            hasTool={Boolean(agent && hasTool(agent))}
-            runId={runId}
-            connectionLink={
-              setupConnection && project && agent
-                ? href(
-                    `/runner/agents/${project.slug}/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`,
-                  )
-                : undefined
-            }
-            projectControl={
-              allowedProjects.length > 1 && (
-                <label className="mb-3 grid max-w-xs gap-1 text-sm">
-                  Setup project
-                  <select
-                    className={selectClasses}
-                    value={project?.id ?? ''}
-                    onChange={(event) => {
-                      void navigate({
-                        to: href('/runner/overview') as '/',
-                        search: { project: event.target.value } as never,
-                      });
-                    }}
-                  >
-                    {allowedProjects.map(({ id, title }) => (
-                      <option key={id} value={id}>
-                        {title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )
-            }
-          />
-        </div>
         <section className={panel}>
           <h2 className="flex items-center gap-2 text-sm text-fg-muted">
             <Coins className="size-4" aria-hidden /> Today’s spend
@@ -403,6 +402,54 @@ export function Overview({
           </p>
         </section>
       </div>
+      <Checklist
+        key={root?.key}
+        pending={
+          projectsLoading ||
+          [profiles, agents, connections, availableTools, credentials, activity, calls].some(
+            (query) => query.isEnabled && query.isPending,
+          )
+        }
+        online={status.status === 'online'}
+        profiles={profiles.data?.items.filter(
+          (profile) => !project || sharedWith(profile.sharing, project.id),
+        )}
+        hasProject={Boolean(project)}
+        project={project?.slug}
+        hasAgent={Boolean(agent)}
+        hasTool={Boolean(agent && hasTool(agent))}
+        runId={runId}
+        connectionLink={
+          setupConnection && project && agent
+            ? href(
+                `/runner/agents/${project.slug}/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`,
+              )
+            : undefined
+        }
+        projectControl={
+          allowedProjects.length > 1 && (
+            <label className="mb-3 grid max-w-xs gap-1 text-sm">
+              Setup project
+              <select
+                className={selectClasses}
+                value={project?.id ?? ''}
+                onChange={(event) => {
+                  void navigate({
+                    to: href('/runner/overview') as '/',
+                    search: { project: event.target.value } as never,
+                  });
+                }}
+              >
+                {allowedProjects.map(({ id, title }) => (
+                  <option key={id} value={id}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        }
+      />
       <section className="grid gap-3">
         <h2 className="font-semibold">Runners</h2>
         <Rows

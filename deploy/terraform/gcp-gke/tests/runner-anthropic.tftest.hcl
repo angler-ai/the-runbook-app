@@ -132,10 +132,10 @@ run "google_cloud_creates_gsa_with_claude_user" {
   }
 }
 
-run "google_cloud_is_accepted_in_phase_two" {
+run "google_cloud_defaults_to_private_vip_without_fqdn_policy" {
   command = plan
   plan_options {
-    target = [kubernetes_manifest.runner_anthropic_egress, google_project_iam_member.runner_anthropic]
+    target = [kubernetes_manifest.runner_anthropic_egress, google_project_iam_member.runner_anthropic, google_dns_record_set.runner_claude_googleapis]
   }
   variables {
     runner_anthropic = {
@@ -160,10 +160,12 @@ run "google_cloud_is_accepted_in_phase_two" {
 
   assert {
     condition = (
-      kubernetes_manifest.runner_anthropic_egress[0].manifest.spec.egress[0].matches[0].name == "claude.googleapis.com" &&
+      length(kubernetes_manifest.runner_anthropic_egress) == 0 &&
+      google_dns_record_set.runner_claude_googleapis[0].name == "claude.googleapis.com." &&
+      toset(google_dns_record_set.runner_claude_googleapis[0].rrdatas) == toset(["199.36.153.8", "199.36.153.9", "199.36.153.10", "199.36.153.11"]) &&
       toset(keys(google_project_iam_member.runner_anthropic)) == toset(["anthropic"])
     )
-    error_message = "google-cloud must plan in phase 2: egress to claude.googleapis.com and only the coordinator's identity without self-hosted."
+    error_message = "google-cloud must plan private VIP DNS and the coordinator identity without an FQDNNetworkPolicy."
   }
 }
 

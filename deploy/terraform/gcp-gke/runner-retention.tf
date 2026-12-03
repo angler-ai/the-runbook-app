@@ -86,6 +86,13 @@ resource "kubernetes_cron_job_v1" "runner_anthropic_retention" {
             automount_service_account_token = false
             enable_service_links            = false
             restart_policy                  = "Never"
+            dynamic "host_aliases" {
+              for_each = local.runner_claude_host_aliases
+              content {
+                ip        = host_aliases.value.ip
+                hostnames = host_aliases.value.hostnames
+              }
+            }
             security_context {
               fs_group = 10001
               seccomp_profile {

@@ -749,12 +749,16 @@ test('Anthropic self-hosted GKE plans isolate the coordinator and keep both proc
   const terraform = findTerraform();
   if (!terraform) return t.skip('terraform binary not found');
 
-  const runnerPlan = (selfHosted, platform = 'claude-api') => `
-run "anthropic_${selfHosted}_${platform.replace('-', '_')}" {
+  const runnerPlan = (selfHosted, platform = 'claude-api', dns = 'vpc', fqdnEnabled = platform === 'claude-api') => `
+run "anthropic_${selfHosted}_${platform.replace('-', '_')}_${dns}_${fqdnEnabled}" {
   command = plan
+  ${platform === 'claude-api' && !fqdnEnabled ? 'expect_failures = [kubernetes_manifest.runner_anthropic_egress[0]]' : ''}
   variables {
     runner_enabled = true
     database_auth = "iam"
+    runner_google_api_dns = "${dns}"
+    ${platform === 'claude-api' ? `enable_fqdn_network_policy = ${fqdnEnabled}` : ''}
+    ${dns === 'pods' ? 'create_cluster = false' : ''}
     ${enrolledRunnerInputs.replace('runner_secret_versions = {', `runner_secret_versions = {
       anthropic = "projects/runbook-plan-fixture/secrets/anthropic/versions/1"
       anthropic-sandbox = "projects/runbook-plan-fixture/secrets/anthropic-sandbox/versions/1"`)}
@@ -767,10 +771,27 @@ run "anthropic_${selfHosted}_${platform.replace('-', '_')}" {
       group_id = "anthropic-group"
     }
   }
+  ${dns === 'pods' ? `
+  override_data {
+    target = data.google_container_cluster.existing[0]
+    values = {
+      enable_autopilot = true
+      datapath_provider = "ADVANCED_DATAPATH"
+      master_version = "1.35.0-gke.1"
+      enable_fqdn_network_policy = false
+      secret_manager_config = [{ enabled = true }]
+    }
+  }
+  override_data {
+    target = data.kubernetes_resources.runner_runtime_classes[0]
+    values = { objects = [{ metadata = { name = "gvisor" } }] }
+  }` : ''}
 }
 `;
-  const [selfHosted, managed, google] = planFixture(t, terraform,
-    runnerPlan(true) + runnerPlan(false) + runnerPlan(true, 'google-cloud'));
+  const [selfHosted, managed, google, googlePods, googlePodsSelfHosted] = planFixture(t, terraform,
+    runnerPlan(true) + runnerPlan(false) + runnerPlan(true, 'google-cloud') +
+    runnerPlan(false, 'google-cloud', 'pods') + runnerPlan(true, 'google-cloud', 'pods') +
+    runnerPlan(false, 'claude-api', 'vpc', false));
   const byAddress = (plan) => Object.fromEntries(plan.resource_changes
     .filter(({ mode }) => mode === 'managed')
     .map(({ address, change }) => [address, change.after]));
@@ -792,6 +813,47 @@ run "anthropic_${selfHosted}_${platform.replace('-', '_')}" {
   }
   // The deployed platform: both processes refuse providers of the other one.
   const googleResources = byAddress(google);
+  const googlePodResources = byAddress(googlePods);
+  const googlePodSelfHostedResources = byAddress(googlePodsSelfHosted);
+  for (const planned of [googleResources, googlePodResources, googlePodSelfHostedResources]) {
+    assert.equal(planned['kubernetes_manifest.runner_anthropic_egress[0]'], undefined);
+    for (const role of ['anthropic', 'anthropic-sandbox']) {
+      const policy = planned[`kubernetes_network_policy_v1.runner["${role}"]`];
+      if (!policy) continue;
+      // The core ingress address is allocated at apply time.
+      const ipRules = Object.fromEntries(policy.spec[0].egress.flatMap(({ to, ports }) =>
+        to.flatMap(({ ip_block }) => ip_block.filter(({ cidr }) => cidr)
+          .map(({ cidr }) => [cidr, ports.map(({ protocol, port }) => `${protocol}/${port}`)]))));
+      assert.deepEqual(ipRules, {
+        '169.254.20.10/32': ['UDP/53', 'TCP/53'],
+        '169.254.169.254/32': ['TCP/80'],
+        '169.254.169.252/32': ['TCP/988'],
+        '199.36.153.8/30': ['TCP/443'],
+      });
+    }
+  }
+  assert.equal(googlePodResources['kubernetes_manifest.runner["anthropic-sandbox"]'], undefined);
+  const privateIps = ['199.36.153.8', '199.36.153.9', '199.36.153.10', '199.36.153.11'];
+  const claudeAliases = privateIps.map((ip) => ({ ip, hostnames: ['claude.googleapis.com'] }));
+  const claudeRecord = googleResources['google_dns_record_set.runner_claude_googleapis[0]'];
+  assert.equal(claudeRecord.name, 'claude.googleapis.com.');
+  assert.equal(claudeRecord.type, 'A');
+  assert.deepEqual(claudeRecord.rrdatas, privateIps);
+  assert.deepEqual(googleResources['google_dns_record_set.runner_googleapis_alias[0]'].rrdatas, ['restricted.googleapis.com.']);
+  assert.equal(resources['google_dns_record_set.runner_claude_googleapis[0]'], undefined);
+  for (const planned of [googlePodResources, googlePodSelfHostedResources]) {
+    assert.equal(Object.keys(planned).some((address) => address.startsWith('google_dns_')), false);
+    for (const role of ['api', 'anthropic', 'anthropic-sandbox']) {
+      const deploy = planned[`kubernetes_manifest.runner["${role}"]`];
+      if (!deploy) continue;
+      const aliases = deploy.manifest.spec.template.spec.hostAliases
+        .filter(({ hostnames }) => hostnames.includes('claude.googleapis.com'));
+      assert.deepEqual(aliases, role === 'api' ? [] : claudeAliases);
+    }
+    const retention = planned['kubernetes_cron_job_v1.runner_anthropic_retention[0]'].spec[0];
+    const retentionPod = retention.job_template[0].spec[0].template[0].spec[0];
+    assert.deepEqual(retentionPod.host_aliases, claudeAliases);
+  }
   for (const role of ['anthropic', 'anthropic-sandbox']) {
     const claudeSettings = env(deployment(role).template.spec.containers[0]);
     assert.equal(claudeSettings.RUNNER_ANTHROPIC_PLATFORM, 'claude-api');

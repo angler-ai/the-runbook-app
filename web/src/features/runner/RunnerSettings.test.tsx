@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OfflineBanner, SetupCard, VaultIdentityFingerprint, projectAllowed } from './presentation';
 import { Checklist } from './Overview';
+import { expectNoAxeViolations } from '../../test/axe';
 
 afterEach(cleanup);
 const group = {
@@ -53,8 +54,11 @@ test('offline_banner_disables_edits', () => {
   expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
 });
 
-test('checklist_items_link_to_fixes', () => {
-  render(<Checklist online hasProject={false} />);
+test('incomplete setup stays expanded with links to fixes', async () => {
+  const { container } = render(<Checklist online hasProject={false} />);
+  expect(screen.getByRole('heading', { name: 'Setup checklist' })).toBeVisible();
+  expect(screen.getByText('1 of 6 complete')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Setup complete' })).toBeNull();
   expect(screen.getByRole('link', { name: 'A model profile works' })).toHaveAttribute(
     'href',
     '/runner/models',
@@ -63,6 +67,7 @@ test('checklist_items_link_to_fixes', () => {
     'href',
     '#runner-projects',
   );
+  await expectNoAxeViolations(container);
 });
 
 test('checklist requires a verified model profile', () => {

@@ -103,7 +103,7 @@ function RunnerNav({ roots, current, page }: { roots: RunnerRoot[]; current: str
 export function RunnerSettingsPage() {
   const navigate = useNavigate();
   const me = useMe();
-  const { projects } = useOrgContext();
+  const { projects, isLoading: projectsLoading } = useOrgContext();
   const org = me.data?.org.id;
   const query = useRunnerStatus(org);
   const status = query.data;
@@ -189,6 +189,7 @@ export function RunnerSettingsPage() {
             status={status}
             org={org}
             projects={projects}
+            projectsLoading={projectsLoading}
             editable={editable}
             setupProject={project}
             setupAgent={agent}

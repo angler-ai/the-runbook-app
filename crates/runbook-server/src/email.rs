@@ -51,8 +51,9 @@ fn invalid() -> crate::Error {
 pub fn email_config(
     get: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<EmailConfig>, crate::Error> {
-    let transport = get("RUNBOOK_AUTH_EMAIL_TRANSPORT");
-    let from = get("RUNBOOK_SMTP_FROM");
+    let nonblank = |name| get(name).filter(|value| !value.trim().is_empty());
+    let transport = nonblank("RUNBOOK_AUTH_EMAIL_TRANSPORT");
+    let from = nonblank("RUNBOOK_SMTP_FROM");
     match transport.as_deref() {
         Some("capture") => {
             let file = get("RUNBOOK_AUTH_CAPTURE_FILE").ok_or_else(invalid)?;
@@ -61,15 +62,11 @@ pub fn email_config(
                 from: from.unwrap_or_else(|| "The Runbook <login@example.test>".into()),
             }))
         }
-        Some("smtp") | None => {
-            let (Some(url), Some(from)) = (get("RUNBOOK_SMTP_URL"), from) else {
-                if transport.is_some() {
-                    return Err(invalid());
-                }
-                return Ok(None);
-            };
-            Ok(Some(parse_smtp_url(&url, from)?))
-        }
+        Some("smtp") | None => match (nonblank("RUNBOOK_SMTP_URL"), from) {
+            (Some(url), Some(from)) => parse_smtp_url(&url, from).map(Some),
+            (None, None) if transport.is_none() => Ok(None),
+            _ => Err(invalid()),
+        },
         // The Worker's transports; on native they are not this binary's.
         Some("binding") | Some("cloudflare") => Ok(None),
         Some(_) => Err(invalid()),
@@ -508,6 +505,43 @@ fn chrono_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_email_settings_are_unset() {
+        for blank in ["", " \t "] {
+            let smtp = |name: &str| match name {
+                "RUNBOOK_SMTP_URL" | "RUNBOOK_SMTP_FROM" => Some(blank.into()),
+                _ => None,
+            };
+            assert_eq!(email_config(smtp).unwrap(), None);
+            assert_eq!(
+                email_config(|name| match name {
+                    "RUNBOOK_AUTH_EMAIL_TRANSPORT" => Some(blank.into()),
+                    _ => smtp(name),
+                })
+                .unwrap(),
+                None,
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_smtp_settings_are_errors() {
+        for blank in ["", " \t "] {
+            let settings = [
+                ("RUNBOOK_SMTP_URL", "smtp://mail.example.test"),
+                ("RUNBOOK_SMTP_FROM", "login@example.test"),
+            ];
+            for (configured, value) in settings {
+                let result = email_config(|name| match name {
+                    _ if name == configured => Some(value.into()),
+                    "RUNBOOK_SMTP_URL" | "RUNBOOK_SMTP_FROM" => Some(blank.into()),
+                    _ => None,
+                });
+                assert_eq!(result.unwrap_err().0, "config.invalid_email");
+            }
+        }
+    }
 
     #[test]
     fn config_parsing_names_the_modes() {

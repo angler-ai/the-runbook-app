@@ -22,7 +22,7 @@ sql_deletion_protection       = true
 create_private_service_access = true
 
 # Application Workload
-image             = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.1"
+image             = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.2"
 replicas          = 2
 app_domain        = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Leave empty ("") if uploads are not enabled
@@ -60,8 +60,10 @@ blob_store                              = "postgres"
 # runner_retention_live_days         = "30"  # Default
 # runner_retention_archive_days      = "off" # Default, or days >= runner_retention_live_days
 
-# Optional phase 1 Anthropic Runner on an enrolled test cluster.
-# Enable GKE FQDN Network Policy on the existing cluster first.
+# Optional Anthropic Runner on an enrolled cluster.
+# For claude-api, enable GKE FQDN Network Policy on the cluster first.
+# If Terraform manages the cluster, set enable_fqdn_network_policy = true
+# in a separate cluster apply. google-cloud uses the private Google API VIP.
 # runner_anthropic = {
 #   enabled     = true
 #   platform    = "claude-api"

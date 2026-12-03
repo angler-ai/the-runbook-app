@@ -32,6 +32,12 @@ variable "create_cluster" {
   description = "Whether to create a new GKE Autopilot cluster (true) or use an existing cluster (false)."
 }
 
+variable "enable_fqdn_network_policy" {
+  type        = bool
+  default     = null
+  description = "Configure GKE FQDN Network Policy when create_cluster is true. Enable it before deploying claude-api. If the feature is already enabled (for example, by gcloud per the v0.2.1 guide), set this variable to true even on google-cloud. Omitting it or setting it to false plans a cluster replacement, which deletion_protection blocks by default."
+}
+
 variable "cluster_name" {
   type        = string
   default     = "runbook-cluster"
@@ -116,7 +122,7 @@ variable "sql_maintenance_window_update_track" {
 
 variable "image" {
   type        = string
-  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.2.1)."
+  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.2.2)."
 
   validation {
     condition     = can(regex("(:(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$", var.image))
@@ -425,7 +431,7 @@ variable "runner_vault_vertex_enabled" {
 variable "runner_google_api_dns" {
   type        = string
   default     = "vpc"
-  description = "How runner processes reach Google APIs through the restricted VIP. \"vpc\" adds a private googleapis.com zone to the whole VPC. \"pods\" maps the Google API hostnames the runner uses to the VIP inside runner pods only, for a VPC shared with other workloads."
+  description = "How runner processes resolve Google APIs. \"vpc\" adds a private googleapis.com zone to the whole VPC. \"pods\" maps the runner's Google API hostnames inside runner pods only. Claude on Google Cloud uses the private VIP, and other Google APIs use the restricted VIP."
   validation {
     condition     = contains(["vpc", "pods"], var.runner_google_api_dns)
     error_message = "runner_google_api_dns must be \"vpc\" or \"pods\"."
