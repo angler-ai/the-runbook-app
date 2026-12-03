@@ -9,7 +9,7 @@ import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
 import { createCoordinator } from '@runbook/runner-anthropic/main';
 import { makeStep } from '@runbook/runner-anthropic/test-utils/steps';
 import type { FakeTurn } from '@runbook/runner-anthropic/test-utils/fake-ma';
-import { hang } from '@runbook/runner-anthropic/test-utils/core';
+import { claimedDecision, hang } from '@runbook/runner-anthropic/test-utils/core';
 import {
   API_KEY, API_TOKEN, capabilityFor, claimsOf, coordinatorHarness, serve, waitFor,
 } from '@runbook/runner-anthropic/test-utils/coordinator';
@@ -74,12 +74,12 @@ it('reports_runner_state_to_api', async () => {
   coordinator.start();
   stops.push(() => coordinator.close());
   await waitFor(() => h.api.states.some(({ state }) => state.running === 1), 'a busy state');
-  expect(h.api.states.at(-1)).toEqual({ runnerId: 'rn_anthropic', state: { status: 'ready', running: 1, capacity: 3 } });
+  expect(h.api.states.at(-1)).toEqual({ runnerId: 'rn_anthropic', state: { status: 'ready', running: 1, capacity: 3, decision_contract: 1 } });
   gate.resolve();
   await waitFor(() => h.api.states.at(-1)?.state.running === 0, 'an idle state');
   await coordinator.close();
   // Shutting down reports the runner offline at once.
-  expect(h.api.states.at(-1)).toEqual({ runnerId: 'rn_anthropic', state: { status: 'offline', running: 0, capacity: 3 } });
+  expect(h.api.states.at(-1)).toEqual({ runnerId: 'rn_anthropic', state: { status: 'offline', running: 0, capacity: 3, decision_contract: 1 } });
 });
 
 it('self_hosted_session_creates_and_destroys_sandbox', async () => {
@@ -207,16 +207,26 @@ it('stops_acting_when_another_replica_owns_the_session', async () => {
   expect(h.clients.released).toEqual([]);
 });
 
-it('a_decision_item_is_released_unclaimed', async () => {
-  const h = await coordinatorHarness({ runSession: async (_deps, ctx) => hang(ctx.signal) });
+it('claims_a_decision_item_and_finishes_it_through_the_decision_route', async () => {
+  const h = await coordinatorHarness({ turns: [
+    { customToolUse: { name: 'search_memory', input: { q: 'logs' } } },
+    { customToolUse: { name: 'decide', input: { option: 'ship', comment: 'Checks passed.', evidence: ['[call 1]'] } } },
+    { end: 'end_turn' },
+  ] });
   stops.push(() => h.fake.stop());
-  h.clients.queue.push({ step_run_id: 'sr_d', slot_id: 'slot_d', kind: 'decision' });
+  h.core.step = claimedDecision();
+  h.deps.verifier = { verifyCapability: async (token) => ({ ...claimsOf(token), reach: 'read' }) };
+  h.clients.queue.push({ step_run_id: 'sr_1', slot_id: 'slot_1', kind: 'decision' });
   const coordinator = createCoordinator(h.deps);
   coordinator.start();
   stops.push(() => coordinator.close());
-  await waitFor(() => h.clients.released.length === 1, 'the release');
-  expect(h.clients.released).toEqual([{ slot: 'slot_d' }]);
-  expect(h.clients.claimed).toEqual([]);
+  await waitFor(() => h.clients.released.length === 1, 'the slot release');
+  expect(h.clients.claimed).toEqual(['sr_1']);
+  expect(h.clients.reports).toEqual([]);
+  expect(h.clients.decisions).toMatchObject([{ step: 'sr_1', outcome: { status: 'succeeded',
+    decision: { option: 'ship', comment: 'Checks passed.', evidence: ['[call 1]'] } } }]);
+  expect(h.clients.calls('vault', '/internal/release')).toEqual([]);
+  expect(h.clients.calls('sandbox-ctl')).toEqual([]);
 });
 
 it('close_leaves_a_live_session_for_reattach', async () => {

@@ -48,6 +48,8 @@ export class FakeClaimClients implements CoordinatorClients {
   readonly claimed: string[] = [];
   readonly heartbeats: string[] = [];
   readonly reports: { step: string; claim: Claim; outcome: Outcome }[] = [];
+  readonly decisions: typeof this.reports = [];
+  finishDecision = async (step: string, claim: Claim, outcome: Outcome) => { this.decisions.push({ step, claim, outcome }); };
   readonly released: { slot: string; outcome?: SlotOutcome }[] = [];
   readonly abandoned: string[] = [];
   readonly ended: string[] = [];

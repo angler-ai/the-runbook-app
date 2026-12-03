@@ -91,6 +91,14 @@ resource "kubernetes_network_policy_v1" "runner_default_deny" {
   }
 }
 
+locals {
+  # runner-api checks the unauthenticated gateway decision endpoint. It does
+  # not have a gateway peer token.
+  runner_network_callers = merge(local.runner_callers, {
+    gateway = concat(local.runner_callers.gateway, ["api"])
+  })
+}
+
 resource "kubernetes_network_policy_v1" "runner" {
   for_each = setunion(local.runner_processes, var.runner_enabled ? toset(["bootstrap"]) : toset([]))
   metadata {
@@ -105,7 +113,7 @@ resource "kubernetes_network_policy_v1" "runner" {
     policy_types = ["Ingress", "Egress"]
 
     dynamic "ingress" {
-      for_each = toset(lookup(local.runner_callers, each.key, []))
+      for_each = toset(lookup(local.runner_network_callers, each.key, []))
       content {
         from {
           namespace_selector {
@@ -160,7 +168,7 @@ resource "kubernetes_network_policy_v1" "runner" {
     }
 
     dynamic "egress" {
-      for_each = toset(lookup(local.runner_callees, each.key, []))
+      for_each = toset([for target, callers in local.runner_network_callers : target if contains(callers, each.key)])
       content {
         to {
           namespace_selector {

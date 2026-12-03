@@ -266,11 +266,16 @@ async function syncAgentOnce(platform: MaPlatform, api: AnthropicApi, step: Anth
  * its whole ceiling, and a server or tool this step's grant excludes never
  * reaches the session.
  */
-export function sessionAgentRef(step: AnthropicStep, mapping: AgentMapping, narrow?: MaAgentParams):
+export function sessionAgentRef(step: AnthropicStep, mapping: AgentMapping,
+  narrow?: Pick<BetaManagedAgentsAgentWithOverridesParams, 'tools' | 'mcp_servers' | 'skills' | 'system'>):
   BetaManagedAgentsAgentParams | BetaManagedAgentsAgentWithOverridesParams {
   const base = { id: mapping.ma_agent_id, version: mapping.ma_version };
   const fallback = step.agent.config.default_profile;
-  const scope = narrow && { tools: narrow.tools ?? [], mcp_servers: narrow.mcp_servers ?? [] };
+  const scope = narrow && {
+    tools: narrow.tools ?? [], mcp_servers: narrow.mcp_servers ?? [],
+    ...(narrow.system !== undefined && { system: narrow.system }),
+    ...(narrow.skills !== undefined && { skills: narrow.skills }),
+  };
   if (step.step.profile === fallback.name) return scope ? { type: 'agent_with_overrides', ...base, ...scope } : { type: 'agent', ...base };
   if (!step.step.model) {
     throw new AnthropicRunnerError('anthropic.profile_unresolved', 'the step profile has no model');

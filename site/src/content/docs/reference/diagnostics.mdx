@@ -658,16 +658,6 @@ when you publish.
 **Fix:** remove `allow_agents`, or put a human approval between this one and
 the destructive task.
 
-### `spec.agent_runner_cannot_decide`
-
-> This agent runs on the Anthropic Runner, which can't make approval decisions yet. Use an agent on the Runner.
-
-An approval names an agent on the Anthropic Runner, which cannot make
-approval decisions. Reported when you publish.
-
-**Fix:** name an agent on the native Runner, or remove `agent` to leave the
-approval with its human approvers.
-
 ### `spec.agent_requires_allow_agents`
 
 > A runner target requires allow_agents: true on this approval.

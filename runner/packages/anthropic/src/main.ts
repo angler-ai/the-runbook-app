@@ -27,7 +27,7 @@ import { coreClient, type CoreClient } from '@runbook/runner-shared/agent/core-c
 import { clipUtf8, transcriptEvidence } from '@runbook/runner-shared/agent/evidence';
 import { OAuthBlocked, StepStopped } from '@runbook/runner-shared/agent/limits';
 import { transcriptWriter } from '@runbook/runner-shared/agent/transcript';
-import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
+import { DECISION_CONTRACT, type GrantClaims } from '@runbook/runner-shared/contracts/core';
 import type { CreateSandboxResponse, ExecResponse } from '@runbook/runner-shared/contracts/internal';
 import { coreJson } from '@runbook/runner-shared/core-client';
 import { ENVIRONMENT_SYNC_INTERVAL_MS, syncSelfHostedEnvironments } from './environment-sync.ts';
@@ -47,7 +47,7 @@ const log = createLogger('anthropic', { component: 'coordinator' });
 /** The claim-token and internal-route clients the coordinator uses (the worker's, moved to shared). */
 export type CoordinatorClients = Pick<ReturnType<typeof workerClients>,
   'admit' | 'claim' | 'heartbeat' | 'capability' | 'refresh' | 'cost' | 'release' | 'endClaim' | 'renewSandbox' |
-  'destroySandbox' | 'report' | 'abandon'> & { request: InternalRequest };
+  'destroySandbox' | 'report' | 'finishDecision' | 'abandon'> & { request: InternalRequest };
 
 export interface CoordinatorDeps {
   runnerId: string;
@@ -116,7 +116,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
   let closing: Promise<void> | undefined;
 
   const reportState = () => deps.api.reportState(deps.runnerId,
-    { status: shutdown.signal.aborted ? 'offline' : 'ready', running, capacity: deps.capacity })
+    { status: shutdown.signal.aborted ? 'offline' : 'ready', running, capacity: deps.capacity, decision_contract: DECISION_CONTRACT })
     .catch((error: unknown) => log.warn('runner state report failed', errorFields(error)));
 
   /** The claim deps for one claim; teardown is skipped once the session is left to another replica. */
@@ -124,7 +124,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
     claim: ClaimDependencies['claim'] = clients.claim): ClaimDependencies {
     return {
       claim, heartbeat: clients.heartbeat, capability: clients.capability, refresh: clients.refresh, cost: clients.cost,
-      renewSandbox: clients.renewSandbox, report: clients.report, execute,
+      renewSandbox: clients.renewSandbox, report: clients.report, finishDecision: clients.finishDecision, execute,
       endClaim: async (capability) => { if (!state.detached) await clients.endClaim?.(capability); },
       destroySandbox: async (id, capability) => { if (!state.detached) await clients.destroySandbox(id, capability); },
       abandon: async (step, held) => { if (!state.detached) await clients.abandon(step, held); },
@@ -134,11 +134,11 @@ export function createCoordinator(deps: CoordinatorDeps) {
     };
   }
 
-  /** The capability must be this claim's, on this runner and group, for a step (not a decision). */
+  /** Match the claim and runner identity before using the grant's scope. */
   async function verifyClaim(ctx: ExecutionContext): Promise<GrantClaims | undefined> {
     const claims = await deps.verifier.verifyCapability(ctx.capability());
     if (claims.sub !== ctx.stepRunId || claims.claim_id !== ctx.claim.id || claims.generation !== ctx.claim.generation ||
-        claims.runner_id !== deps.runnerId || claims.group_id !== deps.groupId || claims.reach === 'read') return undefined;
+        claims.runner_id !== deps.runnerId || claims.group_id !== deps.groupId) return undefined;
     setLabels({ project: claims.project_id });
     return claims;
   }
@@ -182,6 +182,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
       platform: deps.platform, api: trackedApi(state, ctx.capability), core: deps.core,
       gateway: { mcpUrl: deps.gateway.url, token: deps.gateway.token }, transcript, ledger, owner: deps.owner, now,
       install: deps.install, shutdown: signal,
+      ...(ctx.kind === 'decision' && claims.step_deadline_ms != null && { deadlineMs: claims.step_deadline_ms }),
       oauthRejected: (releaseId, tokenVersion, rejectSignal) => request('vault', '/internal/oauth/rejected', {
         signal: rejectSignal, timeoutMs: 20_000,
         body: { capability: ctx.capability(), release_id: releaseId, token_version: tokenVersion } }),
@@ -312,7 +313,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
     signal.addEventListener('abort', leave, { once: true });
     try {
       const claims = await verifyClaim(ctx);
-      if (!claims) return failed('capability_mismatch');
+      if (!claims || (claims.reach === 'read') !== (ctx.kind === 'decision')) return failed('capability_mismatch');
       try {
         await supersedeOlder(ctx);
       } catch (error) {
@@ -332,12 +333,6 @@ export function createCoordinator(deps: CoordinatorDeps) {
   }
 
   async function runItem(item: Admission, signal: AbortSignal): Promise<boolean> {
-    // The core refuses decision claims from an Anthropic runner; don't hold the slot.
-    if (item.kind === 'decision') {
-      await clients.release(item.slot_id).catch(() => undefined);
-      log.warn('decision item refused', { step_run_id: item.step_run_id });
-      return false;
-    }
     running++;
     try {
       const state: ClaimState = { detached: false };
@@ -352,6 +347,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
   async function resume(row: ClaimedSession): Promise<void> {
     const state: ClaimState = { detached: false, sessionId: row.session_id };
     const held = { id: row.claim_id, generation: row.generation };
+    const item: Admission = { step_run_id: row.step_run_id, slot_id: row.slot_id! };
     let started = false;
     // Shutting down while the session is followed: leave the session, its claim and sandbox for the next
     // pass (runClaim tears down at once). Once execute has returned, teardown goes ahead as usual.
@@ -360,22 +356,23 @@ export function createCoordinator(deps: CoordinatorDeps) {
       started = true;
       try {
         const claims = await verifyClaim(ctx);
-        if (!claims) {
-          await orphan(row, { abandon: false, releaseSlot: false });
-          return failed('capability_mismatch');
-        }
-        const session = sessionDeps(ctx, state, shutdown.signal, rowLedger(row), claims);
-        if (row.sandbox_id) {
-          if (sandboxIdForClaim(claims) === row.sandbox_id) {
-            ctx.registerSandbox(row.sandbox_id);
-            ctx.sandboxStarted();
-            state.sandboxId = row.sandbox_id;
-            registry.track(row.session_id, row.sandbox_id, ctx.capability);
-          } else {
-            log.warn('reattached sandbox is not this claim\'s', { step_run_id: row.step_run_id });
+        if (claims) {
+          // The persisted row is shared by both kinds. The refreshed grant identifies the
+          // scope of this claim, including which finishing route runClaim must use.
+          item.kind = ctx.kind = claims.reach === 'read' ? 'decision' : 'step';
+          const session = sessionDeps(ctx, state, shutdown.signal, rowLedger(row), claims);
+          if (item.kind === 'step' && row.sandbox_id) {
+            if (sandboxIdForClaim(claims) === row.sandbox_id) {
+              ctx.registerSandbox(row.sandbox_id);
+              ctx.sandboxStarted();
+              state.sandboxId = row.sandbox_id;
+              registry.track(row.session_id, row.sandbox_id, ctx.capability);
+            } else {
+              log.warn('reattached sandbox is not this claim\'s', { step_run_id: row.step_run_id });
+            }
           }
+          return await resumeSession(session, ctx, row);
         }
-        return await resumeSession(session, ctx, row);
       } catch (error) {
         state.detached = true;
         throw error;
@@ -383,6 +380,10 @@ export function createCoordinator(deps: CoordinatorDeps) {
         shutdown.signal.removeEventListener('abort', leave);
         finishClaim(state);
       }
+      // There is no trusted claim kind. Stop the session and let runClaim
+      // release the slot and abandon the claim without sending a report.
+      await orphan(row, { abandon: false, releaseSlot: false });
+      throw new StepStopped('capability_mismatch');
     };
     // A takeover that starts after shutdown began is left at once (an aborted signal fires no listener).
     if (shutdown.signal.aborted) leave();
@@ -399,7 +400,6 @@ export function createCoordinator(deps: CoordinatorDeps) {
       }
       await giveBack(step, current);
     };
-    const item: Admission = { step_run_id: row.step_run_id, slot_id: row.slot_id!, kind: 'step' };
     try {
       await withStep(row.step_run_id, () => runClaim(item, claim, shutdown.signal));
     } finally {

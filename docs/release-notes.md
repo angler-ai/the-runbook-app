@@ -2,6 +2,30 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.1
+
+- **Approval decisions on the Anthropic Runner.** Runbooks can opt in to
+  agent decisions for routine approvals. Review sessions use read-only
+  Runbook context and cite successful tool calls when choosing an option.
+  Set a cost cap on the approval or its agent. Reviews that fail or need
+  external MCP tools abstain, leaving the approval open for a person.
+  Approval of destructive steps still requires a person.
+- **Native approval decisions on GKE and in mixed installations.**
+  Runner-api now advertises decision support for the Runbook runner when
+  the worker, gateway and vault all support the contract. GKE installs,
+  including those with only the Runbook runner, did not advertise it
+  before, so approvals that opt in to agent decisions start being decided
+  by agents after this update. On GKE, runner-api can now reach the
+  gateway's control port for the health check.
+
+### Upgrade order
+
+Update the core and sign-in service first, then update all runner processes
+together. On GKE, apply the updated Terraform module so `runner-api` can
+reach the gateway control port for the decision health check. On Compose
+with both runners, use this release's Compose file and set `worker_url`
+to `http://runner-worker:8094` on the native entry in `RUNNER_RUNNERS`.
+
 ## 0.2.0
 
 ### Highlights

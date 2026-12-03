@@ -42,6 +42,8 @@ export interface Config {
   coreToken?: string;
   metricsToken?: string;
   coreWebhookSecret?: string;
+  /** Gateway control address for runner-api's unauthenticated decision probe. */
+  decisionGatewayUrl?: string;
   /** This process's own database role (api, worker, vault). */
   databaseUrl?: string;
   /** The scheduler's database role (api only; the scheduler runs in api in v1). */
@@ -269,6 +271,7 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
 
   if (role === 'api') {
     config.internalListen = listenAddress('RUNNER_INTERNAL_LISTEN', 8094);
+    config.decisionGatewayUrl = url('RUNNER_DECISION_GATEWAY_URL', false, internalSchemes);
     if (config.internalListen.port === listen.port) problems.push('RUNNER_INTERNAL_LISTEN must use a separate port');
     config.metricsToken = secret('RUNNER_METRICS_TOKEN');
     const webhookSecret = get('RUNNER_CORE_WEBHOOK_SECRET');

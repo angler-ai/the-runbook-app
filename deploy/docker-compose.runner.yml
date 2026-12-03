@@ -1,6 +1,6 @@
 # Included by both native Compose editions. Enable with --profile runner.
 x-runner: &runner
-  image: ${RUNNER_IMAGE:-ghcr.io/angler-ai/runbook-runner:0.2.0}
+  image: ${RUNNER_IMAGE:-ghcr.io/angler-ai/runbook-runner:0.2.1}
   profiles: [runner]
   restart: unless-stopped
   read_only: true
@@ -46,6 +46,8 @@ services:
 
   runner-api:
     <<: *runner
+    environment:
+      RUNNER_DECISION_GATEWAY_URL: http://runner-gateway-control:8092
     # Optional install-defined presets for the Add connection form. Add one
     # line to runner-config/api.env and recreate runner-api, for example:
     #   RUNNER_CONNECTION_PRESETS=[{"name":"Internal data","url":"https://mcp.example.com/mcp","auth":"oauth","description":"Company data tools","oauth":{"scopes":["openid","email"],"extra_parameters":{"prompt":"consent"}},"default_label":"read"}]

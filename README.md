@@ -121,7 +121,7 @@ same runbook tools, approvals, budgets and audit.
 | Network access from the sandbox | Through Runbook's egress gateway, limited to the agent's hosts | Limited to the agent's allowed hosts (unrestricted only if your policy allows) and the step's vault MCP server hosts; no package managers | Through Runbook's egress gateway, limited to the agent's hosts | Limited to the agent's allowed hosts (unrestricted only if your policy allows) and the step's vault MCP server hosts; no package managers | Through Runbook's egress gateway, limited to the agent's hosts | Your own |
 | Custom sandbox image and setup script | Yes | No | Yes | No | Yes | Not applicable |
 | Web search and fetch | No | Off unless your policy allows | Off unless your policy allows | Off unless your policy allows | Off unless your policy allows | Your agent's own |
-| Agent approval decisions | Yes, opt-in for routine approvals | No | No | No | No | Through the CLI or MCP where the approval allows it |
+| Agent approval decisions | Yes, opt-in for routine approvals | Yes, opt-in for routine approvals | Yes, opt-in for routine approvals | Yes, opt-in for routine approvals | Yes, opt-in for routine approvals | Through the CLI or MCP where the approval allows it |
 | Destructive steps | A person approves first | A person approves first | A person approves first | A person approves first | A person approves first | A person approves first |
 | Cost limits | Runbook budgets, checked on every model call | Runbook budgets plus a hard session budget per step | Runbook budgets plus a hard session budget per step | Runbook budgets plus a hard session budget per step | Runbook budgets plus a hard session budget per step | Not tracked by Runbook |
 | Transcripts and audit in Runbook | Yes | Yes | Yes | Yes | Yes | Logs and evidence your agent reports |
@@ -141,7 +141,7 @@ same runbook tools, approvals, budgets and audit.
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.2.0
+## Upgrade to v0.2.1
 
 1. Back up and update the core and sign-in service together. Use
    `deploy/update.sh` for Docker Compose or `npm run update` from
@@ -149,15 +149,23 @@ same runbook tools, approvals, budgets and audit.
    updating the runner.
 2. Update the runner, all of its processes together. Its migrations run
    first (the Compose `runner-migrate` service or the GKE migration job).
-3. If you have Claude API providers, set each one's `workspace_id` to a
+   On GKE, apply the updated Terraform module so `runner-api` can reach the
+   gateway control port for the decision health check. On Compose with both
+   runners, use this release's Compose file and set `worker_url` to
+   `http://runner-worker:8094` on the native entry in `RUNNER_RUNNERS`.
+
+If you're upgrading from 0.1.x, also complete the following v0.2.0 steps.
+
+1. If you have Claude API providers, set each one's `workspace_id` to a
    dedicated Claude Console workspace (`wrkspc_...`) with
    `runbook runner provider update`: Runbook now refuses a provider without
    one, or one that names the Default Workspace.
-4. If you used the built-in company MCP connection preset, add your server
+2. If you used the built-in company MCP connection preset, add your server
    with `RUNNER_CONNECTION_PRESETS` (or Terraform's
    `runner_connection_presets`).
 
-See the [release notes](https://docs.therunbook.app/changelog/#020) and
+See the [v0.2.1 release notes](https://docs.therunbook.app/changelog/#021),
+[v0.2.0 release notes](https://docs.therunbook.app/changelog/#020) and
 [upgrade guide](https://docs.therunbook.app/operating/upgrades/) for the
 edition-specific steps.
 

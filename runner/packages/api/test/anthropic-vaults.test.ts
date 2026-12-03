@@ -172,9 +172,7 @@ describe.skipIf(!hasTestDatabase)('Anthropic vault storage in runner-api', () =>
     } finally {
       claims.destructive = false;
     }
-    // A step with read reach may not write: only read tools, and write_allowed is false.
-    // A grant with read reach may not write: only read tools, and write_allowed is false. (The step view refuses
-    // read reach for the Anthropic runner today, so this is the computation it shares.) As at the gateway, it then
+    // A grant with read reach may not write: only read tools, and write_allowed is false. As at the gateway, it then
     // uses only a read-labelled credential among its connections.
     const { rows: [{ config }] } = await pool.query('SELECT config FROM agent_versions WHERE id = $1', [versionId]);
     const read = { ...claims, reach: 'read' as const, connections: ['linear_vault'] };

@@ -1,4 +1,3 @@
-import { Link } from '@tanstack/react-router';
 import { useRunnerStatus } from '../runner/api';
 import { SetupCard } from '../runner/presentation';
 import { useMemo, useState } from 'react';
@@ -179,15 +178,9 @@ export function OrganizationAdminPage() {
         description={`Organization settings, access, and credentials for ${org?.title ?? 'the organization'}.`}
       />
 
-      {runner.data && (
+      {runner.data?.status === 'none' && (
         <div className="mb-6">
-          {runner.data.status === 'none' ? (
-            <SetupCard admin={isOwnerOrAdmin} />
-          ) : (
-            <Link to="/runner/overview" className="text-accent underline">
-              Runner
-            </Link>
-          )}
+          <SetupCard admin={isOwnerOrAdmin} />
         </div>
       )}
       <Tabs value={tab} onValueChange={setTab} className="gap-6">

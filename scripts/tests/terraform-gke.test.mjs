@@ -401,9 +401,15 @@ run "runner" {
         { name: 'RUNNER_RETENTION_ARCHIVE_STORE', value: 'gs://runbook-plan-fixture-rb-archives' },
         { name: 'RUNNER_SANDBOX_IMAGE', value: `ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}` },
         { name: 'RUNNER_SANDBOX_APPROVED_IMAGES', value: `ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}` },
+        { name: 'RUNNER_DECISION_GATEWAY_URL', value: 'http://runner-gateway.runbook-runner.svc.cluster.local:8092' },
         { name: 'RUNNER_GKE_WORKER_URL', value: 'http://runner-worker.runbook-runner.svc.cluster.local:8094' },
         { name: 'RUNNER_INSTALL_WORKER_CAPACITY', value: '1' });
       apiEnv.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
+      // Allow the API to reach the gateway's private decision health endpoint.
+      const gatewayIngress = expected['kubernetes_network_policy_v1.runner["gateway"]'].spec[0].ingress;
+      const fromApi = structuredClone(gatewayIngress[0]);
+      fromApi.from[0].pod_selector[0].match_labels['runbook.dev/process'] = 'api';
+      gatewayIngress.unshift(fromApi);
       const vaultEnv = expected['kubernetes_manifest.runner["vault"]'].manifest.spec.template.spec.containers[0].env;
       vaultEnv.push({ name: 'RUNNER_DB_POOL_SIZE', value: '4' });
       vaultEnv.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));

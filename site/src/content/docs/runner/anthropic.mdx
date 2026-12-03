@@ -259,9 +259,16 @@ Anthropic also bills the runtime of each session. That charge is separate: the s
 
 Per-step effort is set on the model profile, not on the step.
 
+## Approval decisions
+
+Routine approvals can opt in to decisions by an Anthropic Runner agent. The review session has only read-only Runbook context tools, plus `decide` and `abstain`. Review sessions use a restricted cloud environment, including reviews by agents configured for self-hosted task sandboxes. Built-in tools, MCP servers, and vaults are disabled. The agent must cite successful calls as `[call N]` when choosing an option. An abstention leaves the approval open for a person. Destructive steps still require a person's approval.
+
+Set a cost cap on the approval or its agent, or the review abstains with `max_cost_unset`.
+Failed reviews leave an abstention reason such as `timeout` or `budget_reached`.
+Anthropic Runner reviews have no MCP tools, including the read-only tools available to the Runbook runner, so reviews that need evidence from an outside system abstain.
+
 ## What Anthropic agents can't do
 
-- **Approval decisions.** Decision work stays on the first runner. The core refuses to give a decision to an Anthropic runner, and the agent editor says approvals aren't available.
 - **Memory stores, outcomes and rubrics, multiagent rosters, scheduled deployments, and file or GitHub resources.** Managed Agents offers these, but Runbook doesn't use them yet.
 - **Step network options beyond the allowed hosts.** A step's `network` option narrows the agent's allowed hosts and can't add others. In the cloud mode the step's sandbox can reach only the hosts it names, even when unrestricted network is on, plus the host of each of the step's [vault MCP servers](#mcp-tools-and-write-permissions), and Runbook keeps a separate Anthropic environment for each such host set. Self-hosted sandboxes apply it in Runbook's egress gateway, as the first runner does.
 

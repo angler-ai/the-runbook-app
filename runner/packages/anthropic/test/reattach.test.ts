@@ -12,6 +12,7 @@ import type { FakeSession, FakeTurn } from '@runbook/runner-anthropic/test-utils
 import {
   API_KEY, capabilityFor, claimsOf, coordinatorHarness, waitFor,
 } from '@runbook/runner-anthropic/test-utils/coordinator';
+import { claimedDecision } from '@runbook/runner-anthropic/test-utils/core';
 import type { AnthropicSessionRow } from '@runbook/runner-anthropic/types';
 
 const NOW = 1_764_000_000_000;
@@ -20,7 +21,7 @@ afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
 });
 
-const MEMORY: FakeTurn = { customToolUse: { name: 'search_memory', input: { q: 'logs' } } };
+const MEMORY = { customToolUse: { name: 'search_memory', input: { q: 'logs' } } };
 const RUNS: FakeTurn = { customToolUse: { name: 'search_runs', input: { q: 'nightly' } } };
 const SUBMIT: FakeTurn = { customToolUse: { name: 'submit_result', input: {
   outputs: { status: 'ok' }, summary: 'Logs are clean.', evidence: [{ claim: 'memory and runs', tool_call_ids: ['call 1', 'call 2'] }],
@@ -295,4 +296,57 @@ it('takeover_after_shutdown_is_detached', async () => {
   expect(h.clients.released).toEqual([]);
   expect(h.clients.ended).toEqual([]);
   expect(h.api.sessions.get('sr_1')).toMatchObject({ status: 'running' });
+});
+
+it('decision_reattach_answers_once', async () => {
+  const { h, session } = await abandoned([MEMORY, {
+    customToolUse: { name: 'decide', input: { option: 'ship', comment: 'Checks passed.', evidence: ['[call 1]'] } },
+  }, { end: 'end_turn' }], true);
+  h.core.step = claimedDecision();
+  const readOnly = { ...h.deps, verifier: {
+    verifyCapability: async (token: string) => ({ ...claimsOf(token), reach: 'read' as const }),
+  } };
+  const coordinator = createCoordinator(readOnly);
+  stops.push(() => coordinator.close());
+  expect(await coordinator.reattach()).toBe(1);
+  await waitFor(() => h.clients.decisions.length === 1, 'the decision');
+  expect(h.clients.decisions).toMatchObject([{ claim: { id: 'cl_sr_1', generation: 1 },
+    outcome: { decision: { option: 'ship', comment: 'Checks passed.', evidence: ['[call 1]'] } } }]);
+  expect(h.clients.reports).toEqual([]);
+  expect(h.core.contextReads('memory')).toBe(0);
+  const results = sentOf(session, 'user.custom_tool_result').map((event) => event['custom_tool_use_id']);
+  expect(results).toHaveLength(2);
+  expect(new Set(results).size).toBe(2);
+  expect(h.api.settlements).toHaveLength(1);
+});
+
+it('a reattached decision cannot cite a sibling call even if its result was already sent', async () => {
+  const { h, session } = await abandoned([{ customToolUses: [
+    MEMORY.customToolUse,
+    { name: 'decide', input: { option: 'ship', comment: 'Checks passed.', evidence: ['[call 1]'] } },
+  ] }, { end: 'end_turn' }], true);
+  h.core.step = claimedDecision();
+  const coordinator = createCoordinator({ ...h.deps, verifier: {
+    verifyCapability: async (token: string) => ({ ...claimsOf(token), reach: 'read' as const }),
+  } });
+  stops.push(() => coordinator.close());
+  expect(await coordinator.reattach()).toBe(1);
+  await waitFor(() => h.clients.decisions.length === 1, 'the abstention');
+  expect(h.clients.decisions[0]?.outcome.decision).toEqual({ reason: 'Agent ended without a decision.' });
+  expect(sentOf(session, 'user.custom_tool_result')[1]).toMatchObject({ is_error: true });
+});
+
+it('reattaching a possible decision with a mismatched capability skips both report routes', async () => {
+  const { h, session } = await abandoned([MEMORY], false);
+  h.core.step = claimedDecision();
+  const coordinator = createCoordinator({ ...h.deps, verifier: {
+    verifyCapability: async (token: string) => ({ ...claimsOf(token), reach: 'read' as const, sub: 'other' }),
+  } });
+  stops.push(() => coordinator.close());
+  expect(await coordinator.reattach()).toBe(1);
+  await waitFor(() => h.clients.released.length === 1, 'slot release');
+  expect(h.api.sessions.get('sr_1')?.status).toBe('orphaned');
+  expect(sentOf(session, 'user.interrupt')).toHaveLength(1);
+  expect(h.clients.reports).toEqual([]);
+  expect(h.clients.decisions).toEqual([]);
 });

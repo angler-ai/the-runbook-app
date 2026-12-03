@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import type { Agent } from '../agents/AgentConfiguration';
 import type { ActivityData } from '../agents/AgentActivity';
-import { sharedWith } from './resources';
+import { providerKindLabel, sharedWith } from './resources';
 import { selectClasses, textLink } from './runnerForms';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
@@ -301,10 +301,12 @@ export function Overview({
       .reduce((total, item) => total + Number(item.cost_usd), 0);
   const compute = spent('compute');
   const model = spent('model');
-  const backend = groups.data?.items.find(
-    ({ sandbox }) => sandbox?.backend || sandbox?.type,
-  )?.sandbox;
+  const backend = groups.data?.items.find(({ group_id }) => group_id === root?.key)?.sandbox;
   const installType = backend?.backend ?? backend?.type;
+  const platforms =
+    root?.kind === 'anthropic'
+      ? [...new Set(providerTypes?.map(providerKindLabel))]
+      : [installType === 'gke' ? 'GKE' : installType && sentenceCase(installType)];
   const totals = groups.data?.items;
   const sum = (key: 'busy_ms' | 'idle_ms' | 'idle_stops') =>
     totals?.some((group) => group[key] != null)
@@ -326,9 +328,8 @@ export function Overview({
             />
           </div>
           <p className="mt-2 text-xs text-fg-muted">
-            {[status.version && `v${status.version}`, installType && sentenceCase(installType)]
-              .filter(Boolean)
-              .join(' · ') || 'Version unavailable'}
+            {[status.version && `v${status.version}`, ...platforms].filter(Boolean).join(' · ') ||
+              'Version unavailable'}
           </p>
         </section>
         <div className="sm:order-last sm:col-span-3">
@@ -481,7 +482,7 @@ export function Overview({
           group.all_projects ? (
             // Task 16c: saving a list here would quietly narrow the group.
             <p key={group.id} className="mt-3 text-sm">
-              {group.name} ({runnerKind(group.kind)}) is available to all projects. Choose projects
+              {root?.title ?? runnerKind(group.kind)} is available to all projects. Choose projects
               in{' '}
               <a className={textLink} href="/settings/organization?tab=runners">
                 Organization settings › Runners
@@ -502,7 +503,7 @@ export function Overview({
             >
               <fieldset className="grid gap-2" disabled={!editable || assignment.isPending}>
                 <legend className="text-sm font-medium">
-                  {group.name} ({runnerKind(group.kind)})
+                  {root?.title ?? runnerKind(group.kind)}
                 </legend>
                 {projects.map((project) => (
                   <label className="flex items-center gap-2 text-sm" key={project.id}>

@@ -1,9 +1,11 @@
 import type pg from 'pg';
 import type { RunnerEntry } from '@runbook/runner-shared/config';
+import { DECISION_CONTRACT, DECISION_CONTRACT_HEADER } from '@runbook/runner-shared/contracts/core';
 import { RUNNER_VERSION } from '@runbook/runner-shared/version';
 
 /** A state a runner reported for itself (the Anthropic coordinator posts its own). */
 export interface RunnerState {
+  decision_contract?: number;
   status: string;
   running: number;
   capacity: number;
@@ -24,7 +26,8 @@ export class RunnerStates {
   get(runnerId: string, now = Date.now()): RunnerState | undefined {
     const state = this.states.get(runnerId);
     if (!state || now - state.at > RUNNER_STATE_TTL_MS) return undefined;
-    return { status: state.status, running: state.running, capacity: state.capacity };
+    const { at: _at, ...report } = state;
+    return report;
   }
 }
 
@@ -35,6 +38,8 @@ interface HeartbeatOptions {
   runners: readonly RunnerEntry[];
   states: RunnerStates;
   pool: pg.Pool;
+  gatewayUrl?: string;
+  vaultUrl?: string;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -72,7 +77,18 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
     // is listening without invoking the privileged wake route.
     const ready = await fetcher(runner.worker_url!, { signal: AbortSignal.timeout(5000), redirect: 'error' })
       .then(async (response) => { await response.body?.cancel(); return true; }, () => false);
-    return { id: runner.id, status: ready ? 'ready' : 'offline', capacity: runner.capacity, running, version };
+    const supportsDecisions = ready && options.gatewayUrl && options.vaultUrl &&
+      (await Promise.all([runner.worker_url!, options.gatewayUrl, options.vaultUrl].map(async (url) => {
+        try {
+          const response = await fetcher(`${url}/health/decision`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+          await response.body?.cancel();
+          return response.status === 204 && response.headers.get(DECISION_CONTRACT_HEADER) === String(DECISION_CONTRACT);
+        } catch {
+          return false;
+        }
+      }))).every(Boolean);
+    return { id: runner.id, status: ready ? 'ready' : 'offline', capacity: runner.capacity, running, version,
+      ...(supportsDecisions && { decision_contract: DECISION_CONTRACT }) };
   }));
   const response = await fetcher(`${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}/heartbeat`, {
     method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },

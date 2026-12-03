@@ -112,11 +112,9 @@ pub fn message_for(code: &str, path: &str) -> String {
                     "The vault at {path} holds a credential for the same MCP server or secret name as another selected vault."
                 )
             } else {
-                "Two selected vaults hold a credential for the same MCP server or secret name.".into()
+                "Two selected vaults hold a credential for the same MCP server or secret name."
+                    .into()
             }
-        }
-        "spec.agent_runner_cannot_decide" => {
-            "This agent runs on the Anthropic Runner, which can't make approval decisions yet. Use an agent on the Runner.".into()
         }
         "spec.agent_approval_destructive" => {
             if at_path {

@@ -49,10 +49,10 @@ it('heartbeats_every_configured_runner', async () => {
     { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version },
     { id: 'rn_anthropic', status: 'offline', capacity: 20, running: 3, version },
   ]);
-  states.report('rn_anthropic', { status: 'ready', running: 4, capacity: 16 }, 2_000);
+  states.report('rn_anthropic', { status: 'ready', running: 4, capacity: 16, decision_contract: 1 }, 2_000);
   expect((await beat(3_000)).runners).toEqual([
     { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version },
-    { id: 'rn_anthropic', status: 'ready', running: 4, capacity: 16, version },
+    { id: 'rn_anthropic', status: 'ready', running: 4, capacity: 16, decision_contract: 1, version },
   ]);
   // A state the coordinator stopped refreshing expires.
   expect((await beat(2_000 + 91_000)).runners)
@@ -68,4 +68,32 @@ it('reports_the_runner_release_from_its_package_version', async () => {
   expect(RUNNER_VERSION).toBe(await packageVersion('../../../package.json'));
   expect(RUNNER_VERSION).toBe(await packageVersion('../../shared/package.json'));
   expect(RUNNER_VERSION).toMatch(/^[A-Za-z0-9_.+-]{1,64}$/);
+});
+
+it.each([undefined, 'worker', 'gateway', 'vault'])('advertises native decisions only when all three services support them (%s unavailable)', async (unavailable) => {
+  const query = vi.fn().mockResolvedValue({ rows: [] });
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/health/decision') {
+      return new Response(null, { status: 204, headers: {
+        'runbook-decision-contract': url.hostname === unavailable ? '2' : '1',
+      } });
+    }
+    return new Response(null, { status: url.hostname === 'worker' ? 404 : 204 });
+  });
+  const states = new RunnerStates();
+  states.report(ANTHROPIC.id, { status: 'ready', capacity: 20, running: 0, decision_contract: 1 });
+  await sendInstallationHeartbeat({
+    coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', states, runners: [NATIVE, ANTHROPIC],
+    pool: { query } as unknown as pg.Pool, fetch: fetcher, gatewayUrl: 'http://gateway', vaultUrl: 'http://vault',
+  });
+  const { runners } = JSON.parse(fetcher.mock.lastCall?.[1]?.body as string);
+  expect(runners).toEqual([
+    { id: NATIVE.id, status: 'ready', capacity: 2, running: 0, version: RUNNER_VERSION,
+      ...(unavailable === undefined && { decision_contract: 1 }) },
+    { id: ANTHROPIC.id, status: 'ready', capacity: 20, running: 0, version: RUNNER_VERSION, decision_contract: 1 },
+  ]);
+  for (const service of ['worker', 'gateway', 'vault']) {
+    expect(fetcher).toHaveBeenCalledWith(`http://${service}/health/decision`, expect.objectContaining({ redirect: 'error' }));
+  }
 });

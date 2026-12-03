@@ -41,7 +41,7 @@ From the repository root, set the variables for your install and register the ru
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.2.0
+export RUNNER_VERSION=0.2.1
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .
@@ -118,7 +118,7 @@ The Anthropic Runner is optional. It joins the installation you just registered 
 1. As an organization owner, issue a single-use join token with `runbook runner join-token --org "$ORG_ID"`. It expires after an hour.
 2. Join the runner with `kind` set to `anthropic` and a new group ID, as the [GKE steps](/runner/gke/#register-the-runner) show for the first runner. Keep the `runner_id` and `claim_token`.
 3. Copy `deploy/runner-config/anthropic.env.example` and `anthropic-sandbox.env.example` to `anthropic.env` and `anthropic-sandbox.env`. Put the claim token and the matching peer tokens in them.
-4. In `api.env`, `gateway.env`, `sandbox-ctl.env` and `vault.env`, set `RUNNER_RUNNERS` to a JSON list of both runners. Each entry has `id`, `group_id`, `kind` (`native` or `anthropic`) and `capacity`. Remove `RUNNER_GKE_WORKER_URL` and `RUNNER_INSTALL_WORKER_CAPACITY` from those files.
+4. In `api.env`, `gateway.env`, `sandbox-ctl.env` and `vault.env`, set `RUNNER_RUNNERS` to a JSON list of both runners. Each entry has `id`, `group_id`, `kind` (`native` or `anthropic`) and `capacity`. Give the native entry `worker_url` (`http://runner-worker:8094` in Compose): without it the Runbook runner gets no heartbeat or decision support. Use the Compose file from this release. Remove `RUNNER_GKE_WORKER_URL` and `RUNNER_INSTALL_WORKER_CAPACITY` from those files.
 5. Start both profiles: `docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile runner --profile anthropic up -d`.
 
 The [Compose guide](https://github.com/angler-ai/the-runbook-app/blob/main/deploy/README.md#optional-anthropic-compose-profile) lists the process tokens. The coordinator and the self-hosted sandbox worker run in the `anthropic` profile and reach Anthropic over HTTPS. Then follow [Set up the Claude API platform](/runner/anthropic/#set-up-the-claude-api-platform).
