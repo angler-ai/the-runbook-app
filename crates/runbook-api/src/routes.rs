@@ -112,6 +112,13 @@ pub const MANIFEST: &[Route] = &[
         Mfa::Sensitive("Issues a credential or authorizes credential issuance"),
     ),
     api(
+        "POST",
+        "/v1/orgs/{org}/runner/join-tokens",
+        Area::Runners,
+        Kind::Public,
+        Mfa::Sensitive("Issues a credential or authorizes credential issuance"),
+    ),
+    api(
         "PUT",
         "/v1/orgs/{org}/runner/groups/{g}/projects",
         Area::Runners,

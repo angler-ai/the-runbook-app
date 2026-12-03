@@ -39,7 +39,7 @@ pub fn openapi() -> Value {
     register!(requests; MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
     register!(requests; StepLogPage);
     register!(requests; Jwks, RunnerBootstrapRequest, RunnerBootstrapView, RunnerRegisterRequest,
-        RunnerRegisteredView, RunnerJoinRequest, RunnerJoinedView, RunnerHeartbeatRequest,
+        RunnerRegisteredView, RunnerJoinTokenView, RunnerJoinRequest, RunnerJoinedView, RunnerHeartbeatRequest,
         RunnerStatusView, RunnerGroupRegistryView, RunnerGroupProjectsRequest, RunnerVaultIdentityRequest, AgentDirectoryEntry, RunnerWaitingRequest,
         RunnerEventRequest, RunnerDecideRequest, RunnerAbstainRequest, ApprovalAgentNote, ReadyStepPage, RunnerMemoryProposal, RunnerSkillPin, GrantRequest, GrantView, GrantRevokedRequest);
     register!(requests; CreateTokenRequest, TokenView, TokenSecretView, TokenPage);

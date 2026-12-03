@@ -34,8 +34,20 @@ import {
 import { InviteMemberDialog } from './InviteMemberDialog';
 import { CreateTeamDialog } from './CreateTeamDialog';
 import { CreateServiceTokenDialog } from './CreateServiceTokenDialog';
-import { FolderKanban, Key, Lock, Mail, Plus, Shield, UserPlus, Users, X } from 'lucide-react';
+import {
+  FolderKanban,
+  Key,
+  Lock,
+  Mail,
+  Plus,
+  Server,
+  Shield,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { OrgProjectsTab } from './OrgProjectsTab';
+import { OrgRunnersTab } from './OrgRunnersTab';
 import { OrgSecurityTab } from '../mfa/OrgSecurityTab';
 import { useMySecurity, useResetMemberMfa } from '../mfa/hooks';
 import { TokenReplacementBadge } from '../settings/TokenReplacementBadge';
@@ -54,7 +66,7 @@ export function OrganizationAdminPage() {
     const search = useSearch({ strict: false }) as { tab?: string };
     if (
       search?.tab &&
-      ['members', 'projects', 'teams', 'tokens', 'security'].includes(search.tab)
+      ['members', 'projects', 'runners', 'teams', 'tokens', 'security'].includes(search.tab)
     ) {
       initialTab = search.tab;
     }
@@ -72,6 +84,12 @@ export function OrganizationAdminPage() {
   const runner = useRunnerStatus(me.data?.org.id);
   const isOwnerOrAdmin = me.data?.org.role === 'owner' || me.data?.org.role === 'admin';
   const isOwner = me.data?.org.role === 'owner';
+  // Task 16c: the Runners tab, once a runner has joined (a group exists).
+  const runnerStatus =
+    runner.data && runner.data.status !== 'none' && runner.data.groups.length > 0
+      ? runner.data
+      : undefined;
+  const runnerAdmin = Boolean(me.data?.credential.scopes?.includes('runner:admin'));
   const resetMfaMutation = useResetMemberMfa(orgId);
 
   async function resetMfa(user: DirectoryUserView) {
@@ -185,6 +203,12 @@ export function OrganizationAdminPage() {
             <FolderKanban className="size-4" />
             <span>Projects</span>
           </TabsTrigger>
+          {runnerStatus ? (
+            <TabsTrigger value="runners" className="gap-2">
+              <Server className="size-4" />
+              <span>Runners</span>
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="teams" className="gap-2">
             <Shield className="size-4" />
             <span>Teams</span>
@@ -466,6 +490,15 @@ export function OrganizationAdminPage() {
           <OrgSecurityTab orgId={orgId} isOwner={isOwner} />
         </TabsContent>
 
+        {runnerStatus ? (
+          <TabsContent value="runners">
+            <OrgRunnersTab
+              status={runnerStatus}
+              canEdit={isOwnerOrAdmin && runnerAdmin}
+              refreshing={runner.isFetching}
+            />
+          </TabsContent>
+        ) : null}
         <TabsContent value="projects">
           <OrgProjectsTab canEdit={isOwnerOrAdmin && hasProjectAdminScope} />
         </TabsContent>

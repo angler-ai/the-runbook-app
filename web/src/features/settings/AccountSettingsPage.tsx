@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
+import { AboutSection } from './AboutSection';
 import { EmailPreferencesSection } from './EmailPreferencesSection';
 import { ProfileSection } from '../profile/ProfileSection';
 import { Button } from '../../ui/primitives/button';
@@ -81,7 +82,7 @@ export function AccountSettingsPage() {
   return (
     <main className="w-full">
       <div className="mb-6 grid gap-1">
-        <h1 className="text-xl font-semibold text-fg">Account settings</h1>
+        <h1 className="text-xl font-semibold text-fg">Profile</h1>
         <p className="text-sm text-fg-muted">
           Your profile, email notifications, sessions, personal tokens and connected apps.
         </p>
@@ -381,6 +382,10 @@ export function AccountSettingsPage() {
           )}
         </TabsContent>
       </Tabs>
+
+      <div className="mt-8 rounded-md border border-border bg-surface p-4">
+        <AboutSection />
+      </div>
     </main>
   );
 }

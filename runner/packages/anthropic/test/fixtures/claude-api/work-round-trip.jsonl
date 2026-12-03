@@ -1,0 +1,5 @@
+{"method":"GET","route":"/v1/environments/{environment}/work/poll","query":{"block_ms":"999"},"worker_id":true}
+{"method":"POST","route":"/v1/environments/{environment}/work/{work}/ack","query":{}}
+{"method":"POST","route":"/v1/environments/{environment}/work/{work}/heartbeat","query":{"desired_ttl_seconds":"60","expected_last_heartbeat":"NO_HEARTBEAT"}}
+{"method":"POST","route":"/v1/sessions/{session}/events","query":{},"body":{"events":[{"type":"user.tool_result","is_error":false}]}}
+{"method":"POST","route":"/v1/environments/{environment}/work/{work}/stop","query":{},"body":{"force":false}}

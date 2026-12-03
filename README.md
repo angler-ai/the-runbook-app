@@ -98,6 +98,38 @@ if a person on call chooses `ship`.
   gateway for a live lease and a bound destination. The gateway applies
   credentials outside the sandbox.
 
+## Ways to run an agent step
+
+A step can run on Runbook's own runner, on the Anthropic Runner (Claude
+Managed Agents, on Anthropic's platform or on Google Cloud, with Anthropic's
+sandbox or a self-hosted one), or outside any runner. Every runner uses the
+same runbook tools, approvals, budgets and audit.
+
+| | Runbook runner | Anthropic agents, Anthropic sandbox | Anthropic agents, self-hosted (Runbook) sandbox | Claude on Google Cloud, Anthropic sandbox | Claude on Google Cloud, self-hosted (Runbook) sandbox | Other (steps run outside runners) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Who runs the agent loop | Runbook's runner worker | Anthropic (Claude Managed Agents) | Anthropic (Claude Managed Agents) | Anthropic (Claude Managed Agents) | Anthropic (Claude Managed Agents) | Your own agent, a script or a person |
+| Models | Claude (Claude API or Vertex AI), Gemini on Vertex AI, OpenAI-compatible | Claude | Claude | Claude | Claude | Any |
+| Where commands and file edits run | gVisor sandbox on your cluster | Anthropic's cloud sandbox | gVisor sandbox on your cluster | Anthropic's cloud sandbox | gVisor sandbox on your cluster | Wherever your agent runs |
+| Who bills the model | Your model provider | Anthropic | Anthropic | Google Cloud Marketplace | Google Cloud Marketplace | You |
+| Session runtime charge | None | Billed by Anthropic | Billed by Anthropic | Billed through Google Cloud | Billed through Google Cloud | None |
+| How Runbook signs in to the model | Provider key in Runbook's vault, or the cluster's Google identity for Vertex AI | Claude API key in Runbook's vault | Claude API key, plus an environment key from the Claude Console for each self-hosted environment | The cluster's Google identity (`roles/claude.user`), no key | The cluster's Google identity, no key | Not applicable |
+| What you run | Runner services and sandboxes | The Anthropic coordinator | Coordinator, sandbox worker and sandboxes | The Anthropic coordinator | Coordinator, sandbox worker and sandboxes | Nothing from Runbook |
+| Runbook tools (checklist, results, run context, memory) | Built in | Custom tools answered by Runbook | Custom tools answered by Runbook | Custom tools answered by Runbook | Custom tools answered by Runbook | CLI, MCP or REST API |
+| MCP servers through Runbook's gateway | Yes | Yes, as custom tools | Yes, as custom tools | Yes, as custom tools | Yes, as custom tools | Your agent's own MCP setup |
+| MCP servers and credentials in Anthropic's vault | No | Yes | Yes (MCP credentials only) | Yes | Yes (MCP credentials only) | No |
+| Secrets (API keys, passwords) for code in the sandbox | Placeholder swapped in by Runbook's gateway | Anthropic vault environment variables | Placeholder swapped in by Runbook's gateway | Anthropic vault environment variables | Placeholder swapped in by Runbook's gateway | Your own |
+| Network access from the sandbox | Through Runbook's egress gateway, limited to the agent's hosts | Limited to the agent's allowed hosts (unrestricted only if your policy allows) and the step's vault MCP server hosts; no package managers | Through Runbook's egress gateway, limited to the agent's hosts | Limited to the agent's allowed hosts (unrestricted only if your policy allows) and the step's vault MCP server hosts; no package managers | Through Runbook's egress gateway, limited to the agent's hosts | Your own |
+| Custom sandbox image and setup script | Yes | No | Yes | No | Yes | Not applicable |
+| Web search and fetch | No | Off unless your policy allows | Off unless your policy allows | Off unless your policy allows | Off unless your policy allows | Your agent's own |
+| Agent approval decisions | Yes, opt-in for routine approvals | No | No | No | No | Through the CLI or MCP where the approval allows it |
+| Destructive steps | A person approves first | A person approves first | A person approves first | A person approves first | A person approves first | A person approves first |
+| Cost limits | Runbook budgets, checked on every model call | Runbook budgets plus a hard session budget per step | Runbook budgets plus a hard session budget per step | Runbook budgets plus a hard session budget per step | Runbook budgets plus a hard session budget per step | Not tracked by Runbook |
+| Transcripts and audit in Runbook | Yes | Yes | Yes | Yes | Yes | Logs and evidence your agent reports |
+| Session history kept outside Runbook | None | At Anthropic, deleted on your transcript retention schedule | At Anthropic, deleted on your transcript retention schedule | At Anthropic, deleted on your transcript retention schedule | At Anthropic, deleted on your transcript retention schedule | Wherever your agent keeps it |
+| What leaves your infrastructure | Prompts and tool inputs and outputs, to your model provider | Prompts, tool inputs and outputs, and sandbox files, to Anthropic | Prompts and tool inputs and outputs, to Anthropic | Prompts, tool inputs and outputs, and sandbox files, to Anthropic through Google Cloud | Prompts and tool inputs and outputs, to Anthropic through Google Cloud | Whatever your agent sends |
+| Setup | Install the runner | Claude API key from the Claude Console | Claude API key, then one environment key per self-hosted environment | Marketplace subscription, Claude workspace ID and `roles/claude.user` | Same as Google Cloud with Anthropic sandbox | None: use the CLI, MCP or API |
+| Cloudflare edition | Not available | Not available | Not available | Not available | Not available | Available |
+
 ## Get started
 
 | You want to | Read |
@@ -109,19 +141,23 @@ if a person on call chooses `ship`.
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.1.1
+## Upgrade to v0.2.0
 
 1. Back up and update the core and sign-in service together. Use
    `deploy/update.sh` for Docker Compose or `npm run update` from
-   `cloudflare/`. Check that `GET /v1/meta` reports the new release and
-   `runner_contract_version` of at least 4 before updating the runner.
-2. If you already run a runner, stop old runner API instances before applying
-   its database migrations. Update the runner and register its vault identity
-   before entering credentials from the updated browser or CLI.
-3. Turn on organization MFA after verifying sign-in and reviewing who the
-   policy covers.
+   `cloudflare/`. Check that `GET /v1/meta` reports the new release before
+   updating the runner.
+2. Update the runner, all of its processes together. Its migrations run
+   first (the Compose `runner-migrate` service or the GKE migration job).
+3. If you have Claude API providers, set each one's `workspace_id` to a
+   dedicated Claude Console workspace (`wrkspc_...`) with
+   `runbook runner provider update`: Runbook now refuses a provider without
+   one, or one that names the Default Workspace.
+4. If you used the built-in company MCP connection preset, add your server
+   with `RUNNER_CONNECTION_PRESETS` (or Terraform's
+   `runner_connection_presets`).
 
-See the [release notes](https://docs.therunbook.app/changelog/#011) and
+See the [release notes](https://docs.therunbook.app/changelog/#020) and
 [upgrade guide](https://docs.therunbook.app/operating/upgrades/) for the
 edition-specific steps.
 

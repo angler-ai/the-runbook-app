@@ -45,7 +45,7 @@ export function evalOptions(args: string[]) {
   const tasks = selectTasks(values.tasks);
   if (!tasks.length) throw new Error('Invalid --tasks. Choose tuning, holdout, challenge, full, or a comma-separated list of unique exact task IDs.');
   if (values.provider !== 'anthropic' && !vertex) throw new Error('Choose --provider anthropic, vertex or vertex-gemini');
-  const project = values.project ?? process.env.GOOGLE_VERTEX_PROJECT ?? 'angler-dev';
+  const project = values.project ?? process.env.GOOGLE_VERTEX_PROJECT ?? 'example-project';
   const location = values.location ?? process.env.GOOGLE_VERTEX_LOCATION ?? 'global';
   if (vertex && (!/^[a-z0-9][a-z0-9-]*$/.test(project) || !/^[a-z0-9][a-z0-9-]*$/.test(location))) {
     throw new Error('Expected valid Vertex --project and --location');

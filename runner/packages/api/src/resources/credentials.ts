@@ -8,6 +8,7 @@ import { parseSealedBlob } from '@runbook/runner-shared/seal-client';
 import { credentialInput, exposedCredential } from '@runbook/runner-vault/credential-metadata';
 import { authorize } from '../authorize.ts';
 import { createProposal } from './proposals.ts';
+import { snapshotVaultTools } from './catalog.ts';
 import type { PublicRequest } from '../server.ts';
 
 function invalid(): never {
@@ -15,6 +16,16 @@ function invalid(): never {
 }
 
 export { credentialConfiguration } from '@runbook/runner-vault/credential-metadata';
+
+/**
+ * How long runner-api waits for the vault: a credential stored in an Anthropic
+ * vault makes the vault call Anthropic (and, sealing, list the MCP server's
+ * tools), each call bounded below this.
+ */
+export function vaultRelayTimeoutMs(operation: 'seal' | 'revoke' | 'destroy', storage: string): number {
+  void operation;
+  return storage === 'anthropic_vault' ? 27_000 : 10_000;
+}
 
 export function credentialState(current: { binding_hash: Buffer | null; status: string }, nextHash: Buffer): string {
   if (current.status === 'revoked') return 'revoked';
@@ -31,6 +42,15 @@ type CredentialRow = {
   label: string;
   status: string;
   binding_hash: Buffer | null;
+};
+
+/** The vault never writes through a provider in the default workspace or with another workspace's key. */
+const WORKSPACE_REFUSALS: Record<string, string> = {
+  'provider.anthropic_default_workspace':
+    'The provider must name its Anthropic workspace (wrkspc_…); the default workspace is never used. Nothing was stored.',
+  'provider.anthropic_workspace_mismatch': 'The provider\'s Claude API key doesn\'t belong to its workspace. Nothing was stored.',
+  'provider.anthropic_workspace_unverified':
+    'The provider\'s Claude API endpoint didn\'t say which workspace its key belongs to. Nothing was stored.',
 };
 
 export function credentialResources(pool: pg.Pool, dependencies: Config, sync = async () => {}) {
@@ -54,6 +74,16 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
           'oauth.binding_mismatch': 'The OAuth binding changed. Review the endpoints again.',
           'oauth.operation_conflict': 'This OAuth operation is no longer current.',
           'oauth.reconnect_required': 'Reconnect the MCP credential.',
+          'oauth.client_secret_required': 'Seal the OAuth client secret again before reconnecting: it went to the Anthropic vault.',
+          'credential.anthropic_vault_invalid': 'Anthropic vaults support OAuth clients using none, client_secret_basic or client_secret_post.',
+          'anthropic.vault_unavailable': 'The Anthropic vault is unavailable or refused the write. Nothing was stored.',
+          // A disconnect archives the connection under the revoke's rules: it's the disconnect that is retried.
+          'credential.anthropic_vault_cleanup_pending': path.endsWith('/disconnect')
+            ? 'A write to the Anthropic vault may have left a copy that could not be cleared yet. Try the disconnect again.'
+            : 'A write to the Anthropic vault may have left a copy that could not be cleared yet. Try the revoke again.',
+          'anthropic.vault_outcome_unknown':
+            'The outcome of the Anthropic vault write is unknown: retry it, or revoke the credential to clear any copy.',
+          ...WORKSPACE_REFUSALS,
         };
         const code = failure?.error?.code;
         if (code && Object.hasOwn(messages, code)) throw new HttpError(response.status, code, messages[code]!);
@@ -80,11 +110,32 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
           throw new HttpError(400, 'seal.placeholder', 'A sandbox placeholder cannot be used as a credential.');
         }
       }
-      if (response.status === 409) {
+      if (response.status === 404 || response.status === 409 || response.status === 422 || response.status === 502 || response.status === 503) {
         const failure = await response.json().catch(() => null) as { error?: { code?: string } } | null;
         if (failure?.error?.code === 'credential.revoked') {
           throw new HttpError(409, 'credential.revoked', 'The credential is revoked. Re-create it to use it again.');
         }
+        // Anthropic vault storage (design §6.6): the vault's own reasons, with fixed messages.
+        const anthropic: Record<string, string> = {
+          'credential.anthropic_vault_sharing': 'A credential stored in an Anthropic vault is shared with exactly one project.',
+          'credential.anthropic_vault_provider': 'Anthropic vault storage needs a Claude API or Claude on Google Cloud provider.',
+          'credential.anthropic_vault_immutable':
+            'Storage, provider, vault, project, URL, secret name and hosts are fixed once written to an Anthropic vault: revoke and re-create.',
+          'credential.anthropic_vault_write_pending':
+            'A write to the Anthropic vault may have left a copy: the project, URL and hosts stay fixed until the secret is written again or the credential is revoked.',
+          'credential.anthropic_vault_duplicate': 'The vault already holds a credential for this MCP server URL or secret name.',
+          'credential.anthropic_vault_missing': 'The credential is gone from its Anthropic vault: revoke it and create it again.',
+          'anthropic.vault_full': 'The vault holds 20 credentials. Choose or create another vault.',
+          'anthropic.vault_not_found': 'The project has no Anthropic vault with that name.',
+          'anthropic.vault_unavailable': 'The Anthropic vault is unavailable or refused the write. Nothing was stored.',
+          'credential.anthropic_vault_cleanup_pending':
+            'A write to the Anthropic vault may have left a copy that could not be cleared yet. Try the revoke again.',
+          'anthropic.vault_outcome_unknown':
+            'The outcome of the Anthropic vault write is unknown: retry it, or revoke the credential to clear any copy.',
+          ...WORKSPACE_REFUSALS,
+        };
+        const code = failure?.error?.code;
+        if (code && Object.hasOwn(anthropic, code)) throw new HttpError(response.status, code, anthropic[code]!);
       }
       const status = [400, 401, 403, 404, 409, 410].includes(response.status) ? response.status : 502;
       throw new HttpError(status, 'credential.vault_unavailable', 'credential operation refused');
@@ -139,8 +190,8 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
 
     if (identifier && (revoking || (method === 'DELETE' && !operation))) {
       const destroy = method === 'DELETE';
-      const { rows: [credential] } = await pool.query<{ project_id: string | null }>(
-        'SELECT project_id FROM credentials WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL',
+      const { rows: [credential] } = await pool.query<{ project_id: string | null; storage: string }>(
+        'SELECT project_id, storage FROM credentials WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL',
         [identifier, claims.org_id],
       );
       if (!credential) throw new HttpError(404, 'credential.not_found', 'credential unavailable');
@@ -150,7 +201,8 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       }
       if (!assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');
       try {
-        await vault<void>(`/internal/credentials/${identifier}/${destroy ? 'destroy' : 'revoke'}`, undefined, assertion);
+        await vault<void>(`/internal/credentials/${identifier}/${destroy ? 'destroy' : 'revoke'}`, undefined, assertion,
+          vaultRelayTimeoutMs(destroy ? 'destroy' : 'revoke', credential.storage));
         return { status: 204 };
       } finally {
         await sync();
@@ -174,8 +226,8 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       } catch {
         invalid();
       }
-      const { rows: [credential] } = await pool.query<{ type: CredentialType }>(
-        'SELECT type FROM credentials WHERE id = $1 AND org_id = $2 AND status <> $3',
+      const { rows: [credential] } = await pool.query<{ type: CredentialType; storage: string }>(
+        'SELECT type, storage FROM credentials WHERE id = $1 AND org_id = $2 AND status <> $3',
         [identifier, claims.org_id, 'revoked'],
       );
       const fields = credential && CREDENTIAL_TYPES[credential.type]?.secretFields.map(({ name }) => name);
@@ -186,10 +238,15 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         throw new HttpError(400, 'credential.invalid', `${credential.type} credentials have no secret field${named}; ` +
           `use ${fields.map((name) => `"${name}"`).join(' or ')}`);
       }
-      const result = await vault<SealResponse>(`/internal/seal/${identifier}/${field}`, undefined, assertion);
+      // An Anthropic vault write lists the server's tools and calls Anthropic: the vault bounds each call below this.
+      const result = await vault<SealResponse>(`/internal/seal/${identifier}/${field}`, undefined, assertion,
+        vaultRelayTimeoutMs('seal', credential.storage));
       if (result.credential_id !== identifier || result.field !== field || !Number.isSafeInteger(result.version)) {
         throw new HttpError(502, 'credential.vault_unavailable', 'credential operation refused');
       }
+      if (result.tools_status === 'discovered') await snapshotVaultTools(pool, identifier, claims.user_id);
+      // Written to an Anthropic vault: its key joined the vault, which Anthropic agents' directory ceilings list.
+      if (credential.storage === 'anthropic_vault') await sync();
       return { body: result };
     }
     if (operation || (method !== 'POST' && method !== 'PATCH')) {
@@ -208,7 +265,14 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
           (claims.org_role !== 'admin' && claims.org_role !== 'owner')) {
         throw new HttpError(403, 'auth.denied', 'OAuth operation refused');
       }
-      const body = await vault<{ pending_purge?: boolean }>(`/internal/oauth/${id}/${operation}`, undefined, assertion, 27_000);
+      const body = await vault<{ pending_purge?: boolean; tools_status?: string; anthropic_archived?: boolean }>(
+        `/internal/oauth/${id}/${operation}`, undefined, assertion, 27_000);
+      // Design §6.6: a confirmed Anthropic vault connection's tools, listed by the vault process, become a snapshot to review.
+      if (operation === 'oauth-confirm' && body.tools_status === 'discovered') await snapshotVaultTools(pool, id, claims.user_id);
+      // A confirmed vault-stored connection is written to its Anthropic vault: the directory lists its key.
+      if (operation === 'oauth-confirm' && body.tools_status !== undefined) await sync();
+      // A disconnected vault-stored connection is archived there: its key leaves the directory.
+      if (operation === 'disconnect' && body.anthropic_archived !== undefined) await sync();
       return { status: operation === 'disconnect' && body.pending_purge ? 202 : 200, body };
     },
     async approve(request: PublicRequest, id: string) {

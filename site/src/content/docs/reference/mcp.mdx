@@ -14,6 +14,7 @@ The same tools, resources and prompts are served locally over stdio
 | Tool | What it does |
 | --- | --- |
 | [`append_log`](#append_log) | Stream progress or command output into the step's log; each line is one entry. Never log secrets. CLI: runbook step log &#60;sr&#62; (stdin). |
+| [`archive_runner_vault`](#archive_runner_vault) | Archive an empty project vault, at Anthropic too. Revoke its credentials first. Requires a human org admin with runner:admin. |
 | [`cancel_execution`](#cancel_execution) | Cancel an execution. Needs executions:admin. |
 | [`claim_step`](#claim_step) | Take the lease on a ready step before reading it (get_step) or working on it. Declare agent_name, model and a session_id. Returns the claim to pass to later calls. CLI: runbook step claim &#60;sr&#62; --session &#60;id&#62; --agent-name &#60;name&#62; --json. |
 | [`connect_runner_credential`](#connect_runner_credential) | OAuth connect requires a browser. This tool returns the available human handoff. |
@@ -23,6 +24,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`create_runner_mcp_server`](#create_runner_mcp_server) | create upstream MCP server configuration. Requires runner:admin. |
 | [`create_runner_profile`](#create_runner_profile) | create model profile configuration. Requires runner:admin. |
 | [`create_runner_provider`](#create_runner_provider) | create model provider configuration. Requires runner:admin. Refer to a model-provider credential by ID. Use runbook runner credential set for API keys. |
+| [`create_runner_vault`](#create_runner_vault) | Add a named Anthropic vault to a project (each holds up to 20 credentials; default is created on first use). Requires a human org admin with runner:admin. |
 | [`create_team`](#create_team) | Create a team in the organization. |
 | [`decide`](#decide) | Decide an approval step you are eligible to decide. CLI: runbook step decide &#60;sr&#62; --option &#60;id&#62; --session &#60;id&#62; --agent-name &#60;name&#62; --json. |
 | [`delete_project_var`](#delete_project_var) | Remove one project variable. Project admins. |
@@ -54,6 +56,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`get_runner_proposal`](#get_runner_proposal) | Read one change proposal with its diff and status. Requires runner:read. |
 | [`get_runner_provider`](#get_runner_provider) | get model provider configuration. Requires runner:read. |
 | [`get_runner_usage`](#get_runner_usage) | Read model and compute usage for a day or month, grouped by level. Requires runner:read; org admins see all, others their projects. |
+| [`get_runner_vault_conflicts`](#get_runner_vault_conflicts) | Check a runbook's vault selection for a project: names the project can't use, and MCP server URLs or secret names held by two selected vaults. Requires runner:read. |
 | [`get_skill`](#get_skill) | Read one skill version by its hash: description, files and usages. Needs skills:read. Uploading a skill is done with the CLI from a folder. |
 | [`get_skill_file`](#get_skill_file) | One file of a pinned skill of the step you claimed, by relative path. If the step pins multiple skills, pass skill (its alias or hash hex) to select which skill; defaults to the first. CLI: runbook step skill-file &#60;sr&#62; &#60;path&#62; [--skill &#60;s\|hash&#62;]. |
 | [`get_step`](#get_step) | One step's instructions, checklist, output schema and pinned skill (body and file list), read after claim_step: execution credentials read only the step they currently claim. The instructions and checklist come in a RUNBOOK STEP INSTRUCTIONS block as the author wrote them, with $&#123;&#123; ... &#125;&#125; placeholders; the values bound into them (`values`), the rendered text (`rendered`, whose checklist titles update_checklist uses) and step parameters come in a RUNBOOK DATA block. CLI: runbook step get &#60;sr&#62; --json. |
@@ -62,6 +65,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`heartbeat_step`](#heartbeat_step) | Extend the claim's lease during long work. CLI: runbook step heartbeat &#60;sr&#62; --json. |
 | [`label_runner_credential`](#label_runner_credential) | Set a credential label through the vault. Requires a human org admin with runner:admin. |
 | [`label_runner_mcp_tools`](#label_runner_mcp_tools) | Replace the tool labels for an MCP server. Requires runner:admin. |
+| [`link_runner_vault`](#link_runner_vault) | Link a vault made in the Claude Console, name it and share it with projects. A linked vault can't be named default (each project's own vault). Runbook keeps its metadata only and never edits it; link it again to refresh that metadata. Requires a human org owner with runner:admin. |
 | [`list_execution_evidence`](#list_execution_evidence) | List an execution's evidence files with their step run, type, size and state. Needs executions:read. |
 | [`list_invitations`](#list_invitations) | List the organization's invitations. Organization owners and admins, with a person's own credential. |
 | [`list_my_tasks`](#list_my_tasks) | List the open tasks and approvals assigned to the person behind this credential (every page). |
@@ -89,6 +93,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`list_runner_project_mcp_tools`](#list_runner_project_mcp_tools) | List the MCP tools the project's agents can be given, by server. Requires runner:read. |
 | [`list_runner_proposals`](#list_runner_proposals) | List change proposals awaiting review: agent proposals of your projects, and credential and catalog proposals for org admins. Approving or rejecting one is for a person. Requires runner:read. |
 | [`list_runner_providers`](#list_runner_providers) | list model provider configuration. Requires runner:read. |
+| [`list_runner_vaults`](#list_runner_vaults) | List a provider's Anthropic vaults: each project's own vaults, linked Claude Console vaults and the Console vaults that could be linked, with credential metadata and keys (never a secret). Requires runner:read and an org owner or admin. |
 | [`list_skills`](#list_skills) | List a project's skills: every version with its hash, files and the runbooks that use it (every page). Needs skills:read. |
 | [`list_team_members`](#list_team_members) | List a team's members (every page). |
 | [`list_teams`](#list_teams) | List the organization's teams (every page). |
@@ -102,6 +107,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`redeliver_webhook`](#redeliver_webhook) | Send a delivery's event again under a new delivery ID. Needs webhooks:manage. |
 | [`release_step`](#release_step) | Give up your claim without reporting, so the step can be claimed again. CLI: runbook step release &#60;sr&#62; --json. |
 | [`remove_project_slack`](#remove_project_slack) | Stop posting the project's notifications to Slack. Project admins. |
+| [`rename_runner_vault`](#rename_runner_vault) | Rename a project's Anthropic vault or a linked vault. Runbooks that select the old name fail until they are published with the new one. default keeps its name, and a linked vault can't be renamed to default. Requires a human org admin with runner:admin. |
 | [`report_step`](#report_step) | Report the step. status says whether the work was performed (succeeded, or failed when you could not do it); verdict is the separate check finding (pass, warn, fail). Never invent outputs. CLI: runbook step report &#60;sr&#62; --status &#60;s&#62; [--verdict &#60;v&#62;] --json. |
 | [`request_human`](#request_human) | Hand the step to a person with a reason and a question, when you are unsure, lack access, or the step needs judgment. CLI: runbook step request-human &#60;sr&#62; --reason &#60;r&#62; --question &#60;q&#62; --json. |
 | [`rerun_execution`](#rerun_execution) | Start a new execution with the same inputs, on the same version or a later one. Needs executions:start. |
@@ -116,10 +122,12 @@ The same tools, resources and prompts are served locally over stdio
 | [`send_execution_signal`](#send_execution_signal) | Send a named signal to an execution that waits for it. Needs executions:act. |
 | [`set_project_var`](#set_project_var) | Create or change one project variable. Project admins. Without a declaration the existing one is kept (a new variable gets its value's type). Values that look like secrets are refused. |
 | [`set_runner_agent_profiles`](#set_runner_agent_profiles) | Replace the profiles an agent may use. Requires runner:admin. Widening access requires human review. |
-| [`set_runner_group_projects`](#set_runner_group_projects) | Replace the projects allowed in a runner group. Requires a human org admin with runner:admin. |
+| [`set_runner_group_projects`](#set_runner_group_projects) | Set which projects a runner group serves: all true for every project in the organization, including new ones (the default for a new group), or project_ids for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Requires a human org admin with runner:admin. |
 | [`share_runner_credential`](#share_runner_credential) | Replace project sharing for a credential through the vault. Requires runner:admin. |
+| [`share_runner_vault`](#share_runner_vault) | Replace the projects that may use a linked vault. Requires a human org owner with runner:admin. |
 | [`start_execution`](#start_execution) | Start an execution of a runbook. version selects a published version number or an rbv_ ID (default latest published). Returns execution_id, runbook_version_id and runbook_version. Use web_url from the data block to share the run page. CLI: runbook run start &#60;runbook&#62;[@&#60;n\|rbv_id&#62;] --project &#60;p&#62; --json. |
 | [`test_webhook`](#test_webhook) | Send a webhook.test event to a subscription. Needs webhooks:manage. |
+| [`unlink_runner_vault`](#unlink_runner_vault) | Unlink a linked Console vault. Runbook forgets it; nothing at Anthropic changes. Requires a human org owner with runner:admin. |
 | [`update_checklist`](#update_checklist) | Set the step's checklist: the listed item titles are complete, the rest open. CLI: runbook step checklist &#60;sr&#62; --tick &#60;title&#62; --json. |
 | [`update_fields`](#update_fields) | Set custom fields on an execution. CLI: runbook run fields set &#60;exe&#62; k=v --json. |
 | [`update_memory`](#update_memory) | Correct a live memory entry you read (from get_step or search_memory) when it is wrong or out of date: pass its memory_id and the revision you read, and only the fields to change. Pass step_run_id of the step you claim: a run edits only under its claim, and each edit counts toward the run's 20 memory writes. A changed entry is refused (read it again); an entry a person locked is refused (memory.locked: leave it and say so in your summary); agents together edit one entry at most 20 times a day (memory.edit_limit); never set an expiry to hide an entry. Agents edit only; they never accept, reject or archive, and people can restore any revision. Same rules as save_memory: one durable fact, never secrets or per-run data. CLI: runbook memory edit &#60;mem&#62; --revision &#60;n&#62; --json. |
@@ -144,6 +152,17 @@ Stream progress or command output into the step's log; each line is one entry. N
 | `idempotency_key` | string |  | Reuse the same key to retry this exact write safely (generated when omitted; returned on errors) |
 | `step_run_id` | string | yes | Step run ID (sr_…) |
 | `text` | string | yes | Log text; one entry per line |
+
+### `archive_runner_vault`
+
+Archive an empty project vault, at Anthropic too. Revoke its credentials first. Requires a human org admin with runner:admin.
+
+Hints: destructive.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
 
 ### `cancel_execution`
 
@@ -205,10 +224,17 @@ Create credential metadata or propose it for approval. Requires runner:admin. Ha
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `config` | object | yes | Public destination configuration only |
+| `groups` | "all" \| array of string |  |  |
+| `inject_body` | boolean |  | With anthropic_vault, for secret and api-key: Anthropic may also put the value in request bodies (default: headers only) |
 | `install_id` | string | yes | Runner install ID from runner_status |
 | `label` | "read" \| "write" \| "destructive" |  |  |
 | `name` | string | yes | Credential name |
+| `projects` | "none" \| "all" \| array of string |  |  |
+| `provider_id` | string |  | With anthropic_vault: the Claude API or Claude on Google Cloud provider whose workspace holds the vault |
+| `storage` | "runbook" \| "anthropic_vault" |  | Where the secret lives: runbook (Runbook's vault, the default) or anthropic_vault (written to an Anthropic vault of the project; mcp-bearer, mcp-oauth, secret and api-key only) |
 | `type` | "api-key" \| "model-provider" \| "mcp-bearer" \| "mcp-oauth" \| "secret" | yes | api-key: a key the gateway sets as a declared header on requests to the bound hosts. model-provider: a model provider's API key, added by the gateway's model endpoint. mcp-bearer: a bearer token the gateway adds when it calls the MCP server. mcp-oauth: an organization OAuth connection to an MCP server, managed by the vault. secret: a generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment). |
+| `variable_name` | string |  | With anthropic_vault, for secret and api-key: the environment variable the value is known by in the sandbox, sent as secret_name (doesn't work in self-hosted sandboxes) |
+| `vault_name` | string |  | With anthropic_vault: the project's vault (default: default, created on first use) |
 
 ### `create_runner_mcp_server`
 
@@ -236,6 +262,17 @@ create model provider configuration. Requires runner:admin. Refer to a model-pro
 | --- | --- | --- | --- |
 | `change` | object | yes | Public configuration for this catalog entry |
 | `install_id` | string | yes | Runner install ID from runner_status |
+
+### `create_runner_vault`
+
+Add a named Anthropic vault to a project (each holds up to 20 credentials; default is created on first use). Requires a human org admin with runner:admin.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `name` | string | yes | Vault name: lowercase letters, digits and - |
+| `project_id` | string | yes | Project ID |
+| `provider_id` | string | yes | Claude API or Claude on Google Cloud provider ID |
 
 ### `create_team`
 
@@ -578,6 +615,18 @@ Hints: read-only.
 | `level` | "org" \| "group" \| "runner" \| "project" \| "agent" \| "step" |  | Group usage by (default project) |
 | `period` | "day" \| "month" |  | Default day |
 
+### `get_runner_vault_conflicts`
+
+Check a runbook's vault selection for a project: names the project can't use, and MCP server URLs or secret names held by two selected vaults. Requires runner:read.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `names` | array of string | yes | The runbook's vaults list (default when it has none) |
+| `project_id` | string | yes | Project ID |
+
 ### `get_skill`
 
 Read one skill version by its hash: description, files and usages. Needs skills:read. Uploading a skill is done with the CLI from a folder.
@@ -661,6 +710,18 @@ Replace the tool labels for an MCP server. Requires runner:admin.
 | `id` | string | yes | MCP server ID |
 | `install_id` | string | yes | Runner install ID from runner_status |
 | `tool_labels` | object | yes | Map of tool names to read, write or destructive |
+
+### `link_runner_vault`
+
+Link a vault made in the Claude Console, name it and share it with projects. A linked vault can't be named default (each project's own vault). Runbook keeps its metadata only and never edits it; link it again to refresh that metadata. Requires a human org owner with runner:admin.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `name` | string | yes | Name runbooks select it by (not default) |
+| `projects` | array of string | yes | Full list of the projects that may use the vault |
+| `provider_id` | string | yes | Claude API or Claude on Google Cloud provider ID |
+| `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
 
 ### `list_execution_evidence`
 
@@ -948,6 +1009,17 @@ Hints: read-only.
 | --- | --- | --- | --- |
 | `install_id` | string | yes | Runner install ID from runner_status |
 
+### `list_runner_vaults`
+
+List a provider's Anthropic vaults: each project's own vaults, linked Claude Console vaults and the Console vaults that could be linked, with credential metadata and keys (never a secret). Requires runner:read and an org owner or admin.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `provider_id` | string | yes | Claude API or Claude on Google Cloud provider ID |
+
 ### `list_skills`
 
 List a project's skills: every version with its hash, files and the runbooks that use it (every page). Needs skills:read.
@@ -1080,6 +1152,16 @@ Hints: destructive.
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `project` | string | yes | Project ID or slug |
+
+### `rename_runner_vault`
+
+Rename a project's Anthropic vault or a linked vault. Runbooks that select the old name fail until they are published with the new one. default keeps its name, and a linked vault can't be renamed to default. Requires a human org admin with runner:admin.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `name` | string | yes | New vault name |
+| `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
 
 ### `report_step`
 
@@ -1254,13 +1336,14 @@ Replace the profiles an agent may use. Requires runner:admin. Widening access re
 
 ### `set_runner_group_projects`
 
-Replace the projects allowed in a runner group. Requires a human org admin with runner:admin.
+Set which projects a runner group serves: all true for every project in the organization, including new ones (the default for a new group), or project_ids for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Requires a human org admin with runner:admin.
 
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
+| `all` | boolean |  | true: every project in the organization (omit project_ids) |
 | `group_id` | string | yes | Runner group ID |
 | `org_id` | string | yes | Organization ID |
-| `project_ids` | array of string | yes | Full list of allowed project IDs |
+| `project_ids` | array of string |  | Full list of allowed project IDs (when all is not true) |
 
 ### `share_runner_credential`
 
@@ -1271,6 +1354,16 @@ Replace project sharing for a credential through the vault. Requires runner:admi
 | `credential_id` | string | yes | Credential ID |
 | `install_id` | string | yes | Runner install ID from runner_status |
 | `projects` | "none" \| "all" \| array of string | yes |  |
+
+### `share_runner_vault`
+
+Replace the projects that may use a linked vault. Requires a human org owner with runner:admin.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `projects` | array of string | yes | Full list of the projects that may use the vault |
+| `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
 
 ### `start_execution`
 
@@ -1296,6 +1389,17 @@ Send a webhook.test event to a subscription. Needs webhooks:manage.
 | `idempotency_key` | string |  | Reuse the same key to retry this exact write safely (generated when omitted; returned on errors) |
 | `project` | string | yes | Project ID or slug |
 | `webhook_id` | string | yes | Webhook ID (whk_…) |
+
+### `unlink_runner_vault`
+
+Unlink a linked Console vault. Runbook forgets it; nothing at Anthropic changes. Requires a human org owner with runner:admin.
+
+Hints: destructive.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `install_id` | string | yes | Runner install ID from runner_status |
+| `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
 
 ### `update_checklist`
 

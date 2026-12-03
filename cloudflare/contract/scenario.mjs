@@ -370,6 +370,7 @@ export async function scenario(t) {
   for (const [method, path] of [
     ['GET', '/v1/orgs/{org}/runner'],
     ['POST', '/v1/orgs/{org}/runner/bootstrap-tokens'],
+    ['POST', '/v1/orgs/{org}/runner/join-tokens'],
     ['PUT', '/v1/orgs/{org}/runner/vault-identity'],
     ['PUT', '/v1/orgs/{org}/runner/groups/{g}/projects'],
     ['POST', '/v1/runner-installs/register'],

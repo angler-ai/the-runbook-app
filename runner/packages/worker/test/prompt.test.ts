@@ -1,6 +1,6 @@
 import type { components } from '@runbook/runner-shared/core-client';
 import { expect, it } from 'vitest';
-import { stepPrompt } from '../src/loop/prompt.ts';
+import { stepPrompt } from '@runbook/runner-shared/agent/prompt';
 
 const step = { template: { instructions: 'Count errors.', values: { threshold: 4 } }, checklist: [] } as unknown as components['schemas']['ClaimedStepRead'];
 const overview = {

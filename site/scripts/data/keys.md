@@ -909,6 +909,32 @@ spec:
       actor: agent
 ```
 
+## spec.vaults
+type: list of strings
+default: [default]
+as: doc
+
+The Anthropic vaults this runbook's steps on the Anthropic Runner use.
+Every Anthropic session in a run gets exactly these vaults, and any of the
+runbook's Anthropic agents can use any credential in them: choosing vaults
+per runbook is the access boundary. Left out, the project's `default`
+vault is used. Native runner steps ignore it.
+
+At most 8 names, each 1 to 40 lowercase letters, digits or `-`, listed
+once (`spec.vault_invalid_name`, `spec.vault_duplicate`). Publish checks
+that each vault exists in the project, as its own vault or a linked one
+shared with it (`spec.vault_unknown`), and that no two hold a credential
+for the same MCP server or secret name (`spec.vault_key_clash`).
+
+```yaml
+metadata: { id: campaign-report }
+spec:
+  vaults: [default, marketing-prod]
+  steps:
+    - id: report
+      actor: agent
+```
+
 # Triggers: spec.triggers
 
 Triggers start runs on their own. Only the latest published version's

@@ -45,6 +45,7 @@ vi.mock('./api', () => ({
   runnerRequest: request,
   runnerVaultIdentity: identity,
   runnerError: (error: Error) => error.message,
+  runnerErrorCode: (error: { body?: { error?: { code?: string } } }) => error?.body?.error?.code,
 }));
 vi.mock('./seal', async (original) => ({
   ...(await original<typeof sealModule>()),
@@ -303,6 +304,220 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([false, true])(
+  'a vault reconnect that registers the client again verifies its new client ID (mismatch: %s)',
+  async (mismatch) => {
+    // Design §6.6: the vault registers a dynamic client again; only its client ID changes.
+    const { OAuthCredentialActions } = await import('./OAuthCredentialActions');
+    const { credentialBindingHash, destinationBinding } = await import('./destination-binding');
+    const { oauthAuthorizationUrl } =
+      await import('../../../../runner/packages/shared/src/oauth-binding');
+    const vaulted = {
+      ...oauthRow,
+      config: { ...oauthRow.config, registration_mode: 'dynamic' },
+      storage: 'anthropic_vault' as const,
+    };
+    const next = { ...vaulted, config: { ...vaulted.config, client_id: 'client-2' } };
+    const binding = await credentialBindingHash(next);
+    const authorization = oauthAuthorizationUrl(
+      destinationBinding(next),
+      'b'.repeat(43),
+      'c'.repeat(43),
+    );
+    const expires = Date.now() + 60_000;
+    const handoff = 'd'.repeat(43);
+    const signature = await signFixture([
+      'runbook-runner/oauth-start/v1',
+      'org',
+      'install',
+      row.id,
+      binding,
+      authorization,
+      'nonce',
+      'session',
+      'request',
+      String(expires),
+      handoff,
+    ]);
+    request.mockResolvedValueOnce({
+      authorization_url: authorization,
+      identity_signature: signature,
+      expires_at_ms: expires,
+      nonce_hash: 'nonce',
+      session_hash: 'session',
+      request_id: 'request',
+      binding_hash: mismatch ? (await credentialBindingHash(vaulted)) + 'x' : binding,
+    });
+    const errors = vi.fn();
+    const notify = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <OAuthCredentialActions
+          credential={vaulted}
+          handoff={{ id: row.id, authorizationHandoff: handoff }}
+          install="install"
+          org="org"
+          disabled={false}
+          notify={notify}
+          errors={errors}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    if (mismatch) {
+      await waitFor(() =>
+        expect(errors).toHaveBeenCalledWith('Could not verify the vault authorization.'),
+      );
+    } else {
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledWith(
+          'Open the authorization URL printed by the CLI in this browser.',
+        ),
+      );
+    }
+  },
+);
+
+it('refuses a changed binding on a reconnect that isn’t a vault-stored dynamic client', async () => {
+  const { OAuthCredentialActions } = await import('./OAuthCredentialActions');
+  const { credentialBindingHash, destinationBinding } = await import('./destination-binding');
+  const { oauthAuthorizationUrl } =
+    await import('../../../../runner/packages/shared/src/oauth-binding');
+  // Runbook storage: a vault never re-registers it, so a new binding can't be accepted.
+  const plain = { ...oauthRow, config: { ...oauthRow.config, registration_mode: 'dynamic' } };
+  const next = { ...plain, config: { ...plain.config, client_id: 'client-2' } };
+  const binding = await credentialBindingHash(next);
+  const authorization = oauthAuthorizationUrl(
+    destinationBinding(next),
+    'b'.repeat(43),
+    'c'.repeat(43),
+  );
+  const expires = Date.now() + 60_000;
+  const handoff = 'd'.repeat(43);
+  const signature = await signFixture([
+    'runbook-runner/oauth-start/v1',
+    'org',
+    'install',
+    row.id,
+    binding,
+    authorization,
+    'nonce',
+    'session',
+    'request',
+    String(expires),
+    handoff,
+  ]);
+  request.mockResolvedValueOnce({
+    authorization_url: authorization,
+    identity_signature: signature,
+    expires_at_ms: expires,
+    nonce_hash: 'nonce',
+    session_hash: 'session',
+    request_id: 'request',
+    binding_hash: binding,
+  });
+  const errors = vi.fn();
+  const notify = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <OAuthCredentialActions
+        credential={plain}
+        handoff={{ id: row.id, authorizationHandoff: handoff }}
+        install="install"
+        org="org"
+        disabled={false}
+        notify={notify}
+        errors={errors}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  await waitFor(() =>
+    expect(errors).toHaveBeenCalledWith('Could not verify the vault authorization.'),
+  );
+  expect(notify).not.toHaveBeenCalledWith(
+    'Open the authorization URL printed by the CLI in this browser.',
+  );
+});
+
+it('an OAuth operation whose vault cleanup is pending offers Retry revoke', async () => {
+  const { OAuthCredentialActions } = await import('./OAuthCredentialActions');
+  const { ApiError } = await import('../../api/client');
+  const code = 'credential.anthropic_vault_cleanup_pending';
+  request.mockRejectedValueOnce(
+    new ApiError({ status: 409, code, body: { error: { code, message: 'terse' } } }),
+  );
+  const errors = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <OAuthCredentialActions
+        credential={{ ...oauthRow, storage: 'anthropic_vault' }}
+        install="install"
+        org="org"
+        disabled={false}
+        notify={vi.fn()}
+        errors={errors}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(code));
+  request.mockResolvedValueOnce(undefined);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry revoke' }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith('install', '/credentials/opened/revoke', 'POST', {}),
+  );
+});
+
+it('disconnecting a vault-stored OAuth connection archives its tokens at Anthropic', async () => {
+  const { OAuthCredentialActions } = await import('./OAuthCredentialActions');
+  const { ApiError } = await import('../../api/client');
+  const code = 'credential.anthropic_vault_cleanup_pending';
+  const errors = vi.fn();
+  const notify = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <OAuthCredentialActions
+        credential={{ ...oauthRow, storage: 'anthropic_vault' }}
+        install="install"
+        org="org"
+        disabled={false}
+        notify={notify}
+        errors={errors}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+  expect(screen.getByRole('group', { name: 'Disconnect impact' })).toHaveTextContent(
+    /archives the connection in its Anthropic vault, which deletes its tokens/,
+  );
+  // A write that may have left a copy: the disconnect is refused until that copy is cleared.
+  request.mockRejectedValueOnce(
+    new ApiError({ status: 409, code, body: { error: { code, message: 'terse' } } }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm disconnect' }));
+  await waitFor(() =>
+    expect(errors).toHaveBeenCalledWith(
+      'A copy of the tokens may still be in the Anthropic vault, so the connection isn’t disconnected yet. Choose Retry disconnect: it clears that copy once Anthropic answers.',
+    ),
+  );
+  expect(screen.queryByRole('button', { name: 'Retry revoke' })).toBeNull();
+  request.mockResolvedValueOnce({
+    revoked: false,
+    pending_purge: false,
+    access_token_remaining_ms: 0,
+    anthropic_archived: true,
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry disconnect' }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith('install', '/credentials/opened/disconnect', 'POST', {}),
+  );
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith('Disconnected. Anthropic deleted the tokens from its vault.'),
+  );
+  expect(screen.queryByRole('button', { name: 'Retry disconnect' })).toBeNull();
+});
 
 it('validates and seals a Secret Manager reference against its resource and version', async () => {
   open();

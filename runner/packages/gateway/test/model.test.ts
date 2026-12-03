@@ -233,7 +233,7 @@ it('streams Vertex Claude with cache control, tools and a renewed token, then se
   const now = Date.now();
   const claims = { kind: 'capability', sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner',
     exp: Math.floor(now / 1000) + 60, model_profile: 'default' } as Awaited<ReturnType<Parameters<typeof modelRoute>[1]['verifyCapability']>>;
-  const binding = vertexBinding('vertex', 'angler-dev', 'us-east5')!;
+  const binding = vertexBinding('vertex', 'example-project', 'us-east5')!;
   const selected = { ...profile, provider: 'vertex', model: 'claude-sonnet-5-5', endpoint: binding.endpoint,
     vertexBinding: binding, inputUsdPerMillion: 2.2, outputUsdPerMillion: 11, cacheReadUsdPerMillion: 0.11, cacheWriteUsdPerMillion: 2.75 };
   const store = new MaterialStore();

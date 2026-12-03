@@ -2429,6 +2429,55 @@
       ]
     },
     {
+      "name": "runner_group_access_audit",
+      "target": "d1",
+      "target_table": "runner_group_access_audit",
+      "columns": [
+        {
+          "name": "id",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "group_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "actor",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "all_projects",
+          "pg_type": "boolean",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "project_ids",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "occurred_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        }
+      ]
+    },
+    {
       "name": "runner_group_projects",
       "target": "d1",
       "target_table": "runner_group_projects",
@@ -2474,6 +2523,18 @@
           "name": "name",
           "pg_type": "text",
           "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "kind",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "all_projects",
+          "pg_type": "boolean",
+          "d1_type": "INTEGER",
           "nullable": false
         }
       ]
@@ -2539,6 +2600,98 @@
         },
         {
           "name": "last_heartbeat_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "runner_join_token_audit",
+      "target": "d1",
+      "target_table": "runner_join_token_audit",
+      "columns": [
+        {
+          "name": "id",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "install_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "action",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "actor",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "occurred_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "runner_join_tokens",
+      "target": "d1",
+      "target_table": "runner_join_tokens",
+      "columns": [
+        {
+          "name": "token_hash",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "install_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "created_by",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "created_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "expires_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "used_at_ms",
           "pg_type": "bigint",
           "d1_type": "INTEGER",
           "nullable": true
@@ -2681,6 +2834,12 @@
           "name": "decision_v1",
           "pg_type": "boolean",
           "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "kind",
+          "pg_type": "text",
+          "d1_type": "TEXT",
           "nullable": false
         }
       ]

@@ -2,7 +2,7 @@ import { OAuth2Client } from 'google-auth-library';
 import { expect, it, vi } from 'vitest';
 import { VertexIdentity, vertexTargets } from '../src/vertex-identity.ts';
 
-const account = 'runbook-vertex@angler-dev.iam.gserviceaccount.com';
+const account = 'runbook-vertex@example-project.iam.gserviceaccount.com';
 const now = () => new Date(1000);
 const response = (accessToken: string, expiry: number) => Object.assign(new Response(), {
   config: { url: new URL('https://iamcredentials.googleapis.com'), headers: new Headers() },
@@ -53,12 +53,12 @@ it.each([
 it('disables attached Vertex with an absent or empty installer allowlist', () => {
   for (const raw of [undefined, '[]']) {
     const identity = new VertexIdentity({ targets: vertexTargets(raw) });
-    expect(() => identity.assertTarget('vertex-gemini', 'angler-dev', 'global')).toThrow();
+    expect(() => identity.assertTarget('vertex-gemini', 'example-project', 'global')).toThrow();
   }
 });
 
 it('rejects malformed installer policies without reporting their contents', () => {
-  const valid = { project: 'angler-dev', locations: ['global'], service_account: account };
+  const valid = { project: 'example-project', locations: ['global'], service_account: account };
   expect(vertexTargets(JSON.stringify([valid]))).toEqual([valid]);
   for (const raw of ['{', JSON.stringify([valid, valid]), JSON.stringify([{ ...valid, locations: [] }]),
     JSON.stringify([{ ...valid, locations: ['global', '../invalid'] }]), JSON.stringify([{ ...valid, service_account: '&invalid' }])]) {

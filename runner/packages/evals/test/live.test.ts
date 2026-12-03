@@ -103,16 +103,16 @@ it('estimates Vertex pricing without resolving ADC or an Anthropic key', async (
   const adc = vi.fn(async () => { throw new Error('unexpected ADC'); });
   const key = vi.fn(() => { throw new Error('unexpected Anthropic key'); });
   const print = vi.fn();
-  await main(['--provider', 'vertex', '--project', 'angler-dev', '--location', 'global', '--subject', 'new-loop',
+  await main(['--provider', 'vertex', '--project', 'example-project', '--location', 'global', '--subject', 'new-loop',
     '--tasks', task.id, '--dry-run'], { adc, key, print });
   expect(adc).not.toHaveBeenCalled();
   expect(key).not.toHaveBeenCalled();
   expect(JSON.parse(print.mock.calls[0]![0])).toMatchObject({ model: 'claude-sonnet-5-5', totalUsd: expect.any(Number) });
-  expect(profileFor('default', { project: 'angler-dev', location: 'global' })).toMatchObject({
+  expect(profileFor('default', { project: 'example-project', location: 'global' })).toMatchObject({
     provider: 'vertex', cacheReadUsdPerMillion: 0.1, cacheWriteUsdPerMillion: 4,
-    endpoint: 'https://aiplatform.googleapis.com/v1/projects/angler-dev/locations/global/publishers/anthropic/models',
+    endpoint: 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/anthropic/models',
   });
-  expect(profileFor('default', { project: 'angler-dev', location: 'us-east5' })).toMatchObject({
+  expect(profileFor('default', { project: 'example-project', location: 'us-east5' })).toMatchObject({
     inputUsdPerMillion: 2.2, outputUsdPerMillion: 11,
   });
 });
@@ -121,12 +121,12 @@ it('estimates Vertex pricing without resolving ADC or an Anthropic key', async (
 it('estimates all four Gemini subjects for the full set without ADC or npx', async () => {
   const unexpected = vi.fn(async () => { throw new Error('unexpected live setup'); });
   const print = vi.fn();
-  await main(['--provider', 'vertex-gemini', '--project', 'angler-dev', '--location', 'global',
+  await main(['--provider', 'vertex-gemini', '--project', 'example-project', '--location', 'global',
     '--subject', 'all', '--tasks', 'full', '--trials', '3', '--dry-run'],
   { adc: unexpected, hasGemini: unexpected, print });
   expect(unexpected).not.toHaveBeenCalled();
   expect(JSON.parse(print.mock.calls[0]![0])).toMatchObject({
-    provider: 'vertex-gemini', model: 'gemini-4-hydrogen', project: 'angler-dev', location: 'global',
+    provider: 'vertex-gemini', model: 'gemini-4-hydrogen', project: 'example-project', location: 'global',
     estimates: [
       { subject: 'current', taskCount: 80, trials: 3, maxUsd: expect.any(Number) },
       { subject: 'new-loop', taskCount: 80, trials: 3, maxUsd: expect.any(Number), source: expect.stringContaining('Full run 1') },

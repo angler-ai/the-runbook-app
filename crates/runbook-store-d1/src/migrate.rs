@@ -333,6 +333,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "1033_project_slack_run_started.sql",
         sql: include_str!("../../../cloudflare/migrations/d1/1033_project_slack_run_started.sql"),
     },
+    Migration {
+        version: 1034,
+        name: "1034_runner_kind.sql",
+        sql: include_str!("../../../cloudflare/migrations/d1/1034_runner_kind.sql"),
+    },
+    Migration {
+        version: 1035,
+        name: "1035_runner_group_all_projects.sql",
+        sql: include_str!("../../../cloudflare/migrations/d1/1035_runner_group_all_projects.sql"),
+    },
 ];
 
 pub fn checksum(sql: &str) -> String {
@@ -796,6 +806,14 @@ mod tests {
             (
                 "1033_project_slack_run_started.sql",
                 "16e12a245653a733b4d2992534fd712f347b20f6a8d660b323075224958729c7",
+            ),
+            (
+                "1034_runner_kind.sql",
+                "8410d0386a0f8ca710efeaa6ef9c7216698a04fdff485165cd9a627681bac109",
+            ),
+            (
+                "1035_runner_group_all_projects.sql",
+                "bfad64ee1981add66e4b293351271fbb33c871f134eaa07561916f23287885ed",
             ),
         ];
         assert_eq!(MIGRATIONS.len(), pinned.len(), "pin every migration");

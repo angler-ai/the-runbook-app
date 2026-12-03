@@ -524,6 +524,12 @@ pub(crate) fn projection(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Val
     {
         m.insert("triggers".into(), triggers(&ir.triggers));
     }
+    // Anthropic runner §6.6: projected only when the runbook selects vaults.
+    if !ir.vaults.is_empty()
+        && let Value::Object(m) = &mut projected
+    {
+        m.insert("vaults".into(), strings(&ir.vaults));
+    }
     projected
 }
 fn projection_base(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Value {

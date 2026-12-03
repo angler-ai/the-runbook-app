@@ -139,7 +139,8 @@ pub async fn internal_policy<B: Backends>(backends: &B, r: Request) -> Response 
 async fn bearer_gate<B: Backends>(backends: &B, r: &mut Request) -> Option<Response> {
     let mint = r.method == "POST"
         && (r.path == "/v1/tokens"
-            || match_path("/v1/orgs/{org}/runner/bootstrap-tokens", &r.path).is_some());
+            || match_path("/v1/orgs/{org}/runner/bootstrap-tokens", &r.path).is_some()
+            || match_path("/v1/orgs/{org}/runner/join-tokens", &r.path).is_some());
     let sensitive = sensitive(&r.method, &r.path);
     let decision = decision_step(&r.method, &r.path);
     if !mint && !sensitive && decision.is_none() {

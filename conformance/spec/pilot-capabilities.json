@@ -1185,6 +1185,15 @@
       "owner": "R0"
     },
     {
+      "path": "spec.vaults",
+      "value": [
+        "default",
+        "marketing-prod"
+      ],
+      "class": "supported",
+      "owner": "AR"
+    },
+    {
       "path": "spec.steps.*.steps",
       "value": [],
       "class": "supported",

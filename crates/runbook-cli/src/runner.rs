@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 mod config;
 mod reads;
-use config::{CatalogCommand, GroupCommand, McpServerCommand, PolicyCommand};
+use config::{CatalogCommand, GroupCommand, McpServerCommand, PolicyCommand, VaultCommand};
 use reads::{BudgetScope, EnvironmentCommand, ProposalCommand, UsageLevel, UsagePeriod};
 
 const INFO: &str = "runbook-runner/seal/v1";
@@ -36,7 +36,7 @@ pub struct RunnerArgs {
     #[arg(
         long,
         global = true,
-        help = "Output JSON (including the token for bootstrap)"
+        help = "Output JSON (including tokens issued by bootstrap and join-token)"
     )]
     pub json: bool,
     #[command(subcommand)]
@@ -50,6 +50,8 @@ enum RunnerCommand {
         #[arg(long, help = "Runner API HTTPS base URL")]
         url: String,
     },
+    #[command(about = "Issue a single-use runner join token")]
+    JoinToken,
     #[command(about = "Show the organization's runner installation status")]
     Status,
     #[command(about = "Register or replace the vault identity as an organization owner")]
@@ -71,6 +73,11 @@ enum RunnerCommand {
         about = "Manage upstream MCP servers and trusted tool snapshots"
     )]
     McpServer(McpServerCommand),
+    #[command(
+        subcommand,
+        about = "Manage Anthropic vaults: project vaults and linked Claude Console vaults"
+    )]
+    Vault(VaultCommand),
     #[command(subcommand, about = "Manage runner policy and budgets")]
     Policy(PolicyCommand),
     #[command(
@@ -125,7 +132,7 @@ enum CredentialCommand {
     List,
     #[command(
         about = "Create runner credential metadata from JSON",
-        long_about = "Create runner credential metadata from JSON: name, type, config, groups and optional label (never the secret; enter it afterwards with `runbook runner credential set`).\n\nTypes:\n  api-key         A key the gateway sets as a declared header on requests to the bound hosts\n  model-provider  A model provider's API key, added by the gateway's model endpoint\n  mcp-bearer      A bearer token the gateway adds when it calls the MCP server\n  mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault\n  secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)"
+        long_about = "Create runner credential metadata from JSON: name, type, config, groups, sharing and optional label (never the secret; enter it afterwards with `runbook runner credential set`).\n\nAnthropic vault storage (mcp-bearer, mcp-oauth, secret, api-key): add \"storage\": \"anthropic_vault\", \"provider_id\" (a Claude API or Claude on Google Cloud provider), optional \"vault_name\" (default \"default\"), and \"sharing\": {\"projects\": [one project ID]}. secret and api-key also need \"secret_name\" (the environment variable name; not available in self-hosted sandboxes) and may set \"inject_body\". The secret you then set is written to the Anthropic vault; Runbook keeps no copy.\n\nTypes:\n  api-key         A key the gateway sets as a declared header on requests to the bound hosts\n  model-provider  A model provider's API key, added by the gateway's model endpoint\n  mcp-bearer      A bearer token the gateway adds when it calls the MCP server\n  mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault\n  secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)"
     )]
     Create {
         #[arg(long, help = "JSON file containing metadata only")]
@@ -364,6 +371,26 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
             }
             reply
         }
+        RunnerCommand::JoinToken => {
+            let org = crate::admin::resolve_org(&api, org)?;
+            let reply = api
+                .post_json(
+                    &format!("/v1/orgs/{org}/runner/join-tokens"),
+                    &idempotency_key(&None)?,
+                    &json!({}),
+                )
+                .map_err(api_failed)?;
+            if !args.json {
+                let token: runbook_model::RunnerJoinTokenView = serde_json::from_value(reply)
+                    .map_err(|_| fail("invalid runner join-token response"))?;
+                println!(
+                    "Join token: {}\nExpires at: {}",
+                    token.join_token, token.expires_at
+                );
+                return Ok(OK);
+            }
+            reply
+        }
         RunnerCommand::Status => {
             let org = crate::admin::resolve_org(&api, org)?;
             let mut status = api
@@ -405,6 +432,9 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
             command.run(&api, &install(&api, org, args.install.as_deref())?)?
         }
         RunnerCommand::Policy(command) => {
+            command.run(&api, &install(&api, org, args.install.as_deref())?)?
+        }
+        RunnerCommand::Vault(command) => {
             command.run(&api, &install(&api, org, args.install.as_deref())?)?
         }
         RunnerCommand::Group(command) => command.run(&api, org, args.install.as_deref())?,
@@ -571,6 +601,8 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                 }
                 CredentialCommand::Create { file } => {
                     let expected = file_json(&file)?;
+                    runbook_mcp::ops::check_runner_metadata("credentials", &expected)
+                        .map_err(|error| usage(error.to_string()))?;
                     let reply =
                         proxy_reply(&api, &install, "POST", "credentials", Some(&expected))?;
                     if reply.status == 202 {

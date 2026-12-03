@@ -119,7 +119,10 @@ export async function runnerScenario({ call, token, project, org, user, url, for
   const directory = { token: install.directory_token };
   const registryStatus = (await call('GET', runnerStatus, 200, { token })).body;
   assert.deepEqual(registryStatus.runners.map(({ id, group_id }) => [id, group_id]), [[runner.runner_id, group]]);
-  assert.deepEqual(registryStatus.groups, [{ id: group, name: 'ops', projects: [] }]);
+  // A group made when its first runner joins serves every project of the org.
+  assert.deepEqual(registryStatus.groups.map(({ projects: _, ...rest }) => rest),
+    [{ all_projects: true, id: group, kind: 'native', name: 'ops' }]);
+  assert.ok(registryStatus.groups[0].projects.includes(project));
   assert.deepEqual((await call('GET', `${registry}/groups`, 200, directory)).body, {
     install_id: install.install_id, groups: registryStatus.groups,
   });
@@ -151,13 +154,15 @@ export async function runnerScenario({ call, token, project, org, user, url, for
       tools: [], hosts: [],
     },
   };
+  // An agent of a project the group doesn't serve is refused.
+  await call('PUT', `/v1/orgs/${org}/runner/groups/${group}/projects`, 204, { token, body: { project_ids: [] } });
   await call('PUT', `${registry}/agents/agt_1`, 403, { token: install.directory_token, body: agent });
   await call('PUT', `/v1/orgs/${org}/runner/groups/${group}/projects`, 204, {
     token, body: { project_ids: [project] },
   });
   await call('PUT', `${registry}/agents/agt_1`, 204, { token: install.directory_token, body: agent });
   const groups = (await call('GET', `${registry}/groups`, 200, directory)).body.groups;
-  assert.deepEqual(groups, [{ id: group, name: 'ops', projects: [project] }]);
+  assert.deepEqual(groups, [{ all_projects: false, id: group, kind: 'native', name: 'ops', projects: [project] }]);
   const unknownGroup = 'rg_00000000000000000000000099';
   await call('PUT', `${runnerStatus}/groups/${unknownGroup}/projects`, 404, { token, body: { project_ids: [project] } });
   await call('PUT', `${runnerStatus}/groups/${group}/projects`, 422, {
@@ -188,7 +193,7 @@ export async function runnerScenario({ call, token, project, org, user, url, for
   });
   const online = (await call('GET', runnerStatus, 200, { token })).body;
   assert.equal(online.status, 'online');
-  assert.deepEqual(online.groups, [{ id: group, name: 'Renamed ops', projects: [project] }]);
+  assert.deepEqual(online.groups, [{ all_projects: false, id: group, kind: 'native', name: 'Renamed ops', projects: [project] }]);
   assert.equal(online.runners[0].running, 2);
   assert.equal(online.runners[0].capacity, 8);
   const oauthId = 'oauth_fixture';
@@ -391,6 +396,8 @@ export async function runnerScenario({ call, token, project, org, user, url, for
     token: install.join_token,
     body: { name: 'outside', group_id: otherGroup, group_name: 'Other', version: '0.1.0' },
   });
+  // A new group serves every project: this one serves none.
+  await call('PUT', `/v1/orgs/${org}/runner/groups/${otherGroup}/projects`, 204, { token, body: { project_ids: [] } });
   assert.equal((await claimStep(sr, 403, outsider.claim_token)).body.code, 'claim.wrong_runner');
   assert.deepEqual((await call('GET', `${registry}/ready?group=${otherGroup}`, 200, directory)).body.items, []);
   const { body: claim } = await claimStep(sr, 200);

@@ -48,7 +48,7 @@ describe('secret-shaped config values', () => {
       header_format: 'Bearer {}',
       endpoint: 'https://api.anthropic.com',
       url: 'https://mcp.example.com/mcp',
-      service_account: 'sa-viewer@angler-prd.iam.gserviceaccount.com',
+      service_account: 'sa-viewer@example-prod.iam.gserviceaccount.com',
       id: '123e4567-e89b-12d3-a456-426614174000',
       commit: '9fceb02d0ae598e95dc970b74767f19372d61af8',
       path: '/api/v1/validate',

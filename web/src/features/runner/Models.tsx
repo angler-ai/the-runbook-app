@@ -33,7 +33,8 @@ import {
   requiredText,
   selectClasses,
 } from './runnerForms';
-import type { Named, Project, Share } from './resources';
+import { isAnthropicProviderType, type Named, type Project, type Share } from './resources';
+import { useRunnerRoot } from './roots';
 
 type Price = {
   id: string;
@@ -45,10 +46,11 @@ type Price = {
 type Provider = Named & {
   type: string;
   auth?: string;
-  endpoint: string;
-  credential_id?: string;
+  endpoint: string | null;
+  credential_id?: string | null;
   region?: string | null;
   project_id?: string | null;
+  workspace_id?: string | null;
   models: Price[];
   sharing: Share;
 };
@@ -92,6 +94,18 @@ const providerPresets = {
         output_usd_per_million: 7.5,
       },
     ],
+    pricing: 'https://cloud.google.com/model-garden/pricing',
+  },
+  'anthropic-api': {
+    name: 'Claude API',
+    endpoint: 'https://api.anthropic.com',
+    models: [sonnet],
+    pricing: 'https://platform.claude.com/docs/en/about-claude/pricing',
+  },
+  'anthropic-google-cloud': {
+    name: 'Claude on Google Cloud',
+    endpoint: '',
+    models: [sonnet],
     pricing: 'https://cloud.google.com/model-garden/pricing',
   },
   'openai-compatible': {
@@ -174,7 +188,15 @@ export function Models({
   const [editor, setEditor] = useState<
     { kind: 'provider'; item?: Provider } | { kind: 'profile'; item?: Profile; provider?: Provider }
   >();
-  const options = providers.data?.items ?? [];
+  const { root, scoped } = useRunnerRoot();
+  // Several runners: the providers (and their profiles) of this runner's kind.
+  const options = (providers.data?.items ?? []).filter(
+    (provider) =>
+      !scoped || isAnthropicProviderType(provider.type) === (root?.kind === 'anthropic'),
+  );
+  const shownProfiles = (profiles.data?.items ?? []).filter(
+    (profile) => !scoped || options.some(({ id }) => id === profile.provider_id),
+  );
   return (
     <div className="grid gap-6">
       {providers.error && (
@@ -215,7 +237,13 @@ export function Models({
                   <div className="min-w-0">
                     <h3 className="font-semibold">{provider.name}</h3>
                     <p className="text-xs break-all text-fg-muted">
-                      {providerName(provider.type)} · {provider.endpoint}
+                      {providerName(provider.type)} ·{' '}
+                      {provider.endpoint ??
+                        (provider.type === 'anthropic-google-cloud'
+                          ? [provider.project_id, provider.workspace_id]
+                              .filter(Boolean)
+                              .join(' · ') || 'Google Cloud'
+                          : 'Default endpoint')}
                     </p>
                   </div>
                   {editable && (
@@ -300,7 +328,7 @@ export function Models({
             label="Model profiles"
             stackOnMobile
             columns={['Profile', 'Provider', 'Model', 'Status']}
-            rows={(profiles.data?.items ?? []).map((profile) => ({
+            rows={shownProfiles.map((profile) => ({
               id: profile.id,
               cells: [
                 editable ? (
@@ -472,13 +500,24 @@ function ProviderForm({
   credentials: Credential[];
   close(): void;
 }) {
-  const [type, setType] = useState(initial?.type ?? 'anthropic');
+  const { root, scoped } = useRunnerRoot();
+  // Several runners: provider types of this runner's kind.
+  const kindPresets = Object.entries(providerPresets).filter(
+    ([key]) => !scoped || isAnthropicProviderType(key) === (root?.kind === 'anthropic'),
+  );
+  const [type, setType] = useState(
+    initial?.type ?? (scoped && root?.kind === 'anthropic' ? 'anthropic-api' : 'anthropic'),
+  );
   const preset =
     providerPresets[type as keyof typeof providerPresets] ?? providerPresets['openai-compatible'];
   const [url, setUrl] = useState(initial?.endpoint ?? preset.endpoint);
   const [useIdentity, setUseIdentity] = useState(initial?.auth === 'attached');
   const [cloudProject, setCloudProject] = useState(initial?.project_id ?? '');
   const [region, setRegion] = useState(initial?.region ?? 'global');
+  const [workspaceId, setWorkspaceId] = useState(initial?.workspace_id ?? '');
+  const isClaudeApi = type === 'anthropic-api';
+  const isGoogleCloud = type === 'anthropic-google-cloud';
+  const isAnthropicProvider = isClaudeApi || isGoogleCloud;
   const attached = type === 'vertex' || (type === 'vertex-gemini' && useIdentity);
   const publisher = type === 'vertex' ? 'anthropic' : 'google';
   const host =
@@ -503,6 +542,14 @@ function ProviderForm({
       (item.status === 'active' || item.id === initial?.credential_id || item.id === created?.id) &&
       item.config.provider === type &&
       String(item.config.endpoint).replace(/\/+$/, '') === url.trim().replace(/\/+$/, ''),
+  );
+  const apiKeyCredentials = [
+    ...credentials,
+    ...(created && !credentials.some((item) => item.id === created.id) ? [created] : []),
+  ].filter(
+    (item) =>
+      item.type === 'api-key' &&
+      (item.status === 'active' || item.id === initial?.credential_id || item.id === created?.id),
   );
   return (
     <>
@@ -535,6 +582,58 @@ function ProviderForm({
               prices[0]!.key + ':model',
               'Model names must be unique within a provider.',
             );
+          if (isAnthropicProvider) {
+            const badModel = models.find((model) => !/^claude-[a-z0-9-]+$/.test(model.id));
+            if (badModel)
+              throw new FieldError(
+                prices[models.indexOf(badModel)]!.key + ':model',
+                'Claude providers use model names such as claude-sonnet-5-5.',
+              );
+          }
+          // A Claude API or Google Cloud provider names its workspace: never the default one.
+          if (isAnthropicProvider && !/^wrkspc_[A-Za-z0-9]+$/.test(workspaceId))
+            throw new FieldError(
+              'workspace_id',
+              'Workspace ID must start with wrkspc_ and use only letters and digits.',
+            );
+          if (isGoogleCloud) {
+            if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(cloudProject))
+              throw new FieldError('project_id', 'Enter a Google Cloud project ID.');
+            return {
+              name: requiredText(data, 'name', 'Provider name'),
+              type,
+              auth: 'attached',
+              credential_id: null,
+              endpoint: null,
+              project_id: cloudProject,
+              workspace_id: workspaceId,
+              region: 'global',
+              models,
+              sharing: readShare(data, 'sharing', initial?.sharing, projects),
+            };
+          }
+          if (isClaudeApi) {
+            const credential = requiredText(
+              data,
+              'credential',
+              'An API key credential for this provider',
+            );
+            if (!apiKeyCredentials.some((item) => item.id === credential))
+              throw new FieldError('credential', 'Choose an API key credential for this provider.');
+            const trimmed = url.trim();
+            return {
+              name: requiredText(data, 'name', 'Provider name'),
+              type,
+              auth: 'stored',
+              credential_id: credential,
+              endpoint: trimmed ? modelEndpoint(trimmed, 'anthropic') : null,
+              project_id: null,
+              workspace_id: workspaceId,
+              region: null,
+              models,
+              sharing: readShare(data, 'sharing', initial?.sharing, projects),
+            };
+          }
           if (attached) {
             if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(cloudProject))
               throw new FieldError('project_id', 'Enter a Google Cloud project ID.');
@@ -554,6 +653,7 @@ function ProviderForm({
                   auth: 'attached',
                   credential_id: null,
                   project_id: cloudProject,
+                  workspace_id: null,
                   region,
                   ...(rebind && { confirm_binding: destination }),
                 }
@@ -565,6 +665,9 @@ function ProviderForm({
                     'credential',
                     'A credential bound to this provider and endpoint',
                   ),
+                  project_id: null,
+                  workspace_id: null,
+                  region: null,
                 }),
             models,
             sharing: readShare(data, 'sharing', initial?.sharing, projects),
@@ -586,7 +689,7 @@ function ProviderForm({
                 setPrices(selected.models.map((value) => ({ key: crypto.randomUUID(), value })));
               }}
             >
-              {Object.entries(providerPresets).map(([key, value]) => (
+              {kindPresets.map(([key, value]) => (
                 <option key={key} value={key}>
                   {value.name}
                 </option>
@@ -609,7 +712,69 @@ function ProviderForm({
               </select>
             </Field>
           )}
-          {attached ? (
+          {isGoogleCloud ? (
+            <>
+              <Field label="Google Cloud project ID">
+                <Input
+                  name="project_id"
+                  value={cloudProject}
+                  onChange={(event) => setCloudProject(event.target.value.trim())}
+                />
+              </Field>
+              <Field label="Workspace ID">
+                <Input
+                  name="workspace_id"
+                  value={workspaceId}
+                  onChange={(event) => setWorkspaceId(event.target.value.trim())}
+                  placeholder="wrkspc_…"
+                />
+              </Field>
+              <Field label="Location">
+                <Input name="region" value="global" disabled />
+              </Field>
+            </>
+          ) : isClaudeApi ? (
+            <>
+              <div className="grid gap-1">
+                <Field label="Workspace ID">
+                  <Input
+                    name="workspace_id"
+                    value={workspaceId}
+                    onChange={(event) => setWorkspaceId(event.target.value.trim())}
+                    placeholder="wrkspc_…"
+                  />
+                </Field>
+                <p className="text-xs text-fg-muted">
+                  Use a dedicated workspace, not the Default Workspace.
+                </p>
+              </div>
+              <Field label="Provider endpoint">
+                <Input
+                  name="endpoint"
+                  inputMode="url"
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                />
+              </Field>
+              <Field label="API key credential">
+                <select
+                  name="credential"
+                  className={selectClasses}
+                  value={
+                    apiKeyCredentials.some((item) => item.id === credentialId) ? credentialId : ''
+                  }
+                  onChange={(event) => setCredentialId(event.target.value)}
+                >
+                  <option value="">Choose an API key credential</option>
+                  {apiKeyCredentials.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          ) : attached ? (
             <>
               <Field label="Google Cloud project ID">
                 <Input
@@ -658,6 +823,25 @@ function ProviderForm({
             </>
           )}
         </div>
+        {isGoogleCloud && (
+          <div className="grid gap-2 rounded-md border border-border p-3">
+            <h3 className="text-sm font-medium">Google Cloud setup</h3>
+            <ul className="grid list-disc gap-1 pl-5 text-sm text-fg-muted">
+              <li>
+                <code>claude.googleapis.com</code> is enabled
+              </li>
+              <li>Marketplace subscription is active</li>
+              <li>Workspace ID comes from the Claude Console</li>
+              <li>Service account has the Claude user role</li>
+            </ul>
+          </div>
+        )}
+        {isClaudeApi && (
+          <p className="text-xs text-fg-muted">
+            Choose an API key credential. Create one under Credentials if none is listed. The
+            endpoint is optional and defaults to the Claude API.
+          </p>
+        )}
         {rebind && (
           <label className="flex items-start gap-2 text-sm" key={destination}>
             <input type="checkbox" name="confirm_binding" />
@@ -670,7 +854,7 @@ function ProviderForm({
             credential must match.
           </p>
         )}
-        {!attached && (
+        {!attached && !isAnthropicProvider && (
           <Button
             type="button"
             className="w-fit"

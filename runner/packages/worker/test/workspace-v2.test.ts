@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { ExecutionContext } from '../src/claim.ts';
+import type { ExecutionContext } from '@runbook/runner-shared/agent/claim';
 import type { workerClients } from '../src/clients.ts';
 import { workspaceToolsV2 } from '../src/loop/workspace-v2.ts';
 

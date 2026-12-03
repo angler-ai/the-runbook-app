@@ -137,11 +137,16 @@ pub(super) enum GroupCommand {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Replace allowed projects from JSON containing project_ids.
+    /// Set which projects the group serves: every project in the
+    /// organization (`--all`, the default for a new group), or the list in
+    /// a JSON file with project_ids (or {"all": true}).
     Projects {
         group: String,
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        file: Option<PathBuf>,
+        /// Make the group available to every project, including new ones.
         #[arg(long)]
-        file: PathBuf,
+        all: bool,
     },
 }
 
@@ -152,10 +157,22 @@ impl GroupCommand {
         org: Option<&str>,
         install: Option<&str>,
     ) -> Exit<Value> {
-        if let Self::Projects { group, file } = self {
+        if let Self::Projects { group, file, all } = self {
             let group = parse_id::<RunnerGroupId>(&group, "runner group")?;
-            let projects: RunnerGroupProjectsRequest = serde_json::from_value(file_json(&file)?)
-                .map_err(|_| usage("expected project_ids with an array of project IDs"))?;
+            let projects: RunnerGroupProjectsRequest = match file {
+                Some(file) => serde_json::from_value(file_json(&file)?).map_err(|_| {
+                    usage("expected project_ids with an array of project IDs, or \"all\": true")
+                })?,
+                None => RunnerGroupProjectsRequest {
+                    all,
+                    project_ids: None,
+                },
+            };
+            if projects.all == projects.project_ids.is_some() {
+                return Err(usage(
+                    "give either project_ids with an array of project IDs, or \"all\": true",
+                ));
+            }
             let org = crate::admin::resolve_org(api, org)?;
             if let Some(install) = install {
                 let status = super::install(api, Some(&org), None)?;
@@ -225,4 +242,151 @@ pub(super) fn agent_profiles(
         &format!("projects/{project}/agents/{agent}"),
         Some(&json!({"profiles": profiles})),
     )
+}
+
+/// Anthropic vaults (design §6.6): each project's named vaults, and Claude
+/// Console vaults an org owner links and shares with projects. Metadata only.
+#[derive(Subcommand, Debug)]
+pub(super) enum VaultCommand {
+    /// List a provider's vaults: project vaults, linked and linkable Console vaults (metadata only).
+    List {
+        #[arg(long, help = "Claude API or Claude on Google Cloud provider ID")]
+        provider: String,
+    },
+    /// Add a named vault to a project (`default` is created on first use).
+    Create {
+        name: String,
+        #[arg(long, help = "Claude API or Claude on Google Cloud provider ID")]
+        provider: String,
+        #[arg(long, help = "Project that owns the vault")]
+        project: String,
+    },
+    /// Rename a project vault or a linked vault (`default` keeps its name, and a linked vault can't take it).
+    Rename { vault: String, name: String },
+    /// Archive an empty project vault (revoke its credentials first).
+    Archive { vault: String },
+    /// Link a vault made in the Claude Console, name it (not `default`) and share it with projects (org owners). Link it again to refresh its metadata.
+    Link {
+        /// The Console vault's ID (vlt_…), from `runbook runner vault list`.
+        vault: String,
+        /// The name runbooks select it by. Not `default`, which is each project's own vault.
+        name: String,
+        #[arg(long, help = "Claude API or Claude on Google Cloud provider ID")]
+        provider: String,
+        #[arg(
+            long = "project",
+            required = true,
+            help = "A project that may use it (repeat)"
+        )]
+        projects: Vec<String>,
+    },
+    /// Replace the projects that may use a linked vault (org owners).
+    Share {
+        vault: String,
+        #[arg(
+            long = "project",
+            required = true,
+            help = "A project that may use it (repeat)"
+        )]
+        projects: Vec<String>,
+    },
+    /// Unlink a linked vault. Nothing at Anthropic changes.
+    Unlink { vault: String },
+    /// Check a runbook's vault selection for a project: unknown names and shared keys.
+    Conflicts {
+        #[arg(long, help = "Project ID")]
+        project: String,
+        #[arg(long, help = "Comma-separated vault names (the runbook's vaults list)")]
+        names: String,
+    },
+}
+
+impl VaultCommand {
+    pub(super) fn run(self, api: &ApiClient, install: &str) -> Exit<Value> {
+        let name = |value: &str, linked: bool| -> Exit<String> {
+            runbook_mcp::ops::check_vault_name(value, linked)
+                .map(str::to_owned)
+                .map_err(|error| usage(error.to_string()))
+        };
+        let projects = |values: &[String]| -> Exit<Vec<String>> {
+            values
+                .iter()
+                .map(|project| segment(project).map(str::to_owned))
+                .collect()
+        };
+        let vault = |id: &str| -> Exit<String> { Ok(format!("anthropic/vaults/{}", segment(id)?)) };
+        let (method, path, body) = match self {
+            Self::List { provider } => (
+                "GET",
+                format!("anthropic/vaults?provider_id={}", segment(&provider)?),
+                None,
+            ),
+            Self::Create {
+                name: vault_name,
+                provider,
+                project,
+            } => (
+                "POST",
+                "anthropic/vaults".into(),
+                Some(json!({
+                    "provider_id": segment(&provider)?,
+                    "project_id": segment(&project)?,
+                    "name": name(&vault_name, false)?,
+                })),
+            ),
+            Self::Rename {
+                vault: id,
+                name: new,
+            } => (
+                "PATCH",
+                vault(&id)?,
+                Some(json!({"name": name(&new, false)?})),
+            ),
+            Self::Archive { vault: id } | Self::Unlink { vault: id } => {
+                ("DELETE", vault(&id)?, None)
+            }
+            Self::Link {
+                vault: id,
+                name: vault_name,
+                provider,
+                projects: shared,
+            } => (
+                "POST",
+                "anthropic/vaults/link".into(),
+                Some(json!({
+                    "provider_id": segment(&provider)?,
+                    "vault_id": segment(&id)?,
+                    "name": name(&vault_name, true)?,
+                    "projects": projects(&shared)?,
+                })),
+            ),
+            Self::Share {
+                vault: id,
+                projects: shared,
+            } => (
+                "PATCH",
+                vault(&id)?,
+                Some(json!({"projects": projects(&shared)?})),
+            ),
+            Self::Conflicts { project, names } => {
+                let names = names
+                    .split(',')
+                    .map(|value| name(value.trim(), false))
+                    .collect::<Exit<Vec<_>>>()?;
+                if names.len() > 32 {
+                    return Err(usage("at most 32 vault names"));
+                }
+                (
+                    "GET",
+                    format!(
+                        "anthropic/vaults/conflicts?project_id={}&names={}",
+                        segment(&project)?,
+                        names.join(",")
+                    ),
+                    None,
+                )
+            }
+        };
+        proxy(api, install, method, &path, body.as_ref())
+    }
 }

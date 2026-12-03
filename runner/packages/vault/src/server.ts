@@ -7,11 +7,15 @@ import { createJsonServer, HttpError, type Route, type RouteContext } from '@run
 import { VaultError } from './errors.ts';
 import { approveCredentialProposal, writeCredentialMetadata } from './credential-metadata.ts';
 import { handleSeal } from './routes/seal.ts';
+import { anthropicEnvironmentKey } from './routes/anthropic-environment-key.ts';
+import { anthropicVaultRoutes } from './routes/anthropic-vaults.ts';
 import type { Vault } from './vault.ts';
 
 export interface VaultServerOptions {
   inboundTokens: Partial<Record<RunnerProcess, string>>;
   workerTokens?: Record<string, string>;
+  /** The runner the Anthropic coordinator's token acts for. */
+  callerRunners?: Partial<Record<RunnerProcess, string>>;
   soleRunner?: string;
   /** Extra routes (capability, release, test) from the release service. */
   routes?: Route[];
@@ -19,7 +23,8 @@ export interface VaultServerOptions {
 
 export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
   function workerRunner(ctx: RouteContext): string {
-    const runner = ctx.runnerId ?? soleRunner;
+    // The sole-runner fallback is the native worker's; the coordinator always acts for its own runner.
+    const runner = ctx.runnerId ?? (ctx.caller === 'worker' ? soleRunner : undefined);
     if (!runner) throw new HttpError(403, 'release.runner_denied', 'worker is not assigned to a runner');
     return runner;
   }
@@ -30,12 +35,16 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
     }
     return vault.assertions.verifyAssertion({ token, method, target, body: ctx.rawBody });
   }
-  async function credentialOperator(ctx: RouteContext, target: string) {
-    const claims = await asserted(ctx, target);
+  async function adminClaims(ctx: RouteContext, target: string, method = 'POST') {
+    const claims = await asserted(ctx, target, method);
     if (claims.principal !== 'human' || !claims.scopes.includes('runner:admin') ||
         (claims.org_role !== 'admin' && claims.org_role !== 'owner')) {
       throw new HttpError(403, 'auth.denied', 'credential operation refused');
     }
+    return claims;
+  }
+  async function credentialOperator(ctx: RouteContext, target: string) {
+    const claims = await adminClaims(ctx, target);
     return { kind: 'user' as const, id: claims.user_id };
   }
   const releases = vault.releases;
@@ -44,18 +53,24 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
         {
           method: 'POST',
           path: '/internal/capability',
-          callers: ['worker', 'sandbox-ctl'],
+          callers: ['worker', 'sandbox-ctl', 'anthropic'],
           handle: async (ctx) => ({ body: await releases.capability(ctx.body as never,
-            ctx.caller === 'worker' ? workerRunner(ctx) : undefined) }),
+            ctx.caller === 'sandbox-ctl' ? undefined : workerRunner(ctx)) }),
         },
         {
           method: 'POST',
           path: '/internal/release',
-          callers: ['worker'],
+          callers: ['worker', 'anthropic'],
           handle: async (ctx) => ({ body: await releases.release(ctx.body as never, workerRunner(ctx)) }),
         },
         {
-          method: 'POST', path: '/internal/oauth/rejected', callers: ['worker'],
+          method: 'POST',
+          path: '/internal/anthropic/provider-key',
+          callers: ['anthropic'],
+          handle: async (ctx) => ({ body: await releases.providerKey(ctx.body as never, workerRunner(ctx)) }),
+        },
+        {
+          method: 'POST', path: '/internal/oauth/rejected', callers: ['worker', 'anthropic'],
           async handle(ctx) {
             await releases.oauthRejected(ctx.body, workerRunner(ctx));
             return { status: 204 };
@@ -64,7 +79,7 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
         {
           method: 'POST',
           path: '/internal/end-claim',
-          callers: ['worker'],
+          callers: ['worker', 'anthropic'],
           async handle(ctx) {
             await releases.endClaim(ctx.body as never, workerRunner(ctx));
             return { status: 204 };
@@ -154,6 +169,8 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
       }))
     : [];
   return [
+    anthropicEnvironmentKey(vault),
+    ...anthropicVaultRoutes(vault, adminClaims),
     ...releaseRoutes,
     ...oauthRoutes,
     {
@@ -214,6 +231,7 @@ export function createVaultServer(vault: Vault, options: VaultServerOptions): ht
     routes: [...vaultRoutes(vault, options.soleRunner), ...(options.routes ?? [])],
     inboundTokens: options.inboundTokens,
     workerTokens: options.workerTokens,
+    callerRunners: options.callerRunners,
     log: vault.log,
     maxBodyBytes: 512 * 1024,
     decisionSupport: true,

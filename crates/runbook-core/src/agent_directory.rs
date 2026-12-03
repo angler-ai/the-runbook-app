@@ -48,7 +48,36 @@ pub fn validate_entry(agent_id: &str, entry: &AgentDirectoryEntry) -> Result<(),
     {
         return Err(RunnerError::Invalid("request.invalid"));
     }
+    if let Some(vaults) = &c.anthropic_vaults
+        && !valid_vaults(vaults)
+    {
+        return Err(RunnerError::Invalid("request.invalid"));
+    }
     Ok(())
+}
+
+/// The most Anthropic vaults one agent entry may list, and the most keys
+/// (credentials) one vault may list.
+pub const MAX_DIRECTORY_VAULTS: usize = 64;
+pub const MAX_VAULT_KEYS: usize = 100;
+
+/// Vault names valid and unique; keys 1 to 2048 bytes without control
+/// characters, unique within their vault.
+fn valid_vaults(vaults: &[AnthropicVaultEntry]) -> bool {
+    let mut names = std::collections::BTreeSet::new();
+    vaults.len() <= MAX_DIRECTORY_VAULTS
+        && vaults.iter().all(|v| {
+            let mut keys = std::collections::BTreeSet::new();
+            valid_vault_name(&v.name)
+                && names.insert(v.name.as_str())
+                && v.keys.len() <= MAX_VAULT_KEYS
+                && v.keys.iter().all(|k| {
+                    !k.is_empty()
+                        && k.len() <= 2048
+                        && !k.chars().any(char::is_control)
+                        && keys.insert(k.as_str())
+                })
+        })
 }
 
 pub trait AgentDirectory {
@@ -135,5 +164,64 @@ impl AgentDirectory for Unsupported {
         _: Option<&str>,
     ) -> Result<(), RunnerError> {
         Err(RunnerError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(vaults: Option<Vec<AnthropicVaultEntry>>) -> AgentDirectoryEntry {
+        AgentDirectoryEntry {
+            agent_id: "agt_1".into(),
+            name: "researcher".into(),
+            project_id: "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            group_id: "rg_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            status: AgentStatus::Active,
+            version_id: "v1".into(),
+            ceiling: AgentCeiling {
+                runner_kind: Some(RunnerKind::Anthropic),
+                profiles: vec!["fast".into()],
+                profile_models: Default::default(),
+                max_cost_usd: 1.0,
+                max_tokens: 100,
+                timeout_s: 60,
+                credentials: vec![],
+                tools: vec![],
+                hosts: vec![],
+                anthropic_vaults: vaults,
+            },
+        }
+    }
+    fn vault(name: &str, keys: &[&str]) -> AnthropicVaultEntry {
+        AnthropicVaultEntry {
+            name: name.into(),
+            keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn anthropic_vault_directory_is_checked() {
+        let ok = |vaults| validate_entry("agt_1", &entry(vaults)).is_ok();
+        assert!(ok(None));
+        assert!(ok(Some(vec![])));
+        assert!(ok(Some(vec![
+            vault("default", &["https://mcp.example.com/mcp", "GITHUB_TOKEN"]),
+            vault("marketing-prod", &["GITHUB_TOKEN"]),
+        ])));
+        assert!(!ok(Some(vec![vault("Default", &[])])));
+        assert!(!ok(Some(vec![vault("a", &[]), vault("a", &[])])));
+        assert!(!ok(Some(vec![vault("a", &["K", "K"])])));
+        assert!(!ok(Some(vec![vault("a", &[""])])));
+        assert!(!ok(Some(vec![vault("a", &["bad\nkey"])])));
+        let long = "k".repeat(2049);
+        assert!(!ok(Some(vec![vault("a", &[long.as_str()])])));
+        let many: Vec<String> = (0..=MAX_VAULT_KEYS).map(|i| format!("K{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(!ok(Some(vec![vault("a", &many)])));
+        let vaults = (0..=MAX_DIRECTORY_VAULTS)
+            .map(|i| vault(&format!("v{i}"), &[]))
+            .collect();
+        assert!(!ok(Some(vaults)));
     }
 }

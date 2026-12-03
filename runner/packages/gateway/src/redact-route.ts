@@ -31,9 +31,9 @@ export function stepRedactionRoute(verifier: Pick<CapabilityVerifier, 'verifyCap
 ): Route {
   const rates = new Map<string, Rate>();
   return {
-    method: 'POST', path: append ? '/internal/claims/transcript' : '/internal/claims/redact', callers: ['worker'],
+    method: 'POST', path: append ? '/internal/claims/transcript' : '/internal/claims/redact', callers: ['worker', 'anthropic'],
     maxBodyBytes: (append ? MAX_TRANSCRIPT_BYTES : MAX_CHUNK_BYTES) + 8192,
-    async handle({ body, runnerId, request }) {
+    async handle({ body, runnerId, request, caller }) {
       const input = body as { capability?: unknown; step_run_id?: unknown; role?: unknown; value?: unknown } | null;
       const role = input?.role as TranscriptRole;
       if (typeof input?.capability !== 'string' || typeof input.step_run_id !== 'string' ||
@@ -46,8 +46,10 @@ export function stepRedactionRoute(verifier: Pick<CapabilityVerifier, 'verifyCap
       if (bytes > (append ? MAX_TRANSCRIPT_BYTES : MAX_CHUNK_BYTES)) throw new HttpError(413, 'redaction.chunk_too_large', 'transcript chunk is too large');
       const claims = await verifier.verifyCapability(input.capability);
       const id = sandboxIdForClaim(claims);
-      if ((runnerId ?? soleRunner) !== claims.runner_id || input.step_run_id !== claims.sub ||
-          !store.active(claims) || !hasSandbox(id)) {
+      // The sole-runner fallback is the native worker's. An Anthropic session has no
+      // sandbox at our gateway (Anthropic runs it, or the sandbox worker does).
+      if ((runnerId ?? (caller === 'worker' ? soleRunner : undefined)) !== claims.runner_id ||
+          input.step_run_id !== claims.sub || !store.active(claims) || (caller !== 'anthropic' && !hasSandbox(id))) {
         throw new HttpError(403, 'redaction.claim_ended', 'redaction claim unavailable');
       }
       const at = now();

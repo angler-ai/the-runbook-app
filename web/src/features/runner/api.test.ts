@@ -77,3 +77,22 @@ test('reports a server fault with the request ID and leaves validation errors sp
     runnerRequest('ri_1', '/environments/env_1', 'PATCH', {}).catch(runnerError),
   ).resolves.toBe('setup_timeout_s must be between 1 and 600');
 });
+
+test('vault guard conflicts explain what stays fixed and what to do', async () => {
+  const conflict = (code: string) =>
+    vi.fn(async () => Response.json({ error: { code, message: 'terse' } }, { status: 409 }));
+  // A provider whose vaults or vault credentials are still at Anthropic keeps its workspace.
+  vi.stubGlobal('fetch', conflict('provider.anthropic_vault_in_use'));
+  const provider = await runnerRequest('ri_1', '/providers/prov', 'PATCH', {}).catch(runnerError);
+  expect(provider).toMatch(/workspace, endpoint and project stay as they are/);
+  expect(provider).toMatch(/replace its Claude API key with another key from the same workspace/);
+  // A write that may have left a copy freezes the credential's project, URL and hosts.
+  vi.stubGlobal('fetch', conflict('credential.anthropic_vault_write_pending'));
+  const credential = await runnerRequest('ri_1', '/credentials/cred_1', 'PATCH', {}).catch(
+    runnerError,
+  );
+  expect(credential).toMatch(/project, URL and hosts stay as they are/);
+  expect(credential).toMatch(
+    /Enter the secret again under Rotate and save, or revoke the credential/,
+  );
+});

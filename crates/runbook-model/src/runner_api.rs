@@ -69,10 +69,47 @@ pub struct RunnerRegisteredView {
     /// Joins runners to the install.
     pub join_token: String,
 }
+/// The runner implementation bound to a runner and its group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerKind {
+    #[default]
+    Native,
+    Anthropic,
+}
+impl RunnerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+impl std::str::FromStr for RunnerKind {
+    type Err = ();
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "native" => Ok(Self::Native),
+            "anthropic" => Ok(Self::Anthropic),
+            _ => Err(()),
+        }
+    }
+}
+
+/// A newly issued single-use join token, shown once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerJoinTokenView {
+    pub join_token: String,
+    /// RFC 3339.
+    pub expires_at: String,
+}
+
 /// `POST /v1/runner-installs/{ri}/runners` with the join token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerJoinRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RunnerKind>,
     pub name: String,
     pub group_id: RunnerGroupId,
     pub group_name: String,
@@ -99,12 +136,20 @@ pub struct RunnerHeartbeatEntry {
     pub capacity: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_contract: Option<u32>,
+    /// The runner's release. When present it replaces the version recorded at join, so an
+    /// upgraded runner reports its new version; older runners omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 /// `POST /v1/runner-installs/{ri}/heartbeat` with the directory token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerHeartbeatRequest {
     #[serde(default)]
     pub groups: Vec<RunnerGroupRef>,
+    /// The install's release. When present it replaces the version recorded at registration;
+    /// older runners omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     #[serde(default)]
     pub runners: Vec<RunnerHeartbeatEntry>,
 }
@@ -118,13 +163,21 @@ pub enum RunnerInstallStatus {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerGroupView {
+    pub kind: RunnerKind,
     pub id: RunnerGroupId,
     pub name: String,
-    /// The projects allowed on this group.
+    /// The group serves every project in the organization, including ones
+    /// created later (the default for a group created when its first
+    /// runner joins). False: only `projects`.
+    #[serde(default)]
+    pub all_projects: bool,
+    /// The projects allowed on this group. With `all_projects`, every
+    /// current project in the organization.
     pub projects: Vec<ProjectId>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerView {
+    pub kind: RunnerKind,
     pub id: RunnerId,
     pub name: String,
     pub group_id: RunnerGroupId,
@@ -166,11 +219,19 @@ pub struct RunnerVaultIdentityRequest {
     pub public_key: String,
 }
 
-/// `PUT /v1/orgs/{org}/runner/groups/{g}/projects`.
+/// `PUT /v1/orgs/{org}/runner/groups/{g}/projects`: `{"all": true}` makes
+/// the group serve every project in the organization, including ones
+/// created later; `{"project_ids": [...]}` (with `"all": false` or no
+/// `all`) only those listed. Exactly one of the two.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerGroupProjectsRequest {
-    pub project_ids: Vec<ProjectId>,
+    /// Every project in the organization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+    /// The full list of allowed projects, when `all` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<ProjectId>>,
 }
 
 /// What a tool, credential or host lets a step do (runner design §6.5).
@@ -237,6 +298,8 @@ pub struct AgentCeilingHost {
 /// secret.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentCeiling {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_kind: Option<RunnerKind>,
     pub profiles: Vec<String>,
     /// Configured provider model IDs keyed by profile name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -250,7 +313,35 @@ pub struct AgentCeiling {
     pub tools: Vec<AgentCeilingTool>,
     #[serde(default)]
     pub hosts: Vec<AgentCeilingHost>,
+    /// Anthropic runner §6.6: the Anthropic vaults the agent's project can
+    /// use (its own and linked ones), with their credential keys, so
+    /// publish can check a runbook's `vaults`. Sent for Anthropic agents;
+    /// left out (by older runners or native agents) publish checks only
+    /// the names' syntax and the runner checks them when it claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_vaults: Option<Vec<AnthropicVaultEntry>>,
 }
+/// One Anthropic vault in an agent's project: its name and the key of each
+/// credential it holds (an MCP server URL or an environment variable's
+/// `secret_name`). Two vaults a runbook selects can't share a key. Not
+/// secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnthropicVaultEntry {
+    pub name: String,
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+/// The most vaults a runbook may select (`spec.vaults`).
+pub const MAX_RUNBOOK_VAULTS: usize = 8;
+/// A vault name: 1 to 40 lowercase ASCII letters, digits or `-`.
+pub fn valid_vault_name(name: &str) -> bool {
+    (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+/// The vault an Anthropic step uses when its runbook selects none.
+pub const DEFAULT_VAULT: &str = "default";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {
@@ -490,6 +581,13 @@ pub const RUNNER_ROUTES: &[PublicRoute] = &[
         "/v1/orgs/{org}/runner/bootstrap-tokens",
         Some("RunnerBootstrapRequest"),
         Some("RunnerBootstrapView"),
+        201,
+    ),
+    route(
+        "POST",
+        "/v1/orgs/{org}/runner/join-tokens",
+        None,
+        Some("RunnerJoinTokenView"),
         201,
     ),
     route(

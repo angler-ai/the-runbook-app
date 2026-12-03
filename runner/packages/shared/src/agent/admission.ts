@@ -1,5 +1,5 @@
-import { retryDelay } from '@runbook/runner-shared/retry';
-import type { AdmissionResponse } from '@runbook/runner-shared/contracts/internal';
+import { retryDelay } from '../retry.ts';
+import type { AdmissionResponse } from '../contracts/internal.ts';
 import type { Admission } from './claim.ts';
 
 export function admissionLoop(capacity: number, admit: (free: number) => Promise<AdmissionResponse>,

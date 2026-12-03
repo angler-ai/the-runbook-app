@@ -1,3 +1,4 @@
+import { proposalShown, useProposalGroups, useRunnerRoot } from '../runner/roots';
 import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { GitPullRequest } from 'lucide-react';
@@ -174,8 +175,13 @@ export function Proposals({
   const query = useRunnerQuery<Items<Proposal>>(status, '/proposals');
   const { nameOf } = useDirectoryNames();
   const mutation = useRunnerMutation(status);
+  const { root, roots } = useRunnerRoot();
+  const groupOf = useProposalGroups(status, query.data?.items);
   const items = (query.data?.items ?? []).filter(
-    (item) => !project || (item.kind === 'agent.change' && item.diff.project_id === project),
+    (item) =>
+      (!project || (item.kind === 'agent.change' && item.diff.project_id === project)) &&
+      // Several runners: agent proposals for this runner's agents; others apply to all.
+      proposalShown(groupOf(item), root, roots),
   );
   const paths = [
     ...new Set(

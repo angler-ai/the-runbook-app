@@ -738,3 +738,92 @@ run "quoted_image" {
   assert.match(job(prefixed), /^prod-runner-migration-/);
   assert.ok(traced['kubernetes_network_policy_v1.runner_trace_egress[0]']);
 });
+
+test('Anthropic self-hosted GKE plans isolate the coordinator and keep both processes off the database', (t) => {
+  const terraform = findTerraform();
+  if (!terraform) return t.skip('terraform binary not found');
+
+  const runnerPlan = (selfHosted, platform = 'claude-api') => `
+run "anthropic_${selfHosted}_${platform.replace('-', '_')}" {
+  command = plan
+  variables {
+    runner_enabled = true
+    database_auth = "iam"
+    ${enrolledRunnerInputs.replace('runner_secret_versions = {', `runner_secret_versions = {
+      anthropic = "projects/runbook-plan-fixture/secrets/anthropic/versions/1"
+      anthropic-sandbox = "projects/runbook-plan-fixture/secrets/anthropic-sandbox/versions/1"`)}
+    runner_anthropic = {
+      enabled = true
+      platform = "${platform}"
+      ${platform === 'google-cloud' ? 'project = "claude-plan-fixture"\n      workspace_id = "wrkspc_fixture"' : ''}
+      self_hosted = ${selfHosted}
+      runner_id = "anthropic-id"
+      group_id = "anthropic-group"
+    }
+  }
+}
+`;
+  const [selfHosted, managed, google] = planFixture(t, terraform,
+    runnerPlan(true) + runnerPlan(false) + runnerPlan(true, 'google-cloud'));
+  const byAddress = (plan) => Object.fromEntries(plan.resource_changes
+    .filter(({ mode }) => mode === 'managed')
+    .map(({ address, change }) => [address, change.after]));
+  const resources = byAddress(selfHosted);
+  const managedResources = byAddress(managed);
+  assert.ok(managedResources['kubernetes_manifest.runner["anthropic"]']);
+  assert.equal(managedResources['kubernetes_manifest.runner["anthropic-sandbox"]'], undefined);
+  assert.ok(managedResources['kubernetes_manifest.runner_secrets["anthropic-sandbox"]']);
+  const deployment = (role) => resources[`kubernetes_manifest.runner["${role}"]`].manifest.spec;
+  const env = (container) => Object.fromEntries(container.env
+    .map(({ name, value, valueFrom }) => [name, value ?? valueFrom]));
+  for (const role of ['anthropic', 'anthropic-sandbox']) {
+    const spec = deployment(role);
+    assert.equal(spec.replicas, 2);
+    assert.equal(spec.template.spec.containers.length, 1);
+    const [container] = spec.template.spec.containers;
+    assert.deepEqual(container.args, [role]);
+    assert.ok(Object.keys(env(container)).every((key) => !key.includes('DATABASE')));
+  }
+  // The deployed platform: both processes refuse providers of the other one.
+  const googleResources = byAddress(google);
+  for (const role of ['anthropic', 'anthropic-sandbox']) {
+    const claudeSettings = env(deployment(role).template.spec.containers[0]);
+    assert.equal(claudeSettings.RUNNER_ANTHROPIC_PLATFORM, 'claude-api');
+    assert.ok(!Object.hasOwn(claudeSettings, 'RUNNER_ANTHROPIC_GOOGLE_PROJECT'));
+    const googleSettings = env(googleResources[`kubernetes_manifest.runner["${role}"]`].manifest.spec.template.spec.containers[0]);
+    assert.equal(googleSettings.RUNNER_ANTHROPIC_PLATFORM, 'google-cloud');
+    assert.equal(googleSettings.RUNNER_ANTHROPIC_GOOGLE_PROJECT, 'claude-plan-fixture');
+  }
+  const owner = env(deployment('anthropic').template.spec.containers[0]);
+  assert.deepEqual(owner.RUNNER_ANTHROPIC_POD_IP, { fieldRef: { fieldPath: 'status.podIP' } });
+  assert.equal(owner.RUNNER_ANTHROPIC_OWNER, '$(RUNNER_ANTHROPIC_POD_IP):8095');
+  const service = resources['kubernetes_service_v1.runner["anthropic"]'].spec[0];
+  assert.equal(service.port[0].port, 8095);
+  assert.deepEqual(service.selector, deployment('anthropic').selector.matchLabels);
+  assert.equal(service.selector['runbook.dev/anthropic-component'], 'coordinator');
+  const policy = (role) => resources[`kubernetes_network_policy_v1.runner["${role}"]`].spec[0];
+  const peer = (rule, direction) => rule[direction][0].pod_selector?.[0]?.match_labels?.['runbook.dev/process'];
+  assert.deepEqual(policy('anthropic').ingress.map((rule) => peer(rule, 'from')), ['anthropic-sandbox']);
+  // The sandbox worker calls runner-api, the coordinator and the vault (environment key), never the gateway.
+  assert.deepEqual(policy('anthropic-sandbox').egress.map((rule) => peer(rule, 'to')).filter(Boolean).sort(),
+    ['anthropic', 'api', 'vault']);
+  for (const role of ['api', 'gateway', 'sandbox-ctl', 'vault']) {
+    const settings = env(deployment(role).template.spec.containers[0]);
+    assert.ok(!Object.hasOwn(settings, 'RUNNER_ALLOWED_RUNNER_IDS'));
+    assert.ok(!Object.hasOwn(settings, 'RUNNER_GKE_WORKER_URL'));
+    assert.deepEqual(JSON.parse(settings.RUNNER_RUNNERS), [
+      { id: 'fixture', group_id: 'fixture', kind: 'native', worker_url: 'http://runner-worker.runbook-runner.svc.cluster.local:8094', capacity: 1 },
+      { id: 'anthropic-id', group_id: 'anthropic-group', kind: 'anthropic', capacity: 20 },
+    ]);
+  }
+  const upstream = resources['kubernetes_manifest.runner_anthropic_egress[0]'].manifest.spec;
+  assert.deepEqual(upstream.egress, [{ matches: [{ name: 'api.anthropic.com' }], ports: [{ protocol: 'TCP', port: 443 }] }]);
+  const cron = resources['kubernetes_cron_job_v1.runner_anthropic_retention[0]'].spec[0];
+  assert.equal(cron.concurrency_policy, 'Forbid');
+  const template = cron.job_template[0].spec[0].template[0];
+  assert.equal(template.metadata[0].labels['runbook.dev/anthropic-component'], undefined);
+  const job = template.spec[0];
+  assert.equal(job.restart_policy, 'Never');
+  assert.deepEqual(job.container[0].args, ['anthropic-retention']);
+  assert.equal(env(job.container[0]).RUNNER_RETENTION_LIVE_DAYS, '30');
+});

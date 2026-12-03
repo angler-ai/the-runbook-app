@@ -30,7 +30,7 @@ const SECURITY_MESSAGES: Record<string, string> = {
   'auth.passkey_account_mismatch':
     'That passkey belongs to a different account. Use a passkey for the account you are signed in to.',
   'auth.mfa_token_replacement_required':
-    'This token was created without a fresh second-factor check, and your organization requires one for this action. Create a replacement in Account settings › Personal tokens (or run “runbook login” again), then use the new token.',
+    'This token was created without a fresh second-factor check, and your organization requires one for this action. Create a replacement in Profile › Personal tokens (or run “runbook login” again), then use the new token.',
   'auth.mfa_operator_reset_required': `This member also belongs to another organization or shares a sign-in, so an owner cannot reset them. ${OPERATOR_RESET_HINT}`,
   'auth.unavailable': 'The sign-in service is not answering. Try again in a minute.',
   'auth.no_session': 'Your session ended. Sign in again.',

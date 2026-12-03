@@ -57,3 +57,101 @@ resource "google_storage_bucket_iam_member" "runner_archive_api" {
   role   = "roles/storage.objectUser"
   member = "serviceAccount:${google_service_account.runner["api"].account_id}@${var.project_id}.iam.gserviceaccount.com"
 }
+
+resource "kubernetes_cron_job_v1" "runner_anthropic_retention" {
+  count = local.runner_anthropic_enabled && var.runner_database_bootstrap_ready ? 1 : 0
+
+  metadata {
+    name      = "${var.name_prefix}anthropic-retention"
+    namespace = local.runner_namespace
+    labels    = local.additional_labels
+  }
+  spec {
+    schedule           = "0 3 * * *"
+    timezone           = "Etc/UTC"
+    concurrency_policy = "Forbid"
+    suspend            = var.runner_retention_live_days == "off"
+
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit = 1
+        template {
+          metadata {
+            labels      = merge(var.labels, { "runbook.dev/process" = "anthropic" })
+            annotations = { "runbook.dev/secret-version" = var.runner_secret_versions["anthropic"] }
+          }
+          spec {
+            service_account_name            = kubernetes_service_account_v1.runner["anthropic"].metadata[0].name
+            automount_service_account_token = false
+            enable_service_links            = false
+            restart_policy                  = "Never"
+            security_context {
+              fs_group = 10001
+              seccomp_profile {
+                type = "RuntimeDefault"
+              }
+            }
+            container {
+              name  = "anthropic-retention"
+              image = var.runner_image
+              args  = ["anthropic-retention"]
+
+              dynamic "env" {
+                for_each = merge(local.runner_env.anthropic, {
+                  RUNNER_ROLE                = "anthropic-retention"
+                  RUNNER_RETENTION_LIVE_DAYS = var.runner_retention_live_days
+                })
+                content {
+                  name  = env.key
+                  value = env.value
+                }
+              }
+              security_context {
+                run_as_user                = 10001
+                run_as_group               = 10001
+                run_as_non_root            = true
+                allow_privilege_escalation = false
+                read_only_root_filesystem  = true
+                capabilities {
+                  drop = ["ALL"]
+                }
+              }
+              resources {
+                requests = { cpu = "250m", memory = "512Mi", ephemeral-storage = "1Gi" }
+                limits   = { cpu = "500m", memory = "1Gi", ephemeral-storage = "1Gi" }
+              }
+              volume_mount {
+                name       = "process-secrets"
+                mount_path = "/runbook/secrets"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "tmp"
+                mount_path = "/tmp"
+              }
+            }
+            volume {
+              name = "tmp"
+              empty_dir {
+                size_limit = "512Mi"
+              }
+            }
+            volume {
+              name = "process-secrets"
+              csi {
+                driver    = "secrets-store-gke.csi.k8s.io"
+                read_only = true
+                volume_attributes = {
+                  secretProviderClass = kubernetes_manifest.runner_secrets["anthropic"].manifest.metadata.name
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [kubernetes_manifest.runner]
+}

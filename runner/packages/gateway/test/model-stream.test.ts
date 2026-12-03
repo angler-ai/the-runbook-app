@@ -311,7 +311,7 @@ it('uses Haiku long-context rates only when total input exceeds 100K, including 
 it.each(['anthropic', 'vertex'] as const)('round trips %s wire requests with signed thinking and moving cache breaks', async (provider) => {
   const { claudeSettings } = await import('@runbook/runner-shared/claude-settings');
   const { modelCachePricing } = await import('@runbook/runner-shared/model-pricing');
-  const endpoint = 'https://aiplatform.googleapis.com/v1/projects/angler-dev/locations/global/publishers/anthropic/models';
+  const endpoint = 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/anthropic/models';
   const selected: ModelProfile = { ...profile, provider, ...modelCachePricing(provider, profile.model, 2),
     ...(provider === 'vertex' && { endpoint }) };
   const { runNativeAgent } = await import('../../worker/src/loop/native.ts');

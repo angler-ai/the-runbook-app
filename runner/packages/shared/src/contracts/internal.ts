@@ -5,7 +5,8 @@
 import type { components } from '../generated/core-openapi.ts';
 import type { Delivery, Label } from './core.ts';
 
-export type RunnerProcess = 'api' | 'worker' | 'sandbox-ctl' | 'vault' | 'gateway';
+/** `anthropic` is the Anthropic Runner's coordinator; `anthropic-sandbox` its self-hosted sandbox worker. */
+export type RunnerProcess = 'api' | 'worker' | 'sandbox-ctl' | 'vault' | 'gateway' | 'anthropic' | 'anthropic-sandbox';
 
 export interface InternalRoute {
   process: RunnerProcess;
@@ -20,9 +21,10 @@ export const INTERNAL_ROUTES: readonly InternalRoute[] = [
   { process: 'vault', method: 'POST', path: '/internal/seal/{credential_id}/{field}', callers: ['api'] },
   { process: 'vault', method: 'GET', path: '/internal/ingest-key', callers: ['api'] },
   { process: 'vault', method: 'POST', path: '/internal/vertex/validate', callers: ['api'] },
-  { process: 'vault', method: 'POST', path: '/internal/capability', callers: ['worker', 'sandbox-ctl'] },
-  { process: 'vault', method: 'POST', path: '/internal/release', callers: ['worker'] },
-  { process: 'vault', method: 'POST', path: '/internal/end-claim', callers: ['worker'] },
+  { process: 'vault', method: 'POST', path: '/internal/capability', callers: ['worker', 'sandbox-ctl', 'anthropic'] },
+  { process: 'vault', method: 'POST', path: '/internal/release', callers: ['worker', 'anthropic'] },
+  { process: 'vault', method: 'POST', path: '/internal/oauth/rejected', callers: ['worker', 'anthropic'] },
+  { process: 'vault', method: 'POST', path: '/internal/end-claim', callers: ['worker', 'anthropic'] },
   { process: 'vault', method: 'POST', path: '/internal/credentials/{credential_id}/revoke', callers: ['api'] },
   { process: 'vault', method: 'POST', path: '/internal/credentials/{credential_id}/destroy', callers: ['api'] },
   { process: 'vault', method: 'POST', path: '/internal/credentials/{credential_id}/label/{operation}', callers: ['api'] },
@@ -36,35 +38,61 @@ export const INTERNAL_ROUTES: readonly InternalRoute[] = [
   // Not in the plan's table: how the vault asks the gateway to run a
   // connection test with a test release (see the deviations file).
   { process: 'gateway', method: 'POST', path: '/internal/test', callers: ['vault'] },
-  { process: 'gateway', method: 'POST', path: '/internal/claims/redact', callers: ['worker'] },
-  { process: 'gateway', method: 'POST', path: '/internal/claims/transcript', callers: ['worker'] },
+  { process: 'gateway', method: 'POST', path: '/internal/claims/redact', callers: ['worker', 'anthropic'] },
+  { process: 'gateway', method: 'POST', path: '/internal/claims/transcript', callers: ['worker', 'anthropic'] },
   { process: 'gateway', method: 'POST', path: '/model/generate', callers: ['worker'] },
-  { process: 'gateway', method: 'ALL', path: '/mcp/{step_run_id}', callers: ['worker'] },
+  { process: 'gateway', method: 'ALL', path: '/mcp/{step_run_id}', callers: ['worker', 'anthropic'] },
   { process: 'gateway', method: 'CONNECT', path: '*', callers: ['sandbox'] },
   { process: 'gateway', method: 'POST', path: '/internal/sandboxes', callers: ['sandbox-ctl'] },
   { process: 'gateway', method: 'POST', path: '/internal/sandboxes/{sandbox_id}/renew', callers: ['sandbox-ctl'] },
   { process: 'gateway', method: 'DELETE', path: '/internal/sandboxes/{sandbox_id}', callers: ['sandbox-ctl'] },
-  { process: 'api', method: 'POST', path: '/internal/admission', callers: ['worker'] },
-  { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/release', callers: ['worker'] },
+  { process: 'api', method: 'POST', path: '/internal/admission', callers: ['worker', 'anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/release', callers: ['worker', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/slots/sandbox/{sandbox_id}/release', callers: ['sandbox-ctl'] },
-  { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/cost', callers: ['worker'] },
-  { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/heartbeat', callers: ['worker'] },
+  { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/cost', callers: ['worker', 'anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/heartbeat', callers: ['worker', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/model/verified', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/egress/policy', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/mcp/snapshot', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/mcp/tool-calls', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/transcripts', callers: ['gateway'] },
-  { process: 'api', method: 'POST', path: '/internal/ledger/reserve', callers: ['gateway', 'sandbox-ctl'] },
-  { process: 'api', method: 'POST', path: '/internal/ledger/settle', callers: ['gateway', 'sandbox-ctl'] },
+  { process: 'api', method: 'POST', path: '/internal/ledger/reserve', callers: ['gateway', 'sandbox-ctl', 'anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/ledger/settle', callers: ['gateway', 'sandbox-ctl', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/compute/rates', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/sandboxes/{sandbox_id}/meter', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/compute/probe-alert', callers: ['sandbox-ctl'] },
-  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes', callers: ['worker'] },
-  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/renew', callers: ['worker'] },
-  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/exec', callers: ['worker'] },
-  { process: 'sandbox-ctl', method: 'GET', path: '/internal/sandboxes/{id}/files/*', callers: ['worker'] },
-  { process: 'sandbox-ctl', method: 'PUT', path: '/internal/sandboxes/{id}/files/*', callers: ['worker'] },
-  { process: 'sandbox-ctl', method: 'DELETE', path: '/internal/sandboxes/{id}', callers: ['worker'] },
+  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes', callers: ['worker', 'anthropic'] },
+  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/renew', callers: ['worker', 'anthropic'] },
+  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/exec', callers: ['worker', 'anthropic'] },
+  { process: 'sandbox-ctl', method: 'GET', path: '/internal/sandboxes/{id}/files/*', callers: ['worker', 'anthropic'] },
+  { process: 'sandbox-ctl', method: 'PUT', path: '/internal/sandboxes/{id}/files/*', callers: ['worker', 'anthropic'] },
+  { process: 'sandbox-ctl', method: 'DELETE', path: '/internal/sandboxes/{id}', callers: ['worker', 'anthropic'] },
+  // The Anthropic Runner (design §5.3). `anthropic` acts for the install's Anthropic runner.
+  { process: 'api', method: 'POST', path: '/internal/anthropic/step', callers: ['anthropic'] },
+  { process: 'api', method: 'PUT', path: '/internal/anthropic/agents/{agent_version_id}', callers: ['anthropic'] },
+  { process: 'api', method: 'PUT', path: '/internal/anthropic/environments/{environment_version_id}', callers: ['anthropic'] },
+  { process: 'api', method: 'GET', path: '/internal/anthropic/environments/pending', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/environments/{environment_version_id}/claim', callers: ['anthropic'] },
+  { process: 'api', method: 'DELETE', path: '/internal/anthropic/environments/{environment_version_id}/claim', callers: ['anthropic'] },
+  { process: 'api', method: 'PUT', path: '/internal/anthropic/sessions/{step_run_id}', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/sessions/{step_run_id}/claim-owner', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/sessions/{step_run_id}/supersede', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/sessions/{step_run_id}/deleted', callers: ['anthropic'] },
+  { process: 'api', method: 'GET', path: '/internal/anthropic/sessions/stale', callers: ['anthropic'] },
+  { process: 'api', method: 'GET', path: '/internal/anthropic/sessions/expired', callers: ['anthropic'] },
+  { process: 'api', method: 'GET', path: '/internal/anthropic/sessions/by-session/{session_id}', callers: ['anthropic', 'anthropic-sandbox'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/sessions/{step_run_id}/settle', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/audit', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/runners/{runner_id}/state', callers: ['anthropic'] },
+  { process: 'vault', method: 'POST', path: '/internal/anthropic/provider-key', callers: ['anthropic'] },
+  // Anthropic vault storage (design §6.6): list (metadata and keys), create, link, update, archive or unlink vaults.
+  { process: 'vault', method: 'GET', path: '/internal/anthropic/vaults', callers: ['api'] },
+  { process: 'vault', method: 'POST', path: '/internal/anthropic/vaults', callers: ['api'] },
+  { process: 'vault', method: 'POST', path: '/internal/anthropic/vaults/link', callers: ['api'] },
+  { process: 'vault', method: 'POST', path: '/internal/anthropic/vaults/{vault_id}/update', callers: ['api'] },
+  { process: 'vault', method: 'POST', path: '/internal/anthropic/vaults/{vault_id}/remove', callers: ['api'] },
+  { process: 'anthropic', method: 'POST', path: '/internal/wake', callers: ['api'] },
+  { process: 'anthropic', method: 'POST', path: '/internal/anthropic/exec/{session_id}', callers: ['anthropic-sandbox'] },
 ];
 
 export interface SlotOutcome {
@@ -123,7 +151,13 @@ export interface SealResponse {
   credential_id: string;
   field: string;
   version: number;
-  fingerprint: string;
+  /** Absent for a credential stored in an Anthropic vault (design §6.6): nothing of the value is kept. */
+  fingerprint?: string;
+  /**
+   * An MCP credential stored in an Anthropic vault: whether the vault process
+   * listed the server's tools with it (`credentials.anthropic_tools`).
+   */
+  tools_status?: 'discovered' | 'unknown';
 }
 
 export interface IngestKeyResponse {

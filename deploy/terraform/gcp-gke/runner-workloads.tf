@@ -13,29 +13,39 @@ locals {
   runner_namespace_name = "${var.name_prefix}runbook-runner"
   runner_namespace      = try(kubernetes_namespace_v1.runner[0].metadata[0].name, null)
   runner_services = {
-    api         = { public = 8090, peer = 8094 }
-    worker      = { peer = 8094 }
-    sandbox-ctl = { peer = 8093 }
-    vault       = { peer = 8091 }
-    gateway     = { peer = 8092 }
+    api               = { public = 8090, peer = 8094 }
+    worker            = { peer = 8094 }
+    sandbox-ctl       = { peer = 8093 }
+    vault             = { peer = 8091 }
+    gateway           = { peer = 8092 }
+    anthropic         = { peer = 8095 }
+    anthropic-sandbox = {}
+  }
+  runner_pod_selectors = { for role in local.runner_processes :
+    role => merge({ "runbook.dev/process" = role }, role == "anthropic" ? {
+      "runbook.dev/anthropic-component"   = "coordinator"
+    } : {})
   }
   runner_callers = {
-    api         = ["worker", "gateway", "sandbox-ctl"]
-    worker      = ["api"]
-    sandbox-ctl = ["worker"]
-    vault       = ["api", "worker", "sandbox-ctl"]
-    gateway     = ["vault", "worker", "sandbox-ctl"]
+    api               = concat(["worker", "gateway", "sandbox-ctl"], sort(tolist(local.runner_anthropic_roles)))
+    worker            = ["api"]
+    sandbox-ctl       = concat(["worker"], contains(local.runner_anthropic_roles, "anthropic") ? ["anthropic"] : [])
+    vault             = concat(["api", "worker", "sandbox-ctl"], sort(tolist(local.runner_anthropic_roles)))
+    gateway           = concat(["vault", "worker", "sandbox-ctl"], contains(local.runner_anthropic_roles, "anthropic") ? ["anthropic"] : [])
+    anthropic         = contains(local.runner_anthropic_roles, "anthropic-sandbox") ? ["anthropic-sandbox"] : []
+    anthropic-sandbox = []
   }
-  runner_callees = { for role in keys(local.runner_services) :
+  runner_callees = { for role in local.runner_processes :
     role => [for target, callers in local.runner_callers : target if contains(callers, role)]
   }
   runner_url_names = {
-    api = "API_URL", worker = "WORKER_URL", sandbox-ctl = "SANDBOX_CTL_URL", vault = "VAULT_URL", gateway = "GATEWAY_URL"
+    api = "API_URL", worker = "WORKER_URL", sandbox-ctl = "SANDBOX_CTL_URL", vault = "VAULT_URL", gateway = "GATEWAY_URL", anthropic = "ANTHROPIC_URL"
   }
   runner_api_url        = "http://${var.name_prefix}runner-api.${local.runner_namespace_name}.svc.cluster.local:8090"
   runner_vault_core_url = local.core_service_url
   runner_peer_urls = { for role, ports in local.runner_services :
     role => "http://${var.name_prefix}runner-${role}.${local.runner_namespace_name}.svc.cluster.local:${ports.peer}"
+    if contains(keys(ports), "peer")
   }
   runner_core_env = var.ingress_enabled ? {} : { RUNNER_INSECURE_CORE_HTTP = "true" }
   runner_common_env = {
@@ -49,8 +59,26 @@ locals {
   runner_database_urls = { for role, user in local.runner_db_users :
     role => "postgresql://${urlencode(user)}@127.0.0.1:5432/${local.runner_database_name}?sslmode=disable"
   }
+  runner_registry_roles = toset(["api", "gateway", "sandbox-ctl", "vault"])
+  runner_list_env = local.runner_anthropic_enabled ? {
+    RUNNER_RUNNERS = jsonencode([
+      {
+        id         = try(var.runner_install.runner_id, "")
+        group_id   = try(var.runner_install.group_id, "")
+        kind       = "native"
+        worker_url = local.runner_peer_urls.worker
+        capacity   = var.runner_worker_capacity
+      },
+      {
+        id       = var.runner_anthropic.runner_id
+        group_id = var.runner_anthropic.group_id
+        kind     = "anthropic"
+        capacity = var.runner_anthropic.capacity
+      }
+    ])
+  } : {}
   runner_role_env = {
-    api = {
+    api = merge({
       RUNNER_INTERNAL_LISTEN         = "0.0.0.0:8094"
       RUNNER_GKE_WORKER_URL          = local.runner_peer_urls.worker
       RUNNER_INSTALL_WORKER_CAPACITY = tostring(var.runner_worker_capacity)
@@ -63,7 +91,9 @@ locals {
       RUNNER_RETENTION_LIVE_DAYS     = var.runner_retention_live_days
       RUNNER_RETENTION_ARCHIVE_DAYS  = var.runner_retention_archive_days
       RUNNER_RETENTION_ARCHIVE_STORE = var.runner_enabled ? "gs://${google_storage_bucket.runner_archives[0].name}" : ""
-    }
+      }, length(var.runner_connection_presets) == 0 ? {} : {
+      RUNNER_CONNECTION_PRESETS = jsonencode(var.runner_connection_presets)
+    })
     worker = {
       RUNNER_ID            = try(var.runner_install.runner_id, "")
       RUNNER_GROUP_ID      = try(var.runner_install.group_id, "")
@@ -88,14 +118,34 @@ locals {
       RUNNER_VERTEX_TARGETS = jsonencode(local.runner_vertex_targets)
     } : {})
     gateway = {}
+    # Each session's platform comes from its provider; the deployed platform
+    # (and, on google-cloud, the Claude project our identities are for) refuses
+    # providers of the other one.
+    anthropic = merge({
+      RUNNER_ID                 = var.runner_anthropic.runner_id
+      RUNNER_GROUP_ID           = var.runner_anthropic.group_id
+      RUNNER_ANTHROPIC_CAPACITY = tostring(var.runner_anthropic.capacity)
+      RUNNER_LISTEN             = "0.0.0.0:${local.runner_services.anthropic.peer}"
+      RUNNER_SANDBOX_IMAGE      = var.runner_sandbox_image
+    }, local.runner_anthropic_platform_env)
+    anthropic-sandbox = local.runner_anthropic_platform_env
   }
-  runner_env = { for role in keys(local.runner_services) :
-    role => merge(local.runner_common_env, local.runner_role_env[role], local.runner_core_env, contains(local.trace_runner_roles, role) ? local.trace_environment : local.trace_sampling_environment, {
-      RUNNER_ROLE            = role
-      RUNNER_SECRET_ENV_FILE = "/runbook/secrets/process.json"
-      }, {
-      for target in local.runner_callees[role] : local.runner_url_names[target] => local.runner_peer_urls[target]
-    })
+  runner_env = { for role in local.runner_processes :
+    role => {
+      for name, value in merge(local.runner_common_env, local.runner_role_env[role], local.runner_core_env, contains(local.trace_runner_roles, role) ? local.trace_environment : local.trace_sampling_environment, {
+        RUNNER_ROLE            = role
+        RUNNER_SECRET_ENV_FILE = "/runbook/secrets/process.json"
+        }, {
+        for target in local.runner_callees[role] : local.runner_url_names[target] => local.runner_peer_urls[target]
+      }, contains(local.runner_registry_roles, role) ? local.runner_list_env : {}) :
+      name => value if !(local.runner_anthropic_enabled && contains(local.runner_registry_roles, role) &&
+      contains(["RUNNER_ALLOWED_RUNNER_IDS", "RUNNER_GKE_WORKER_URL", "RUNNER_INSTALL_WORKER_CAPACITY"], name))
+    }
+  }
+  runner_deployment_defaults = {
+    replicas = 1
+    # Both the gateway and sandbox-ctl keep in-memory ownership state.
+    strategy = { type = "Recreate" }
   }
   runner_security = {
     runAsNonRoot = true, allowPrivilegeEscalation = false, readOnlyRootFilesystem = true,
@@ -128,6 +178,8 @@ resource "kubernetes_service_account_v1" "runner" {
     namespace = local.runner_namespace
     annotations = contains(local.runner_google_identities, each.key) ? {
       "iam.gke.io/gcp-service-account" = google_service_account.runner[each.key].email
+      } : contains(local.runner_anthropic_google_roles, each.key) ? {
+      "iam.gke.io/gcp-service-account" = google_service_account.runner_anthropic[each.key].email
     } : {}
   }
   automount_service_account_token = each.key == "sandbox-ctl"
@@ -151,7 +203,7 @@ resource "google_secret_manager_secret_iam_member" "runner" {
   role      = "roles/secretmanager.secretAccessor"
   # The CSI provider impersonates the GSA on annotated KSAs. Unannotated
   # KSAs use their federated identity only for the mounted secret.
-  member = contains(local.runner_google_identities, each.key) ? "serviceAccount:${google_service_account.runner[each.key].email}" : "principal://iam.googleapis.com/projects/${data.google_project.runner[0].number}/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog/subject/ns/${local.runner_namespace}/sa/${var.name_prefix}${each.key}"
+  member = contains(local.runner_google_identities, each.key) ? "serviceAccount:${google_service_account.runner[each.key].email}" : contains(local.runner_anthropic_google_roles, each.key) ? "serviceAccount:${google_service_account.runner_anthropic[each.key].email}" : "principal://iam.googleapis.com/projects/${data.google_project.runner[0].number}/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog/subject/ns/${local.runner_namespace}/sa/${var.name_prefix}${each.key}"
 }
 
 resource "kubernetes_manifest" "runner_secrets" {
@@ -186,19 +238,22 @@ resource "kubernetes_manifest" "runner" {
     google_service_account_iam_member.runner_workload_identity,
     google_service_account_iam_member.runner_vertex_minter,
     google_project_iam_member.runner_vertex,
+    kubernetes_manifest.runner_anthropic_egress,
+    google_project_iam_member.runner_anthropic,
+    google_service_account_iam_member.runner_anthropic_workload_identity,
   ]
   manifest = {
     apiVersion = "apps/v1"
     kind       = "Deployment"
     metadata   = merge({ name = "${var.name_prefix}runner-${each.key}", namespace = local.runner_namespace }, length(var.labels) == 0 ? {} : { labels = var.labels })
-    spec = {
-      replicas = 1
-      # Both the gateway and sandbox-ctl keep in-memory ownership state.
-      strategy = { type = "Recreate" }
-      selector = { matchLabels = { "runbook.dev/process" = each.key } }
+    spec = merge(contains(local.runner_anthropic_roles, each.key) ? {
+      replicas = 2
+      strategy = { type = "RollingUpdate" }
+      } : local.runner_deployment_defaults, {
+      selector = { matchLabels = local.runner_pod_selectors[each.key] }
       template = {
         metadata = {
-          labels      = merge(var.labels, { "runbook.dev/process" = each.key })
+          labels      = merge(var.labels, local.runner_pod_selectors[each.key])
           annotations = { "runbook.dev/secret-version" = var.runner_secret_versions[each.key] }
         }
         spec = merge({
@@ -206,15 +261,17 @@ resource "kubernetes_manifest" "runner" {
           automountServiceAccountToken = each.key == "sandbox-ctl"
           enableServiceLinks           = false
           securityContext              = { seccompProfile = { type = "RuntimeDefault" }, fsGroup = 10001 }
-          containers = concat([{
+          containers = concat([merge({
             name  = each.key
             image = var.runner_image
             env = concat(
               [for name, value in local.runner_env[each.key] : { name = name, value = value }],
-              each.key == "gateway" ? [{ name = "GATEWAY_SANDBOX_HOST", valueFrom = { fieldRef = { fieldPath = "status.podIP" } } }] : []
+              each.key == "gateway" ? [{ name = "GATEWAY_SANDBOX_HOST", valueFrom = { fieldRef = { fieldPath = "status.podIP" } } }] : [],
+              [for entry in [
+                { name = "RUNNER_ANTHROPIC_POD_IP", valueFrom = { fieldRef = { fieldPath = "status.podIP" } } },
+                { name = "RUNNER_ANTHROPIC_OWNER", value = "$(RUNNER_ANTHROPIC_POD_IP):${local.runner_services.anthropic.peer}" },
+              ] : entry if each.key == "anthropic"]
             )
-            ports           = [for name, port in local.runner_services[each.key] : { name = name, containerPort = port }]
-            readinessProbe  = { tcpSocket = { port = "peer" } }
             securityContext = merge(local.runner_security, { runAsUser = 10001, runAsGroup = 10001 })
             resources = {
               requests = { cpu = "250m", memory = "512Mi", "ephemeral-storage" = "1Gi" }
@@ -224,7 +281,12 @@ resource "kubernetes_manifest" "runner" {
               { name = "process-secrets", mountPath = "/runbook/secrets", readOnly = true },
               { name = "tmp", mountPath = "/tmp" }
             ]
-          }], contains(["api", "vault"], each.key) ? [local.runner_proxy] : [])
+            }, {
+            for key, value in {
+              ports          = [for name, port in local.runner_services[each.key] : { name = name, containerPort = port }]
+              readinessProbe = { tcpSocket = { port = "peer" } }
+            } : key => value if each.key != "anthropic-sandbox"
+          }, contains(local.runner_anthropic_roles, each.key) ? { args = [each.key] } : {})], contains(["api", "vault"], each.key) ? [local.runner_proxy] : [])
           volumes = [
             { name = "tmp", emptyDir = { sizeLimit = "512Mi" } },
             { name = "process-secrets", csi = {
@@ -236,19 +298,19 @@ resource "kubernetes_manifest" "runner" {
           ]
         }, local.runner_google_api_host_aliases)
       }
-    }
+    })
   }
 }
 
 resource "kubernetes_service_v1" "runner" {
-  for_each = local.runner_processes
+  for_each = setsubtract(local.runner_processes, toset(["anthropic-sandbox"]))
   metadata {
     labels    = local.additional_labels
     name      = "${var.name_prefix}runner-${each.key}"
     namespace = local.runner_namespace
   }
   spec {
-    selector = { "runbook.dev/process" = each.key }
+    selector = local.runner_pod_selectors[each.key]
     dynamic "port" {
       for_each = local.runner_services[each.key]
       content {

@@ -360,3 +360,403 @@ async fn sampled_runner_claim_links_trace_in_authenticated_run_view() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn anthropic_runner_claims_only_anthropic_agents() {
+    with_fixture(async |f| {
+        let run = setup(f).await;
+        let group = "rg_0000000000000000000000ANTH";
+        let join = f.call(
+            "POST", &format!("/v1/runner-installs/{}/runners", run.reg.install),
+            &run.reg.join,
+            json!({"name":"anthropic", "group_id":group, "group_name":"Anthropic", "version":"0.1.0", "kind":"anthropic"}),
+        ).await;
+        assert_eq!(join.status, 201, "{}", join.code());
+        let anthropic_token = join.body["claim_token"].as_str().unwrap();
+        let allow = f.call(
+            "PUT", &format!("/v1/orgs/{}/runner/groups/{group}/projects", f.org),
+            &run.reg.admin, json!({"project_ids":[f.project]}),
+        ).await;
+        assert_eq!(allow.status, 204, "{}", allow.code());
+
+        let mut entry = agent(f, &run.reg, "v2", 1.0);
+        entry["group_id"] = json!(group);
+        sync(f, &run.reg, entry.clone()).await;
+        let wrong_kind = claim(f, anthropic_token, &run.check).await;
+        assert_eq!(wrong_kind.code(), "claim.wrong_runner");
+
+        entry["ceiling"]["runner_kind"] = json!("anthropic");
+        sync(f, &run.reg, entry).await;
+        let wrong_group = claim(f, &run.reg.claim, &run.check).await;
+        assert_eq!(wrong_group.code(), "claim.wrong_runner");
+        let claimed = claim(f, anthropic_token, &run.check).await;
+        assert_eq!(claimed.status, 200, "{}", claimed.code());
+    }).await;
+}
+
+/// Publish an approval while its assigned agent is native.
+async fn setup_decision(f: &Fixture) -> Run {
+    let reg = f.register_runner(URL).await;
+    f.allow_project(&reg).await;
+    let mut entry = agent(f, &reg, "v1", 1.0);
+    entry["ceiling"]["profile_models"] = json!({"deep": "review-model"});
+    sync(f, &reg, entry).await;
+    let team = f
+        .call(
+            "POST",
+            &format!("/v1/orgs/{}/teams", f.org),
+            &f.token,
+            json!({"slug":"reviewers", "title":"Reviewers"}),
+        )
+        .await;
+    assert_eq!(team.status, 201, "{}", team.code());
+    let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+    "metadata":{"id":"runner-review","title":"Runner review"},
+    "spec":{"steps":[{"id":"review","approval":{
+        "prompt":"Ship?", "options":["ship","hold"], "approvers":{"teams":["reviewers"]},
+        "allow_agents":true, "agent":{"name":"deploy-checker","model":"deep"}
+    }}]}});
+    let published = f.publish(&f.token, &source.to_string()).await;
+    assert_eq!(published.status, 201, "{}", published.body);
+    let exe = f
+        .start(&f.token, published.body["__runbook_id"].as_str().unwrap())
+        .await;
+    let view = execution(f, &exe).await;
+    let check = view["steps"][0]["id"].as_str().unwrap().to_owned();
+    Run { reg, exe, check }
+}
+
+async fn advertise_decisions(f: &Fixture, reg: &Registered, runner: &str) {
+    let heartbeat = f.call(
+        "POST", &format!("/v1/runner-installs/{}/heartbeat", reg.install), &reg.directory,
+        json!({"runners":[{"id": runner, "status":"ready", "capacity":1, "running":0, "decision_contract":1}]}),
+    ).await;
+    assert_eq!(heartbeat.status, 204, "{}", heartbeat.code());
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn anthropic_runner_cannot_claim_decision_step() {
+    with_fixture(async |f| {
+        let run = setup_decision(f).await;
+        let group = "rg_0000000000000000000000ANTH";
+        let joined = f.call(
+            "POST", &format!("/v1/runner-installs/{}/runners", run.reg.install), &run.reg.join,
+            json!({"name":"anthropic", "group_id":group, "group_name":"Anthropic", "version":"0.1.0", "kind":"anthropic"}),
+        ).await;
+        assert_eq!(joined.status, 201, "{}", joined.code());
+        advertise_decisions(f, &run.reg, joined.body["runner_id"].as_str().unwrap()).await;
+        let allowed = f.call(
+            "PUT", &format!("/v1/orgs/{}/runner/groups/{group}/projects", f.org),
+            &run.reg.admin, json!({"project_ids":[f.project]}),
+        ).await;
+        assert_eq!(allowed.status, 204, "{}", allowed.code());
+        let mut updated = agent(f, &run.reg, "v2", 1.0);
+        updated["group_id"] = json!(group);
+        updated["ceiling"]["profile_models"] = json!({"deep":"review-model"});
+        updated["ceiling"]["runner_kind"] = json!("anthropic");
+        sync(f, &run.reg, updated).await;
+        let denied = claim(f, joined.body["claim_token"].as_str().unwrap(), &run.check).await;
+        assert_eq!((denied.status, denied.code()), (409, "runner.decision_unsupported"));
+        let waiting = step(f, &run, "review").await;
+        assert_eq!(waiting["runner"]["waiting_reason"], "agent_outside_ceiling");
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn grant_renewal_refuses_agent_kind_change_mid_lease() {
+    for decision in [false, true] {
+        with_fixture(async |f| {
+            let run = if decision {
+                setup_decision(f).await
+            } else {
+                setup(f).await
+            };
+            if decision {
+                advertise_decisions(f, &run.reg, &run.reg.runner).await;
+            }
+            let claimed = claim(f, &run.reg.claim, &run.check).await;
+            assert_eq!(claimed.status, 200, "{}", claimed.code());
+            let issued = grant(f, &run, &run.check, &claimed.body, json!({})).await;
+            assert_eq!(issued.status, 200, "{}", issued.code());
+
+            let mut updated = agent(f, &run.reg, "v2", 1.0);
+            updated["ceiling"]["profile_models"] = json!({"deep":"review-model"});
+            updated["ceiling"]["runner_kind"] = json!("anthropic");
+            sync(f, &run.reg, updated).await;
+            let denied = grant(f, &run, &run.check, &claimed.body, json!({})).await;
+            assert_eq!((denied.status, denied.code()), (403, "grant.not_allowed"));
+        })
+        .await;
+    }
+}
+
+/// Anthropic runner §6.6: a runbook (with `vaults`, when given) whose one
+/// step targets `deploy-checker` on an Anthropic runner (or the native one
+/// when `anthropic` is false). Returns the claimed step's runner view and
+/// the claims of a capability grant for it.
+async fn claimed_view(f: &Fixture, anthropic: bool, vaults: Option<Value>) -> (Value, GrantClaims) {
+    let reg = f.register_runner(URL).await;
+    f.allow_project(&reg).await;
+    let mut entry = agent(f, &reg, "v1", 1.0);
+    let mut token = reg.claim.clone();
+    let mut runner = reg.runner.clone();
+    if anthropic {
+        let group = "rg_0000000000000000000000ANTH";
+        let joined = f.call(
+            "POST", &format!("/v1/runner-installs/{}/runners", reg.install), &reg.join,
+            json!({"name":"anthropic", "group_id":group, "group_name":"Anthropic", "version":"0.1.0", "kind":"anthropic"}),
+        ).await;
+        assert_eq!(joined.status, 201, "{}", joined.code());
+        token = joined.body["claim_token"].as_str().unwrap().to_owned();
+        runner = joined.body["runner_id"].as_str().unwrap().to_owned();
+        let allowed = f
+            .call(
+                "PUT",
+                &format!("/v1/orgs/{}/runner/groups/{group}/projects", f.org),
+                &reg.admin,
+                json!({"project_ids":[f.project]}),
+            )
+            .await;
+        assert_eq!(allowed.status, 204, "{}", allowed.code());
+        entry["group_id"] = json!(group);
+        entry["ceiling"]["runner_kind"] = json!("anthropic");
+        entry["ceiling"]["anthropic_vaults"] = json!([
+            {"name": "default", "keys": ["https://mcp.example.com/mcp"]},
+            {"name": "marketing-prod", "keys": ["ADS_TOKEN"]}
+        ]);
+    }
+    sync(f, &reg, entry).await;
+    let mut spec = json!({"steps":[{"id":"check","title":"Check","actor":"agent",
+        "agent":{"name":"deploy-checker"}}]});
+    if let Some(vaults) = vaults {
+        spec["vaults"] = vaults;
+    }
+    let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+        "metadata":{"id":"vaults","title":"Vaults"}, "spec": spec});
+    let published = f.publish(&f.token, &source.to_string()).await;
+    assert_eq!(published.status, 201, "{}", published.body);
+    let exe = f
+        .start(&f.token, published.body["__runbook_id"].as_str().unwrap())
+        .await;
+    let sr = execution(f, &exe).await["steps"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claimed = claim(f, &token, &sr).await;
+    assert_eq!(claimed.status, 200, "{}", claimed.code());
+    let view = f
+        .call("GET", &format!("/v1/step-runs/{sr}"), &token, Value::Null)
+        .await;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let granted = f
+        .call(
+            "POST",
+            &format!("/v1/step-runs/{sr}/grants"),
+            &reg.release,
+            json!({"kind": "capability", "claim_id": claimed.body["id"],
+                "generation": claimed.body["generation"], "runner_id": runner}),
+        )
+        .await;
+    assert_eq!(granted.status, 200, "{}", granted.body);
+    let claims: GrantClaims = verify(
+        &jwks(f).await,
+        granted.body["grant"].as_str().unwrap(),
+        GRANT_TYP,
+        now_ms() / 1000,
+    )
+    .unwrap();
+    (view.body, claims)
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn anthropic_step_view_carries_runbook_vaults() {
+    with_fixture(async |f| {
+        let (view, _) = claimed_view(f, true, Some(json!(["marketing-prod", "default"]))).await;
+        assert_eq!(
+            view["anthropic_vaults"],
+            json!(["marketing-prod", "default"])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn default_vault_when_omitted() {
+    with_fixture(async |f| {
+        let (view, _) = claimed_view(f, true, None).await;
+        assert_eq!(view["anthropic_vaults"], json!(["default"]));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn native_step_view_has_no_vaults() {
+    with_fixture(async |f| {
+        let (view, _) = claimed_view(f, false, Some(json!(["marketing-prod"]))).await;
+        assert!(view.get("anthropic_vaults").is_none(), "{view}");
+        assert!(view.get("runner_limits").is_some(), "{view}");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn anthropic_grant_carries_runbook_vaults() {
+    with_fixture(async |f| {
+        let (_, claims) = claimed_view(f, true, Some(json!(["marketing-prod", "default"]))).await;
+        assert_eq!(
+            claims.anthropic_vaults,
+            Some(vec!["marketing-prod".to_owned(), "default".to_owned()])
+        );
+    })
+    .await;
+    with_fixture(async |f| {
+        let (_, claims) = claimed_view(f, true, None).await;
+        assert_eq!(claims.anthropic_vaults, Some(vec!["default".to_owned()]));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn native_grant_has_no_vaults() {
+    with_fixture(async |f| {
+        let (_, claims) = claimed_view(f, false, Some(json!(["marketing-prod"]))).await;
+        assert_eq!(claims.anthropic_vaults, None);
+    })
+    .await;
+}
+
+/// A claimed one-step run whose agent is `deploy-checker` on an Anthropic
+/// runner (or the native one): the registration, the agent entry as synced,
+/// the step, the claiming token and runner, and the claim.
+async fn claimed_step(
+    f: &Fixture,
+    anthropic: bool,
+) -> (Registered, Value, String, String, String, Value) {
+    let reg = f.register_runner(URL).await;
+    f.allow_project(&reg).await;
+    let mut entry = agent(f, &reg, "v1", 1.0);
+    let mut token = reg.claim.clone();
+    let mut runner = reg.runner.clone();
+    if anthropic {
+        let group = "rg_0000000000000000000000ANTH";
+        let joined = f.call(
+            "POST", &format!("/v1/runner-installs/{}/runners", reg.install), &reg.join,
+            json!({"name":"anthropic", "group_id":group, "group_name":"Anthropic", "version":"0.1.0", "kind":"anthropic"}),
+        ).await;
+        assert_eq!(joined.status, 201, "{}", joined.code());
+        token = joined.body["claim_token"].as_str().unwrap().to_owned();
+        runner = joined.body["runner_id"].as_str().unwrap().to_owned();
+        entry["group_id"] = json!(group);
+        entry["ceiling"]["runner_kind"] = json!("anthropic");
+    }
+    sync(f, &reg, entry.clone()).await;
+    let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+        "metadata":{"id":"vaults","title":"Vaults"},
+        "spec":{"steps":[{"id":"check","title":"Check","actor":"agent","agent":{"name":"deploy-checker"}}]}});
+    let published = f.publish(&f.token, &source.to_string()).await;
+    assert_eq!(published.status, 201, "{}", published.body);
+    let exe = f
+        .start(&f.token, published.body["__runbook_id"].as_str().unwrap())
+        .await;
+    let sr = execution(f, &exe).await["steps"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claimed = claim(f, &token, &sr).await;
+    assert_eq!(claimed.status, 200, "{}", claimed.code());
+    (reg, entry, sr, token, runner, claimed.body)
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn step_read_and_grant_agree_on_anthropic() {
+    with_fixture(async |f| {
+        let (reg, mut entry, sr, token, runner, claimed) = claimed_step(f, true).await;
+        let read = async || {
+            let view = f
+                .call("GET", &format!("/v1/step-runs/{sr}"), &token, Value::Null)
+                .await;
+            assert_eq!(view.status, 200, "{}", view.body);
+            view.body
+        };
+        let grant = async || {
+            f.call(
+                "POST",
+                &format!("/v1/step-runs/{sr}/grants"),
+                &reg.release,
+                json!({"kind": "capability", "claim_id": claimed["id"],
+                    "generation": claimed["generation"], "runner_id": runner}),
+            )
+            .await
+        };
+        assert_eq!(read().await["anthropic_vaults"], json!(["default"]));
+        assert_eq!(grant().await.status, 200);
+        // Paused mid-claim: the grant refuses the agent, and the read no
+        // longer calls the step an Anthropic one.
+        entry["status"] = json!("paused");
+        entry["version_id"] = json!("v2");
+        sync(f, &reg, entry).await;
+        let refused = grant().await;
+        assert_eq!((refused.status, refused.code()), (403, "grant.not_allowed"));
+        let view = read().await;
+        assert!(view.get("anthropic_vaults").is_none(), "{view}");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn native_step_read_unaffected_by_vault_lookup_error() {
+    with_fixture(async |f| {
+        let (_, _, sr, token, _, _) = claimed_step(f, false).await;
+        // A native runner's read never looks its agent up: with the agent
+        // directory locked, the read still answers at once.
+        let sql = f.sql().await;
+        sql.client()
+            .batch_execute("BEGIN; LOCK TABLE runbook.runner_agents IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let view = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            f.call("GET", &format!("/v1/step-runs/{sr}"), &token, Value::Null),
+        )
+        .await;
+        sql.client().batch_execute("ROLLBACK").await.unwrap();
+        let view = view.expect("the native step read waited on the agent directory");
+        assert_eq!(view.status, 200, "{}", view.body);
+        assert!(view.body.get("anthropic_vaults").is_none(), "{}", view.body);
+        assert!(view.body.get("runner_limits").is_some(), "{}", view.body);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn anthropic_step_read_survives_vault_lookup_error() {
+    with_fixture(async |f| {
+        let (_, _, sr, token, _, _) = claimed_step(f, true).await;
+        let sql = f.sql().await;
+        sql.client()
+            .batch_execute("ALTER TABLE runbook.runner_agents RENAME TO runner_agents_hidden")
+            .await
+            .unwrap();
+        let view = f
+            .call("GET", &format!("/v1/step-runs/{sr}"), &token, Value::Null)
+            .await;
+        sql.client()
+            .batch_execute("ALTER TABLE runbook.runner_agents_hidden RENAME TO runner_agents")
+            .await
+            .unwrap();
+        assert_eq!(view.status, 200, "{}", view.body);
+        assert!(view.body.get("anthropic_vaults").is_none(), "{}", view.body);
+    })
+    .await;
+}

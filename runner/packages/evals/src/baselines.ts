@@ -6,7 +6,7 @@ import { streamText } from 'ai';
 import type { LanguageModelV4, LanguageModelV4Prompt } from '@ai-sdk/provider';
 import { clipUtf8 } from '@runbook/runner-worker/evidence';
 import { deadline, StepStopped } from '@runbook/runner-worker/loop/limits';
-import { whileActive } from '@runbook/runner-worker/lease';
+import { whileActive } from '@runbook/runner-shared/agent/lease';
 import type { AgentTool } from '@runbook/runner-worker/loop/tools';
 import { connectFixtures, fixtureRunbookTools } from './mock-mcp.ts';
 import { hashValue, recordModel } from './replay.ts';

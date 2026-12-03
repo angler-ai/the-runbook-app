@@ -86,7 +86,7 @@ describe.skipIf(!hasTestDatabase)('MCP catalog discovery', () => {
     expect(discovered.status).toBe(200);
     const snapshot = await discovered.json() as { snapshot_id: string };
     const hash = createHash('sha256').update(canonicalJson(tools)).digest('hex');
-    expect(snapshot).toEqual({ snapshot_id: expect.any(String), hash, tools });
+    expect(snapshot).toEqual({ snapshot_id: expect.any(String), hash, tools, manual: false });
     if (oauth) {
       expect(outbound).toHaveBeenCalledWith(`https://vault.example/internal/mcp/${id}/oauth-discover`, expect.objectContaining({
         headers: expect.objectContaining({ 'runbook-assertion': 'fixture-assertion' }),

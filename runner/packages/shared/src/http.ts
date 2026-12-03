@@ -24,6 +24,8 @@ export class HttpError extends Error {
 export interface RouteContext {
   caller: RunnerProcess;
   params: Record<string, string>;
+  /** The URL's query parameters (the first value of each). */
+  query?: Record<string, string>;
   runnerId?: string;
   body: unknown;
   rawBody?: Buffer;
@@ -44,6 +46,8 @@ export interface ServerOptions {
   /** Accepted tokens by calling process. */
   inboundTokens: Partial<Record<RunnerProcess, string>>;
   workerTokens?: Readonly<Record<string, string>>;
+  /** The runner a non-worker caller acts for (the Anthropic coordinator's runner). */
+  callerRunners?: Partial<Record<RunnerProcess, string>>;
   log: Logger;
   maxBodyBytes?: number;
   decisionSupport?: boolean;
@@ -143,15 +147,18 @@ export function createJsonHandler(options: ServerOptions): http.RequestListener 
       matchedPath = route.path;
       const auth = req.headers.authorization ?? '';
       const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-      const runnerId = Object.entries(options.workerTokens ?? {}).find(([, expected]) => token && sameToken(token, expected))?.[0];
-      const caller = runnerId ? 'worker' : (Object.entries(options.inboundTokens) as [RunnerProcess, string][]).find(
+      const workerRunner = Object.entries(options.workerTokens ?? {}).find(([, expected]) => token && sameToken(token, expected))?.[0];
+      const caller = workerRunner ? 'worker' : (Object.entries(options.inboundTokens) as [RunnerProcess, string][]).find(
         ([, t]) => token !== '' && sameToken(token, t),
       )?.[0];
+      const runnerId = workerRunner ?? (caller && caller !== 'worker' ? options.callerRunners?.[caller] : undefined);
       if (!caller) throw new HttpError(401, 'auth.invalid_token', 'missing or invalid process token');
       if (!route.callers.includes(caller)) throw new HttpError(403, 'auth.wrong_caller', 'this process may not call this route');
       const { body, rawBody } = await readBody(req, route.maxBodyBytes ?? limit);
       if (params.step_run_id) setLabels({ step_run: params.step_run_id });
-      const result = await route.handle({ caller, params, body, rawBody, runnerId, request: { method: req.method ?? 'GET', headers: req.headers, signal: requestAbort.signal } });
+      const query: Record<string, string> = {};
+      for (const [key, value] of url.searchParams) if (!Object.hasOwn(query, key)) query[key] = value;
+      const result = await route.handle({ caller, params, query, body, rawBody, runnerId, request: { method: req.method ?? 'GET', headers: req.headers, signal: requestAbort.signal } });
       if (result.body instanceof ReadableStream) {
         const reader = result.body.getReader();
         const cancel = () => { void reader.cancel().catch(() => undefined); };

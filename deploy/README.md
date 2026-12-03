@@ -355,11 +355,11 @@ Before you register, check these:
   public host name, a tunnel that gives you a public https name works,
   for example a Cloudflare Tunnel to `http://127.0.0.1:8090`.
 - **`RUNNER_VERSION`** is the runner release you run, the `version` in
-  `runner/package.json` for a local build (for example `0.1.3`).
+  `runner/package.json` for a local build (for example `0.2.0`).
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.1.3
+export RUNNER_VERSION=0.2.0
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .
@@ -503,6 +503,33 @@ Use `runbook runner credential types` to list config and secret fields.
 values out of metadata files. See [sealed entry](#credential-rotation-from-the-cli)
 for the prompt and standard input options.
 
+### Optional Anthropic Compose profile
+
+With the native runner enrolled, enroll a second runner of kind `anthropic`
+in a separate group under the same installation. Use a runner image with
+the Anthropic roles. Copy the two [example process environments](runner-config/)
+to `anthropic.env` and `anthropic-sandbox.env` beside the existing process
+configuration. Enter the coordinator's group-scoped claim token and set the
+matching peer tokens in the existing process environments. Keep provider and
+environment credentials in the vault.
+
+Set `RUNNER_RUNNERS` in `api.env`, `gateway.env`, `sandbox-ctl.env`, and
+`vault.env`. Replace `RUNNER_ALLOWED_RUNNER_IDS` and remove any
+`RUNNER_GKE_WORKER_URL` and `RUNNER_INSTALL_WORKER_CAPACITY` in those four files.
+Use the IDs returned by enrollment:
+
+```dotenv
+RUNNER_RUNNERS=[{"id":"native-runner-id","group_id":"native-group-id","kind":"native","worker_url":"http://runner-worker:8094","capacity":1},{"id":"anthropic-runner-id","group_id":"anthropic-group-id","kind":"anthropic","capacity":20}]
+```
+
+See the [GKE module's process token table](terraform/gcp-gke/README.md#optional-anthropic-runner)
+for the required token names. Keep peer tokens unique and put the same value
+at each participating end. Start the local self-hosted pilot with both profiles:
+
+```sh
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile runner --profile anthropic up -d
+```
+
 ### Configure a runner with the CLI
 
 Use the runner-scoped CLI login from setup. For each JSON file, use
@@ -525,8 +552,9 @@ runbook runner agent-profiles "$AGENT_ID" --project "$PROJECT_ID" --file profile
 
 In the example, the credential type is `model-provider`. Use its ID in
 provider metadata and the returned provider ID in the profile. Share all
-three with the project. For `group projects`, provide the complete
-`project_ids` array. For `credential share`, provide `sharing.projects`.
+three with the project. A group is available to every project until you
+limit it: for `group projects`, provide the complete `project_ids` array, or
+pass `--all` to make it available to every project again. For `credential share`, provide `sharing.projects`.
 For `agent-profiles`, supply the complete `profiles` array of profile IDs.
 Check the policy with `runbook runner policy get` and choose
 [a small initial step budget with headroom for the model](https://docs.therunbook.app/runner/limits/).

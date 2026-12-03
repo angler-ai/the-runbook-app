@@ -84,6 +84,10 @@ const CODES: &[&str] = &[
     "spec.unsupported_type",
     "spec.unsupported_value",
     "spec.variable_cycle",
+    "spec.vault_duplicate",
+    "spec.vault_invalid_name",
+    "spec.vault_key_clash",
+    "spec.vault_unknown",
     "spec.wait_outputs_requires_signal",
     "spec.yaml_document_count",
     "spec.yaml_feature_forbidden",
@@ -93,7 +97,7 @@ const CODES: &[&str] = &[
 
 #[test]
 fn all_81_codes_produce_valid_messages() {
-    assert_eq!(CODES.len(), 86);
+    assert_eq!(CODES.len(), 90);
     for &code in CODES {
         let msg = message_for(code, "/spec/x");
         assert!(!msg.is_empty(), "code {code} produced empty message");

@@ -216,7 +216,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
             Second factors protect your account if someone gets into your email. Sensitive actions
             ask for one again after {policy?.fresh_minutes ?? 10} minutes.{' '}
             <Link to="/settings" className="text-accent underline-offset-4 hover:underline">
-              Back to account settings
+              Back to profile
             </Link>
           </>
         }

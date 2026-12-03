@@ -27,7 +27,12 @@ export const TOKENS = {
   workerProd: 'fake-token-worker-to-vault-prod-000000000',
   gateway: 'fake-token-vault-to-gateway-000000000000',
   release: 'fake-token-core-release-00000000000000000',
+  anthropic: 'fake-token-anthropic-to-vault-0000000000',
+  anthropicSandbox: 'fake-token-anthropic-sandbox-to-vault-0000000000',
 };
+/** The Anthropic runner and its group (kind `anthropic`). */
+export const ANTHROPIC_RUNNER = 'rn_anthropic';
+export const ANTHROPIC_GROUP = 'rg_anthropic';
 
 // Response bodies in tests are read loosely.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -50,6 +55,9 @@ export async function startHarness(
   options: Partial<VaultOptions> & { clock?: { now: number } } = {},
 ): Promise<Harness> {
   const db = await createTestDatabase();
+  // One admin pool per harness: tests call `h.db.admin()` freely, and a new pool each time exhausts the server's connections.
+  const adminPool = db.admin();
+  db.admin = () => adminPool;
   const keyFile = join(mkdtempSync(join(tmpdir(), 'rb-vault-')), 'kek.json');
   await generateLocalKeyFile(keyFile);
   const kek = await LocalKek.open(keyFile);
@@ -63,6 +71,8 @@ export async function startHarness(
     RUNNER,
     GROUP,
   ]);
+  await db.admin().query(`INSERT INTO groups (group_id, name, kind) VALUES ($1, 'anthropic', 'anthropic')`, [ANTHROPIC_GROUP]);
+  await db.admin().query(`INSERT INTO runners (runner_id, group_id, name) VALUES ($1, $2, 'anthropic')`, [ANTHROPIC_RUNNER, ANTHROPIC_GROUP]);
   const signingKey = generateSigningKey('user-vault-fixture');
   const coreUrl = 'https://core.example';
   const installId = 'install_test';
@@ -75,8 +85,9 @@ export async function startHarness(
     assertion: { coreUrl, installId, fetch: async () => Response.json({ keys: [signingKey.jwk] }) },
     ...vaultOptions,
   });
-  const server: Server = createVaultServer(vault, { inboundTokens: { api: TOKENS.api },
-    workerTokens: { [RUNNER]: TOKENS.worker, rn_prod: TOKENS.workerProd } });
+  const server: Server = createVaultServer(vault, { inboundTokens: { api: TOKENS.api, anthropic: TOKENS.anthropic,
+    'anthropic-sandbox': TOKENS.anthropicSandbox },
+    workerTokens: { [RUNNER]: TOKENS.worker, rn_prod: TOKENS.workerProd }, callerRunners: { anthropic: ANTHROPIC_RUNNER, 'anthropic-sandbox': ANTHROPIC_RUNNER } });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const signAssertion: Harness['signAssertion'] = (target, payload, overrides) => {
@@ -123,6 +134,13 @@ export async function startHarness(
         const id = path.split('/')[3]!;
         target = `/runner/v1/credentials/${id}`;
         assertedMethod = 'PATCH';
+      } else if (path === '/internal/anthropic/vaults/link') {
+        target = '/runner/v1/anthropic/vaults/link';
+      } else if (path === '/internal/anthropic/vaults' && method === 'POST') {
+        target = '/runner/v1/anthropic/vaults';
+      } else if (path.startsWith('/internal/anthropic/vaults/') && /\/(update|remove)$/.test(path)) {
+        target = `/runner/v1/anthropic/vaults/${path.split('/')[4]}`;
+        assertedMethod = path.endsWith('/update') ? 'PATCH' : 'DELETE';
       } else if (path === '/internal/test') {
         const { credential_id } = body as { credential_id: string };
         path = `${path}/${credential_id}`;
@@ -209,4 +227,28 @@ export async function updateCredentialConfig(
     JSON.stringify(config),
     groups === undefined ? null : JSON.stringify(groups),
   ]);
+}
+
+/** A Claude API key used by the Anthropic vault tests; never a real key. */
+export const CLAUDE_KEY = 'fake-claude-api-key-VVVVVVVVVVVVVVVVVVVVVVVV';
+
+/**
+ * An `anthropic-api` provider whose key is sealed in Runbook's vault (shared
+ * with no project, the Anthropic group by name), reaching `endpoint` (a fake
+ * Managed Agents server).
+ */
+export async function insertClaudeProvider(h: Harness, endpoint: string, id = 'prov_claude'): Promise<string> {
+  const { sealSecret } = await import('@runbook/runner-shared/seal-client');
+  const credential = await insertCredential(h, { config: { hosts: ['api.anthropic.com'], header_name: 'x-api-key', header_format: '{}' },
+    groups: [ANTHROPIC_GROUP], sharing: { projects: 'none' } });
+  await h.db.admin().query(`UPDATE credentials SET delivery = '["proxy","model"]' WHERE id = $1`, [credential.id]);
+  const ingest = (await h.call('GET', '/internal/ingest-key')).json;
+  const blob = await sealSecret(ingest, { orgId: ORG, credentialId: credential.id, field: 'key', expectedVersion: 0,
+    bindingHash: credential.hash, value: CLAUDE_KEY, now: h.clock.now });
+  const sealed = await h.call('POST', '/internal/seal', { blob });
+  if (sealed.status !== 200) throw new Error(`sealing the Claude key failed: ${sealed.status}`);
+  // The fake Managed Agents' workspace: the default workspace is never used.
+  await h.db.admin().query(`INSERT INTO providers(id,name,type,auth,credential_id,endpoint,workspace_id,sharing)
+    VALUES ($1,$1,'anthropic-api','stored',$2,$3,'wrkspc_test','{"projects":"all"}')`, [id, credential.id, endpoint]);
+  return id;
 }

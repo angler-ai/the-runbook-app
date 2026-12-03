@@ -1,78 +1,13 @@
-import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
-import { MCP_ACCESS_BLOCKED, type McpAccessBlocked } from '@runbook/runner-shared/contracts/internal';
-import { McpError } from '@modelcontextprotocol/sdk/types.js';
-import { OAuthBlocked } from './limits.ts';
-import { createHash } from 'node:crypto';
 import type { ExecRequest, ExecResponse } from '@runbook/runner-shared/contracts/internal';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InternalError, type workerClients } from '../clients.ts';
 import { StepStopped } from './limits.ts';
-import type { ExecutionContext } from '../claim.ts';
+import type { ExecutionContext } from '@runbook/runner-shared/agent/claim';
+import { arg, runbookTools, stringSchema, type AgentTool } from '@runbook/runner-shared/agent/runbook-tools';
 
-export interface AgentTool {
-  parallel?: boolean;
-  timeoutMs?(args: Record<string, unknown>): number;
-  source?: string;
-  name: string;
-  description: string;
-  schema: unknown;
-  call(args: Record<string, unknown>, signal: AbortSignal, callId?: string): Promise<unknown>;
-}
+export { runbookTools, type AgentTool };
+export { mcpTools } from '@runbook/runner-shared/agent/mcp-tools';
 
 type Clients = ReturnType<typeof workerClients>;
-
-const arg = (args: Record<string, unknown>, name: string) => {
-  const value = args[name];
-  if (typeof value !== 'string') throw new Error('invalid tool argument');
-  return value;
-};
-const stringSchema = (keys: readonly string[]) => ({
-  type: 'object', properties: Object.fromEntries(keys.map((key) => [key, { type: 'string' }])),
-  required: keys, additionalProperties: false,
-});
-
-/** Trusted worker calls. The loop redacts and records the returned data before model delivery. */
-export function runbookTools(clients: Clients, ctx: ExecutionContext): AgentTool[] {
-  const read = (action: 'run' | 'step' | 'runs' | 'past-run' | 'memory', signal: AbortSignal,
-    query?: Record<string, string>) => clients.context(ctx.stepRunId, ctx.claim, action, signal, query);
-  const search = (args: Record<string, unknown>) => {
-    const q = args.q === undefined ? '' : arg(args, 'q');
-    if (Buffer.byteLength(q) > 512) throw new Error('search query too long');
-    return { q };
-  };
-  const optionalQuery = { type: 'object', properties: { q: { type: 'string' } }, additionalProperties: false };
-  let proposals = 0;
-  const tools: AgentTool[] = [{
-    name: 'run_overview', description: 'Read this run’s title, runbook version, origin, inputs, steps and approvals.',
-    schema: stringSchema([]), call: (_args, signal) => read('run', signal),
-  }, {
-    name: 'step_details', description: 'Read outputs, bounded logs and evidence metadata for a completed step in this run.',
-    schema: stringSchema(['step_run_id']),
-    call: (args, signal) => read('step', signal, { step_run_id: arg(args, 'step_run_id') }),
-  }, {
-    name: 'search_runs', description: 'Find earlier runs of this runbook in this project, newest first. Optionally search by title or tag.',
-    schema: optionalQuery, call: (args, signal) => read('runs', signal, search(args)),
-  }, {
-    name: 'get_run', description: 'Read the overview of an earlier run found by search_runs.',
-    schema: stringSchema(['run_id']), call: (args, signal) => read('past-run', signal, { run_id: arg(args, 'run_id') }),
-  }, {
-    name: 'search_memory', description: 'Search active project and runbook memory. The query is optional.',
-    schema: optionalQuery, call: (args, signal) => read('memory', signal, search(args)),
-  }, {
-    name: 'propose_memory', description: 'Propose a durable, evidence-backed fact for human review. Up to five per step.',
-    schema: stringSchema(['title', 'body_markdown']),
-    async call(args, signal) {
-      const title = arg(args, 'title');
-      const body_markdown = arg(args, 'body_markdown');
-      if (Buffer.byteLength(title) > 1024 || Buffer.byteLength(body_markdown) > 8192) throw new Error('memory proposal too large');
-      if (proposals >= 5) return { error: 'memory.proposal_limit' };
-      proposals++;
-      return clients.context(ctx.stepRunId, ctx.claim, 'memory', signal, {}, { title, body_markdown, tags: [] });
-    },
-  }];
-  return tools.map((tool) => ({ ...tool, source: 'Runbook', parallel: tool.name !== 'propose_memory' }));
-}
 
 const SEARCH = String.raw`
 const fs = require('node:fs');
@@ -177,58 +112,4 @@ export function workspaceTools(clients: Clients, ctx: ExecutionContext, id: stri
       return exec(['/usr/local/bin/node', '-e', SEARCH, name, pattern], signal);
     },
   }))];
-}
-
-export async function mcpTools(gatewayUrl: string, token: string, ctx: ExecutionContext, initialSignal = ctx.signal, reserved?: Set<string>, readOnly = false,
-  rejected?: (releaseId: string, tokenVersion: number, signal: AbortSignal) => Promise<unknown>) {
-  async function classify(error: unknown, signal: AbortSignal): Promise<never> {
-    if (!(error instanceof McpError) || error.code !== MCP_ACCESS_BLOCKED) throw error;
-    const blocked = error.data as McpAccessBlocked | undefined;
-    if (blocked?.kind !== 'missing_access' && blocked?.kind !== 'insufficient_scope') throw error;
-    if (blocked.kind === 'missing_access' && typeof blocked.release_id === 'string' &&
-        typeof blocked.token_version === 'number' && Number.isSafeInteger(blocked.token_version)) {
-      await rejected?.(blocked.release_id, blocked.token_version, signal).catch(() => undefined);
-    }
-    throw new OAuthBlocked(blocked.kind);
-  }
-  const client = new Client({ name: 'runbook-worker', version: '0.1.3' });
-  const transport = new StreamableHTTPClientTransport(new URL(`/mcp/${encodeURIComponent(ctx.stepRunId)}`, gatewayUrl), {
-    fetch: async (input, init) => {
-      const headers = new Headers(init?.headers);
-      headers.set('authorization', `Bearer ${token}`);
-      headers.set('x-runbook-capability', ctx.capability());
-      const signal = init?.signal ? AbortSignal.any([init.signal, ctx.signal]) : ctx.signal;
-      return fetchWithTrace(input, { ...init, headers, signal, redirect: 'error' });
-    },
-  });
-  try {
-    await client.connect(transport, { signal: initialSignal });
-    const listed = await client.listTools(undefined, { signal: initialSignal });
-    const allowed = readOnly ? listed.tools.filter((tool) => tool._meta?.['runbook/label'] === 'read') : listed.tools;
-    const pinned = reserved ? [...allowed].sort((a, b) => a.name.localeCompare(b.name, 'en')) : allowed;
-    const tools: AgentTool[] = pinned.map((tool) => {
-      let name = tool.name;
-      if (reserved) {
-        name = tool.name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
-        let collision = 0;
-        while (reserved.has(name)) {
-          const suffix = createHash('sha256').update(`${tool.name}:${++collision}`).digest('hex').slice(0, 10);
-          name = name.slice(0, 53) + '_' + suffix;
-        }
-        reserved.add(name);
-      }
-      return {
-        name, description: tool.description ?? '', schema: tool.inputSchema,
-        source: `MCP ${tool.name}`, parallel: tool._meta?.['runbook/label'] === 'read',
-        call: (args, signal, callId) => client.callTool({
-          name: tool.name, arguments: args,
-          ...(callId && { _meta: { 'runbook/idempotency-key': `${ctx.stepRunId}:${callId}` } }),
-        }, undefined, { signal }).catch((error: unknown) => classify(error, signal)),
-      };
-    });
-    return { tools, close: () => client.close() };
-  } catch (error) {
-    await client.close().catch(() => undefined);
-    return classify(error, initialSignal);
-  }
 }

@@ -1,5 +1,5 @@
-import type { components } from '@runbook/runner-shared/core-client';
-import type { AgentTool } from './tools.ts';
+import type { components } from '../core-client.ts';
+import type { AgentTool } from './runbook-tools.ts';
 
 const ORIENTATION = [
   'You are working a step in The Runbook. The step ID and title, run title, runbook and project are in run_context in the input.',

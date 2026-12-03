@@ -1,4 +1,4 @@
-// Full run 1, Vertex Gemini 4 Hydrogen, angler-dev/global, default profile.
+// Full run 1, Vertex Gemini 4 Hydrogen, example-project/global, default profile.
 // Nearest-rank p95 in USD. Bash samples failed before any tools and cannot
 // calibrate the repaired floor. The single archive sample is provisional.
 export const runOneSource = 'Full run 1 (Gemini 4 Hydrogen, Vertex global, default profile)';

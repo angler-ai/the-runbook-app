@@ -2,7 +2,10 @@
 // runner-api's configuration before it asks the core for anything: the
 // credential is shared with the step's project, listed in the agent version
 // pinned at claim with that delivery mode, allowed in the step's runner
-// group, supported by its type, and not revoked, and the agent is active.
+// group (an "all groups" credential not in an Anthropic group), supported by
+// its type, and not revoked, and the agent is active. An environment key and
+// a Claude API provider's key are never released for a step: the Anthropic
+// sandbox worker and coordinator read them through their own routes.
 // (The group check is then enforced cryptographically by the binding at
 // unwrap.)
 import type pg from 'pg';
@@ -21,6 +24,12 @@ export function sharedWith(sharing: unknown, projectId: string): boolean {
   return Array.isArray(projects) && projects.includes(projectId);
 }
 
+/** Shared with no project: `none`, or an empty list. */
+export function sharedWithNoProject(sharing: unknown): boolean {
+  const projects = (sharing as { projects?: unknown } | null)?.projects;
+  return projects !== 'all' && !(Array.isArray(projects) && projects.length > 0);
+}
+
 interface AgentVersionRow {
   agent_id: string;
   project_id: string;
@@ -35,6 +44,10 @@ export async function checkRunnerPolicy(
   credential: CredentialRow,
   delivery: Delivery,
 ): Promise<void> {
+  // Design §6.6: Anthropic holds the only copy of an `anthropic_vault` credential; nothing is released to a step.
+  if (credential.storage === 'anthropic_vault') {
+    throw new VaultError(403, 'release.anthropic_vault', 'the credential is stored in an Anthropic vault');
+  }
   if ((capability.reach === 'read' && (credential.label !== 'read' || !capability.connections?.includes(credential.id))) ||
       (delivery !== 'model' && capability.connections !== null && !capability.connections.includes(credential.id)) ||
       (!capability.destructive && credential.label !== 'read' && credential.label !== 'write')) throw notAllowed();
@@ -66,6 +79,12 @@ export async function checkRunnerPolicy(
     (c) => c.credential_id === credential.id && c.delivery === delivery,
   )) throw notAllowed();
   if (credential.status === 'revoked') throw new VaultError(403, 'release.not_allowed', 'the credential is revoked');
+  // An environment key (design §6.3) goes only to the sandbox worker, and a Claude API provider's key (§6.4)
+  // only to the coordinator, each through its own route: never to a step.
+  const { rowCount: anthropicKey } = await pool.query(
+    `SELECT 1 FROM environment_versions WHERE config->>'environment_key_credential_id' = $1
+     UNION ALL SELECT 1 FROM providers WHERE type = 'anthropic-api' AND credential_id = $1 LIMIT 1`, [credential.id]);
+  if (anthropicKey) throw notAllowed();
   if (!sharedWith(credential.sharing, capability.project_id)) throw notAllowed();
   if (!typeImpl(credential.type).deliveries.includes(delivery)) throw notAllowed();
   let groups;
@@ -75,4 +94,12 @@ export async function checkRunnerPolicy(
     throw notAllowed();
   }
   if (!groupAllowed(groups, capability.group_id)) throw notAllowed();
+  // "All groups" doesn't reach the Anthropic runner's group (design §5.3): the
+  // credential would leave for a different execution path. Only an explicit
+  // group list naming the group counts there.
+  if (groups === 'all') {
+    const { rows: [group] } = await pool.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1',
+      [capability.group_id]);
+    if (group?.kind === 'anthropic') throw notAllowed();
+  }
 }

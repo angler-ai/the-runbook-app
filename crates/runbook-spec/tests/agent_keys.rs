@@ -22,6 +22,7 @@ fn entry(name: &str, id: &str, tool_label: RunnerLabel) -> AgentDirectoryEntry {
         status: AgentStatus::Active,
         version_id: format!("{id}_v1"),
         ceiling: AgentCeiling {
+            runner_kind: None,
             profiles: vec!["fast".into(), "deep".into()],
             profile_models: Default::default(),
             max_cost_usd: 1.0,
@@ -50,6 +51,7 @@ fn entry(name: &str, id: &str, tool_label: RunnerLabel) -> AgentDirectoryEntry {
                 host: "api.datadoghq.com".into(),
                 label: RunnerLabel::Read,
             }],
+            anthropic_vaults: None,
         },
     }
 }
@@ -484,5 +486,22 @@ fn approval_agent_target_is_explicit_and_ceiling_checked() {
     assert_eq!(
         codes(&errors(&steps(json!([review])), &readonly())),
         ["spec.agent_outside_ceiling"]
+    );
+}
+
+#[test]
+fn anthropic_agent_cannot_decide() {
+    let mut anthropic = entry("deploy-checker", "agt_1", RunnerLabel::Read);
+    anthropic.ceiling.runner_kind = Some(runbook_model::RunnerKind::Anthropic);
+    let mut review = gate("review");
+    review["approval"]["allow_agents"] = json!(true);
+    review["approval"]["agent"] = json!({"name":"deploy-checker","after":"15m"});
+    let d = errors(&steps(json!([review])), &context(&[anthropic]));
+    assert_eq!(codes(&d), ["spec.agent_runner_cannot_decide"]);
+    assert_eq!(
+        d[0].message.as_deref(),
+        Some(
+            "This agent runs on the Anthropic Runner, which can't make approval decisions yet. Use an agent on the Runner."
+        )
     );
 }

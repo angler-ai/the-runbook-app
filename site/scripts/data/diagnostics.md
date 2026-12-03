@@ -462,6 +462,13 @@ when you publish.
 Fix: remove `allow_agents`, or put a human approval between this one and
 the destructive task.
 
+## spec.agent_runner_cannot_decide
+An approval names an agent on the Anthropic Runner, which cannot make
+approval decisions. Reported when you publish.
+
+Fix: name an agent on the native Runner, or remove `agent` to leave the
+approval with its human approvers.
+
 ## spec.agent_requires_allow_agents
 An approval names a runner agent (`agent:`) but doesn't let agents decide.
 
@@ -734,6 +741,39 @@ a runbook's `finally`, doesn't count.
 
 Fix: put an approval that people decide before the task, in the same
 sequence or one that encloses it.
+
+# Anthropic vaults
+
+## spec.vault_invalid_name
+A name in `spec.vaults` isn't 1 to 40 lowercase letters, digits or `-`.
+
+Fix: use the vault's name as Settings › Anthropic › Vaults shows it.
+
+## spec.vault_duplicate
+`spec.vaults` lists the same vault twice.
+
+Fix: list each vault once.
+
+## spec.vault_unknown
+`spec.vaults` names a vault the project can't use: neither one of its own
+Anthropic vaults nor a linked vault shared with it. Publish checks names
+against the vault list the runner sends with the project's Anthropic
+agents, so it works while the runner is offline; `default` is always
+accepted because it is created on first use. A runbook with no Anthropic
+steps, or a runner that doesn't send the list yet, has only the names'
+spelling checked, and the runner refuses an unknown vault when it claims
+the step.
+
+Fix: create the vault (or share a linked vault with the project), or
+correct the name.
+
+## spec.vault_key_clash
+Two vaults the runbook selects hold a credential for the same MCP server
+URL or the same secret name, so a session couldn't tell which to use.
+Leaving `spec.vaults` out selects `default`.
+
+Fix: select only one of the two vaults, or revoke one of the two
+credentials.
 
 # Internal
 

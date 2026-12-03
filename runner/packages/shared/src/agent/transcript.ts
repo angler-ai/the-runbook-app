@@ -1,6 +1,6 @@
-import { MAX_TRANSCRIPT_BYTES, type TranscriptRole } from '@runbook/runner-shared/contracts/internal';
-import { redactValue, type Redaction } from '@runbook/runner-shared/redact';
-import { StepStopped } from './loop/limits.ts';
+import { MAX_TRANSCRIPT_BYTES, type TranscriptRole } from '../contracts/internal.ts';
+import { redactValue, type Redaction } from '../redact.ts';
+import { StepStopped } from './limits.ts';
 import { clipUtf8, EXCERPT_MAX_BYTES } from './evidence.ts';
 
 export function transcriptWriter(append: (role: TranscriptRole, value: unknown) => Promise<void>, redaction: Redaction,

@@ -1,5 +1,5 @@
 import { writeCredentialMetadata } from '@runbook/runner-vault/credential-metadata';
-import { expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Tool } from '@runbook/runner-shared/contracts/catalog';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
@@ -184,18 +184,18 @@ it.skipIf(!hasTestDatabase)('derives and confirms the attached Vertex destinatio
     expect(url).toBe('https://vault.example/internal/vertex/validate');
     expect(init?.headers).toMatchObject({ authorization: 'Bearer vault-process-token' });
     const { project_id, region } = JSON.parse(String(init?.body));
-    return new Response(null, { status: allowed && project_id === 'angler-dev' && ['global', 'us-east5'].includes(region) ? 204 : 403 });
+    return new Response(null, { status: allowed && project_id === 'example-project' && ['global', 'us-east5'].includes(region) ? 204 : 403 });
   });
   const save = (body: unknown, id?: string) => handle({
     method: id ? 'PATCH' : 'POST', target: '/runner/v1/providers' + (id ? '/' + id : ''), claims, body,
   });
   const binding = (id: string) => db.admin().query<{ attached_binding_id: string }>(
     'SELECT attached_binding_id FROM providers WHERE id = $1', [id]).then(({ rows }) => rows[0]!.attached_binding_id);
-  const base = { name: 'Google identity', type: 'vertex-gemini', auth: 'attached', project_id: 'angler-dev', region: 'global',
+  const base = { name: 'Google identity', type: 'vertex-gemini', auth: 'attached', project_id: 'example-project', region: 'global',
     models: [{ id: 'gemini-4-hydrogen', input_usd_per_million: 1.5, output_usd_per_million: 7.5 }] };
   try {
     for (const patch of [
-      { project_id: 'angler-dev/path' }, { region: 'us' }, { region: 'us-east5.example' },
+      { project_id: 'example-project/path' }, { region: 'us' }, { region: 'us-east5.example' },
       { endpoint: 'https://example.com' }, { endpoint: 'https://us-east5-aiplatform.googleapis.com' }, { credential_id: 'stored' },
       { models: [{ ...base.models[0], output_usd_per_million: -1 }] }, { models: [base.models[0], base.models[0]] },
       { models: [{ ...base.models[0], id: '../model' }] }, { type: 'bedrock' },
@@ -206,11 +206,11 @@ it.skipIf(!hasTestDatabase)('derives and confirms the attached Vertex destinatio
     const saved = await save(base);
     const { id } = saved.body as { id: string };
     expect(saved.body).toMatchObject({ credential_id: null,
-      endpoint: 'https://aiplatform.googleapis.com/v1/projects/angler-dev/locations/global/publishers/google/models' });
+      endpoint: 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models' });
     const original = await binding(id);
     await save({ name: 'Vertex model' }, id);
     expect(await binding(id)).toBe(original);
-    const endpoint = 'https://us-east5-aiplatform.googleapis.com/v1/projects/angler-dev/locations/us-east5/publishers/anthropic/models';
+    const endpoint = 'https://us-east5-aiplatform.googleapis.com/v1/projects/example-project/locations/us-east5/publishers/anthropic/models';
     const change = { type: 'vertex', region: 'us-east5',
       models: [{ id: 'claude-sonnet-5-5', input_usd_per_million: 2, output_usd_per_million: 10 }] };
     await expect(save(change, id)).rejects.toMatchObject({ code: 'catalog.binding_confirmation_required' });
@@ -234,8 +234,8 @@ it.skipIf(!hasTestDatabase)('derives and confirms the attached Vertex destinatio
     expect(await binding(id)).toBe(bindingId);
     const events = await db.admin().query("SELECT detail FROM audit_log WHERE resource_id = $1 AND action = 'catalog.updated'", [id]);
     expect(events.rows.map(({ detail }) => detail)).toContainEqual({
-      old_binding: { id: original, project_id: 'angler-dev', region: 'global', publisher: 'google' },
-      new_binding: { id: bindingId, project_id: 'angler-dev', region: 'us-east5', publisher: 'anthropic' },
+      old_binding: { id: original, project_id: 'example-project', region: 'global', publisher: 'google' },
+      new_binding: { id: bindingId, project_id: 'example-project', region: 'us-east5', publisher: 'anthropic' },
     });
     await save({ sharing: { projects: ['p'] } }, id);
     const profile = await handle({ method: 'POST', target: '/runner/v1/profiles', claims,
@@ -258,7 +258,7 @@ it.skipIf(!hasTestDatabase)('derives and confirms the attached Vertex destinatio
     const model = routes.find(({ path }) => path === '/internal/model/profile')!;
     const resolved = await model.handle({ caller: 'gateway', params: {}, body: { capability: 'fixture', profile: 'default' } });
     expect(resolved.body).toMatchObject({ credentialId: bindingId, inputUsdPerMillion: 2.2, outputUsdPerMillion: 11,
-      vertexBinding: { provider: 'vertex', project_id: 'angler-dev', region: 'us-east5', publisher: 'anthropic', endpoint } });
+      vertexBinding: { provider: 'vertex', project_id: 'example-project', region: 'us-east5', publisher: 'anthropic', endpoint } });
     const worker = routes.find(({ path }) => path === '/internal/worker/step')!;
     expect((await worker.handle({ caller: 'worker', runnerId: 'r', params: {}, body: { capability: 'fixture' } })).body)
       .toMatchObject({ credentials: [{ credential_id: bindingId, delivery: 'model' }] });
@@ -267,4 +267,157 @@ it.skipIf(!hasTestDatabase)('derives and confirms the attached Vertex destinatio
     outbound.mockRestore();
     await db.drop();
   }
+});
+
+describe.skipIf(!hasTestDatabase)('Anthropic providers and policy', () => {
+  const claims: UserAssertionClaims = {
+    aud: 'runner:install', iss: 'core', jti: 'test', iat: 0, exp: 60, org_id: 'org', user_id: 'human',
+    org_role: 'owner', principal: 'human', session_hash: 'browser', project_roles: { p: 'admin' },
+    scopes: ['runner:admin', 'runner:read'], htm: 'POST', htu: '', bh: '',
+  };
+  const models = [{ id: 'claude-sonnet-5-5', input_usd_per_million: 3, output_usd_per_million: 15 }];
+  let db: Awaited<ReturnType<typeof createTestDatabase>>;
+  let call: (method: string, path: string, body?: unknown) => Promise<{ status?: number; body?: unknown }>;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,status,groups,sharing,delivery) VALUES
+      ('key','org','claude key','api-key','active','["rg_anthropic"]','{"projects":"none"}','["model"]'),
+      ('revoked','org','old key','api-key','revoked','["rg_anthropic"]','{"projects":"none"}','["proxy"]'),
+      ('proxykey','org','new key','api-key','active','["rg_anthropic"]','{"projects":[]}','["proxy"]'),
+      ('sharedkey','org','shared key','api-key','active','["rg_anthropic"]','{"projects":["p"]}','["proxy"]'),
+      ('everywherekey','org','key for all','api-key','active','["rg_anthropic"]','{"projects":"all"}','["proxy"]'),
+      ('envkey','org','environment key','api-key','active','["rg_anthropic"]','{"projects":"none"}','["proxy"]'),
+      ('model','org','model key','model-provider','active','"all"','{"projects":["p"]}','["model"]')`);
+    const handle = publicResources(db.pool('api'), {
+      role: 'api', listen: { host: '', port: 0 }, urls: {}, inboundTokens: {}, outboundTokens: {},
+    }, async () => undefined);
+    call = (method, path, body) => handle({ method, target: '/runner/v1' + path, claims, body });
+  });
+  afterAll(async () => db?.drop());
+
+  it('anthropic_api_provider_requires_api_key_credential', async () => {
+    const provider = (body: Record<string, unknown>) => call('POST', '/providers', {
+      name: `claude-${Math.random()}`, type: 'anthropic-api', auth: 'stored', credential_id: 'key', workspace_id: 'wrkspc_01AbCd',
+      models, ...body });
+    const created = await provider({});
+    expect(created).toMatchObject({ status: 201, body: { type: 'anthropic-api', credential_id: 'key', endpoint: null,
+      workspace_id: 'wrkspc_01AbCd' } });
+    expect(await provider({ endpoint: 'https://claude.example/' })).toMatchObject({ body: { endpoint: 'https://claude.example' } });
+    // The key a Claude API provider uses gains model delivery (the vault still releases it only to the coordinator).
+    const delivery = async () => (await db.admin().query("SELECT delivery FROM credentials WHERE id = 'proxykey'")).rows[0]?.delivery;
+    expect(await delivery()).toEqual(['proxy']);
+    await provider({ credential_id: 'proxykey' });
+    expect(await delivery()).toEqual(['proxy', 'model']);
+    await provider({ credential_id: 'proxykey' });
+    expect(await delivery()).toEqual(['proxy', 'model']);
+    // Only the coordinator reads a Claude API key: one shared with a project (an agent there could use it as a proxy
+    // credential) is refused, with its reason.
+    for (const credential of ['sharedkey', 'everywherekey']) {
+      await expect(provider({ credential_id: credential })).rejects.toMatchObject({ status: 422, code: 'catalog.provider_key_shared' });
+    }
+    // An environment key is never a provider's key.
+    await db.admin().query(`INSERT INTO environments(id,org_id,name) VALUES ('keyed','org','Keyed');
+      INSERT INTO environment_versions(id,environment_id,version,config) VALUES
+        ('keyed_v1','keyed',1,'{"sandbox":"self_hosted","environment_key_credential_id":"envkey"}')`);
+    for (const body of [{ credential_id: 'envkey' }, { credential_id: 'model' }, { credential_id: 'revoked' }, { credential_id: 'missing' },
+      { credential_id: undefined }, { auth: 'attached' }, { project_id: 'proj' }, { workspace_id: 'abc' },
+      { endpoint: 'http://claude.example' }, { models: [{ ...models[0], id: 'gpt-5' }] }, { region: 'global' }]) {
+      await expect(provider(body), JSON.stringify(body)).rejects.toMatchObject({ status: 422, code: 'catalog.invalid' });
+    }
+  });
+
+  it('workspace_required_for_claude_api_provider', async () => {
+    // The owner's rule: Runbook never uses the default Anthropic workspace, so a Claude API provider names its
+    // workspace, as a Google Cloud one does (an unnamed key would act in its own workspace, possibly the default).
+    const base = { type: 'anthropic-api', auth: 'stored', credential_id: 'key', models };
+    for (const workspace of [{}, { workspace_id: null }, { workspace_id: '' }]) {
+      await expect(call('POST', '/providers', { name: `claude-${Math.random()}`, ...base, ...workspace }), JSON.stringify(workspace))
+        .rejects.toMatchObject({ status: 422, code: 'provider.anthropic_default_workspace' });
+    }
+    const created = await call('POST', '/providers', { name: `claude-${Math.random()}`, ...base, workspace_id: 'wrkspc_01Named' });
+    expect(created).toMatchObject({ status: 201, body: { workspace_id: 'wrkspc_01Named' } });
+    // It can't be cleared later either.
+    const id = (created.body as { id: string }).id;
+    await expect(call('PATCH', `/providers/${id}`, { workspace_id: null }))
+      .rejects.toMatchObject({ status: 422, code: 'provider.anthropic_default_workspace' });
+  });
+
+  it('default_workspace_refused', async () => {
+    // The Console addresses the Default Workspace as `default` (its other workspaces by ID): that value, in any
+    // case, names the default workspace and is refused for both Anthropic provider types.
+    for (const workspace_id of ['default', 'Default', 'DEFAULT', ' default ']) {
+      await expect(call('POST', '/providers', { name: `claude-${Math.random()}`, type: 'anthropic-api', auth: 'stored',
+        credential_id: 'key', models, workspace_id }), workspace_id)
+        .rejects.toMatchObject({ status: 422, code: 'provider.anthropic_default_workspace' });
+      await expect(call('POST', '/providers', { name: `gcp-${Math.random()}`, type: 'anthropic-google-cloud', auth: 'attached',
+        project_id: 'example-prod', region: 'global', models, workspace_id }), workspace_id)
+        .rejects.toMatchObject({ status: 422, code: 'provider.anthropic_default_workspace' });
+    }
+    await expect(call('POST', '/providers', { name: `gcp-${Math.random()}`, type: 'anthropic-google-cloud', auth: 'attached',
+      project_id: 'example-prod', region: 'global', models }))
+      .rejects.toMatchObject({ status: 422, code: 'provider.anthropic_default_workspace' });
+  });
+
+  it('google_cloud_provider_validates_workspace_id', async () => {
+    const provider = (body: Record<string, unknown>) => call('POST', '/providers', {
+      name: `gcp-${Math.random()}`, type: 'anthropic-google-cloud', auth: 'attached', project_id: 'example-prod',
+      workspace_id: 'wrkspc_01AbCd', region: 'global', models, ...body });
+    expect(await provider({})).toMatchObject({ status: 201, body: { workspace_id: 'wrkspc_01AbCd', region: 'global',
+      credential_id: null } });
+    for (const body of [{ workspace_id: 'abc' }, { region: 'us-east5' }, { project_id: 'Bad Project' },
+      { credential_id: 'key' }, { auth: 'stored' }, { endpoint: 'https://claude.googleapis.com' }]) {
+      await expect(provider(body), JSON.stringify(body)).rejects.toMatchObject({ status: 422, code: 'catalog.invalid' });
+    }
+    // Other provider types take no workspace.
+    await expect(call('POST', '/providers', { name: 'native', type: 'anthropic', auth: 'stored', credential_id: 'model',
+      endpoint: 'https://model.example', models, workspace_id: 'wrkspc_01AbCd' })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('policy_has_anthropic_switches_off_by_default', async () => {
+    expect((await call('GET', '/policy')).body).toMatchObject({ anthropic_web_tools: false,
+      anthropic_cloud_unrestricted_network: false });
+    expect((await call('PUT', '/policy', { anthropic_web_tools: true })).body).toMatchObject({ anthropic_web_tools: true });
+    await expect(call('PUT', '/policy', { anthropic_cloud_unrestricted_network: 'yes' })).rejects.toMatchObject({ status: 422 });
+    // A group's kind comes from the core, not the catalog.
+    await expect(call('POST', '/groups', { group_id: 'rg_x', name: 'x', kind: 'anthropic' })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('policy_null_clears_an_organization_cap', async () => {
+    // The policy screen sends null for a cap it clears: the cap is removed, not kept.
+    await call('PUT', '/policy', { org_cost_per_day_usd: 60, org_cost_per_month_usd: 1200, org_concurrency: 20,
+      alert_threshold_percent: 80 });
+    const cleared = (await call('PUT', '/policy', { org_cost_per_day_usd: null, org_cost_per_month_usd: null,
+      org_concurrency: null, alert_threshold_percent: null })).body;
+    expect(cleared).toMatchObject({ org_cost_per_day_usd: null, org_cost_per_month_usd: null, org_concurrency: null,
+      alert_threshold_percent: null });
+    expect((await call('GET', '/policy')).body).toMatchObject({ org_cost_per_day_usd: null, org_concurrency: null });
+    // The defaults a step relies on can't be cleared.
+    await expect(call('PUT', '/policy', { agent_max_cost_usd: null })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('anthropic_profile_must_use_anthropic_provider', async () => {
+    await db.admin().query(`INSERT INTO groups(group_id,name,kind,projects) VALUES
+        ('rg_anthropic','anthropic','anthropic','["p"]'), ('rg_native','native','native','["p"]');
+      INSERT INTO providers(id,name,type,auth,credential_id,endpoint,models,sharing) VALUES
+        ('vertexish','native provider','anthropic','stored','model','https://model.example',
+          '[{"id":"claude-sonnet-5-5","input_usd_per_million":3,"output_usd_per_million":15}]','{"projects":["p"]}'),
+        ('claude','claude api','anthropic-api','stored','key',null,
+          '[{"id":"claude-sonnet-5-5","input_usd_per_million":3,"output_usd_per_million":15}]','{"projects":["p"]}');
+      INSERT INTO profiles(id,name,provider_id,model,sharing) VALUES
+        ('native_profile','native','vertexish','claude-sonnet-5-5','{"projects":["p"]}'),
+        ('claude_profile','claude','claude','claude-sonnet-5-5','{"projects":["p"]}')`);
+    const agent = (name: string, group: string, profile: string) =>
+      call('POST', '/projects/p/agents', { name, group_id: group, status: 'active', profiles: [profile] });
+    await expect(agent('mixed', 'rg_anthropic', 'native_profile'))
+      .rejects.toMatchObject({ status: 422, code: 'agent.provider_kind' });
+    await expect(agent('backwards', 'rg_native', 'claude_profile'))
+      .rejects.toMatchObject({ status: 422, code: 'agent.provider_kind' });
+    expect(await agent('claude', 'rg_anthropic', 'claude_profile')).toMatchObject({ status: 201 });
+    expect(await agent('native', 'rg_native', 'native_profile')).toMatchObject({ status: 201 });
+    // Moving an agent to the other kind of group re-checks its profiles.
+    const { id } = (await agent('mover', 'rg_native', 'native_profile')).body as { id: string };
+    await expect(call('PATCH', `/projects/p/agents/${id}`, { group_id: 'rg_anthropic' }))
+      .rejects.toMatchObject({ status: 422, code: 'agent.provider_kind' });
+  });
 });

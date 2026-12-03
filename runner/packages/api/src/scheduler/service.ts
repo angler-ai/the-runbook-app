@@ -91,7 +91,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
   }
 
   const routes: Route[] = [
-    { method: 'POST', path: '/internal/admission', callers: ['worker'],
+    { method: 'POST', path: '/internal/admission', callers: ['worker', 'anthropic'],
       async handle({ body, runnerId }) {
         const value = body as { free_slots?: number; decision_contract?: unknown } | undefined;
         if (!runnerId) throw new HttpError(403, 'scheduler.runner_required', 'runner authentication required');
@@ -129,7 +129,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
                  ) ev ON true
                  LEFT JOIN environment_versions pv ON pv.environment_id=e.id AND pv.id=COALESCE(
                    v.config->>'environment_version_id', (SELECT id FROM environment_versions WHERE environment_id=e.id AND version=1))
-                 JOIN groups g ON g.group_id = a.group_id AND g.projects ? a.project_id
+                 JOIN groups g ON g.group_id = a.group_id AND (g.all_projects OR g.projects ? a.project_id)
                  WHERE a.id = $1 AND a.project_id = $2 AND a.group_id = $3`, [item.agent_id, item.project_id, runner.group_id, options.orgId],
               );
               if (!agent || agent.status !== 'active') return undefined;
@@ -175,7 +175,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         }
         return { body: { items } };
       } },
-    { method: 'POST', path: '/internal/slots/{slot_id}/release', callers: ['worker'],
+    { method: 'POST', path: '/internal/slots/{slot_id}/release', callers: ['worker', 'anthropic'],
       async handle({ runnerId, params, body }) {
         if (!runnerId) throw new HttpError(403, 'scheduler.runner_required', 'runner authentication required');
         const outcome = (body as { outcome?: SlotOutcome } | null)?.outcome;
@@ -197,7 +197,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         options.wakeAlerts?.();
         return { status: 204 };
       } },
-    { method: 'POST', path: '/internal/slots/{slot_id}/heartbeat', callers: ['worker'],
+    { method: 'POST', path: '/internal/slots/{slot_id}/heartbeat', callers: ['worker', 'anthropic'],
       async handle({ runnerId, params, body }) {
         const capability = (body as { capability?: unknown } | undefined)?.capability;
         if (!runnerId || typeof capability !== 'string' || !options.verifier) {

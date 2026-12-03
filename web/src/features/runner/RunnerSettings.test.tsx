@@ -6,10 +6,17 @@ import { OfflineBanner, SetupCard, VaultIdentityFingerprint, projectAllowed } fr
 import { Checklist } from './Overview';
 
 afterEach(cleanup);
-const group = { id: 'rg_1', name: 'Primary', projects: ['p_1'] };
+const group = {
+  id: 'rg_1',
+  name: 'Primary',
+  kind: 'native' as const,
+  all_projects: false,
+  projects: ['p_1'],
+};
 const runner = {
   id: 'rn_1',
   group_id: group.id,
+  kind: 'native' as const,
   name: 'Worker',
   status: 'ready',
   running: 1,

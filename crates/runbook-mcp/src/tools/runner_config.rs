@@ -1,4 +1,4 @@
-use super::{Args, object, ops, pattern, s, string_list, tool};
+use super::{Args, RUNNER_ID, VAULT_NAME, object, ops, pattern, s, string_list, tool};
 use crate::backend::{AsyncBackend, BackendError, HttpCall};
 use crate::render::Outcome;
 use serde_json::{Value, json};
@@ -96,10 +96,11 @@ pub(super) fn definitions() -> Vec<Value> {
         tool("update_runner_policy", "Update runner policy, budgets and project limits. Requires runner:admin.",
             false, json!({"install_id": install(), "change":object("Public runner policy fields")}),
             &["install_id", "change"]),
-        tool("set_runner_group_projects", "Replace the projects allowed in a runner group. Requires a human org admin with runner:admin.",
+        tool("set_runner_group_projects", "Set which projects a runner group serves: all true for every project in the organization, including new ones (the default for a new group), or project_ids for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Requires a human org admin with runner:admin.",
             false, json!({"org_id":pattern(ORG, "Organization ID"), "group_id":pattern(GROUP, "Runner group ID"),
-                "project_ids":string_list("Full list of allowed project IDs")}),
-            &["org_id", "group_id", "project_ids"]),
+                "all":{"type": "boolean", "description": "true: every project in the organization (omit project_ids)"},
+                "project_ids":string_list("Full list of allowed project IDs (when all is not true)")}),
+            &["org_id", "group_id"]),
         tool("discover_runner_mcp_tools", "Discover tools on the configured upstream MCP server. Requires runner:admin.",
             false, json!({"install_id": install(), "id":s("MCP server ID")}), &["install_id", "id"]),
         tool("pin_runner_mcp_snapshot", "Pin a discovered MCP tool snapshot. Requires runner:admin.",
@@ -171,7 +172,184 @@ pub(super) fn definitions() -> Vec<Value> {
         tool("get_runner_mcp_server_drift", "Compare an MCP server's live tools with its pinned snapshot. Requires runner:read.",
             true, json!({"install_id": install(), "id": s("MCP server ID")}), &["install_id", "id"]),
     ]);
+    definitions.extend(vault_definitions());
     definitions
+}
+
+/// Anthropic vaults (design §6.6): each project's named vaults, and vaults
+/// made in the Claude Console that an org owner links and shares with
+/// projects. Metadata only: no tool reads or writes a secret.
+fn vault_definitions() -> Vec<Value> {
+    let install = || s("Runner install ID from runner_status");
+    let provider = || {
+        pattern(
+            RUNNER_ID,
+            "Claude API or Claude on Google Cloud provider ID",
+        )
+    };
+    let vault = || pattern(RUNNER_ID, "Anthropic vault ID (vlt_…)");
+    let name = |about: &str| pattern(VAULT_NAME, about);
+    let projects = || {
+        json!({"type": "array", "items": pattern(RUNNER_ID, "Project ID"),
+        "description": "Full list of the projects that may use the vault"})
+    };
+    vec![
+        tool(
+            "list_runner_vaults",
+            "List a provider's Anthropic vaults: each project's own vaults, linked Claude Console vaults and the Console vaults that could be linked, with credential metadata and keys (never a secret). Requires runner:read and an org owner or admin.",
+            true,
+            json!({"install_id": install(), "provider_id": provider()}),
+            &["install_id", "provider_id"],
+        ),
+        tool(
+            "create_runner_vault",
+            "Add a named Anthropic vault to a project (each holds up to 20 credentials; default is created on first use). Requires a human org admin with runner:admin.",
+            false,
+            json!({"install_id": install(), "provider_id": provider(), "project_id": pattern(RUNNER_ID, "Project ID"),
+                "name": name("Vault name: lowercase letters, digits and -")}),
+            &["install_id", "provider_id", "project_id", "name"],
+        ),
+        tool(
+            "rename_runner_vault",
+            "Rename a project's Anthropic vault or a linked vault. Runbooks that select the old name fail until they are published with the new one. default keeps its name, and a linked vault can't be renamed to default. Requires a human org admin with runner:admin.",
+            false,
+            json!({"install_id": install(), "vault_id": vault(), "name": name("New vault name")}),
+            &["install_id", "vault_id", "name"],
+        ),
+        removing(tool(
+            "archive_runner_vault",
+            "Archive an empty project vault, at Anthropic too. Revoke its credentials first. Requires a human org admin with runner:admin.",
+            false,
+            json!({"install_id": install(), "vault_id": vault()}),
+            &["install_id", "vault_id"],
+        )),
+        tool(
+            "link_runner_vault",
+            "Link a vault made in the Claude Console, name it and share it with projects. A linked vault can't be named default (each project's own vault). Runbook keeps its metadata only and never edits it; link it again to refresh that metadata. Requires a human org owner with runner:admin.",
+            false,
+            json!({"install_id": install(), "provider_id": provider(), "vault_id": vault(),
+                "name": name("Name runbooks select it by (not default)"), "projects": projects()}),
+            &["install_id", "provider_id", "vault_id", "name", "projects"],
+        ),
+        tool(
+            "share_runner_vault",
+            "Replace the projects that may use a linked vault. Requires a human org owner with runner:admin.",
+            false,
+            json!({"install_id": install(), "vault_id": vault(), "projects": projects()}),
+            &["install_id", "vault_id", "projects"],
+        ),
+        removing(tool(
+            "unlink_runner_vault",
+            "Unlink a linked Console vault. Runbook forgets it; nothing at Anthropic changes. Requires a human org owner with runner:admin.",
+            false,
+            json!({"install_id": install(), "vault_id": vault()}),
+            &["install_id", "vault_id"],
+        )),
+        tool(
+            "get_runner_vault_conflicts",
+            "Check a runbook's vault selection for a project: names the project can't use, and MCP server URLs or secret names held by two selected vaults. Requires runner:read.",
+            true,
+            json!({"install_id": install(), "project_id": pattern(RUNNER_ID, "Project ID"),
+                "names": {"type": "array", "items": pattern(VAULT_NAME, "Vault name"),
+                    "description": "The runbook's vaults list (default when it has none)"}}),
+            &["install_id", "project_id", "names"],
+        ),
+    ]
+}
+
+/// The vault tools' routes.
+fn vault_operation(name: &str, a: &Args<'_>) -> Result<Option<Operation>, BackendError> {
+    let vault = || ops::runner_segment(a.str("vault_id"));
+    let projects = || -> Result<Value, BackendError> {
+        let list = a.0["projects"].as_array().filter(|list| !list.is_empty());
+        let valid = list.is_some_and(|list| {
+            list.iter().all(|id| {
+                id.as_str()
+                    .is_some_and(|id| ops::runner_segment(id).is_ok())
+            })
+        });
+        if !valid {
+            return Err(BackendError::Usage(
+                "expected projects to list at least one project ID".into(),
+            ));
+        }
+        Ok(a.value("projects"))
+    };
+    Ok(Some(match name {
+        "list_runner_vaults" => ("GET", "anthropic/vaults".into(), Value::Null),
+        "get_runner_vault_conflicts" => ("GET", "anthropic/vaults/conflicts".into(), Value::Null),
+        "create_runner_vault" => (
+            "POST",
+            "anthropic/vaults".into(),
+            json!({
+                "provider_id": ops::runner_segment(a.str("provider_id"))?,
+                "project_id": ops::runner_segment(a.str("project_id"))?,
+                "name": ops::check_vault_name(a.str("name"), false)?,
+            }),
+        ),
+        "rename_runner_vault" => (
+            "PATCH",
+            format!("anthropic/vaults/{}", vault()?),
+            json!({"name": ops::check_vault_name(a.str("name"), false)?}),
+        ),
+        "share_runner_vault" => (
+            "PATCH",
+            format!("anthropic/vaults/{}", vault()?),
+            json!({"projects": projects()?}),
+        ),
+        "archive_runner_vault" | "unlink_runner_vault" => (
+            "DELETE",
+            format!("anthropic/vaults/{}", vault()?),
+            Value::Null,
+        ),
+        "link_runner_vault" => (
+            "POST",
+            "anthropic/vaults/link".into(),
+            json!({
+                "provider_id": ops::runner_segment(a.str("provider_id"))?,
+                "vault_id": vault()?,
+                "name": ops::check_vault_name(a.str("name"), true)?,
+                "projects": projects()?,
+            }),
+        ),
+        _ => return Ok(None),
+    }))
+}
+
+/// The query of a runner read that takes one (vault listings).
+pub(super) fn proxy_query(
+    name: &str,
+    a: &Args<'_>,
+) -> Result<Vec<(&'static str, String)>, BackendError> {
+    Ok(match name {
+        "list_runner_vaults" => vec![(
+            "provider_id",
+            ops::runner_segment(a.str("provider_id"))?.to_owned(),
+        )],
+        "get_runner_vault_conflicts" => {
+            let names = a.list("names");
+            if names.is_empty() || names.len() > 32 {
+                return Err(BackendError::Usage(
+                    "expected names to list 1 to 32 vault names".into(),
+                ));
+            }
+            let names = names
+                .iter()
+                .map(|name| {
+                    ops::check_vault_name(name.as_str().unwrap_or_default(), false)
+                        .map(str::to_owned)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            vec![
+                (
+                    "project_id",
+                    ops::runner_segment(a.str("project_id"))?.to_owned(),
+                ),
+                ("names", names.join(",")),
+            ]
+        }
+        _ => vec![],
+    })
 }
 
 fn removing(mut def: Value) -> Value {
@@ -322,6 +500,9 @@ pub(super) fn proxy_operation(name: &str, a: &Args<'_>) -> Result<Operation, Bac
         };
         return Ok((method, path, body));
     }
+    if let Some(operation) = vault_operation(name, a)? {
+        return Ok(operation);
+    }
     Ok(match name {
         "get_runner_policy" => ("GET", "policy".into(), Value::Null),
         "update_runner_policy" => ("PUT", "policy".into(), a.object("change")),
@@ -417,7 +598,17 @@ pub(super) async fn set_group_projects<B: AsyncBackend + ?Sized>(
 ) -> Result<Outcome, BackendError> {
     let org = ops::runner_segment(a.str("org_id"))?;
     let group = ops::runner_segment(a.str("group_id"))?;
-    let body = json!({"project_ids":a.value("project_ids")});
+    let body = match (a.value("all"), a.value("project_ids")) {
+        (Value::Bool(true), Value::Null) => json!({"all": true}),
+        (Value::Null | Value::Bool(false), projects @ Value::Array(_)) => {
+            json!({"project_ids": projects})
+        }
+        _ => {
+            return Err(BackendError::Usage(
+                "give either all: true or project_ids, not both".into(),
+            ));
+        }
+    };
     let request = HttpCall::write(
         "PUT",
         format!("/v1/orgs/{org}/runner/groups/{group}/projects"),

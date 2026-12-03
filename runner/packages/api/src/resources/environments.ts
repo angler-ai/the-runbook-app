@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import type { Environment, EnvironmentConfig } from '@runbook/runner-shared/contracts/environments';
+import type {
+  Environment, EnvironmentConfig, ManagedAgentsEnvironmentState,
+} from '@runbook/runner-shared/contracts/environments';
 import { CREDENTIAL_ENV } from '@runbook/runner-shared/credential-source';
 import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import { withTransaction } from '@runbook/runner-shared/db';
@@ -16,15 +18,25 @@ const defaults: EnvironmentConfig = {
   image: null, setup: null, setup_timeout_s: 120, env: {}, credential_env: {},
   size: 'small', timeout_s: 600, egress: null, budgets: {},
 };
+/** Optional fields for the Anthropic runner (not in `defaults`, so absent from native configs). */
+const ANTHROPIC_KEYS = ['sandbox', 'environment_key_credential_id', 'environment_key_ma_environment_id'] as const;
 const variableName = new RegExp(CREDENTIAL_ENV.name_pattern);
 const reservedNames = new Set<string>(CREDENTIAL_ENV.reserved_names);
 const reserved = (name: string) => reservedNames.has(name) || CREDENTIAL_ENV.reserved_prefixes.some((prefix) => name.startsWith(prefix));
 type Db = pg.Pool | pg.PoolClient;
-type Stored = Omit<Environment, keyof EnvironmentConfig | 'image_approved' | 'created_at' | 'updated_at'> & {
-  config: EnvironmentConfig; created_at: Date; updated_at: Date;
+type Stored = Omit<Environment, keyof EnvironmentConfig | 'image_approved' | 'created_at' | 'updated_at' |
+  'managed_agents_environment_ids' | 'managed_agents_environments'> & {
+  config: EnvironmentConfig; created_at: Date; updated_at: Date; managed_agents_environment_ids: string[] | null;
 };
 const select = `SELECT e.id,e.name,e.description,e.is_default,e.created_at,e.updated_at,
-  v.id AS version_id,v.version,v.image_digest,v.config FROM environments e`;
+  v.id AS version_id,v.version,v.image_digest,v.config,
+  ARRAY(
+    SELECT DISTINCT m.ma_environment_id FROM anthropic_environments m
+    JOIN environment_versions hosted ON hosted.id = m.environment_version_id
+    JOIN providers p ON p.id = m.provider_id AND p.type = 'anthropic-api'
+    WHERE hosted.environment_id = e.id AND hosted.config->>'sandbox' = 'self_hosted'
+    ORDER BY m.ma_environment_id
+  ) AS managed_agents_environment_ids FROM environments e`;
 
 function invalid(field: string, message = 'is invalid'): never {
   throw new HttpError(422, 'environment.invalid', `${field} ${message}`);
@@ -61,7 +73,8 @@ function variables(value: unknown, field: 'env' | 'credential_env') {
 export function environmentConfig(input: unknown, prior = defaults): EnvironmentConfig & { name?: string; description?: string } {
   const change = object(input);
   const next = { ...prior, ...change };
-  if (Object.keys(change).some((key) => key !== 'name' && key !== 'description' && !Object.hasOwn(defaults, key))) invalid('configuration');
+  if (Object.keys(change).some((key) => key !== 'name' && key !== 'description' && !Object.hasOwn(defaults, key) &&
+      !(ANTHROPIC_KEYS as readonly string[]).includes(key))) invalid('configuration');
   if ('name' in change && (!text(change.name, 128) || !change.name.trim() || [...change.name].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127))) invalid('name');
   if ('description' in change && !text(change.description, 2048)) invalid('description');
   if (next.image !== null && !text(next.image, 512)) invalid('image');
@@ -78,6 +91,22 @@ export function environmentConfig(input: unknown, prior = defaults): Environment
       : key === 'alert_threshold_percent' ? value !== null && !budgetThreshold(value)
         : !['cost_per_day_usd', 'cost_per_month_usd', 'max_step_cost_usd', 'max_run_cost_usd'].includes(key) ||
           (value !== null && !budgetCost(value))) invalid(`budgets.${key}`);
+  }
+  // The Anthropic runner's fields stay absent unless set, so native configs are unchanged.
+  const anthropic = next as Partial<Record<typeof ANTHROPIC_KEYS[number], unknown>>;
+  if (Object.hasOwn(change, 'environment_key_credential_id') && change.environment_key_credential_id == null &&
+      !Object.hasOwn(change, 'environment_key_ma_environment_id')) delete anthropic.environment_key_ma_environment_id;
+  for (const key of ANTHROPIC_KEYS) if (anthropic[key] == null) delete anthropic[key];
+  if (anthropic.sandbox !== undefined && anthropic.sandbox !== 'cloud' && anthropic.sandbox !== 'self_hosted') invalid('sandbox');
+  if (anthropic.environment_key_credential_id !== undefined && ((anthropic.sandbox !== 'self_hosted' &&
+      anthropic.environment_key_ma_environment_id === undefined) || typeof anthropic.environment_key_credential_id !== 'string' ||
+      !/^[a-zA-Z0-9_.:-]{1,128}$/.test(anthropic.environment_key_credential_id))) {
+    invalid('environment_key_credential_id', 'must name a credential on a self-hosted environment');
+  }
+  if (anthropic.environment_key_ma_environment_id !== undefined && (!anthropic.environment_key_credential_id ||
+      typeof anthropic.environment_key_ma_environment_id !== 'string' ||
+      !/^[a-zA-Z0-9_.:-]{1,128}$/.test(anthropic.environment_key_ma_environment_id))) {
+    invalid('environment_key_ma_environment_id', 'must name the queue for a key credential');
   }
   return { ...next, env, credential_env, egress: next.egress === null ? null :
     validateEgress(next.egress as EnvironmentConfig['egress'] & object), budgets } as ReturnType<typeof environmentConfig>;
@@ -163,11 +192,85 @@ async function validateCredentials(client: Db, org: string, config: EnvironmentC
   if (rowCount !== ids.length) invalid('credential_env', 'requires a proxy credential with bound hosts');
 }
 
+/** SQL: the credential row `c` is shared with no project (`none`, or an empty list). */
+export const SHARED_WITH_NO_PROJECT = `(COALESCE(c.sharing->>'projects', 'none') <> 'all'
+  AND (jsonb_typeof(c.sharing->'projects') IS DISTINCT FROM 'array' OR c.sharing->'projects' = '[]'::jsonb))`;
+
+/**
+ * An environment key (design §6.3) is a credential of its own: an `api-key`
+ * in this org, not revoked, shared with no project, without `model` delivery,
+ * and not used by any provider (a Claude API key), agent or MCP server, so it
+ * can never leave as anything but the sandbox worker's key.
+ */
+async function validateEnvironmentKey(client: Db, org: string, credentialId: string) {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM credentials c WHERE c.id = $1 AND c.org_id = $2 AND c.type = 'api-key' AND c.status <> 'revoked'
+       AND NOT c.delivery ? 'model' AND ${SHARED_WITH_NO_PROJECT}
+       AND NOT EXISTS (SELECT 1 FROM providers p WHERE p.credential_id = c.id)
+       AND NOT EXISTS (SELECT 1 FROM mcp_servers m WHERE m.credential_id = c.id)
+       AND NOT EXISTS (SELECT 1 FROM agent_versions v WHERE jsonb_typeof(v.config->'credentials') = 'array'
+         AND v.config->'credentials' @> jsonb_build_array(jsonb_build_object('credential_id', c.id)))`,
+    [credentialId, org]);
+  if (!rowCount) {
+    invalid('environment_key_credential_id',
+      'must be an API key credential shared with no project and used by no provider, agent or MCP server');
+  }
+}
+
+/**
+ * Why an environment key bound to a queue isn't released: it isn't an active
+ * key credential (`inactive`), or no group in `groupIds` is named in its
+ * explicit group list (`group`). Project sharing doesn't apply: an environment
+ * key is shared with no project, so no agent can use it as a proxy credential.
+ */
+export function environmentKeyProblem(key: { type: string; status: string; groups: unknown } | undefined,
+  groupIds: string[]): 'group' | 'inactive' | undefined {
+  if (!key) return undefined;
+  if (key.status !== 'active' || !['api-key', 'secret'].includes(key.type)) return 'inactive';
+  if (!Array.isArray(key.groups) || !groupIds.some((group) => (key.groups as unknown[]).includes(group))) return 'group';
+  return undefined;
+}
+
+/**
+ * The self-hosted queue state, per Claude API provider that active agents of
+ * an Anthropic group use this environment with, resolved by the same view as
+ * releases (pinned version first): no queue recorded yet, a queue without a
+ * usable key bound to its exact ID (and why, when one is bound), or ready.
+ */
+async function queueStates(db: Db, org: string, environmentId: string): Promise<ManagedAgentsEnvironmentState[]> {
+  const { rows } = await db.query<{ provider_id: string; ma_environment_id: string | null; group_ids: string[];
+    key_bound: boolean; key_type: string | null; key_status: string | null; key_groups: unknown }>(
+    `SELECT q.provider_id, q.ma_environment_id, q.group_ids, EXISTS (
+       SELECT 1 FROM anthropic_self_hosted_queue_releases r
+       WHERE r.org_id = $1 AND r.environment_id = $2 AND r.provider_id = q.provider_id
+         AND r.ma_environment_id = q.ma_environment_id) AS key_bound,
+       k.type AS key_type, k.status AS key_status, k.groups AS key_groups
+     FROM (
+       SELECT provider_id, min(ma_environment_id) AS ma_environment_id, array_agg(DISTINCT group_id) AS group_ids
+       FROM anthropic_self_hosted_environment_queues WHERE org_id = $1 AND environment_id = $2 GROUP BY provider_id
+     ) q
+     LEFT JOIN anthropic_environment_key_bindings b ON b.environment_id = $2 AND b.ma_environment_id = q.ma_environment_id
+     LEFT JOIN credentials k ON k.id = b.credential_id AND k.org_id = $1
+     ORDER BY q.provider_id`, [org, environmentId]);
+  return rows.map((row) => {
+    const problem = row.key_bound || !row.key_type ? undefined : environmentKeyProblem(
+      { type: row.key_type, status: row.key_status ?? '', groups: row.key_groups }, row.group_ids);
+    return { provider_id: row.provider_id, ma_environment_id: row.ma_environment_id, key_bound: row.key_bound,
+      key_problem: problem ?? null,
+      state: !row.ma_environment_id ? 'creating' : row.key_bound ? 'ready' : 'needs_key' };
+  });
+}
+
+async function withQueueStates(db: Db, org: string, environment: ReturnType<typeof present>) {
+  const states = await queueStates(db, org, environment.id);
+  return states.length ? { ...environment, managed_agents_environments: states } : environment;
+}
+
 function present(row: Stored, allowed: string[]) {
-  const { config, ...data } = row;
+  const { config, managed_agents_environment_ids, ...data } = row;
   const image_approved = config.image !== null ? approvedImage(row.image_digest ?? '', allowed)
     : clusterApproved(row.image_digest ?? '');
-  return { ...data, ...config, image_approved };
+  return { ...data, ...config, image_approved, ...(managed_agents_environment_ids?.length && { managed_agents_environment_ids }) };
 }
 
 export function environmentResources(pool: pg.Pool) {
@@ -176,7 +279,7 @@ export function environmentResources(pool: pg.Pool) {
     if (method === 'GET') {
       const allowed = await registryList(pool, org);
       if (resource === 'environment-registries') return { body: { items: allowed } };
-      if (id) return { body: present(await environmentPin(pool, org, id) ?? missing(), allowed) };
+      if (id) return { body: await withQueueStates(pool, org, present(await environmentPin(pool, org, id) ?? missing(), allowed)) };
       const { rows } = await pool.query<Stored>(
         `${select} JOIN LATERAL (
            SELECT * FROM environment_versions WHERE environment_id = e.id ORDER BY version DESC LIMIT 1
@@ -241,6 +344,18 @@ export function environmentResources(pool: pg.Pool) {
             [environmentId, org, name, description]);
         }
         await validateCredentials(client, org, config);
+        if (config.environment_key_credential_id && !operation && Object.hasOwn(object(body), 'environment_key_credential_id')) {
+          await validateEnvironmentKey(client, org, config.environment_key_credential_id);
+        }
+        if (config.environment_key_ma_environment_id && !operation && Object.hasOwn(object(body), 'environment_key_ma_environment_id')) {
+          const binding = await client.query(`
+            SELECT 1 FROM anthropic_environments m
+            JOIN environment_versions v ON v.id = m.environment_version_id
+            JOIN providers p ON p.id = m.provider_id AND p.type = 'anthropic-api'
+            WHERE v.environment_id = $1 AND v.config->>'sandbox' = 'self_hosted' AND m.ma_environment_id = $2`,
+          [environmentId, config.environment_key_ma_environment_id]);
+          if (!binding.rowCount) invalid('environment_key_ma_environment_id', 'must name a mapped queue for this environment');
+        }
         const registries = await registryList(client, org);
         if (config.image && !registries.includes(imageHost(config.image) ?? ''))
           throw new HttpError(422, 'environment.registry_not_allowed', 'use an image from an allowed registry');
@@ -251,7 +366,7 @@ export function environmentResources(pool: pg.Pool) {
         await audit(client, actor, operation ? 'environment.digest_resolved' : prior ? 'environment.updated' : 'environment.created',
           environmentId, { version_id: versionId, image_digest: digest });
         const row = await environmentPin(client, org, environmentId, versionId);
-        return { status: prior ? 200 : 201, body: present(row!, registries) };
+        return { status: prior ? 200 : 201, body: await withQueueStates(client, org, present(row!, registries)) };
       });
     } catch (error) {
       if ((error as { code?: string }).code === '23505')

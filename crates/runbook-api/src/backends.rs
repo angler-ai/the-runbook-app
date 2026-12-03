@@ -156,6 +156,8 @@ pub trait Backends: Clone {
     fn trace_id(&self) -> Option<String> {
         None
     }
+    /// Record a warning a request recovered from (the host's log, if any).
+    fn warn(&self, _component: &str, _message: &str) {}
     /// R0-2: runner URLs may be private addresses
     /// (`RUNBOOK_RUNNER_PRIVATE_NETWORKS=true`).
     fn runner_private_networks(&self) -> bool {

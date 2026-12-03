@@ -702,6 +702,9 @@ pub(crate) fn validate_ir(mut ir: NormalizedRunbook) -> Result<NormalizedRunbook
         }
         spec.insert("triggers".into(), Value::Object(triggers));
     }
+    if !ir.vaults.is_empty() {
+        spec.insert("vaults".into(), strings(&ir.vaults));
+    }
     spec.insert("steps".into(), body(&ir.steps)?);
     spec.insert("finally".into(), body(&ir.finally)?);
     let mut root = object();

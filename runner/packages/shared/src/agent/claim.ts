@@ -1,7 +1,7 @@
-import { retryDelay } from '@runbook/runner-shared/retry';
-import type { SlotOutcome } from '@runbook/runner-shared/contracts/internal';
+import { retryDelay } from '../retry.ts';
+import type { SlotOutcome } from '../contracts/internal.ts';
 import { randomUUID } from 'node:crypto';
-import { CoreError, type components, type ReportRequest } from '@runbook/runner-shared/core-client';
+import { CoreError, type components, type ReportRequest } from '../core-client.ts';
 import { HEARTBEAT_MS, sleep, superviseLease, whileActive } from './lease.ts';
 
 export interface Admission { step_run_id: string; slot_id: string; kind?: 'step' | 'decision' }

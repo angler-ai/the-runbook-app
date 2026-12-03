@@ -1,42 +1,25 @@
 import { setLabels } from '@runbook/runner-shared/telemetry';
 import { isDeepStrictEqual } from 'node:util';
 import { geminiThinking } from '@runbook/runner-shared/gemini-settings';
-import { claudeSettings, type ClaudeEffort } from '@runbook/runner-shared/claude-settings';
+import { claudeSettings } from '@runbook/runner-shared/claude-settings';
 import type { Redaction } from '@runbook/runner-shared/redact';
 import { sandboxIdForClaim, type CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Config } from '@runbook/runner-shared/config';
-import type { Delivery } from '@runbook/runner-shared/contracts/core';
-import type { CreateSandboxResponse, ExecResponse, SandboxSize } from '@runbook/runner-shared/contracts/internal';
+import type { CreateSandboxResponse, ExecResponse } from '@runbook/runner-shared/contracts/internal';
 import type { components } from '@runbook/runner-shared/core-client';
 import { gatewayModel } from '@runbook/runner-shared/gateway-model-provider';
-import type { ExecutionContext, Outcome } from './claim.ts';
+import type { ExecutionContext, Outcome } from '@runbook/runner-shared/agent/claim';
+import type { RunnerStep } from '@runbook/runner-shared/agent/step';
 import { clipUtf8, transcriptEvidence } from './evidence.ts';
-import { transcriptWriter } from './transcript.ts';
+import { transcriptWriter } from '@runbook/runner-shared/agent/transcript';
 import { InternalError, type workerClients } from './clients.ts';
 import { deadline, OAuthBlocked, StepStopped } from './loop/limits.ts';
 import { failed, runAgent } from './loop/loop.ts';
 import { runNativeAgent } from './loop/native.ts';
 import { workspaceToolsV2 } from './loop/workspace-v2.ts';
-import { decisionPrompt, nativeStepPrompt, stepPrompt, type RunOrientation } from './loop/prompt.ts';
-import { mcpTools, runbookTools, workspaceTools, type AgentTool } from './loop/tools.ts';
-
-interface RunnerStep {
-  profile: string;
-  provider?: string;
-  model?: string;
-  effort?: ClaudeEffort;
-  task_budget?: boolean;
-  mid_conversation_system?: boolean;
-  max_output_tokens: number;
-  credentials: { credential_id: string; delivery: Delivery }[];
-  instructions: string;
-  skill_pins?: components['schemas']['RunnerSkillPin'][];
-  limits: { max_tokens: number; timeout_s: number; max_cost_usd?: number; max_turns?: number; idle_timeout_s?: number;
-    tool_timeout_s?: number; stream_stall_s?: number };
-  size: SandboxSize;
-  has_mcp: boolean;
-  environment?: { image: string | null; has_setup: boolean };
-}
+import { decisionPrompt, nativeStepPrompt, stepPrompt, type RunOrientation } from '@runbook/runner-shared/agent/prompt';
+import { mcpTools, runbookTools, workspaceTools } from './loop/tools.ts';
+import { checklistTool } from '@runbook/runner-shared/agent/runbook-tools';
 
 export function claimExecutor(config: Config, clients: ReturnType<typeof workerClients>,
   verifier: Pick<CapabilityVerifier, 'verifyCapability'>, image: string,
@@ -171,18 +154,7 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
           // Progress is best effort. An unavailable redactor must never send raw text.
         }
       };
-      const checklistUpdate: AgentTool = {
-        name: 'update_checklist', description: 'Mark a checklist item done using the [call N] references of supporting tool calls.',
-        schema: { type: 'object', properties: { title: { type: 'string' }, tool_call_ids: { type: 'array',
-          items: { type: 'string' }, minItems: 1 } }, required: ['title', 'tool_call_ids'], additionalProperties: false },
-        async call(args, toolSignal) {
-          const title = String(args.title);
-          if (!step.checklist.includes(title)) return { error: 'Unknown checklist title.' };
-          await clients.checklist(ctx.stepRunId, ctx.claim, [title], toolSignal);
-          await progress(`Checklist completed: ${title}. Evidence: ${(args.tool_call_ids as string[]).join(', ')}.`);
-          return { ok: true, title };
-        },
-      };
+      const checklistUpdate = checklistTool(clients, ctx, step.checklist, progress);
       const tools = [
         ...(workspace ? [...workspace.tools, checklistUpdate] :
           workspaceTools(clients, ctx, id, toolMs, (content) => transcript.sanitize(content, 'tool'))),

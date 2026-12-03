@@ -151,6 +151,20 @@ describe.skipIf(!hasTestDatabase)('vault releases', () => {
     expect(audit.rows.map((r) => r.action)).toContain('credential.released');
   });
 
+  it('never_releases_an_environment_key_to_a_step', async () => {
+    const cap = await capability();
+    expect((await release(cap.json.capability)).status).toBe(200);
+    // Bound as a self-hosted environment's key, the same credential never reaches a step's sandbox egress.
+    await h.db.admin().query(`INSERT INTO environments(id,org_id,name) VALUES ('env_keyed',$1,'Keyed');
+      INSERT INTO environment_versions(id,environment_id,version,config) VALUES ('env_keyed_v1','env_keyed',1,$2)`
+      .replace('$1', `'${ORG}'`).replace('$2', `'${JSON.stringify({ sandbox: 'self_hosted',
+        environment_key_credential_id: credential.id, environment_key_ma_environment_id: 'env_queue' })}'`));
+    const refused = await release(cap.json.capability);
+    expect(refused.status).toBe(403);
+    expect(refused.json).toMatchObject({ error: { code: 'release.not_allowed' } });
+    assertNoSecret(JSON.stringify(refused.json));
+  });
+
   it('releases only the signed profile model key when connections is empty', async () => {
     const endpoint = 'https://model.example';
     const model = await insertCredential(h, { type: 'model-provider', config: { provider: 'anthropic', endpoint } });
@@ -767,7 +781,7 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
   const core = await new FakeCore({ now: () => clock.now, releaseToken: TOKENS.release }).start();
   const gateway = await new FakeGateway(TOKENS.gateway).start();
   const firstExpiry = clock.now + 60_000;
-  const account = 'runbook-vertex@angler-dev.iam.gserviceaccount.com';
+  const account = 'runbook-vertex@example-project.iam.gserviceaccount.com';
   const adc = new OAuth2Client();
   adc.setCredentials({ access_token: 'fake-vault-adc' });
   const requests: { path?: string; authorization?: string; body: unknown }[] = [];
@@ -783,7 +797,7 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
   });
   await new Promise<void>((resolve) => iam.listen(0, '127.0.0.1', resolve));
   const vertexIdentity = new VertexIdentity({
-    targets: [{ project: 'angler-dev', locations: ['global'], service_account: account }],
+    targets: [{ project: 'example-project', locations: ['global'], service_account: account }],
     auth: { getClient: async () => adc },
     iamOrigin: `http://127.0.0.1:${(iam.address() as AddressInfo).port}`,
     now: () => new Date(clock.now),
@@ -792,14 +806,14 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
     gateway: { baseUrl: gateway.url, token: TOKENS.gateway } });
   try {
     const bindingId = 'vertex_attached:fixture';
-    const endpoint = 'https://aiplatform.googleapis.com/v1/projects/angler-dev/locations/global/publishers/google/models';
+    const endpoint = 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models';
     const admin = h.db.admin();
     await admin.query(`INSERT INTO agents (id, project_id, group_id, name, status) VALUES ($1, $2, $3, 'checker', 'active')`,
       [AGENT, PROJECT, GROUP]);
     await admin.query(`INSERT INTO agent_versions (id, agent_id, version, config, ceiling, created_by)
       VALUES ($1, $2, 1, '{"profiles":["profile"]}', '{}', 'us_admin')`, [VERSION, AGENT]);
     await admin.query(`INSERT INTO providers (id, name, type, auth, project_id, region, endpoint, sharing, attached_binding_id)
-      VALUES ('provider', 'Vertex', 'vertex-gemini', 'attached', 'angler-dev', 'global', $1, '{"projects":"all"}', $2)`,
+      VALUES ('provider', 'Vertex', 'vertex-gemini', 'attached', 'example-project', 'global', $1, '{"projects":"all"}', $2)`,
     [endpoint, bindingId]);
     await admin.query(`INSERT INTO profiles (id, name, provider_id, model, sharing)
       VALUES ('profile', 'default', 'provider', 'gemini-4-hydrogen', '{"projects":"all"}')`);
@@ -812,13 +826,13 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
     expect((await release('vertex_attached:unbound', 'model')).status).toBe(403);
     const policy = (project_id: string, region: string, token = TOKENS.api) =>
       h.call('POST', '/internal/vertex/validate', { project_id, region, type: 'vertex-gemini' }, token);
-    expect((await policy('angler-dev', 'global')).status).toBe(204);
-    expect((await policy('angler-dev', 'us-east5')).status).toBe(403);
-    expect((await policy('angler-dev', 'global', TOKENS.worker)).status).toBe(403);
+    expect((await policy('example-project', 'global')).status).toBe(204);
+    expect((await policy('example-project', 'us-east5')).status).toBe(403);
+    expect((await policy('example-project', 'global', TOKENS.worker)).status).toBe(403);
     await admin.query(`UPDATE providers SET project_id = 'other-project',
-      endpoint = replace(endpoint, 'angler-dev', 'other-project')`);
+      endpoint = replace(endpoint, 'example-project', 'other-project')`);
     expect((await release(bindingId, 'model')).status).toBe(403);
-    await admin.query('UPDATE providers SET project_id = $1, endpoint = $2', ['angler-dev', endpoint]);
+    await admin.query('UPDATE providers SET project_id = $1, endpoint = $2', ['example-project', endpoint]);
     expect(requests).toHaveLength(0);
     expect(core.grantRequests('credential')).toHaveLength(0);
     const res = await release(bindingId, 'model');
@@ -826,7 +840,7 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
     const releaseId = res.json.release_id;
     expect(res.json.expires_at).toBe(new Date(firstExpiry).toISOString());
     expect(gateway.material.get(releaseId)).toMatchObject({
-      binding: { provider: 'vertex-gemini', project_id: 'angler-dev', region: 'global', publisher: 'google', endpoint },
+      binding: { provider: 'vertex-gemini', project_id: 'example-project', region: 'global', publisher: 'google', endpoint },
       delivery: 'model', material: { fields: { access_token: 'fake-vertex-material-1' } },
     });
     expect(res.text).not.toContain('fake-vertex-material');
@@ -837,7 +851,7 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
       body: { scope: ['https://www.googleapis.com/auth/cloud-platform'], lifetime: '600s' },
     }]);
     const audit = await admin.query("SELECT detail FROM audit_log WHERE action = 'credential.released' AND resource_id = $1", [bindingId]);
-    expect(audit.rows[0]?.detail).toMatchObject({ vertex: { project_id: 'angler-dev', region: 'global' } });
+    expect(audit.rows[0]?.detail).toMatchObject({ vertex: { project_id: 'example-project', region: 'global' } });
     clock.now += 45_000;
     await h.vault.releases!.renewer.runDue();
     expect(gateway.material.get(releaseId)).toMatchObject({
@@ -848,7 +862,7 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
     const restarted = new Renewer(h.vault.releases!.d);
     expect(await restarted.loadLive()).toBe(1);
     await admin.query(`UPDATE providers SET project_id = 'other-project',
-      endpoint = replace(endpoint, 'angler-dev', 'other-project'), attached_binding_id = 'vertex_attached:other'`);
+      endpoint = replace(endpoint, 'example-project', 'other-project'), attached_binding_id = 'vertex_attached:other'`);
     await h.vault.releases!.renewer.runDue();
     expect(gateway.material.has(releaseId)).toBe(false);
     expect(core.revoked.at(-1)).toMatchObject({ credential_id: bindingId, reason: 'release.not_allowed' });

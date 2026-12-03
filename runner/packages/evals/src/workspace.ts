@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Docker from 'dockerode';
 import { DockerSandboxBackend } from '@runbook/runner-sandbox-ctl/docker';
 import type { ExecRequest } from '@runbook/runner-shared/contracts/internal';
-import type { ExecutionContext } from '@runbook/runner-worker/claim';
+import type { ExecutionContext } from '@runbook/runner-shared/agent/claim';
 import { InternalError, type workerClients } from '@runbook/runner-worker/clients';
 import { workspaceToolsV2 } from '@runbook/runner-worker/loop/workspace-v2';
 import { workspaceTools } from '@runbook/runner-worker/loop/tools';

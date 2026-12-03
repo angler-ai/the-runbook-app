@@ -95,6 +95,21 @@ export async function handleSeal(
         [digest, now],
       );
       if (fresh.rowCount !== 1) throw new VaultError(409, 'seal.replayed', 'this sealed blob was already used');
+      // An mcp-oauth client secret is kept only until the connection is confirmed, then goes to Anthropic with it.
+      if (credential.storage === 'anthropic_vault' && !oauth) {
+        // Design §6.6: the secret goes to the Anthropic vault and nowhere else. No secret version, no fingerprint.
+        const current = credential.secret_meta?.[blob.field]?.version ?? 0;
+        if (blob.expected_version !== current) {
+          throw new VaultError(409, 'seal.stale_version', 'the secret changed since this value was sealed; seal it again');
+        }
+        const version = current + 1;
+        const discovery = await vault.anthropicVaults.writeSecret(client, credential, blob.field, plaintext, binding, actor.id, version);
+        await client.query(
+          `UPDATE credentials SET secret_meta = jsonb_set(secret_meta, ARRAY[$2], $3), status = 'active', updated_at = $4 WHERE id = $1`,
+          [credential.id, blob.field, JSON.stringify({ version, storage: 'anthropic_vault', sealed_for_binding: true,
+            created_at: now.toISOString(), created_by: actor.id }), now]);
+        return { version, fingerprint: undefined, ...(discovery && { tools_status: discovery.status }) };
+      }
       const version = await vault.secrets.write(client, {
         credential,
         field: blob.field,
@@ -127,7 +142,9 @@ export async function handleSeal(
       return version;
     });
     vault.log.info('secret stored', { credential_id: blob.credential_id, field: blob.field, version: stored.version });
-    return { credential_id: blob.credential_id, field: blob.field, version: stored.version, fingerprint: stored.fingerprint };
+    return { credential_id: blob.credential_id, field: blob.field, version: stored.version,
+      ...(stored.fingerprint && { fingerprint: stored.fingerprint }),
+      ...('tools_status' in stored && stored.tools_status && { tools_status: stored.tools_status }) };
   } finally {
     plaintext.fill(0);
   }

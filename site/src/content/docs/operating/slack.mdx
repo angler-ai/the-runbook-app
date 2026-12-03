@@ -15,7 +15,7 @@ Slack. Webhooks reach your own systems the same way.
 Approvals, assignments and handoffs, reminders, escalations and failed runs
 go by email to people with a verified address, as text and HTML, with a link
 into the app and a one-click unsubscribe. Each person picks `all`,
-`approvals_only`, `daily_summary` or `none` in their account settings.
+`approvals_only`, `daily_summary` or `none` in their profile.
 Email uses the same SMTP settings as sign-in codes (`RUNBOOK_SMTP_URL`,
 `RUNBOOK_SMTP_FROM`). Mail goes through a durable outbox: a failed send is
 retried and never holds up a run.

@@ -55,7 +55,7 @@ fn host_precedence_is_flag_env_context_current_default() {
 
 #[test]
 fn a_first_login_names_its_context_after_the_host() {
-    assert_eq!(context_name_for("https://runbook.getangler.ai"), "runbook");
+    assert_eq!(context_name_for("https://runbook.example.com"), "runbook");
     assert_eq!(
         context_name_for("https://Ops-Runbooks.example.com:8443/x"),
         "ops-runbooks"
@@ -68,7 +68,7 @@ fn a_first_login_names_its_context_after_the_host() {
 fn unknown_context_is_an_error() {
     let mut config = Config::default();
     config
-        .add_context("angler", "https://runbooks.getangler.ai")
+        .add_context("acme", "https://runbooks.acme.example")
         .unwrap();
 
     // Unknown --context
@@ -121,7 +121,7 @@ fn context_names_and_hosts_are_validated() {
     ));
     // contains uppercase
     assert!(matches!(
-        config.add_context("Angler", "https://example.com"),
+        config.add_context("Acme", "https://example.com"),
         Err(ConfigError::InvalidContextName(_))
     ));
     // contains underscore or special char
@@ -227,12 +227,12 @@ fn config_round_trips_and_is_private() {
     // Build config
     let mut config = Config::default();
     config
-        .add_context("angler", "https://runbooks.getangler.ai")
+        .add_context("acme", "https://runbooks.acme.example")
         .unwrap();
     config
         .add_context("local", "http://localhost:8080")
         .unwrap();
-    config.use_context("angler").unwrap();
+    config.use_context("acme").unwrap();
 
     // Save
     config.save(&config_file).unwrap();
@@ -254,7 +254,7 @@ fn config_round_trips_and_is_private() {
     let list = reloaded.list();
     assert_eq!(
         list,
-        vec![("angler".to_string(), true), ("local".to_string(), false),]
+        vec![("acme".to_string(), true), ("local".to_string(), false),]
     );
 }
 

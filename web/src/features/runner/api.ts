@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, type Schemas } from '../../api/client';
+import { VAULT_ERROR_MESSAGES } from './vault-storage';
 
 export type RunnerStatus = Schemas['RunnerStatusView'];
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
@@ -110,11 +111,19 @@ export function useRunnerMutation(status: RunnerStatus | undefined) {
   });
 }
 
+/** The runner's error code of a failed request, if it has one. */
+export function runnerErrorCode(error: unknown) {
+  if (!(error instanceof ApiError)) return undefined;
+  const reason = error.body.error as { code?: string } | undefined;
+  return reason?.code ?? error.code;
+}
+
 export function runnerError(error: unknown) {
   if (error instanceof VaultIdentityMissing) return error.message;
   if (error instanceof ApiError) {
     const reason = error.body.error as { code?: string; message?: string } | undefined;
     const code = reason?.code ?? error.code;
+    if (Object.hasOwn(VAULT_ERROR_MESSAGES, code)) return VAULT_ERROR_MESSAGES[code]!;
     if (code === 'runner.oauth_clock_skew')
       return 'The vault’s signed authorization is outside the accepted time window. Check the vault and Runbook clocks.';
     if (code.startsWith('oauth.') && reason?.message) return reason.message;

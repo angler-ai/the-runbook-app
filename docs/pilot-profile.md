@@ -82,6 +82,7 @@ unmodified flagship run end to end. From that evidence alone the pilot makes
 | GitHub sync | Later |
 | `pattern` constraints and input types (LANG5) | Supported: linear-time regex dialect, whole-value matching; `multi_enum`, `date`, `datetime`, `duration`, `url`, `email`, `user`. `secret_ref` remains rejected |
 | Runner agent keys (R0) | Supported: `agent.name` (with `external` reserved for external agents), `agent.model`, `agent.max_cost_usd`, `agent.max_tokens`, `agent.network`, step `connections` and `spec.defaults.agent`, checked at publish against the project's agent directory; `agent.runner` is retired (`spec.retired_key`) |
+| Anthropic vaults (AR) | Supported: `spec.vaults` names the Anthropic vaults a runbook's Anthropic steps use (the project's `default` vault when omitted), checked at publish against the vault directory the runner sends with its Anthropic agents |
 | `file` and `screenshot` evidence (UP1) | Supported: a report names finalized uploads by `evd_` ID (`POST /v1/step-runs/{sr}/evidence`, then `.../finalize`); `screenshot` needs an image, `file` any upload. Servers advertise `capabilities.uploads: true` once `RUNBOOK_UPLOAD_SIGNING_KEY` and a separate `RUNBOOK_USERCONTENT_ORIGIN` are set (UP2: the user-content listener serves signed file URLs; images are re-encoded without EXIF and get thumbnails); otherwise they refuse slots |
 | PDF and JUnit reports | Later; reports render as JSON and Markdown |
 | Web UI, hosted runners, vaults, model billing, SSO, remote MCP OAuth | Later |
@@ -571,6 +572,7 @@ Publication constraints that apply on top of the tables:
 | `spec.steps.*.agent.network` | `["api.example.com"]` | `R0` |
 | `spec.steps.*.connections` | `["datadog-readonly"]` | `R0` |
 | `spec.defaults.agent.name` | `"deploy-checker"` | `R0` |
+| `spec.vaults` | `["default", "marketing-prod"]` | `AR` |
 
 ### Rejected keys
 

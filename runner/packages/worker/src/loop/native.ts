@@ -3,34 +3,16 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Ajv, type ValidateFunction } from 'ajv';
 import type { claudeSettings } from '@runbook/runner-shared/claude-settings';
 import { geminiCapabilities, geminiThinking } from '@runbook/runner-shared/gemini-settings';
-import { clipUtf8 } from '../evidence.ts';
-import { whileActive } from '../lease.ts';
-import { compileOutputSchema, failed, type AgentLoop, type AgentResult } from './loop.ts';
+import { clipUtf8, evidenceReference } from '@runbook/runner-shared/agent/evidence';
+import { whileActive } from '@runbook/runner-shared/agent/lease';
+import { BLOCK_KINDS, finishTools, object, string, validateSubmitResult, VERDICTS, type BlockKind } from '@runbook/runner-shared/agent/finish';
+import { compileOutputSchema } from '@runbook/runner-shared/agent/output-schema';
+import { failed, type AgentLoop, type AgentResult } from './loop.ts';
 import { deadline, OAuthBlocked, StepStopped } from './limits.ts';
 import { nativeTurn } from './native-turn.ts';
 import { presentResult, renderResult, resultError, storeResult, TOOL_BYTES, TURN_BYTES } from './native-results.ts';
 
-const strings = { type: 'array', items: { type: 'string' } };
-const string = { type: 'string' };
-const verdicts = ['pass', 'warn', 'fail'] as const;
-const blockKinds = ['missing_access', 'missing_information', 'needs_person', 'out_of_scope', 'tool_failure'] as const;
-type BlockKind = typeof blockKinds[number];
-const object = (properties: Record<string, object>, required = Object.keys(properties)) =>
-  ({ type: 'object' as const, properties, required, additionalProperties: false });
-
-const finishTools: LanguageModelV4FunctionTool[] = [{
-  type: 'function', name: 'submit_result', strict: true,
-  description: 'Finish a step with schema-valid outputs, a summary, evidence by [call N] reference, and any unverified claims.',
-  inputSchema: object({
-    outputs: { type: 'object', additionalProperties: true }, summary: string,
-    evidence: { type: 'array', items: object({ claim: string, tool_call_ids: strings }) },
-    unverified: strings, checklist: strings, verdict: { enum: [...verdicts] },
-  }, ['outputs', 'summary', 'evidence', 'unverified']),
-}, {
-  type: 'function', name: 'report_blocked', strict: true,
-  description: 'End the step honestly when you cannot finish. Provide the specific blocker and what is needed.',
-  inputSchema: object({ kind: { enum: [...blockKinds] }, reason: string, details: string }),
-}];
+export { evidenceReference };
 
 function decisionFinishTools(options: readonly string[]): LanguageModelV4FunctionTool[] {
   return [{
@@ -63,16 +45,10 @@ function providerFinishTools(anthropic: boolean | undefined, gemini: boolean): L
   return tools.map(({ strict: _strict, ...tool }) => ({
     ...tool, inputSchema: { ...tool.inputSchema, properties: {
       ...tool.inputSchema.properties,
-      ...(tool.name === 'submit_result' ? { verdict: { type: 'string', enum: [...verdicts] } } :
-        { kind: { type: 'string', enum: [...blockKinds] } }),
+      ...(tool.name === 'submit_result' ? { verdict: { type: 'string', enum: [...VERDICTS] } } :
+        { kind: { type: 'string', enum: [...BLOCK_KINDS] } }),
     } },
   }));
-}
-
-/** Models write call references many ways ("call-2", "2", "#2", "[call 2]"); all name the same recorded call. */
-export function evidenceReference(id: string): string {
-  const match = /^\[?\s*(?:call)?[\s_#:-]*(\d+)\s*\]?$/i.exec(id.trim());
-  return match ? `call ${Number(match[1])}` : id;
 }
 
 /** A step with a checklist must say which items its evidence supports (possibly none). */
@@ -418,25 +394,16 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
             final = { ...failed(String(input.reason)), status: 'blocked', blockKind: input.kind as BlockKind };
             return { ok: true };
           } else if (isRecord(input)) {
-            let outputs = input.outputs;
-            if (typeof outputs === 'string') {
-              try { outputs = JSON.parse(outputs); } catch { error = 'outputs must be valid JSON.'; }
-            }
-            if (error) return invalidSubmission(error);
-            if (!isRecord(outputs)) error = 'outputs must be a JSON object.';
-            else if (!validateOutput(outputs)) error = validateOutput.errors;
-            else if ((input.evidence as { tool_call_ids: string[] }[]).some((entry) =>
-              !entry.tool_call_ids.length || entry.tool_call_ids.some((id) => !hasEvidence(id)))) error = 'Evidence cites a missing or invalid tool-call ID. Cite earlier tool calls as "call N", for example "call 2".';
-            else if (options.check && !verdicts.includes(input.verdict as typeof verdicts[number])) error = 'This check step requires a verdict.';
-            else if ((input.checklist as string[] | undefined)?.some((title) => !checklist.includes(title))) error = 'Checklist contains an unknown title.';
-            else {
-              await options.record?.('tool', { tool: toolName, evidence: input.evidence, unverified: input.unverified,
-                zero_tool_calls: workingCalls === 0 });
-              final = { status: 'succeeded', outputs, summary: String(input.summary),
-                evidence: [], logs: [], completed: input.checklist as string[] | undefined, zeroToolCalls: workingCalls === 0,
-                ...(options.check && { verdict: input.verdict as typeof verdicts[number] }) };
-              return { ok: true };
-            }
+            const checked = validateSubmitResult(validateOutput, { input, check: options.check, checklist,
+              hasEvidence });
+            if (!checked.ok) return invalidSubmission(checked.details ?? checked.error);
+            const outputs = checked.value as Record<string, unknown>;
+            await options.record?.('tool', { tool: toolName, evidence: input.evidence, unverified: input.unverified,
+              zero_tool_calls: workingCalls === 0 });
+            final = { status: 'succeeded', outputs, summary: String(input.summary),
+              evidence: [], logs: [], completed: input.checklist as string[] | undefined, zeroToolCalls: workingCalls === 0,
+              ...(options.check && { verdict: input.verdict as typeof VERDICTS[number] }) };
+            return { ok: true };
           }
           return invalidSubmission(error);
         }

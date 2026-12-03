@@ -487,7 +487,8 @@ pub fn check_runner_metadata(resource: &str, body: &Value) -> Result<(), Backend
     let fields: &[&str] = match resource {
         // The runner's own lists (runner/packages/api/src/resources/catalog.ts).
         // Attached Vertex providers need `project_id`; a rebind needs
-        // `confirm_binding`.
+        // `confirm_binding`. A Claude on Google Cloud provider also names its
+        // Claude workspace (`workspace_id`).
         "providers" => &[
             "name",
             "type",
@@ -496,11 +497,13 @@ pub fn check_runner_metadata(resource: &str, body: &Value) -> Result<(), Backend
             "endpoint",
             "region",
             "project_id",
+            "workspace_id",
             "confirm_binding",
             "models",
             "sharing",
         ],
         "profiles" => &["name", "provider_id", "model", "options", "sharing"],
+        // `storage`: `runbook` or `anthropic_vault` (design §6.6).
         "mcp-servers" => &[
             "name",
             "url",
@@ -509,6 +512,23 @@ pub fn check_runner_metadata(resource: &str, body: &Value) -> Result<(), Backend
             "tool_labels",
             "never_allowed",
             "sharing",
+            "storage",
+        ],
+        // Credential metadata (never a secret): the vault's `credentialInput`
+        // (runner/packages/vault/src/credential-metadata.ts), with the
+        // Anthropic vault storage fields.
+        "credentials" => &[
+            "name",
+            "type",
+            "config",
+            "groups",
+            "sharing",
+            "label",
+            "storage",
+            "provider_id",
+            "vault_name",
+            "secret_name",
+            "inject_body",
         ],
         "groups" => &[
             "name",
@@ -556,6 +576,82 @@ pub fn check_runner_metadata(resource: &str, body: &Value) -> Result<(), Backend
     }
     if let Some(sharing) = data.get("sharing") {
         check_runner_sharing(&sharing["projects"])?;
+    }
+    if let Some(storage) = data.get("storage")
+        && !matches!(storage.as_str(), Some("runbook" | "anthropic_vault"))
+    {
+        return Err(BackendError::Usage(
+            "expected storage to be runbook or anthropic_vault".into(),
+        ));
+    }
+    if resource == "credentials" {
+        check_vault_storage_fields(data)?;
+    }
+    Ok(())
+}
+
+/// A Runbook-owned Anthropic vault's name, or a linked vault's (design §6.6):
+/// lowercase letters, digits and `-`, as a runbook's `vaults` list names it.
+/// `default` is each project's own vault, so a linked vault can't take it.
+pub fn check_vault_name(name: &str, linked: bool) -> Result<&str, BackendError> {
+    let valid = (1..=40).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    if !valid {
+        return Err(BackendError::Usage(
+            "a vault name is 1 to 40 lowercase letters, digits or '-', not starting with '-'"
+                .into(),
+        ));
+    }
+    if linked && name == "default" {
+        return Err(BackendError::Usage(
+            "`default` is reserved for each project's own vault; choose another name for a linked vault"
+                .into(),
+        ));
+    }
+    Ok(name)
+}
+
+/// The Anthropic vault fields of credential metadata: a provider ID, a vault
+/// name and an environment-variable name, each in its own alphabet.
+fn check_vault_storage_fields(data: &serde_json::Map<String, Value>) -> Result<(), BackendError> {
+    let text = |field: &str| -> Result<Option<&str>, BackendError> {
+        match data.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value)),
+            Some(_) => Err(BackendError::Usage(format!(
+                "expected {field} to be a string"
+            ))),
+        }
+    };
+    if let Some(provider) = text("provider_id")? {
+        runner_segment(provider).map_err(|_| BackendError::Usage("invalid provider_id".into()))?;
+    }
+    if let Some(name) = text("vault_name")? {
+        check_vault_name(name, false)
+            .map_err(|error| BackendError::Usage(format!("invalid vault_name: {error}")))?;
+    }
+    if let Some(name) = text("secret_name")?
+        && !(name.len() <= 128
+            && name
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+    {
+        return Err(BackendError::Usage(
+            "invalid secret_name: an environment variable name of letters, digits and '_'".into(),
+        ));
+    }
+    if data
+        .get("inject_body")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(BackendError::Usage(
+            "expected inject_body to be true or false".into(),
+        ));
     }
     Ok(())
 }

@@ -26,6 +26,23 @@ const claims = {
   project_roles: { p: 'admin' }, user_id: 'owner',
 } as unknown as UserAssertionClaims;
 
+it('environment_sandbox_mode_for_the_anthropic_runner', () => {
+  // Absent means cloud; the native runner ignores it, so existing configs stay as they are.
+  expect(environmentConfig({})).not.toHaveProperty('sandbox');
+  expect(environmentConfig({ sandbox: 'cloud' })).toMatchObject({ sandbox: 'cloud' });
+  expect(environmentConfig({ sandbox: 'self_hosted', environment_key_credential_id: 'cred_env_key' }))
+    .toMatchObject({ sandbox: 'self_hosted', environment_key_credential_id: 'cred_env_key' });
+  expect(() => environmentConfig({ sandbox: 'hosted' })).toThrow('sandbox');
+  // An environment key belongs to a self-hosted environment only.
+  expect(() => environmentConfig({ environment_key_credential_id: 'cred_env_key' })).toThrow('environment_key_credential_id');
+  expect(() => environmentConfig({ sandbox: 'self_hosted', environment_key_credential_id: 'bad id' }))
+    .toThrow('environment_key_credential_id');
+  // Clearing the key or moving back to cloud.
+  const hosted = environmentConfig({ sandbox: 'self_hosted', environment_key_credential_id: 'k' });
+  expect(environmentConfig({ sandbox: 'cloud', environment_key_credential_id: null }, hosted))
+    .not.toHaveProperty('environment_key_credential_id');
+});
+
 it.skipIf(!hasTestDatabase)('audits environment writes and uses pinned digests, limits and placeholder bindings', async () => {
   const db = await createTestDatabase();
   try {
@@ -174,6 +191,163 @@ it.skipIf(!hasTestDatabase)('counts all visible budget waits before limiting lin
     expect(items[0]?.blocked_count).toBe(26);
     expect(items[0]?.blocked).toHaveLength(25);
     expect(items[0]?.blocked[0]).toEqual({ step_run_id: 'step-1', execution_id: 'run-a', reason: 'budget reached' });
+  } finally {
+    await db.drop();
+  }
+});
+
+it('accepts the queue identifier alongside the pasted key credential on self-hosted environments', () => {
+  const binding = { environment_key_credential_id: 'cred_key', environment_key_ma_environment_id: 'env_queue' };
+  expect(environmentConfig({ sandbox: 'self_hosted', ...binding })).toMatchObject(binding);
+  expect(() => environmentConfig({ sandbox: 'self_hosted', environment_key_ma_environment_id: 'env_queue' }))
+    .toThrow('environment_key_ma_environment_id');
+});
+
+it.skipIf(!hasTestDatabase)('exposes mapped queue IDs and persists only a binding for this environment', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await seedEnvironment(pool, 'org', `sha256:${'0'.repeat(64)}`);
+    const api = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = (method: string, path: string, body?: unknown) => api({ method, target: '/runner/v1' + path, body, claims });
+    const { body } = await call('POST', '/environments', { name: 'Hosted', sandbox: 'self_hosted' });
+    const hosted = body as Environment;
+    const path = '/environments/' + hosted.id;
+    const admin = db.admin();
+    await admin.query(`INSERT INTO providers(id,name,type,auth,sharing)
+      VALUES ('claude','Claude','anthropic-api','stored','{"projects":"all"}');
+      INSERT INTO credentials(id,org_id,name,type,groups,sharing,status,delivery)
+        VALUES ('credential','org','Hosted environment key','api-key','["g"]','{"projects":"none"}','active','["proxy"]')`);
+    await admin.query(`INSERT INTO anthropic_environments VALUES ($1,'claude','hosted','env_queue',1)`, [hosted.version_id]);
+    expect((await call('GET', path)).body).toMatchObject({ managed_agents_environment_ids: ['env_queue'] });
+    const binding = { environment_key_credential_id: 'credential', environment_key_ma_environment_id: 'env_queue' };
+    await expect(call('PATCH', path, { ...binding, environment_key_ma_environment_id: 'env_other' }))
+      .rejects.toMatchObject({ code: 'environment.invalid' });
+    // A pinned hosted version can still be using the queue when the current mode changes.
+    await call('PATCH', path, { sandbox: 'cloud' });
+    expect((await call('GET', path)).body).toMatchObject({ managed_agents_environment_ids: ['env_queue'] });
+    expect((await call('PATCH', path, binding)).body).toMatchObject(binding);
+    expect((await call('GET', path)).body).toMatchObject(binding);
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('environment_state_reports_creating_needs_key_ready', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await seedEnvironment(pool, 'org', `sha256:${'0'.repeat(64)}`);
+    const api = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = (method: string, path: string, body?: unknown) => api({ method, target: '/runner/v1' + path, body, claims });
+    const hosted = (await call('POST', '/environments', { name: 'Hosted', sandbox: 'self_hosted' })).body as Environment;
+    const cloud = (await call('POST', '/environments', { name: 'Cloud', sandbox: 'cloud' })).body as Environment;
+    const path = '/environments/' + hosted.id;
+    const admin = db.admin();
+    await admin.query(`
+      INSERT INTO groups(group_id,name,kind,projects) VALUES ('claude_group','Claude','anthropic','["p"]');
+      INSERT INTO runners(runner_id,group_id,name) VALUES ('claude_runner','claude_group','Anthropic');
+      INSERT INTO providers(id,name,type,auth,sharing) VALUES ('claude','Claude','anthropic-api','stored','{"projects":"all"}');
+      INSERT INTO profiles(id,name,provider_id,model,sharing) VALUES ('profile','Default','claude','claude-sonnet-5-5','{"projects":"all"}');
+      INSERT INTO agents(id,project_id,group_id,name,status,current_version_id) VALUES
+        ('agent','p','claude_group','Agent','active','av'),('cloud_agent','p','claude_group','Cloud agent','active','cav');
+      INSERT INTO credentials(id,org_id,name,type,groups,sharing,status,delivery)
+        VALUES ('env_key','org','Hosted environment key','api-key','["claude_group"]','{"projects":"none"}','active','["proxy"]');
+    `);
+    await admin.query(`INSERT INTO agent_versions(id,agent_id,version,config,ceiling,created_by) VALUES
+      ('av','agent',1,$1,'{}','user'),('cav','cloud_agent',1,$2,'{}','user')`,
+    [{ environment_id: hosted.id, profiles: ['profile'] }, { environment_id: cloud.id, profiles: ['profile'] }]);
+    const state = async (target = path) =>
+      ((await call('GET', target)).body as Environment).managed_agents_environments;
+
+    // An agent of the Anthropic group runs in it, and the coordinator hasn't created its queue yet.
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: null, key_bound: false, key_problem: null, state: 'creating' }]);
+    // The queue exists: its ID is shown so the owner can generate a key for it.
+    await admin.query(`INSERT INTO anthropic_environments VALUES ($1,'claude','hosted','env_queue',1)`,
+      [hosted.version_id]);
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: false, key_problem: null, state: 'needs_key' }]);
+    // A key bound to another queue doesn't count.
+    await admin.query(`INSERT INTO anthropic_environments VALUES ('${hosted.version_id}','claude','other','env_other',0)`);
+    await call('PATCH', path, { environment_key_credential_id: 'env_key', environment_key_ma_environment_id: 'env_other' });
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: false, key_problem: null, state: 'needs_key' }]);
+    const bound = (await call('PATCH', path, { environment_key_credential_id: 'env_key',
+      environment_key_ma_environment_id: 'env_queue' })).body as Environment;
+    expect(bound.managed_agents_environments).toEqual([
+      { provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: true, key_problem: null, state: 'ready' },
+    ]);
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: true, key_problem: null, state: 'ready' }]);
+    // A bound key the release refuses is named, rather than shown as a key still to add.
+    await admin.query(`UPDATE credentials SET groups = '"all"' WHERE id = 'env_key'`);
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: false,
+      key_problem: 'group', state: 'needs_key' }]);
+    await admin.query(`UPDATE credentials SET groups = '["claude_group"]', status = 'revoked' WHERE id = 'env_key'`);
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: false,
+      key_problem: 'inactive', state: 'needs_key' }]);
+    await admin.query(`UPDATE credentials SET status = 'active' WHERE id = 'env_key'`);
+    // The queue is the one releases use: the agent's pinned version first, even when another version's mapping is newer.
+    await admin.query(`INSERT INTO environment_versions(id,environment_id,version,config)
+      VALUES ('hosted_v9','${hosted.id}',9,'{"sandbox":"self_hosted","environment_key_credential_id":"env_key",
+        "environment_key_ma_environment_id":"env_queue"}');
+      INSERT INTO anthropic_environments VALUES ('hosted_v9','claude','newer','env_newer',5)`);
+    expect(await state()).toEqual([{ provider_id: 'claude', ma_environment_id: 'env_queue', key_bound: true, key_problem: null,
+      state: 'ready' }]);
+    // A cloud environment has no queue to set up.
+    expect(await state('/environments/' + cloud.id)).toBeUndefined();
+    // The list stays light.
+    const listed = ((await call('GET', '/environments')).body as { items: Environment[] }).items;
+    expect(listed.every((item) => item.managed_agents_environments === undefined)).toBe(true);
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('environment_key_must_be_its_own_credential', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await seedEnvironment(pool, 'org', `sha256:${'0'.repeat(64)}`);
+    const api = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = (method: string, path: string, body?: unknown) => api({ method, target: '/runner/v1' + path, body, claims });
+    const hosted = (await call('POST', '/environments', { name: 'Hosted', sandbox: 'self_hosted' })).body as Environment;
+    const path = '/environments/' + hosted.id;
+    await db.admin().query(`
+      INSERT INTO groups(group_id,name,kind,projects) VALUES ('claude_group','Claude','anthropic','["p"]');
+      INSERT INTO credentials(id,org_id,name,type,groups,sharing,status,delivery,config) VALUES
+        ('good','org','Environment key','api-key','["claude_group"]','{"projects":"none"}','active','["proxy"]','{}'),
+        ('listed','org','Empty project list','api-key','["claude_group"]','{"projects":[]}','active','["proxy"]','{}'),
+        ('shared','org','Shared key','api-key','["claude_group"]','{"projects":["p"]}','active','["proxy"]','{}'),
+        ('everywhere','org','Key for all','api-key','["claude_group"]','{"projects":"all"}','active','["proxy"]','{}'),
+        ('modelkey','org','Model delivery key','api-key','["claude_group"]','{"projects":"none"}','active','["proxy","model"]','{}'),
+        ('provider_key','org','Claude API key','api-key','["claude_group"]','{"projects":"none"}','active','["model"]','{}'),
+        ('agent_key','org','Agent credential','api-key','["claude_group"]','{"projects":"none"}','active','["proxy"]','{}'),
+        ('mcp_key','org','MCP credential','mcp-bearer','["claude_group"]','{"projects":"none"}','active','["mcp"]','{}'),
+        ('mcp_api_key','org','MCP API key','api-key','["claude_group"]','{"projects":"none"}','active','["proxy"]','{}'),
+        ('modelprovider','org','Model provider key','model-provider','"all"','{"projects":"none"}','active','["model"]','{}'),
+        ('revoked','org','Revoked key','api-key','["claude_group"]','{"projects":"none"}','revoked','["proxy"]','{}'),
+        ('other_org','other','Other org key','api-key','["claude_group"]','{"projects":"none"}','active','["proxy"]','{}');
+      INSERT INTO providers(id,name,type,auth,credential_id,sharing)
+        VALUES ('claude','Claude','anthropic-api','stored','provider_key','{"projects":"all"}');
+      INSERT INTO mcp_servers(id,name,url,transport,credential_id) VALUES
+        ('mcp','MCP','https://mcp.example','streamable-http','mcp_api_key');
+      INSERT INTO agents(id,project_id,group_id,name,status) VALUES ('agent','p','claude_group','Agent','active');
+      INSERT INTO agent_versions(id,agent_id,version,config,ceiling,created_by) VALUES
+        ('av','agent',1,'{"profiles":[],"credentials":[{"credential_id":"agent_key","delivery":"proxy"}]}','{}','user');
+    `);
+    // Binding a Claude API provider's key, a key some project or agent or MCP server can use, a model-delivery key or
+    // any other credential is refused: the key would leave as something other than the sandbox worker's key.
+    for (const credential of ['shared', 'everywhere', 'modelkey', 'provider_key', 'agent_key', 'mcp_key', 'mcp_api_key',
+      'modelprovider', 'revoked', 'other_org', 'missing']) {
+      await expect(call('PATCH', path, { environment_key_credential_id: credential }), credential)
+        .rejects.toMatchObject({ status: 422, code: 'environment.invalid',
+          message: expect.stringContaining('environment_key_credential_id') });
+    }
+    // An api-key credential of its own, shared with no project, is accepted.
+    for (const credential of ['good', 'listed']) {
+      expect((await call('PATCH', path, { environment_key_credential_id: credential })).body)
+        .toMatchObject({ environment_key_credential_id: credential });
+    }
+    // Other edits keep the bound key without checking it again.
+    expect((await call('PATCH', path, { timeout_s: 30 })).body).toMatchObject({ environment_key_credential_id: 'listed' });
   } finally {
     await db.drop();
   }

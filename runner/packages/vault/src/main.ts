@@ -44,6 +44,7 @@ export async function main(): Promise<void> {
     },
   });
   const server = createVaultServer(vault, { inboundTokens: config.inboundTokens, workerTokens: config.workerTokens,
+    callerRunners: config.anthropicRunnerId ? { anthropic: config.anthropicRunnerId, 'anthropic-sandbox': config.anthropicRunnerId } : {},
     soleRunner: config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined });
   await new Promise<void>((resolve) => server.listen(config.listen.port, config.listen.host, resolve));
   log.info('vault listening', { host: config.listen.host, port: config.listen.port });

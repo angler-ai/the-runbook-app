@@ -2,6 +2,7 @@
 // everything at once and throws one ConfigError naming every problem. Values
 // of secret variables (tokens, database URLs) never appear in a problem.
 import type { RunnerProcess } from './contracts/internal.ts';
+import { parseConnectionPresets, type ConnectionPreset } from './connection-presets.ts';
 
 export function validJwksMaxAge(seconds: number): boolean {
   return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 86400;
@@ -9,7 +10,18 @@ export function validJwksMaxAge(seconds: number): boolean {
 export const JWKS_MAX_AGE_ERROR = 'RUNNER_JWKS_MAX_AGE_SECONDS must be an integer from 1 to 86400';
 
 export type RunnerRole = RunnerProcess;
-export const RUNNER_ROLES: readonly RunnerRole[] = ['api', 'worker', 'sandbox-ctl', 'vault', 'gateway'];
+export const RUNNER_ROLES: readonly RunnerRole[] = ['api', 'worker', 'sandbox-ctl', 'vault', 'gateway', 'anthropic', 'anthropic-sandbox'];
+
+export type RunnerKind = 'native' | 'anthropic';
+/** One runner of this install (`RUNNER_RUNNERS`). Kinds are fixed when the runner joins the core. */
+export interface RunnerEntry {
+  id: string;
+  group_id: string;
+  kind: RunnerKind;
+  /** The runner's private wake address; runner-api probes it for the native runner's heartbeat. */
+  worker_url?: string;
+  capacity: number;
+}
 
 export type KekProvider = 'local' | 'gcp-kms';
 export const KEK_PROVIDERS: readonly KekProvider[] = ['local', 'gcp-kms'];
@@ -35,7 +47,13 @@ export interface Config {
   /** The scheduler's database role (api only; the scheduler runs in api in v1). */
   schedulerDatabaseUrl?: string;
   runnerId?: string;
+  /** Every runner of this install (api, gateway, sandbox-ctl, vault). */
+  runners?: RunnerEntry[];
+  /** The native runners, whose workers authenticate with worker tokens. */
   runnerIds?: string[];
+  /** The Anthropic runner, which the `anthropic` process token acts for. */
+  anthropicRunnerId?: string;
+  anthropicSandboxConcurrency?: number;
   workerTokens?: Record<string, string>;
   groupId?: string;
   /** Base URLs of the processes this one calls. */
@@ -46,6 +64,8 @@ export interface Config {
   outboundTokens: Partial<Record<RunnerProcess, string>>;
   kek?: KekConfig;
   dockerSocket?: string;
+  /** Install-defined Add connection presets (api only, `RUNNER_CONNECTION_PRESETS`). */
+  connectionPresets?: ConnectionPreset[];
 }
 
 export class ConfigError extends Error {
@@ -63,6 +83,8 @@ const DEFAULT_PORTS: Record<RunnerRole, number> = {
   gateway: 8092,
   'sandbox-ctl': 8093,
   worker: 8094,
+  anthropic: 8095,
+  'anthropic-sandbox': 8096,
 };
 
 const TOKEN_NAME: Record<RunnerProcess, string> = {
@@ -71,6 +93,8 @@ const TOKEN_NAME: Record<RunnerProcess, string> = {
   'sandbox-ctl': 'SANDBOXCTL',
   vault: 'VAULT',
   gateway: 'GATEWAY',
+  anthropic: 'ANTHROPIC',
+  'anthropic-sandbox': 'ANTHROPIC_SANDBOX',
 };
 const URL_NAME: Record<RunnerProcess, string> = {
   api: 'API_URL',
@@ -78,7 +102,11 @@ const URL_NAME: Record<RunnerProcess, string> = {
   'sandbox-ctl': 'SANDBOX_CTL_URL',
   vault: 'VAULT_URL',
   gateway: 'GATEWAY_URL',
+  anthropic: 'ANTHROPIC_URL',
+  'anthropic-sandbox': 'ANTHROPIC_SANDBOX_URL',
 };
+/** Callers that exist only when the install has an Anthropic runner. */
+const ANTHROPIC_CALLERS: readonly RunnerProcess[] = ['anthropic', 'anthropic-sandbox'];
 
 /** `RUNNER_TOKEN_<CALLER>_<CALLEE>`. */
 export function tokenVar(caller: RunnerProcess, callee: RunnerProcess): string {
@@ -102,7 +130,7 @@ interface RoleSpec {
 /** Least privilege by process (design §7.9). */
 const ROLES: Record<RunnerRole, RoleSpec> = {
   api: {
-    callers: ['gateway', 'sandbox-ctl'],
+    callers: ['gateway', 'sandbox-ctl', 'anthropic', 'anthropic-sandbox'],
     callees: ['vault'],
     core: { token: 'CORE_DIRECTORY_TOKEN' },
     orgId: true,
@@ -117,13 +145,13 @@ const ROLES: Record<RunnerRole, RoleSpec> = {
     runner: true,
   },
   'sandbox-ctl': {
-    callers: ['worker'],
+    callers: ['worker', 'anthropic'],
     callees: ['gateway', 'api', 'vault'],
     core: { token: '' },
     docker: true,
   },
   vault: {
-    callers: ['api', 'worker', 'sandbox-ctl'],
+    callers: ['api', 'worker', 'sandbox-ctl', 'anthropic', 'anthropic-sandbox'],
     callees: ['gateway'],
     core: { token: 'CORE_RELEASE_TOKEN' },
     orgId: true,
@@ -131,13 +159,29 @@ const ROLES: Record<RunnerRole, RoleSpec> = {
     kek: true,
   },
   gateway: {
-    callers: ['vault', 'worker', 'sandbox-ctl'],
+    callers: ['vault', 'worker', 'sandbox-ctl', 'anthropic'],
     callees: ['api'],
+    core: { token: '' },
+  },
+  // The Anthropic Runner (design §5.1): like the worker, without a database.
+  anthropic: {
+    callers: ['api', 'anthropic-sandbox'],
+    callees: ['api', 'vault', 'gateway', 'sandbox-ctl'],
+    core: { token: 'CORE_CLAIM_TOKEN' },
+    runner: true,
+  },
+  'anthropic-sandbox': {
+    callers: [],
+    callees: ['api', 'anthropic', 'vault'],
     core: { token: '' },
   },
 };
 
 const MIN_TOKEN_LENGTH = 32;
+
+function runnerIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
 
 export function loadConfig(role: RunnerRole, env: Record<string, string | undefined> = process.env): Config {
   const problems: string[] = [];
@@ -208,6 +252,14 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
   }
   const listen = listenAddress('RUNNER_LISTEN', DEFAULT_PORTS[role]);
   const config: Config = { role, listen, urls: {}, inboundTokens: {}, outboundTokens: {} };
+  if (role === 'anthropic-sandbox') {
+    const concurrency = get('RUNNER_ANTHROPIC_SANDBOX_CONCURRENCY') ?? '8';
+    if (!/^[1-9][0-9]*$/.test(concurrency) || !Number.isSafeInteger(Number(concurrency))) {
+      problems.push('RUNNER_ANTHROPIC_SANDBOX_CONCURRENCY must be a positive integer');
+    } else {
+      config.anthropicSandboxConcurrency = Number(concurrency);
+    }
+  }
 
   // Trust roots are https. Plain http is a local-development opt-in: one flag
   // for the internal URLs, a separate one for the core.
@@ -221,6 +273,9 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
     config.metricsToken = secret('RUNNER_METRICS_TOKEN');
     const webhookSecret = get('RUNNER_CORE_WEBHOOK_SECRET');
     if (webhookSecret) config.coreWebhookSecret = secret('RUNNER_CORE_WEBHOOK_SECRET');
+    const presets = parseConnectionPresets(get('RUNNER_CONNECTION_PRESETS'));
+    if ('presets' in presets) config.connectionPresets = presets.presets;
+    else problems.push(presets.problem);
   }
   if (spec.orgId) config.orgId = need('RUNNER_ORG_ID');
   config.coreUrl = url('CORE_URL', true, coreSchemes);
@@ -238,11 +293,78 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
   else forbid('RUNNER_SCHEDULER_DATABASE_URL', 'only runner-api runs the scheduler');
 
   if (role === 'api' || role === 'gateway' || role === 'sandbox-ctl' || role === 'vault') {
-    const ids = need('RUNNER_ALLOWED_RUNNER_IDS')?.split(',').map((id) => id.trim());
-    if (ids?.some((id) => !/^[A-Za-z0-9_-]+$/.test(id))) {
+    config.runners = runnerList(role === 'api');
+    config.runnerIds = config.runners.filter(({ kind }) => kind === 'native').map(({ id }) => id);
+    config.anthropicRunnerId = config.runners.find(({ kind }) => kind === 'anthropic')?.id;
+  }
+
+  /**
+   * `RUNNER_RUNNERS` (JSON `RunnerEntry[]`), or the older single-kind
+   * variables: `RUNNER_ALLOWED_RUNNER_IDS` (native runner IDs) and, for
+   * runner-api, `RUNNER_GKE_WORKER_URL` with `RUNNER_INSTALL_WORKER_CAPACITY`.
+   */
+  function runnerList(heartbeats: boolean): RunnerEntry[] {
+    const raw = get('RUNNER_RUNNERS');
+    if (raw === undefined) return legacyRunners(heartbeats);
+    for (const name of ['RUNNER_ALLOWED_RUNNER_IDS', 'RUNNER_GKE_WORKER_URL', 'RUNNER_INSTALL_WORKER_CAPACITY']) {
+      forbid(name, 'RUNNER_RUNNERS replaces it');
+    }
+    const bad = () => {
+      problems.push('RUNNER_RUNNERS must be a JSON list of runners {id, group_id, kind: native|anthropic, worker_url?, ' +
+        'capacity}, with unique IDs and worker URLs and at most one anthropic runner');
+      return [];
+    };
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { return bad(); }
+    if (!Array.isArray(parsed) || parsed.length === 0) return bad();
+    const entries: RunnerEntry[] = [];
+    for (const item of parsed as unknown[]) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return bad();
+      const { id, group_id, kind, worker_url, capacity, ...rest } = item as Record<string, unknown>;
+      if (Object.keys(rest).length || !runnerIdentifier(id) || !runnerIdentifier(group_id) ||
+          (kind !== 'native' && kind !== 'anthropic') ||
+          typeof capacity !== 'number' || !Number.isSafeInteger(capacity) || capacity < 1 || capacity > 10_000 ||
+          (worker_url !== undefined && typeof worker_url !== 'string')) return bad();
+      const wake = worker_url === undefined ? undefined : internalUrl(worker_url);
+      if (worker_url !== undefined && !wake) return bad();
+      entries.push({ id, group_id, kind, ...(wake && { worker_url: wake }), capacity });
+    }
+    const urls = entries.flatMap(({ worker_url }) => worker_url ? [worker_url] : []);
+    if (new Set(entries.map(({ id }) => id)).size !== entries.length || new Set(urls).size !== urls.length ||
+        entries.filter(({ kind }) => kind === 'anthropic').length > 1) return bad();
+    // A group is single-kind (design §5.2).
+    const nativeGroups = new Set(entries.filter(({ kind }) => kind === 'native').map(({ group_id }) => group_id));
+    if (entries.some(({ kind, group_id }) => kind === 'anthropic' && nativeGroups.has(group_id))) {
+      problems.push('RUNNER_RUNNERS must give the anthropic runner its own group, not a native runner\'s');
+      return [];
+    }
+    return entries;
+  }
+  function legacyRunners(heartbeats: boolean): RunnerEntry[] {
+    const ids = need('RUNNER_ALLOWED_RUNNER_IDS')?.split(',').map((id) => id.trim()) ?? [];
+    if (ids.some((id) => !runnerIdentifier(id))) {
       problems.push('RUNNER_ALLOWED_RUNNER_IDS must be a comma-separated list of runner IDs');
     }
-    config.runnerIds = ids;
+    const workerUrl = heartbeats ? url('RUNNER_GKE_WORKER_URL', false, ['http:', 'https:']) : undefined;
+    let capacity = 0;
+    if (workerUrl !== undefined) {
+      capacity = Number(get('RUNNER_INSTALL_WORKER_CAPACITY'));
+      if (!Number.isSafeInteger(capacity) || capacity < 1) {
+        problems.push('RUNNER_INSTALL_WORKER_CAPACITY must be a positive integer when RUNNER_GKE_WORKER_URL is set');
+      }
+      if (ids.length !== 1) problems.push('RUNNER_GKE_WORKER_URL needs exactly one runner ID (use RUNNER_RUNNERS for more)');
+    }
+    return ids.map((id) => ({ id, group_id: '', kind: 'native' as const,
+      ...(workerUrl !== undefined && ids.length === 1 && { worker_url: workerUrl }), capacity }));
+  }
+  function internalUrl(value: string): string | undefined {
+    try {
+      const u = new URL(value);
+      if (!internalSchemes.includes(u.protocol) || u.username || u.password || u.search || u.hash) return undefined;
+      return value.replace(/\/+$/, '');
+    } catch {
+      return undefined;
+    }
   }
   if (spec.runner) {
     config.runnerId = need('RUNNER_ID');
@@ -255,6 +377,10 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
     (Boolean(get(workerMapName)) || (config.runnerIds?.length ?? 0) > 1));
   for (const caller of spec.callers) {
     if (caller === 'worker' && usesWorkerMap) continue;
+    // A control plane without an Anthropic runner takes no Anthropic process tokens.
+    if (ANTHROPIC_CALLERS.includes(caller) && role !== 'anthropic' && !config.anthropicRunnerId) continue;
+    // Cloud-only installs do not deploy a sandbox worker.
+    if (role === 'vault' && caller === 'anthropic-sandbox' && !get(tokenVar(caller, role))) continue;
     const v = secret(tokenVar(caller, role));
     if (v) config.inboundTokens[caller] = v;
   }

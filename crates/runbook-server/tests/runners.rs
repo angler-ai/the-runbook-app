@@ -1,4 +1,6 @@
 //! R0-2 on Postgres: the runner registry, runner tokens and runner scopes.
+#[path = "support/auth_stub.rs"]
+mod auth_stub;
 #[path = "../../runbook-store-postgres/tests/support/database.rs"]
 mod database;
 #[path = "support/runner_fixture.rs"]
@@ -241,6 +243,56 @@ async fn stale_heartbeat_marks_install_offline() {
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; owned databases only"]
+async fn heartbeat_reports_an_upgraded_runner_version() {
+    with_fixture(async |f| {
+        let reg = f.register_runner(URL).await;
+        let path = format!("/v1/orgs/{}/runner", f.org);
+        let heartbeat = format!("/v1/runner-installs/{}/heartbeat", reg.install);
+        let entry = |version: Value| {
+            json!({"id": reg.runner, "status": "ready", "running": 0, "capacity": 1, "version": version})
+        };
+        // An older runner's heartbeat has no version: the one recorded at join stays.
+        f.heartbeat(&reg).await;
+        let joined = f.call("GET", &path, &reg.admin, Value::Null).await;
+        assert_eq!(joined.body["version"], "0.1.0", "{}", joined.body);
+        assert_eq!(joined.body["runners"][0]["version"], "0.1.0", "{}", joined.body);
+        // After an upgrade the heartbeat carries the new release, and the status shows it.
+        let beat = f
+            .call(
+                "POST",
+                &heartbeat,
+                &reg.directory,
+                json!({"groups": [], "version": "0.2.0", "runners": [entry(json!("0.2.0"))]}),
+            )
+            .await;
+        assert_eq!(beat.status, 204, "{}", beat.body);
+        let upgraded = f.call("GET", &path, &reg.admin, Value::Null).await;
+        assert_eq!(upgraded.body["version"], "0.2.0", "{}", upgraded.body);
+        assert_eq!(upgraded.body["runners"][0]["version"], "0.2.0", "{}", upgraded.body);
+        // A version that isn't a release name is refused and changes nothing.
+        for bad in [json!(""), json!("0.2.0 beta"), json!("x".repeat(65))] {
+            let refused = f
+                .call(
+                    "POST",
+                    &heartbeat,
+                    &reg.directory,
+                    json!({"groups": [], "runners": [entry(bad.clone())]}),
+                )
+                .await;
+            assert_eq!(refused.status, 422, "{bad}: {}", refused.body);
+            let refused = f
+                .call("POST", &heartbeat, &reg.directory, json!({"groups": [], "version": bad, "runners": []}))
+                .await;
+            assert_eq!(refused.status, 422, "{}", refused.body);
+        }
+        let unchanged = f.call("GET", &path, &reg.admin, Value::Null).await;
+        assert_eq!(unchanged.body["runners"][0]["version"], "0.2.0", "{}", unchanged.body);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
 async fn bootstrap_url_rejects_metadata_and_private_hosts() {
     with_fixture(async |f| {
         let admin = f.admin_pat().await;
@@ -312,4 +364,154 @@ async fn runner_registration_and_rejoin_conforms() {
         .await;
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn runner_group_project_access_conforms() {
+    with_fixture(async |f| {
+        let store = runbook_store_postgres::PostgresRunners::new(f.config.database.clone());
+        let foreign: runbook_model::ProjectId = "prj_00000000000000000000000099".parse().unwrap();
+        f.sql()
+            .await
+            .client()
+            .batch_execute(
+                "INSERT INTO runbook.organization (org_id, title) \
+                 VALUES ('org_00000000000000000000000099', 'Other'); \
+                 INSERT INTO runbook.project (project_id, org_id, slug, title) \
+                 VALUES ('prj_00000000000000000000000099', 'org_00000000000000000000000099', 'theirs', 'Theirs')",
+            )
+            .await
+            .unwrap();
+        runner_store_conformance::group_project_access(
+            &store,
+            runbook_core::catalog::TenantScope {
+                org_id: f.org.clone(),
+                project_id: f.project.clone(),
+            },
+            &foreign,
+        )
+        .await;
+    })
+    .await;
+}
+
+#[test]
+fn auth_stub_child() {
+    if std::env::var_os(auth_stub::ENV).is_some() {
+        auth_stub::run();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn owner_issues_join_token_with_mfa() {
+    use runbook_core::directory::{
+        DirectoryCommit, DirectoryMutation, DirectoryStore, MfaRequirement, OrgRole, OrgSecurity,
+    };
+    use runbook_server::config::AuthConfig;
+    use runbook_store_postgres::PostgresDirectory;
+    use runner_fixture::now_ms;
+
+    let files = auth_stub::Files::new("runner-join-token");
+    files.put_session("fresh-browser", "owner-auth", "owner@example.test");
+    files.put_session("unverified-browser", "owner-auth", "owner@example.test");
+    files.update(|sessions| {
+        let fresh = &mut sessions.get_mut("fresh-browser").unwrap();
+        fresh["mfa_verified_at"] = json!(now_ms());
+        fresh["mfa_method"] = json!("totp");
+        fresh["mfa_enrolled"] = json!(true);
+        sessions.get_mut("unverified-browser").unwrap()["mfa_enrolled"] = json!(true);
+    });
+    let mut auth = AuthConfig::new(auth_stub::command("auth_stub_child"));
+    auth.child_env = files.env();
+    auth.methods = vec!["email".into()];
+    with_fixture_config(
+        |config| config.auth = Some(auth),
+        async |f| {
+            assert!(f.worker.client().auth_child().unwrap().wait_ready(std::time::Duration::from_secs(20)));
+            let reg = f.register_runner(URL).await;
+            let path = format!("/v1/orgs/{}/runner/join-tokens", f.org);
+            let owner = f.pat(&f.user, ActorKind::Human, &[Scope::RunnerAdmin]).await;
+            let admin = f.member("Runner Admin", None).await;
+            let directory = PostgresDirectory::new(f.config.database.clone());
+            directory.commit(DirectoryCommit {
+                org_id: f.org.clone(),
+                expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                mutations: vec![DirectoryMutation::SetOrgRole { user_id: admin.clone(), role: OrgRole::Admin }],
+            }).await.unwrap();
+            let admin = f.pat(&admin, ActorKind::Human, &[Scope::RunnerAdmin]).await;
+            let denied = f.call("POST", &path, &admin, Value::Null).await;
+            assert_eq!((denied.status, denied.code()), (403, "auth.forbidden"));
+
+            let before = now_ms();
+            let issued = f.call("POST", &path, &owner, Value::Null).await;
+            assert_eq!(issued.status, 201, "{}", issued.code());
+            let token = issued.body["join_token"].as_str().unwrap();
+            assert!(token.starts_with("trb_rjn_"));
+            let expires = runbook_api::session::rfc3339_ms(issued.body["expires_at"].as_str().unwrap()).unwrap();
+            assert!((before + 3_600_000..=now_ms() + 3_600_000).contains(&expires));
+            let sql = f.sql().await;
+            let audit: String = sql.client().query_one(
+                "SELECT row_to_json(a)::text FROM runbook.runner_join_token_audit a WHERE install_id = $1",
+                &[&reg.install],
+            ).await.unwrap().get(0);
+            let event: Value = serde_json::from_str(&audit).unwrap();
+            assert_eq!(event["action"], "runner.join_token_issued");
+            assert_eq!(event["actor"], f.user.as_str());
+            assert!(!audit.contains(token));
+
+            let join_path = format!("/v1/runner-installs/{}/runners", reg.install);
+            let join = json!({"name":"anthropic", "group_id":"rg_0000000000000000000000ANTH",
+                "group_name":"Anthropic", "version":"0.1.0", "kind":"anthropic"});
+            assert_eq!(f.call("POST", &join_path, token, join.clone()).await.status, 201);
+            let used = f.call("POST", &join_path, token, join).await;
+            assert_eq!((used.status, used.code()), (401, "auth.invalid_credential"));
+            let used_at: Option<i64> = sql.client().query_one(
+                "SELECT used_at_ms FROM runbook.runner_join_tokens WHERE install_id = $1",
+                &[&reg.install],
+            ).await.unwrap().get(0);
+            assert!(used_at.is_some());
+
+            let issued = f.call("POST", &path, &owner, Value::Null).await;
+            assert_eq!(issued.status, 201, "{}", issued.code());
+            let token = issued.body["join_token"].as_str().unwrap();
+            sql.client().execute(
+                "UPDATE runbook.runner_join_tokens SET expires_at_ms = 0 WHERE token_hash = $1",
+                &[&runbook_core::runners::join_token_hash_text(&secret_hash(token))],
+            ).await.unwrap();
+            let expired = f.call("POST", &join_path, token, Value::Null).await;
+            assert_eq!((expired.status, expired.code()), (401, "auth.invalid_credential"));
+
+            directory.commit(DirectoryCommit {
+                org_id: f.org.clone(),
+                expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                mutations: vec![
+                    DirectoryMutation::BindVerifiedEmail { user_id: f.user.clone(), email: "owner@example.test".into() },
+                    DirectoryMutation::SetOrgSecurity {
+                        policy: OrgSecurity { require_mfa: MfaRequirement::Admins, ..OrgSecurity::default() },
+                        actor: f.user.clone(),
+                        occurred_at_ms: now_ms(),
+                    },
+                ],
+            }).await.unwrap();
+
+            let denied = f.call("POST", &path, &owner, Value::Null).await;
+            assert_eq!((denied.status, denied.code()), (403, "auth.mfa_token_replacement_required"));
+            sql.client().execute(
+                r#"UPDATE runbook.credential SET payload = jsonb_set(payload::jsonb, '{management}', '{"fresh_mfa_at_issue":true}')::text WHERE secret_hash = $1"#,
+                &[&secret_hash(&owner).as_bytes().as_slice()],
+            ).await.unwrap();
+            let denied = f.call("POST", &path, &owner, Value::Null).await;
+            assert_eq!((denied.status, denied.code()), (403, "auth.mfa_step_up"));
+
+            for (browser, status, code) in [("unverified-browser", 403, "auth.mfa_required"), ("fresh-browser", 201, "")] {
+                let cookie = format!("__Host-runbook.session_token={browser}");
+                let reply = f.request("POST", &path, None, &[
+                    ("origin", "https://runbooks.example"), ("x-runbook-csrf", "1"), ("cookie", &cookie),
+                ], Value::Null).await;
+                assert_eq!((reply.status, reply.code()), (status, code));
+            }
+        }
+    ).await;
 }

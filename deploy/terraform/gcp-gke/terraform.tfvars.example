@@ -22,14 +22,14 @@ sql_deletion_protection       = true
 create_private_service_access = true
 
 # Application Workload
-image             = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.1.3"
+image             = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.0"
 replicas          = 2
 app_domain        = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Leave empty ("") if uploads are not enabled
 
 # Authentication
 auth_methods         = "email"
-auth_allowed_domains = "example.com,getangler.ai"
+auth_allowed_domains = "example.com,example.org"
 smtp_from            = "The Runbook <login@example.com>"
 smtp_url             = "smtps://login-user:SECRET_PASSWORD@smtp.example.com:465"
 
@@ -59,3 +59,17 @@ blob_store                              = "postgres"
 # retention_live_days                = "30"  # Core RUNBOOK_RETENTION_LIVE_DAYS
 # runner_retention_live_days         = "30"  # Default
 # runner_retention_archive_days      = "off" # Default, or days >= runner_retention_live_days
+
+# Optional phase 1 Anthropic Runner on an enrolled test cluster.
+# Enable GKE FQDN Network Policy on the existing cluster first.
+# runner_anthropic = {
+#   enabled     = true
+#   platform    = "claude-api"
+#   self_hosted = false
+#   runner_id   = "replace-with-anthropic-runner-id"
+#   group_id    = "replace-with-anthropic-group-id"
+#   capacity    = 20
+# }
+# Add distinct pinned references to the existing runner_secret_versions map:
+# anthropic         = "projects/PROJECT/secrets/anthropic/versions/1"
+# anthropic-sandbox = "projects/PROJECT/secrets/anthropic-sandbox/versions/1"

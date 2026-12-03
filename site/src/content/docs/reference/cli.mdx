@@ -1776,17 +1776,19 @@ runbook runner [OPTIONS] <COMMAND>
 
 - `--org <ORG>`: Organization ID (defaults to the only visible organization)
 - `--install <INSTALL>`: Runner install ID for proxied operations
-- `--json`: Output JSON (including the token for bootstrap)
+- `--json`: Output JSON (including tokens issued by bootstrap and join-token)
 
 **Commands**
 
 - [`bootstrap`](#runbook-runner-bootstrap): Issue a one-time runner bootstrap token
+- [`join-token`](#runbook-runner-join-token): Issue a single-use runner join token
 - [`status`](#runbook-runner-status): Show the organization's runner installation status
 - [`vault-identity`](#runbook-runner-vault-identity): Register or replace the vault identity as an organization owner
 - [`credential`](#runbook-runner-credential): Manage runner credential metadata and secrets
 - [`provider`](#runbook-runner-provider): Manage model providers. Enter API keys with runner credential set.
 - [`profile`](#runbook-runner-profile): Manage model profiles
 - [`mcp-server`](#runbook-runner-mcp-server): Manage upstream MCP servers and trusted tool snapshots
+- [`vault`](#runbook-runner-vault): Manage Anthropic vaults: project vaults and linked Claude Console vaults
 - [`policy`](#runbook-runner-policy): Manage runner policy and budgets
 - [`group`](#runbook-runner-group): Manage runner groups, limits and allowed projects
 - [`proposal`](#runbook-runner-proposal): List, show and reject change proposals (approving needs the web app)
@@ -1807,6 +1809,14 @@ runbook runner bootstrap [OPTIONS]
 **Options**
 
 - `--url <URL>`: Runner API HTTPS base URL Required.
+
+### `runbook runner join-token`
+
+Issue a single-use runner join token
+
+```text
+runbook runner join-token
+```
 
 ### `runbook runner status`
 
@@ -1864,7 +1874,9 @@ runbook runner credential list
 
 Create runner credential metadata from JSON
 
-Create runner credential metadata from JSON: name, type, config, groups and optional label (never the secret; enter it afterwards with `runbook runner credential set`).
+Create runner credential metadata from JSON: name, type, config, groups, sharing and optional label (never the secret; enter it afterwards with `runbook runner credential set`).
+
+Anthropic vault storage (mcp-bearer, mcp-oauth, secret, api-key): add "storage": "anthropic_vault", "provider_id" (a Claude API or Claude on Google Cloud provider), optional "vault_name" (default "default"), and "sharing": &#123;"projects": [one project ID]&#125;. secret and api-key also need "secret_name" (the environment variable name; not available in self-hosted sandboxes) and may set "inject_body". The secret you then set is written to the Anthropic vault; Runbook keeps no copy.
 
 Types:
   api-key         A key the gateway sets as a declared header on requests to the bound hosts
@@ -2328,6 +2340,138 @@ runbook runner mcp-server label-tools <ID> [OPTIONS]
 
 - `--file <FILE>`: Required.
 
+### `runbook runner vault`
+
+Manage Anthropic vaults: project vaults and linked Claude Console vaults
+
+```text
+runbook runner vault <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-runner-vault-list): List a provider's vaults: project vaults, linked and linkable Console vaults (metadata only)
+- [`create`](#runbook-runner-vault-create): Add a named vault to a project (`default` is created on first use)
+- [`rename`](#runbook-runner-vault-rename): Rename a project vault or a linked vault (`default` keeps its name, and a linked vault can't take it)
+- [`archive`](#runbook-runner-vault-archive): Archive an empty project vault (revoke its credentials first)
+- [`link`](#runbook-runner-vault-link): Link a vault made in the Claude Console, name it (not `default`) and share it with projects (org owners). Link it again to refresh its metadata
+- [`share`](#runbook-runner-vault-share): Replace the projects that may use a linked vault (org owners)
+- [`unlink`](#runbook-runner-vault-unlink): Unlink a linked vault. Nothing at Anthropic changes
+- [`conflicts`](#runbook-runner-vault-conflicts): Check a runbook's vault selection for a project: unknown names and shared keys
+
+#### `runbook runner vault list`
+
+List a provider's vaults: project vaults, linked and linkable Console vaults (metadata only)
+
+```text
+runbook runner vault list [OPTIONS]
+```
+
+**Options**
+
+- `--provider <PROVIDER>`: Claude API or Claude on Google Cloud provider ID Required.
+
+#### `runbook runner vault create`
+
+Add a named vault to a project (`default` is created on first use)
+
+```text
+runbook runner vault create <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `NAME`: Required.
+
+**Options**
+
+- `--provider <PROVIDER>`: Claude API or Claude on Google Cloud provider ID Required.
+- `--project <PROJECT>`: Project that owns the vault Required.
+
+#### `runbook runner vault rename`
+
+Rename a project vault or a linked vault (`default` keeps its name, and a linked vault can't take it)
+
+```text
+runbook runner vault rename <VAULT> <NAME>
+```
+
+**Arguments**
+
+- `VAULT`: Required.
+- `NAME`: Required.
+
+#### `runbook runner vault archive`
+
+Archive an empty project vault (revoke its credentials first)
+
+```text
+runbook runner vault archive <VAULT>
+```
+
+**Arguments**
+
+- `VAULT`: Required.
+
+#### `runbook runner vault link`
+
+Link a vault made in the Claude Console, name it (not `default`) and share it with projects (org owners). Link it again to refresh its metadata
+
+```text
+runbook runner vault link <VAULT> <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `VAULT`: The Console vault's ID (vlt_…), from `runbook runner vault list` Required.
+- `NAME`: The name runbooks select it by. Not `default`, which is each project's own vault Required.
+
+**Options**
+
+- `--provider <PROVIDER>`: Claude API or Claude on Google Cloud provider ID Required.
+- `--project <PROJECTS>`: A project that may use it (repeat) Required. Repeatable.
+
+#### `runbook runner vault share`
+
+Replace the projects that may use a linked vault (org owners)
+
+```text
+runbook runner vault share <VAULT> [OPTIONS]
+```
+
+**Arguments**
+
+- `VAULT`: Required.
+
+**Options**
+
+- `--project <PROJECTS>`: A project that may use it (repeat) Required. Repeatable.
+
+#### `runbook runner vault unlink`
+
+Unlink a linked vault. Nothing at Anthropic changes
+
+```text
+runbook runner vault unlink <VAULT>
+```
+
+**Arguments**
+
+- `VAULT`: Required.
+
+#### `runbook runner vault conflicts`
+
+Check a runbook's vault selection for a project: unknown names and shared keys
+
+```text
+runbook runner vault conflicts [OPTIONS]
+```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID Required.
+- `--names <NAMES>`: Comma-separated vault names (the runbook's vaults list) Required.
+
 ### `runbook runner policy`
 
 Manage runner policy and budgets
@@ -2374,7 +2518,7 @@ runbook runner group <COMMAND>
 - [`list`](#runbook-runner-group-list): List runner groups
 - [`get`](#runbook-runner-group-get): Show a runner group
 - [`update`](#runbook-runner-group-update): Modify group configuration, limits and budgets from JSON
-- [`projects`](#runbook-runner-group-projects): Replace allowed projects from JSON containing project_ids
+- [`projects`](#runbook-runner-group-projects): Set which projects the group serves: every project in the organization (`--all`, the default for a new group), or the list in a JSON file with project_ids (or &#123;"all": true&#125;)
 
 #### `runbook runner group list`
 
@@ -2414,7 +2558,7 @@ runbook runner group update <GROUP> [OPTIONS]
 
 #### `runbook runner group projects`
 
-Replace allowed projects from JSON containing project_ids
+Set which projects the group serves: every project in the organization (`--all`, the default for a new group), or the list in a JSON file with project_ids (or &#123;"all": true&#125;)
 
 ```text
 runbook runner group projects <GROUP> [OPTIONS]
@@ -2426,7 +2570,8 @@ runbook runner group projects <GROUP> [OPTIONS]
 
 **Options**
 
-- `--file <FILE>`: Required.
+- `--file <FILE>`
+- `--all`: Make the group available to every project, including new ones
 
 ### `runbook runner proposal`
 

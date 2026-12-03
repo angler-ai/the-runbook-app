@@ -259,12 +259,12 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.1.3"
+image              = "ghcr.io/angler-ai/runbook:0.2.0"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
 auth_methods       = "email"
-auth_allowed_domains = "example.com,getangler.ai"
+auth_allowed_domains = "example.com,example.org"
 smtp_from          = "The Runbook <login@example.com>"
 
 # Pass TF_VAR_smtp_url separately in managed mode.
@@ -332,7 +332,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: bootstrap
-          image: ghcr.io/angler-ai/runbook:0.1.3
+          image: ghcr.io/angler-ai/runbook:0.2.0
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -376,7 +376,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.1.3"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.0"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -399,7 +399,7 @@ docker push "$IMAGE"
 The sign-in service (`auth/`) is built into the image and runs automatically as a supervised loopback child process inside the container.
 
 - **Email codes (SMTP):** Configured via `smtp_url` and `smtp_from`. Users enter their email and receive a one-time code.
-- **Allowed Domains:** Use `auth_allowed_domains` (e.g. `example.com,getangler.ai`) to restrict registrations and sign-ins to verified corporate domains.
+- **Allowed Domains:** Use `auth_allowed_domains` (e.g. `example.com,example.org`) to restrict registrations and sign-ins to verified corporate domains.
 - **Google sign-in (optional):** create an OAuth web client in the Google Cloud console with the redirect URI `https://<app_domain>/api/auth/callback/google`, then set `google_client_id` and `google_client_secret` and add `google` to `auth_methods` (`"google"` alone turns email codes off). The secret goes to the workload's Secret and the ID goes to the ConfigMap. In external mode, supply only the ID to Terraform. Pass the secret from the environment (`TF_VAR_google_client_secret`), not a tfvars file.
 
 ---
@@ -539,6 +539,94 @@ runner image digests, one-time registration and database preparation,
 process secrets, and vault identity enrollment. The guide's shared database
 connection budget covers the 25-connection test tier and the production
 `db-custom-1-3840` tier.
+
+### Connection presets
+
+`runner_connection_presets` adds your own MCP servers to the runner's Add
+connection form, after the public presets. Terraform passes the list to
+runner-api as `RUNNER_CONNECTION_PRESETS`, and runner-api refuses to start
+when an entry is invalid.
+
+```hcl
+runner_connection_presets = [{
+  name          = "Internal data"
+  url           = "https://mcp.example.com/mcp"
+  auth          = "oauth" # oauth, bearer or none
+  description   = "Company data tools"
+  default_label = "read" # read, write or destructive
+  oauth = {
+    scopes           = ["openid", "email"]
+    extra_parameters = { access_type = "offline", prompt = "consent" }
+  }
+}]
+```
+
+### Optional Anthropic Runner
+
+Keep `runner_anthropic.enabled = false` in production during phase 1. To
+enable it on an enrolled test installation, set `runner_anthropic` in
+`terraform.tfvars` using the example in this directory. Register an
+Anthropic-kind runner in a separate group under the existing installation.
+Exchange the core-issued single-use join token during enrollment and put the
+returned group-scoped `CORE_CLAIM_TOKEN` in the coordinator's process secret.
+
+Enable GKE FQDN Network Policy on the existing cluster before enabling the
+Anthropic runner. The module relies on the installed `FQDNNetworkPolicy` CRD
+to allow the configured upstream on TCP 443. GKE enables this feature on
+Autopilot clusters through a cluster update and may restart nodes.
+See [GKE FQDN network policies](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/fqdn-network-policies).
+
+Pin distinct Secret Manager versions for all seven process keys, including
+`anthropic` and `anthropic-sandbox`. Use a runner image that includes
+`anthropic`, `anthropic-sandbox`, and `anthropic-retention`. Update the
+existing peer secret versions with matching token pairs. The coordinator needs
+its own claim token and the following process tokens:
+
+| Caller | Callee | Process secret key |
+| --- | --- | --- |
+| Coordinator | Runner API | `RUNNER_TOKEN_ANTHROPIC_API` |
+| Coordinator | Vault | `RUNNER_TOKEN_ANTHROPIC_VAULT` |
+| Coordinator | Gateway | `RUNNER_TOKEN_ANTHROPIC_GATEWAY` |
+| Coordinator | Sandbox controller | `RUNNER_TOKEN_ANTHROPIC_SANDBOXCTL` |
+| Runner API | Coordinator | `RUNNER_TOKEN_API_ANTHROPIC` (coordinator config only) |
+| Self-hosted worker | Runner API | `RUNNER_TOKEN_ANTHROPIC_SANDBOX_API` |
+| Self-hosted worker | Coordinator | `RUNNER_TOKEN_ANTHROPIC_SANDBOX_ANTHROPIC` |
+| Self-hosted worker | Vault | `RUNNER_TOKEN_ANTHROPIC_SANDBOX_VAULT` |
+
+The current runtime configuration requires the two worker token pairs even
+with `self_hosted = false`. Keep the Claude API key and self-hosted environment
+credentials in the vault. The new workloads use runner-api for persistence.
+The coordinator reports its state to runner-api and polls for claims. Its
+internal Service exposes port 8095 to the self-hosted pods, which can use the
+recorded pod IP and port to address the session owner.
+
+Terraform deploys two coordinator replicas and two self-hosted worker
+replicas when `self_hosted = true`. The Anthropic retention CronJob runs at
+03:00 UTC and uses `runner_retention_live_days`. It is suspended when the live
+retention window is `off`.
+
+`google-cloud` (Claude on Google Cloud, Anthropic managed) requires `project`
+and `workspace_id`. It uses no Claude API key or environment key. The
+coordinator and the self-hosted sandbox worker each get their own Google
+service account (`runbook-anthropic`, `runbook-anthropic-sandbox`), each with
+`roles/claude.user` in the selected Claude project, bound through Workload
+Identity to that process's Kubernetes service account only, so neither can
+read the other's process secret. Egress is HTTPS to `claude.googleapis.com`
+(an FQDN policy) plus the GKE metadata server for tokens. With
+`runner_google_api_dns = "vpc"`, the VPC's private `googleapis.com` zone
+resolves `claude.googleapis.com` to the restricted VIP, which serves only APIs
+that VPC Service Controls supports; Google's documentation doesn't say whether
+that includes this API. If requests fail there, use `"pods"`, where it
+resolves publicly.
+
+`roles/claude.user` is granted on the whole project, and it covers every
+workspace and the whole Managed Agents API there. So the sandbox worker's
+identity can call any Managed Agents endpoint in that project, not only its
+environments' work queues (a Console environment key reaches one queue). Use
+a dedicated Claude project for the Anthropic Runner. Both processes are set
+to `google-cloud` and that project (`RUNNER_ANTHROPIC_PLATFORM`,
+`RUNNER_ANTHROPIC_GOOGLE_PROJECT`), so they refuse Claude API providers and
+Google Cloud providers in another project.
 
 ## Isolated temporary installs
 

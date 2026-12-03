@@ -22,6 +22,20 @@ export interface AgentCeiling {
   credentials: { id: string; name: string; delivery: Delivery[]; label: Label }[];
   tools: { server_id: string; name: string; label: Label }[];
   hosts: { host: string; label: Label }[];
+  /** The runner kind of the agent's group (core `AgentCeiling.runner_kind`); absent means native. */
+  runner_kind?: 'native' | 'anthropic';
+  /**
+   * Anthropic agents (design §6.6): the vaults the agent's project can use, with
+   * their credential keys (MCP server URLs and secret names), for the core's
+   * publish check of a runbook's `vaults:` (unknown names, key clashes).
+   */
+  anthropic_vaults?: AnthropicVaultEntry[];
+}
+
+/** A vault in an Anthropic agent's ceiling (core `AnthropicVaultEntry`). */
+export interface AnthropicVaultEntry {
+  name: string;
+  keys: string[];
 }
 
 export interface AgentDirectoryEntry {
@@ -85,6 +99,11 @@ export interface GrantClaims {
   credential_id?: string;
   credential_version?: number;
   delivery?: Delivery;
+  /**
+   * Anthropic runner (design §6.6): the vault names the step's runbook selects
+   * (`vaults:` in the runbook source). Absent means the project's `default`.
+   */
+  anthropic_vaults?: string[];
   iat: number;
   /** The lease deadline. */
   exp: number;
@@ -179,20 +198,23 @@ export interface JoinResponse {
 }
 export interface HeartbeatRequest {
   groups: { id: string; name: string }[];
-  runners: { id: string; status: string; running: number; capacity: number }[];
+  /** The install's release; it replaces the version recorded at registration (optional for older cores' clients). */
+  version?: string;
+  /** Each runner's release replaces the version recorded at join. */
+  runners: { id: string; status: string; running: number; capacity: number; version?: string }[];
 }
 export interface OrgRunnerStatus {
   install_id: string | null;
   status: 'online' | 'offline' | 'none';
   version: string | null;
-  groups: { id: string; name: string; projects: string[] }[];
+  /** all_projects: the group serves every project of the org (projects then lists them). */
+  groups: { id: string; name: string; all_projects?: boolean; projects: string[] }[];
   runners: { id: string; name?: string; group_id?: string; status: string; running?: number; capacity?: number }[];
   queued_steps?: number | null;
   last_heartbeat_at: string | null;
 }
-export interface GroupProjectsRequest {
-  project_ids: string[];
-}
+/** Every project of the org (`all: true`), or only `project_ids`. */
+export type GroupProjectsRequest = { all: true } | { all?: false; project_ids: string[] };
 
 export type WaitingReason =
   | 'agent_paused'

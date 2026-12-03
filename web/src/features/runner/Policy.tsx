@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { ALL_RUNNERS, useRunnerRoot } from './roots';
 import { useLocation } from '@tanstack/react-router';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
@@ -39,6 +40,8 @@ type Policy = {
   time_zone: string;
   project_limits: Record<string, Limits>;
   default_egress: EgressRule[];
+  anthropic_web_tools?: boolean;
+  anthropic_cloud_unrestricted_network?: boolean;
 };
 type Group = Limits & { group_id: string; name: string };
 const caps: (keyof Limits)[] = [
@@ -146,6 +149,10 @@ export function PolicyPage({
 }) {
   const policy = useRunnerQuery<Policy>(status, '/policy');
   const groups = useRunnerQuery<Items<Group>>(status, '/groups');
+  const { root, scoped } = useRunnerRoot();
+  // Several runners: org-wide sections say so, and this runner's group is shown.
+  const orgWide = (description: string) =>
+    scoped ? `${ALL_RUNNERS}. ${description}` : description;
   const hash = useLocation({ select: (location) => location.hash });
   useEffect(() => {
     if (policy.data && hash) document.getElementById(hash)?.scrollIntoView?.();
@@ -153,6 +160,10 @@ export function PolicyPage({
   if (policy.error) return <Problem>{runnerError(policy.error)}</Problem>;
   if (!policy.data) return <p role="status">Loading policy…</p>;
   const data = policy.data;
+  // The Anthropic runner's settings appear (and are sent) only when the install has an Anthropic group.
+  const hasAnthropicGroup = scoped
+    ? root?.kind === 'anthropic'
+    : status.groups.some((group) => group.kind === 'anthropic');
   return (
     <div className="grid gap-4">
       <PolicyForm
@@ -182,10 +193,10 @@ export function PolicyPage({
             );
           }
           return {
-            org_cost_per_day_usd: limits.cost_per_day_usd,
-            org_cost_per_month_usd: limits.cost_per_month_usd,
-            org_concurrency: limits.concurrency,
-            alert_threshold_percent: limits.alert_threshold_percent,
+            org_cost_per_day_usd: limits.cost_per_day_usd ?? null,
+            org_cost_per_month_usd: limits.cost_per_month_usd ?? null,
+            org_concurrency: limits.concurrency ?? null,
+            alert_threshold_percent: limits.alert_threshold_percent ?? null,
             agent_concurrency: numberField(form, 'agent_concurrency', 'Default agent concurrency', {
               integer: true,
               max: 2_147_483_647,
@@ -202,6 +213,11 @@ export function PolicyPage({
               { integer: true, max: 2_147_483_647 },
             ),
             time_zone: timeZone,
+            ...(hasAnthropicGroup && {
+              anthropic_web_tools: form.get('anthropic_web_tools') != null,
+              anthropic_cloud_unrestricted_network:
+                form.get('anthropic_cloud_unrestricted_network') != null,
+            }),
             default_egress: readEgress(form),
             project_limits: {
               ...data.project_limits,
@@ -221,7 +237,7 @@ export function PolicyPage({
         <FormSection
           id="policy-budgets"
           title="Organization budgets"
-          description="These limits apply across the organization."
+          description={orgWide('These limits apply across the organization.')}
         >
           <BudgetFields prefix="org:" keys={caps} initial={organizationCaps(data)} />
           <Field label="Budget time zone">
@@ -232,7 +248,11 @@ export function PolicyPage({
             />
           </Field>
         </FormSection>
-        <FormSection id="policy-defaults" title="Agent and step defaults">
+        <FormSection
+          id="policy-defaults"
+          title="Agent and step defaults"
+          description={scoped ? ALL_RUNNERS + '.' : undefined}
+        >
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Default agent concurrency">
               <Input
@@ -266,7 +286,9 @@ export function PolicyPage({
         </FormSection>
         <FormSection
           title="Project limits"
-          description="Project caps apply alongside organization and runner group budgets."
+          description={orgWide(
+            'Project caps apply alongside organization and runner group budgets.',
+          )}
         >
           <Rows
             label="Project limits"
@@ -298,32 +320,69 @@ export function PolicyPage({
             }))}
           />
         </FormSection>
+        {hasAnthropicGroup && (
+          <FormSection
+            title="Anthropic runner"
+            description="These settings apply to agents on the Anthropic runner."
+          >
+            <label className="flex gap-2 text-sm">
+              <input
+                type="checkbox"
+                name="anthropic_web_tools"
+                className="accent-accent"
+                defaultChecked={data.anthropic_web_tools ?? false}
+              />
+              <span>
+                Web search and fetch tools
+                <span className="block text-xs text-fg-muted">
+                  Let Anthropic agents use web search and web fetch.
+                </span>
+              </span>
+            </label>
+            <label className="flex gap-2 text-sm">
+              <input
+                type="checkbox"
+                name="anthropic_cloud_unrestricted_network"
+                className="accent-accent"
+                defaultChecked={data.anthropic_cloud_unrestricted_network ?? false}
+              />
+              <span>
+                Unrestricted network in Anthropic cloud
+                <span className="block text-xs text-fg-muted">
+                  Let Anthropic cloud sandboxes reach hosts beyond the environment allowed hosts.
+                </span>
+              </span>
+            </label>
+          </FormSection>
+        )}
         <FormSection
           title="Default egress"
-          description="Hosts are labeled by the access that agents may use."
+          description={orgWide('Hosts are labeled by the access that agents may use.')}
         >
           <EgressFields initial={data.default_egress} />
         </FormSection>
       </PolicyForm>
       <Problem>{groups.error && runnerError(groups.error)}</Problem>
-      {groups.data?.items.map((group) => (
-        <FormSection
-          key={group.group_id}
-          id={`group-${group.group_id}`}
-          title={`${group.name} runner group`}
-        >
-          <PolicyForm
-            status={status}
-            editable={editable}
-            path={`/groups/${group.group_id}`}
-            method="PATCH"
-            body={(form) => readBudgets(form, '', caps, group.name)}
-            review={(next) => increasedCaps(`${group.name} runner group`, group, next)}
+      {groups.data?.items
+        .filter((group) => !scoped || group.group_id === root?.key)
+        .map((group) => (
+          <FormSection
+            key={group.group_id}
+            id={`group-${group.group_id}`}
+            title={`${group.name} runner group`}
           >
-            <BudgetFields keys={caps} initial={group} />
-          </PolicyForm>
-        </FormSection>
-      ))}
+            <PolicyForm
+              status={status}
+              editable={editable}
+              path={`/groups/${group.group_id}`}
+              method="PATCH"
+              body={(form) => readBudgets(form, '', caps, group.name)}
+              review={(next) => increasedCaps(`${group.name} runner group`, group, next)}
+            >
+              <BudgetFields keys={caps} initial={group} />
+            </PolicyForm>
+          </FormSection>
+        ))}
     </div>
   );
 }

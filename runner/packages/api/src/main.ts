@@ -5,13 +5,14 @@ import { openPool } from '@runbook/runner-shared/db';
 import { createJsonHandler } from '@runbook/runner-shared/http';
 import { createLogger, errorFields } from '@runbook/runner-shared/log';
 import { AssertionVerifier } from './auth.ts';
-import { syncDirectory, syncGroupProjects } from './directory-sync.ts';
-import { startInstallationHeartbeat } from './installation-heartbeat.ts';
+import { seedRunners, syncDirectory, syncGroupProjects } from './directory-sync.ts';
+import { heartbeatRunners, RunnerStates, startInstallationHeartbeat } from './installation-heartbeat.ts';
 import { deliverBudgetAlerts } from './ledger/alerts.ts';
 import { stepCostRoute } from './ledger/step-cost.ts';
 import { ledgerRoutes } from './ledger/routes.ts';
 import { checkCoreContract } from './registration.ts';
 import { sandboxMeterRoute } from './resources/activity.ts';
+import { anthropicResources } from './resources/anthropic.ts';
 import { installationImage, seedEnvironment } from './resources/environments.ts';
 import { gatewayResources } from './resources/gateway.ts';
 import { publicResources } from './resources/public.ts';
@@ -38,16 +39,14 @@ export async function main(): Promise<void> {
   const archiveDb = retention.liveDays === null ? undefined : openPool('api', config.databaseUrl!, { max: 1 });
   const image = installationImage();
   if (image) await seedEnvironment(db, orgId, image);
+  await seedRunners(db, config.runners ?? []);
   await syncGroupProjects(db, directory);
   const ledger = openPool('scheduler', config.schedulerDatabaseUrl!);
-  const workerUrl = process.env.RUNNER_GKE_WORKER_URL;
-  const capacity = Number(process.env.RUNNER_INSTALL_WORKER_CAPACITY);
-  const runnerId = config.runnerIds?.[0];
-  if (workerUrl && (!runnerId || config.runnerIds?.length !== 1 || !Number.isSafeInteger(capacity) || capacity < 1)) {
-    throw new Error('invalid installed runner heartbeat configuration');
-  }
+  // `loadConfig` checked the runner list (RUNNER_RUNNERS, or the single-runner variables).
+  const runners = config.runners ?? [];
+  const runnerStates = new RunnerStates();
   const log = createLogger('api');
-  const verifier = new CapabilityVerifier({ coreUrl, runnerIds: config.runnerIds! });
+  const verifier = new CapabilityVerifier({ coreUrl, runnerIds: runners.map(({ id }) => id) });
   let alertDelivery: Promise<void> | undefined;
   const flushAlerts = () => {
     alertDelivery ??= deliverBudgetAlerts(ledger, { coreUrl, installId, token })
@@ -59,12 +58,15 @@ export async function main(): Promise<void> {
   const webhook = coreWebhook(ledger, { secret: config.coreWebhookSecret, orgId, wake: schedule.wake });
   const internal = createJsonHandler({
     log, inboundTokens: config.inboundTokens, workerTokens: config.workerTokens,
+    callerRunners: config.anthropicRunnerId ? { anthropic: config.anthropicRunnerId, 'anthropic-sandbox': config.anthropicRunnerId } : {},
     routes: [
       ...schedule.routes,
       ...gatewayResources(db, verifier, orgId),
       sandboxMeterRoute(ledger),
       ...ledgerRoutes(ledger, verifier, orgId, flushAlerts, true),
       stepCostRoute(ledger, verifier, flushAlerts),
+      ...(config.anthropicRunnerId
+        ? anthropicResources({ pool: db, ledger, verifier, orgId, states: runnerStates, wakeAlerts: flushAlerts }) : []),
     ],
   });
   const assertion = new AssertionVerifier({ db, coreUrl, installId, orgId });
@@ -116,8 +118,8 @@ export async function main(): Promise<void> {
   archive();
   flushAlerts();
   void sync();
-  const stopHeartbeat = workerUrl && runnerId ? startInstallationHeartbeat({
-    coreUrl, installId, token, workerUrl, runnerId, capacity, pool: ledger,
+  const stopHeartbeat = heartbeatRunners(runners).length ? startInstallationHeartbeat({
+    coreUrl, installId, token, runners, states: runnerStates, pool: ledger,
   }, () => log.error('runner installation heartbeat failed')) : undefined;
   const close = () => {
     clearInterval(timer);

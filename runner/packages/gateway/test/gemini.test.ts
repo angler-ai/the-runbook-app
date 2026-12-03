@@ -4,7 +4,7 @@ import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from '@ai-
 import { providerModel } from '../src/model/providers.ts';
 import { streamModel, validateCall } from '../src/model/stream.ts';
 
-const endpoint = 'https://aiplatform.googleapis.com/v1/projects/angler-dev/locations/global/publishers/google/models';
+const endpoint = 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models';
 const profile = { provider: 'vertex-gemini', endpoint, model: 'gemini-4-hydrogen',
   credentialId: 'test', maxOutputTokens: 4096, inputUsdPerMillion: 1.5, outputUsdPerMillion: 7.5 } as const;
 const call: LanguageModelV4CallOptions = { maxOutputTokens: 4096,
@@ -17,7 +17,7 @@ const toolCalls = [{ functionCall: { id: 'call-a', name: 'read', args: { path: '
 
 it('round-trips parallel Vertex calls and preserves opaque signatures, IDs and raw stop reason', async () => {
   const requests: Record<string, unknown>[] = [];
-  const binding = vertexBinding('vertex-gemini', 'angler-dev', 'global')!;
+  const binding = vertexBinding('vertex-gemini', 'example-project', 'global')!;
   const model = providerModel({ ...profile, vertexBinding: binding }, { access_token: 'fixture-token' }, () => async (url, init) => {
     expect(String(url)).toBe(`${endpoint}/gemini-4-hydrogen:streamGenerateContent?alt=sse`);
     const headers = new Headers(init?.headers);
@@ -71,7 +71,7 @@ it.each([{ cachedContent: 'unbilled' }, { thinkingConfig: { thinkingBudget: 32 }
 it('keeps the live MAX_TOKENS shape as a bounded stop even when it carries a continuation token', async () => {
   let requests = 0;
   const model = providerModel(profile, { api_key: 'fixture-token' }, () => async (_url, init) => {
-    expect(new Headers(init?.headers).get('x-goog-user-project')).toBe('angler-dev');
+    expect(new Headers(init?.headers).get('x-goog-user-project')).toBe('example-project');
     requests++;
     const event = { candidates: [{ content: { role: 'model', parts: [{ text: '' }] },
       finishReason: 'MAX_TOKENS', continuationToken: 'opaque-token' }],

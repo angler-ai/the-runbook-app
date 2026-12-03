@@ -44,6 +44,15 @@ export interface CredentialRow {
     connect_result?: string;
     upstream_revoked?: boolean;
   } | null;
+  /** Design §6.6: `anthropic_vault` credentials live only in a Managed Agents vault. */
+  storage?: 'runbook' | 'anthropic_vault';
+  provider_id?: string | null;
+  anthropic_vault_id?: string | null;
+  anthropic_credential_id?: string | null;
+  anthropic_secret_name?: string | null;
+  anthropic_inject_body?: boolean;
+  anthropic_vault_name?: string | null;
+  secret_meta?: Record<string, { version?: number } | undefined>;
 }
 
 export interface OpenedSecret {
@@ -86,7 +95,9 @@ export class SecretStore {
 
   async credential(id: string, db: Queryable = this.o.pool, lock = false): Promise<CredentialRow> {
     const { rows } = await db.query<CredentialRow>(
-      `SELECT id, org_id, name, type, scope, project_id, created_by, config, groups, sharing, label, label_initialized, status, oauth_status FROM credentials WHERE id = $1${lock ? ' FOR UPDATE' : ''}`,
+      `SELECT id, org_id, name, type, scope, project_id, created_by, config, groups, sharing, label, label_initialized, status, oauth_status,
+        storage, provider_id, anthropic_vault_id, anthropic_credential_id, anthropic_secret_name, anthropic_inject_body, anthropic_vault_name,
+        secret_meta FROM credentials WHERE id = $1${lock ? ' FOR UPDATE' : ''}`,
       [id],
     );
     const row = rows[0];

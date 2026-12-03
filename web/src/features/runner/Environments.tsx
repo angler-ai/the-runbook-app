@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import { useEffect, useId, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useLocation } from '@tanstack/react-router';
+import { RunnerLink, useRunnerNavigate, useRunnerRoot } from './roots';
+import { ConsoleLinks } from './ClaudeConsole';
 import { Box, Plus, RefreshCw } from 'lucide-react';
 import { CREDENTIAL_ENV } from '../../../../runner/packages/shared/src/credential-source';
 import { findSecretShapedValues } from '../../../../runner/packages/shared/src/secret-shape';
@@ -9,13 +12,17 @@ import { Input, fieldClasses } from '../../ui/primitives/input';
 import { StatusPill } from '../../ui/status/StatusPill';
 import {
   runnerError,
+  runnerQueryOptions,
+  runnerRequest,
+  runnerVaultIdentity,
   useRunnerMutation,
   useRunnerQuery,
   type Items,
   type RunnerStatus,
 } from './api';
+import { saveCredentialSecrets, verifyCredentialReceipt } from './seal';
 import type { Credential } from './Credentials';
-import { Field, Rows, list } from './presentation';
+import { Field, Rows, list, panel } from './presentation';
 import {
   BudgetFields,
   EgressFields,
@@ -35,7 +42,7 @@ import {
   selectClasses,
   textLink,
 } from './runnerForms';
-import type { Environment, EnvironmentInput } from './resources';
+import type { Environment, EnvironmentInput, ManagedAgentsEnvironmentState } from './resources';
 
 const registryPattern =
   /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[1-9][0-9]{0,4})?$/;
@@ -295,9 +302,9 @@ export function Environments({
       {editable && (
         <div className="flex justify-end">
           <Button asChild>
-            <Link to="/runner/environments/$environment" params={{ environment: 'new' }}>
+            <RunnerLink to="/runner/environments/new">
               <Plus aria-hidden /> New environment
-            </Link>
+            </RunnerLink>
           </Button>
         </div>
       )}
@@ -312,13 +319,12 @@ export function Environments({
               id: item.id,
               cells: [
                 <div>
-                  <Link
+                  <RunnerLink
                     className={textLink}
-                    to="/runner/environments/$environment"
-                    params={{ environment: item.id }}
+                    to={`/runner/environments/${encodeURIComponent(item.id)}`}
                   >
                     {item.name}
-                  </Link>
+                  </RunnerLink>
                   {item.description && (
                     <p className="mt-1 text-xs text-fg-muted">{item.description}</p>
                   )}
@@ -352,13 +358,22 @@ export function EnvironmentPage({
   status,
   editable,
   id,
+  org,
 }: {
   status: RunnerStatus;
   editable: boolean;
   id: string;
+  org?: string;
 }) {
   const hash = useLocation({ select: (location) => location.hash });
-  const query = useRunnerQuery<Environment>(status, `/environments/${id}`, id !== 'new');
+  const query = useQuery({
+    ...runnerQueryOptions<Environment>(status, `/environments/${id}`, id !== 'new'),
+    // While the coordinator creates the Anthropic environment, check again every 5 seconds.
+    refetchInterval: (current) =>
+      current.state.data?.managed_agents_environments?.some((item) => item.state === 'creating')
+        ? 5_000
+        : false,
+  });
   const registries = useRunnerQuery<Items<string>>(status, '/environment-registries');
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials', editable);
   useEffect(() => {
@@ -368,16 +383,275 @@ export function EnvironmentPage({
   if (query.error) return <Problem>{runnerError(query.error)}</Problem>;
   if (id !== 'new' && !query.data) return <p role="status">Loading environment…</p>;
   return (
-    <EnvironmentForm
-      key={id}
-      environment={query.data}
-      status={status}
-      editable={editable}
-      registries={registries.data?.items}
-      credentials={credentials.data?.items.filter(
-        (item) => item.delivery.includes('proxy') && item.status !== 'revoked',
+    <div className="grid gap-4">
+      {query.data && (
+        <AnthropicEnvironmentKeys
+          status={status}
+          editable={editable}
+          org={org}
+          environment={query.data}
+        />
       )}
-    />
+      <EnvironmentForm
+        key={id}
+        environment={query.data}
+        status={status}
+        editable={editable}
+        registries={registries.data?.items}
+        credentials={credentials.data?.items.filter(
+          (item) => item.delivery.includes('proxy') && item.status !== 'revoked',
+        )}
+      />
+    </div>
+  );
+}
+
+/**
+ * A self-hosted environment's Managed Agents environments, one per Claude API
+ * provider its agents use. The coordinator creates each as soon as an agent of
+ * an Anthropic group runs in this environment; the owner then generates a key
+ * for that exact ID in the Claude Console and pastes it here. The key is sealed
+ * for the vault (never sent in the environment body) and bound to the ID shown.
+ */
+function AnthropicEnvironmentKeys({
+  status,
+  editable,
+  org,
+  environment,
+}: {
+  status: RunnerStatus;
+  editable: boolean;
+  org?: string;
+  environment: Environment;
+}) {
+  const heading = useId();
+  const providers = useRunnerQuery<
+    Items<{ id: string; name?: string; type: string; project_id?: string | null }>
+  >(status, '/providers');
+  const anthropicGroups = status.groups.filter((group) => group.kind === 'anthropic');
+  const states = environment.managed_agents_environments ?? [];
+  if (!anthropicGroups.length || (environment.sandbox !== 'self_hosted' && !states.length))
+    return null;
+  const providerName = (id: string) =>
+    providers.data?.items.find((provider) => provider.id === id)?.name ?? id;
+  return (
+    <section aria-labelledby={heading} className={panel + ' grid min-w-0 gap-4 sm:p-5'}>
+      <div>
+        <h2 id={heading} className="font-semibold">
+          Anthropic environment
+        </h2>
+        <p className="mt-1 text-sm text-fg-muted">
+          Self-hosted sandboxes need an environment key from the Claude Console for each Anthropic
+          environment.
+        </p>
+      </div>
+      {states.length ? (
+        states.map((state) => (
+          <div key={state.provider_id} className="grid gap-2">
+            <EnvironmentKeyState
+              status={status}
+              environmentId={environment.id}
+              state={state}
+              provider={states.length > 1 ? providerName(state.provider_id) : undefined}
+              editable={editable}
+              sealKey={(key, queue) =>
+                sealEnvironmentKey(status, org, environment, anthropicGroups, queue, key)
+              }
+            />
+            {state.ma_environment_id && (
+              <ConsoleLinks
+                providers={(providers.data?.items ?? []).filter(
+                  ({ id }) => id === state.provider_id,
+                )}
+              />
+            )}
+          </div>
+        ))
+      ) : (
+        <p className="text-sm text-fg-muted">
+          Runbook creates the Anthropic environment once an agent in an Anthropic runner group uses
+          this environment with a Claude API provider.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Seals a pasted environment key as an `api-key` credential for the Anthropic groups; returns its ID. */
+async function sealEnvironmentKey(
+  status: RunnerStatus,
+  org: string | undefined,
+  environment: Environment,
+  groups: { id: string }[],
+  queue: string,
+  key: string,
+) {
+  const install = status.install_id;
+  if (!org || !install)
+    throw new Error('Environment key could not be stored. Reload and try again.');
+  const identityKey = await runnerVaultIdentity(org, install);
+  const input = {
+    // Unique per paste, so another admin can replace the key for the same environment ID.
+    name: [
+      `${[...environment.name].slice(0, 40).join('')} environment key for ${queue}`,
+      `(${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC)`,
+    ]
+      .join(' ')
+      .slice(0, 128),
+    type: 'api-key',
+    config: { hosts: ['api.anthropic.com'], header_name: 'x-api-key', header_format: '{}' },
+    // Named groups only: a key shared with all groups is never released to an Anthropic group.
+    groups: groups.map((group) => group.id),
+    // Shared with no project, so no agent can use it as a proxy credential: the vault releases it
+    // only to the sandbox worker, for the named groups and the exact environment ID it is bound to.
+    sharing: { projects: 'none' as const },
+    label: 'destructive',
+  };
+  const created = await runnerRequest<Credential>(install, '/credentials', 'POST', input);
+  await verifyCredentialReceipt(created, input, org, install, identityKey);
+  await saveCredentialSecrets(
+    (path, method, body) => runnerRequest(install, path, method, body),
+    org,
+    {
+      id: created.id,
+      secret_meta: created.secret_meta,
+      type: created.type,
+      config: created.config,
+      groups: created.groups,
+    },
+    { key: key.trim() },
+    { installId: install, identityKey },
+  );
+  return created.id;
+}
+
+function EnvironmentKeyState({
+  status,
+  environmentId,
+  state,
+  provider,
+  editable,
+  sealKey,
+}: {
+  status: RunnerStatus;
+  environmentId: string;
+  state: ManagedAgentsEnvironmentState;
+  provider?: string;
+  editable: boolean;
+  sealKey(key: string, queue: string): Promise<string>;
+}) {
+  const mutation = useRunnerMutation(status);
+  const [replacing, setReplacing] = useState(false);
+  const [value, setValue] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+  const id = state.ma_environment_id;
+  const label = provider ? <p className="text-xs font-medium text-fg-muted">{provider}</p> : null;
+  if (state.state === 'creating' || !id)
+    return (
+      <div className="grid gap-1">
+        {label}
+        <p role="status" className="text-sm">
+          Creating the Anthropic environment…
+        </p>
+      </div>
+    );
+  const prompting = state.state === 'needs_key' || replacing;
+  return (
+    <div className="grid gap-3">
+      {label}
+      {state.state === 'ready' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill status="succeeded" label="Ready" />
+          <code className="text-xs break-all">{id}</code>
+          {editable && !replacing && (
+            <Button type="button" variant="secondary" size="sm" onClick={() => setReplacing(true)}>
+              Replace key
+            </Button>
+          )}
+        </div>
+      )}
+      {state.state === 'needs_key' && state.key_problem && (
+        <p role="alert" className="text-sm text-danger">
+          The key bound to <code className="break-all">{id}</code>{' '}
+          {state.key_problem === 'group'
+            ? 'is not shared with the Anthropic runner group by name. Share it with that group under Credentials, or add a new key.'
+            : 'is not active. Add a new key.'}
+        </p>
+      )}
+      {prompting && (
+        <p className="text-sm">
+          Generate {state.state === 'ready' ? 'a new' : 'an'} environment key for{' '}
+          <code className="break-all">{id}</code> in the Claude Console, then paste it here.
+        </p>
+      )}
+      {prompting && !editable && (
+        <p className="text-sm text-fg-muted">A runner administrator can add the key.</p>
+      )}
+      {prompting && editable && (
+        <form
+          className="grid gap-3"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setError('');
+            setMessage('');
+            setSaving(true);
+            try {
+              const credentialId = await sealKey(value, id);
+              await mutation.mutateAsync({
+                path: `/environments/${environmentId}`,
+                method: 'PATCH',
+                body: {
+                  environment_key_credential_id: credentialId,
+                  environment_key_ma_environment_id: id,
+                },
+              });
+              setValue('');
+              setReplacing(false);
+              setMessage('Environment key saved.');
+            } catch (problem) {
+              setError(runnerError(problem));
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >
+          <Field label="Environment key">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+              placeholder="Paste the environment key"
+            />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={saving || !value.trim()}>
+              Save key
+            </Button>
+            {replacing && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setReplacing(false);
+                  setValue('');
+                }}
+              >
+                Cancel
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
+      <Problem>{error}</Problem>
+      {message && (
+        <p role="status" className="text-sm text-success">
+          {message}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -394,8 +668,15 @@ function EnvironmentForm({
   registries?: string[];
   credentials?: Credential[];
 }) {
-  const navigate = useNavigate();
+  const navigate = useRunnerNavigate();
   const mutation = useRunnerMutation(status);
+  const { root, scoped } = useRunnerRoot();
+  // The sandbox choice is the Anthropic runner's: under its root with several
+  // runners, otherwise whenever the install has one.
+  const hasAnthropicGroup = scoped
+    ? root?.kind === 'anthropic'
+    : status.groups.some((group) => group.kind === 'anthropic');
+  const [sandbox, setSandbox] = useState<'cloud' | 'self_hosted'>(environment?.sandbox ?? 'cloud');
   const [custom, setCustom] = useState(Boolean(environment?.image));
   const [overrideEgress, setOverrideEgress] = useState(environment?.egress != null);
   const [error, setError] = useState('');
@@ -466,6 +747,15 @@ function EnvironmentForm({
       credential_env,
       egress: overrideEgress ? readEgress(data) : null,
       budgets: readBudgets(data, '', undefined, name),
+      // The environment key is bound to an exact Anthropic environment on this page's key panel,
+      // not here. A key without one (from before queue binding) is cleared when moving to cloud.
+      ...(hasAnthropicGroup ? { sandbox } : {}),
+      ...(hasAnthropicGroup &&
+      sandbox === 'cloud' &&
+      environment?.environment_key_credential_id &&
+      !environment.environment_key_ma_environment_id
+        ? { environment_key_credential_id: null }
+        : {}),
     };
     // Keep an unchanged reference pinned. Resolving a mutable tag is a separate action.
     if (environment && image === environment.image) delete body.image;
@@ -481,9 +771,7 @@ function EnvironmentForm({
         body,
       })) as Environment;
       if (!environment)
-        await navigate({
-          to: '/runner/environments/$environment',
-          params: { environment: result.id },
+        await navigate(`/runner/environments/${encodeURIComponent(result.id)}`, {
           replace: true,
         });
       setMessage('Environment saved.');
@@ -542,6 +830,30 @@ function EnvironmentForm({
             <Input name="description" defaultValue={environment?.description} />
           </Field>
         </FormSection>
+        {hasAnthropicGroup && (
+          <FormSection
+            title="Sandbox"
+            description="Where the Anthropic runner runs built-in tools for agents in this environment."
+          >
+            <Field label="Sandbox">
+              <select
+                className={selectClasses}
+                value={sandbox}
+                onChange={(event) => setSandbox(event.target.value as 'cloud' | 'self_hosted')}
+              >
+                <option value="cloud">Anthropic cloud</option>
+                <option value="self_hosted">Self-hosted (our cluster)</option>
+              </select>
+            </Field>
+            {sandbox === 'self_hosted' && (
+              <p className="text-xs text-fg-muted">
+                Once an agent in an Anthropic runner group uses this environment, Runbook creates
+                its Anthropic environment and shows its ID on this page, so you can add an
+                environment key.
+              </p>
+            )}
+          </FormSection>
+        )}
         <FormSection
           id="environment-image"
           title="Sandbox image"
@@ -572,9 +884,9 @@ function EnvironmentForm({
               </Field>
               <p className="text-xs text-fg-muted">
                 Allowed registries {registries?.join(', ') || 'none'}.{' '}
-                <Link to="/runner/environments" className={textLink}>
+                <RunnerLink to="/runner/environments" className={textLink}>
                   Registry settings
-                </Link>
+                </RunnerLink>
               </p>
             </>
           )}
@@ -745,7 +1057,7 @@ function EnvironmentForm({
                 setError('');
                 try {
                   await mutation.mutateAsync({ path, method: 'DELETE' });
-                  await navigate({ to: '/runner/environments' });
+                  await navigate('/runner/environments');
                 } catch (problem) {
                   setError(runnerError(problem));
                 }

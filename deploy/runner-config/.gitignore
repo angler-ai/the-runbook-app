@@ -1,2 +1,4 @@
 *
 !.gitignore
+!anthropic.env.example
+!anthropic-sandbox.env.example

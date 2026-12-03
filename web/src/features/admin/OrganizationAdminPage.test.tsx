@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import { OrgProvider } from '../context/OrgContext';
 import { OrganizationAdminPage } from './OrganizationAdminPage';
+import { TestRouter } from '../../test/router';
 
 afterEach(() => tokenStore.clear());
 
@@ -357,5 +358,177 @@ describe('OrganizationAdminPage MFA (J-3)', () => {
     expect(await screen.findByRole('tab', { name: /members/i })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /security/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /reset mfa/i })).toBeNull();
+  });
+});
+
+describe('OrganizationAdminPage runners (Task 16c)', () => {
+  const meRunnerAdmin = {
+    ...meOwner,
+    credential: {
+      ...meOwner.credential,
+      scopes: [...meOwner.credential.scopes, 'runner:read', 'runner:admin'],
+    },
+  };
+  const twoProjects = [
+    { id: 'prj_1', org_id: 'org_1', slug: 'prod', title: 'Production' },
+    { id: 'prj_2', org_id: 'org_1', slug: 'staging', title: 'Staging' },
+  ];
+  const runnerStatus = {
+    install_id: 'ri_1',
+    status: 'online',
+    version: '0.1.3',
+    contract_version: 2,
+    last_heartbeat_at: Date.now(),
+    groups: [
+      {
+        id: 'rg_native',
+        name: 'default',
+        kind: 'native',
+        all_projects: true,
+        projects: ['prj_1', 'prj_2'],
+      },
+      {
+        id: 'rg_claude',
+        name: 'Anthropic',
+        kind: 'anthropic',
+        all_projects: false,
+        projects: ['prj_1'],
+      },
+    ],
+    runners: [],
+  };
+
+  // The page links to the Runner area once a runner exists.
+  function renderRouted() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <OrgProvider>
+          <TestRouter>
+            <OrganizationAdminPage />
+          </TestRouter>
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  /** While set, runner status reads wait for it (a slow refetch). */
+  let statusGate: Promise<void> | null = null;
+
+  function setupRunners(status: Record<string, unknown>, saved: unknown[] = []) {
+    setupHandlers(meRunnerAdmin);
+    server.use(
+      http.get('*/v1/orgs/:org/projects', () =>
+        HttpResponse.json({ items: twoProjects, next_cursor: null }),
+      ),
+      http.get('*/v1/orgs/:org/runner', async () => {
+        await statusGate;
+        return HttpResponse.json(status);
+      }),
+      http.get('*/v1/runners/:install/proxy/runner/v1/providers', () =>
+        HttpResponse.json({ items: [{ id: 'p1', type: 'anthropic-api' }] }),
+      ),
+      // The core applies each save, so the refetched status shows it.
+      http.put('*/v1/orgs/:org/runner/groups/:group/projects', async ({ request, params }) => {
+        const body = (await request.json()) as { all?: true; project_ids?: string[] };
+        saved.push({ group: params.group, body });
+        const group = (
+          status.groups as { id: string; all_projects: boolean; projects: string[] }[]
+        ).find(({ id }) => id === params.group)!;
+        group.all_projects = body.all === true;
+        group.projects = body.all ? twoProjects.map(({ id }) => id) : body.project_ids!;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+  }
+
+  it('org_settings_lists_runners_default_all_projects', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupRunners(structuredClone(runnerStatus));
+    const { container } = renderRouted();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /runners/i }));
+    const native = await screen.findByRole('group', { name: 'Runbook runner' });
+    expect(
+      within(native).getByRole('checkbox', { name: 'Available to all projects' }),
+    ).toBeChecked();
+    expect(within(native).getByRole('checkbox', { name: 'Production' })).toBeChecked();
+    expect(within(native).getByRole('checkbox', { name: 'Staging' })).toBeChecked();
+    const claude = screen.getByRole('group', { name: 'Anthropic (Claude API)' });
+    expect(
+      within(claude).getByRole('checkbox', { name: 'Available to all projects' }),
+    ).not.toBeChecked();
+    expect(within(claude).getByRole('checkbox', { name: 'Production' })).toBeChecked();
+    expect(within(claude).getByRole('checkbox', { name: 'Staging' })).not.toBeChecked();
+    await expectNoAxeViolations(container);
+  });
+
+  it('toggling_a_project_off_saves_explicit_list', async () => {
+    tokenStore.set('trb_pat_owner');
+    const saved: unknown[] = [];
+    setupRunners(structuredClone(runnerStatus), saved);
+    renderRouted();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /runners/i }));
+    const native = await screen.findByRole('group', { name: 'Runbook runner' });
+    await user.click(within(native).getByRole('checkbox', { name: 'Staging' }));
+    // Turning a project off says what it affects before it saves.
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Turn off Runbook runner for Staging?',
+    });
+    expect(dialog).toHaveTextContent(/stop getting new steps/);
+    expect(dialog).toHaveTextContent(/steps already running finish/i);
+    expect(saved).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+    expect(
+      await within(native).findByRole('checkbox', { name: 'Staging', checked: false }),
+    ).toBeInTheDocument();
+    expect(saved).toEqual([{ group: 'rg_native', body: { project_ids: ['prj_1'] } }]);
+    // Turning one back on (or every project) saves without a confirmation.
+    const claude = screen.getByRole('group', { name: 'Anthropic (Claude API)' });
+    let release = () => {};
+    statusGate = new Promise((resolve) => (release = resolve));
+    await user.click(within(claude).getByRole('checkbox', { name: 'Staging' }));
+    // Saved, but the status refetch hasn't landed: a second click can't act
+    // on the old state.
+    await waitFor(() => expect(saved).toHaveLength(2));
+    const all = within(claude).getByRole('checkbox', { name: 'Available to all projects' });
+    expect(all).toBeDisabled();
+    await user.click(all);
+    expect(saved).toHaveLength(2);
+    statusGate = null;
+    release();
+    // Once the refetched status shows the change, the next click saves.
+    await within(claude).findByRole('checkbox', { name: 'Staging', checked: true });
+    expect(all).toBeEnabled();
+    await user.click(all);
+    expect(
+      await within(claude).findByRole('checkbox', {
+        name: 'Available to all projects',
+        checked: true,
+      }),
+    ).toBeInTheDocument();
+    expect(saved).toEqual([
+      { group: 'rg_native', body: { project_ids: ['prj_1'] } },
+      { group: 'rg_claude', body: { project_ids: ['prj_1', 'prj_2'] } },
+      { group: 'rg_claude', body: { all: true } },
+    ]);
+  });
+
+  it('section_hidden_without_runners', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupRunners({
+      install_id: null,
+      status: 'none',
+      version: null,
+      contract_version: null,
+      last_heartbeat_at: null,
+      groups: [],
+      runners: [],
+    });
+    renderRouted();
+    expect(await screen.findByRole('tab', { name: /members/i })).toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Set up a runner' });
+    expect(screen.queryByRole('tab', { name: /runners/i })).toBeNull();
   });
 });

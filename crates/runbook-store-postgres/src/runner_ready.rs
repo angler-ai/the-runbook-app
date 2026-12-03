@@ -68,7 +68,7 @@ impl PostgresRunners {
         let rows = conn
             .client()
             .query(
-                "SELECT r.step_run_id, r.execution_id, r.project_id, r.agent_id, r.ready_at_ms, r.max_cost_micro_usd, r.decision \
+                concat!("SELECT r.step_run_id, r.execution_id, r.project_id, r.agent_id, r.ready_at_ms, r.max_cost_micro_usd, r.decision \
                  FROM runbook.runner_ready_steps r \
                  JOIN runbook.runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id \
                  WHERE a.install_id = $1 AND a.group_id = $2 AND a.project_id = r.project_id \
@@ -77,9 +77,8 @@ impl PostgresRunners {
                     AND EXISTS (SELECT 1 FROM runbook.runner_runners worker WHERE worker.install_id = $1
                         AND worker.group_id = $2 AND worker.decision_v1 AND worker.last_heartbeat_at_ms > $7::bigint))) \
                  AND ($4::bigint IS NULL OR (r.ready_at_ms, r.step_run_id) > ($4, $5::text)) \
-                 AND EXISTS (SELECT 1 FROM runbook.runner_group_projects gp \
-                 WHERE gp.group_id = a.group_id AND gp.project_id = r.project_id) \
-                 ORDER BY r.ready_at_ms, r.step_run_id LIMIT $6",
+                 AND ", crate::agent_directory::group_allows!("a.group_id", "r.project_id"), " \
+                 ORDER BY r.ready_at_ms, r.step_run_id LIMIT $6"),
                 &[
                     &install.as_str(),
                     &group.as_str(),

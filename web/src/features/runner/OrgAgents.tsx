@@ -1,5 +1,4 @@
 import { useQueries } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
 import { Bot } from 'lucide-react';
 import { AgentsPage } from '../agents/AgentsPage';
 import { EmptyState } from '../../ui/layout';
@@ -13,9 +12,10 @@ import {
   type Items,
   type RunnerStatus,
 } from './api';
-import { projectAllowed, Rows, sentenceCase } from './presentation';
+import { groupServes, projectAllowed, Rows, RunnerOffNote, sentenceCase } from './presentation';
 import type { Connection, Environment, Project } from './resources';
 import { Problem, selectClasses, textLink } from './runnerForms';
+import { placement, RunnerLink, UnusedBadge, useRunnerNavigate, useRunnerRoot } from './roots';
 
 /**
  * The Runner's Agents page: every agent across the allowed projects, or one
@@ -32,7 +32,7 @@ export function AgentsSection({
   project?: string;
   agent?: string;
 }) {
-  const navigate = useNavigate();
+  const navigate = useRunnerNavigate();
   const allowed = projects.filter((item) => projectAllowed(status, item.id));
   const picker = (
     <label className="grid w-full gap-1 text-sm sm:max-w-xs">
@@ -42,9 +42,7 @@ export function AgentsSection({
         value={project ?? ''}
         onChange={(event) =>
           void navigate(
-            event.target.value
-              ? { to: '/runner/agents/$project', params: { project: event.target.value } }
-              : { to: '/runner/agents' },
+            event.target.value ? `/runner/agents/${event.target.value}` : '/runner/agents',
           )
         }
       >
@@ -66,12 +64,16 @@ export function AgentsSection({
       <p className="text-sm text-fg-muted">
         Choose a project to create an agent or review its proposals.
       </p>
-      <OrgAgents status={status} projects={allowed} />
+      {/* Every project, so agents on a runner turned off for theirs show a warning. */}
+      <OrgAgents status={status} projects={projects} />
     </div>
   );
 }
 
 export function OrgAgents({ status, projects }: { status: RunnerStatus; projects: Project[] }) {
+  const { root, roots, href } = useRunnerRoot();
+  // Several runners: this runner's agents; an agent of no runner shows under the first.
+  const placed = (agent: Agent) => placement(({ key }) => key === agent.group_id, root, roots);
   const results = useQueries({
     queries: projects.map((project) =>
       runnerQueryOptions<Items<Agent>>(status, `/projects/${project.id}/agents`),
@@ -84,46 +86,48 @@ export function OrgAgents({ status, projects }: { status: RunnerStatus; projects
     '/usage?level=agent&period=day',
   );
   const rows = results.flatMap((result, index) =>
-    (result.data?.items ?? []).map((agent) => {
-      const project = projects[index]!;
-      const environment = environments.data?.items.find(
-        (item) => item.id === agent.config?.environment_id,
-      );
-      const names = [...new Set(agent.config?.mcp?.map((tool) => tool.server_id))].map(
-        (id) =>
-          connections.data?.items.find((item) => item.id === id)?.name ?? 'Unavailable connection',
-      );
-      const total = usage.data?.items
-        .filter((item) => item.resource_id === agent.id)
-        .reduce((sum, item) => sum + Number(item.cost_usd), 0);
-      return {
-        id: agent.id,
-        cells: [
-          <Link
-            className={textLink}
-            to="/runner/agents/$project/$agent"
-            params={{ project: project.slug, agent: agent.id }}
-          >
-            {agent.name}
-          </Link>,
-          <Link
-            className={textLink}
-            to="/runner/agents/$project"
-            params={{ project: project.slug }}
-          >
-            {project.title}
-          </Link>,
-          <StatusPill
-            status={agent.status === 'active' ? 'succeeded' : 'paused'}
-            label={sentenceCase(agent.status)}
-          />,
-          environment?.name ??
-            (agent.config?.environment_id ? 'Unavailable environment' : 'Organization default'),
-          names.join(', ') || 'None',
-          total == null ? '—' : dollars(total),
-        ],
-      };
-    }),
+    (result.data?.items ?? [])
+      .filter((agent) => placed(agent).shown)
+      .map((agent) => {
+        const project = projects[index]!;
+        const environment = environments.data?.items.find(
+          (item) => item.id === agent.config?.environment_id,
+        );
+        const names = [...new Set(agent.config?.mcp?.map((tool) => tool.server_id))].map(
+          (id) =>
+            connections.data?.items.find((item) => item.id === id)?.name ??
+            'Unavailable connection',
+        );
+        const runnerOff = !groupServes(status, agent.group_id, project.id);
+        const total = usage.data?.items
+          .filter((item) => item.resource_id === agent.id)
+          .reduce((sum, item) => sum + Number(item.cost_usd), 0);
+        return {
+          id: agent.id,
+          cells: [
+            <div className="grid justify-items-start gap-1">
+              <RunnerLink className={textLink} to={`/runner/agents/${project.slug}/${agent.id}`}>
+                {agent.name}
+              </RunnerLink>
+              <UnusedBadge unused={placed(agent).unused} />
+            </div>,
+            <RunnerLink className={textLink} to={`/runner/agents/${project.slug}`}>
+              {project.title}
+            </RunnerLink>,
+            <span className="flex flex-wrap items-start gap-2">
+              <StatusPill
+                status={agent.status === 'active' ? 'succeeded' : 'paused'}
+                label={sentenceCase(agent.status)}
+              />
+              {runnerOff ? <RunnerOffNote /> : null}
+            </span>,
+            environment?.name ??
+              (agent.config?.environment_id ? 'Unavailable environment' : 'Organization default'),
+            names.join(', ') || 'None',
+            total == null ? '—' : dollars(total),
+          ],
+        };
+      }),
   );
   const failure = results.find((result) => result.error)?.error;
   return (
@@ -147,7 +151,7 @@ export function OrgAgents({ status, projects }: { status: RunnerStatus; projects
             action={
               <a
                 className={textLink}
-                href={projects[0] ? `/runner/agents/${projects[0].slug}` : '/runner/overview'}
+                href={href(projects[0] ? `/runner/agents/${projects[0].slug}` : '/runner/overview')}
               >
                 {projects[0] ? 'Open project Agents' : 'Open runner setup'}
               </a>

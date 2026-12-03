@@ -270,3 +270,273 @@ fn provider_tools_reject_a_plaintext_secret_before_dispatch() {
     assert!(runner.calls.is_empty());
     assert!(result.to_string().contains("runner credential set"));
 }
+
+#[test]
+fn create_runner_provider_accepts_google_cloud_fields() {
+    // A Claude on Google Cloud provider names its Claude workspace (`wrkspc_…`)
+    // besides the project and location (runner/packages/api catalog.ts).
+    let change = json!({
+        "name": "Claude on Google Cloud",
+        "type": "anthropic-google-cloud",
+        "auth": "attached",
+        "project_id": "example-prod",
+        "workspace_id": "wrkspc_01ABC",
+        "region": "global",
+        "models": [{
+            "id": "claude-sonnet-5-5",
+            "input_usd_per_million": 3,
+            "output_usd_per_million": 15
+        }],
+        "sharing": {"projects": "all"}
+    });
+    let mut runner = Runner::default();
+    let result = call_tool(
+        &mut runner,
+        "create_runner_provider",
+        &json!({"install_id": "ri_1", "change": change}),
+    );
+    assert_ne!(result["isError"], true, "{result}");
+    let [call] = runner.calls.as_slice() else {
+        panic!("{:?}", runner.calls)
+    };
+    assert_eq!(call.method, "POST");
+    assert_eq!(call.path, "/v1/runners/ri_1/proxy/runner/v1/providers");
+    assert_eq!(call.body.as_ref(), Some(&change));
+
+    // The same fields work through the CLI's check; a stray field still fails.
+    let mut stray = change.clone();
+    stray["api_key"] = json!("fixture");
+    let mut runner = Runner::default();
+    let result = call_tool(
+        &mut runner,
+        "create_runner_provider",
+        &json!({"install_id": "ri_1", "change": stray}),
+    );
+    assert_eq!(result["isError"], true);
+    assert!(runner.calls.is_empty());
+}
+
+#[test]
+fn create_runner_credential_accepts_vault_storage_fields() {
+    // Design §6.6: a credential stored in an Anthropic vault names its storage,
+    // provider and vault, and is shared with exactly one project.
+    let tool = tool_definitions()
+        .into_iter()
+        .find(|def| def["name"] == "create_runner_credential")
+        .unwrap();
+    let properties = &tool["inputSchema"]["properties"];
+    assert_eq!(
+        properties["storage"]["enum"],
+        json!(["runbook", "anthropic_vault"])
+    );
+    for field in [
+        "provider_id",
+        "vault_name",
+        "variable_name",
+        "inject_body",
+        "projects",
+        "groups",
+    ] {
+        assert!(properties.get(field).is_some(), "{field}");
+    }
+    let mut runner = Runner {
+        reply: json!({"id":"cred-1","status":"needs_secret"}),
+        ..Default::default()
+    };
+    let args = json!({
+        "install_id": "ri_1", "name": "Search key", "type": "secret",
+        "config": {"hosts": ["api.example.com"]},
+        "storage": "anthropic_vault", "provider_id": "prov-1", "vault_name": "marketing-prod",
+        "variable_name": "SEARCH_KEY", "inject_body": false, "projects": ["prj_1"], "groups": ["rg_1"],
+    });
+    let result = call_tool(&mut runner, "create_runner_credential", &args);
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(
+        runner.calls[0].body.as_ref().unwrap(),
+        &json!({
+            "name": "Search key", "type": "secret", "config": {"hosts": ["api.example.com"]},
+            "storage": "anthropic_vault", "provider_id": "prov-1", "vault_name": "marketing-prod",
+            "secret_name": "SEARCH_KEY", "inject_body": false,
+            "sharing": {"projects": ["prj_1"]}, "groups": ["rg_1"],
+        })
+    );
+    // The secret is still entered by a person: the handoff names its field.
+    assert!(
+        result
+            .to_string()
+            .contains("runbook runner credential set cred-1 value --install ri_1")
+    );
+
+    // A vault name outside the vault alphabet never leaves the client.
+    for (field, value) in [
+        ("vault_name", json!("Marketing Prod")),
+        ("provider_id", json!("../providers")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        let mut runner = Runner::default();
+        let refused = call_tool(&mut runner, "create_runner_credential", &bad);
+        assert_eq!(refused["isError"], true, "{field}");
+        assert!(runner.calls.is_empty(), "{field}");
+    }
+}
+
+#[test]
+fn vault_tools_list_create_link() {
+    let cases = [
+        (
+            "list_runner_vaults",
+            "GET",
+            "anthropic/vaults",
+            json!({"provider_id":"prov-1"}),
+            Value::Null,
+            vec![("provider_id", "prov-1")],
+        ),
+        (
+            "create_runner_vault",
+            "POST",
+            "anthropic/vaults",
+            json!({"provider_id":"prov-1","project_id":"prj_1","name":"marketing-prod"}),
+            json!({"provider_id":"prov-1","project_id":"prj_1","name":"marketing-prod"}),
+            vec![],
+        ),
+        (
+            "rename_runner_vault",
+            "PATCH",
+            "anthropic/vaults/vlt_1",
+            json!({"vault_id":"vlt_1","name":"campaigns"}),
+            json!({"name":"campaigns"}),
+            vec![],
+        ),
+        (
+            "archive_runner_vault",
+            "DELETE",
+            "anthropic/vaults/vlt_1",
+            json!({"vault_id":"vlt_1"}),
+            Value::Null,
+            vec![],
+        ),
+        (
+            "link_runner_vault",
+            "POST",
+            "anthropic/vaults/link",
+            json!({"provider_id":"prov-1","vault_id":"vlt_console","name":"shared-crm","projects":["prj_1","prj_2"]}),
+            json!({"provider_id":"prov-1","vault_id":"vlt_console","name":"shared-crm","projects":["prj_1","prj_2"]}),
+            vec![],
+        ),
+        (
+            "share_runner_vault",
+            "PATCH",
+            "anthropic/vaults/vlt_console",
+            json!({"vault_id":"vlt_console","projects":["prj_1"]}),
+            json!({"projects":["prj_1"]}),
+            vec![],
+        ),
+        (
+            "unlink_runner_vault",
+            "DELETE",
+            "anthropic/vaults/vlt_console",
+            json!({"vault_id":"vlt_console"}),
+            Value::Null,
+            vec![],
+        ),
+        (
+            "get_runner_vault_conflicts",
+            "GET",
+            "anthropic/vaults/conflicts",
+            json!({"project_id":"prj_1","names":["default","marketing-prod"]}),
+            Value::Null,
+            vec![("project_id", "prj_1"), ("names", "default,marketing-prod")],
+        ),
+    ];
+    for (name, method, path, mut args, body, query) in cases {
+        assert!(
+            tool_definitions().iter().any(|def| def["name"] == name),
+            "{name} is not defined"
+        );
+        args["install_id"] = json!("ri_1");
+        let mut runner = Runner::default();
+        let result = call_tool(&mut runner, name, &args);
+        assert_ne!(result["isError"], true, "{name}: {result}");
+        let [call] = runner.calls.as_slice() else {
+            panic!("{name}: {:?}", runner.calls)
+        };
+        assert_eq!(call.method, method, "{name}");
+        assert_eq!(
+            call.path,
+            format!("/v1/runners/ri_1/proxy/runner/v1/{path}"),
+            "{name}"
+        );
+        let query: Vec<(String, String)> = query
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        assert_eq!(call.query, query, "{name}");
+        assert_eq!(call.body.as_ref().unwrap_or(&Value::Null), &body, "{name}");
+    }
+    let destructive = |name: &str| {
+        tool_definitions()
+            .into_iter()
+            .find(|def| def["name"] == name)
+            .unwrap()["annotations"]["destructiveHint"]
+            .clone()
+    };
+    assert_eq!(destructive("archive_runner_vault"), true);
+    assert_eq!(destructive("unlink_runner_vault"), true);
+
+    // `default` names each project's own vault: a linked vault can't take it,
+    // and a name outside the vault alphabet never leaves the client.
+    for (name, args) in [
+        (
+            "link_runner_vault",
+            json!({"provider_id":"prov-1","vault_id":"vlt_console","name":"default","projects":["prj_1"]}),
+        ),
+        (
+            "create_runner_vault",
+            json!({"provider_id":"prov-1","project_id":"prj_1","name":"Bad name"}),
+        ),
+        (
+            "rename_runner_vault",
+            json!({"vault_id":"vlt_1","name":"-leading"}),
+        ),
+        (
+            "link_runner_vault",
+            json!({"provider_id":"prov-1","vault_id":"vlt_console","name":"crm","projects":[]}),
+        ),
+    ] {
+        let mut args = args;
+        args["install_id"] = json!("ri_1");
+        let mut runner = Runner::default();
+        let result = call_tool(&mut runner, name, &args);
+        assert_eq!(result["isError"], true, "{name}: {result}");
+        assert!(runner.calls.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn set_group_projects_accepts_all() {
+    // Task 16c: every project in the organization.
+    let mut runner = Runner::default();
+    let result = call_tool(
+        &mut runner,
+        "set_runner_group_projects",
+        &json!({
+            "org_id":"org_00000000000000000000000001", "group_id":"rg_00000000000000000000000001",
+            "all": true,
+        }),
+    );
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(runner.calls[0].method, "PUT");
+    assert_eq!(runner.calls[0].body, Some(json!({"all": true})));
+    // Both, or neither, is refused before any request.
+    for args in [
+        json!({"org_id":"org_00000000000000000000000001", "group_id":"rg_00000000000000000000000001",
+            "all": true, "project_ids": ["prj_00000000000000000000000001"]}),
+        json!({"org_id":"org_00000000000000000000000001", "group_id":"rg_00000000000000000000000001"}),
+    ] {
+        let mut runner = Runner::default();
+        let result = call_tool(&mut runner, "set_runner_group_projects", &args);
+        assert_eq!(result["isError"], true, "{args}");
+        assert!(runner.calls.is_empty());
+    }
+}

@@ -149,6 +149,7 @@ impl Context {
             (Body, "skills") => Data("A4/A5/A20/B3"),
             (Body, "agents") => Agents,
             (Body, "triggers") => Triggers,
+            (Body, "vaults") => Data("AR"),
             (Triggers, "schedule") => Schedules,
             (Triggers, "webhook") => Webhooks,
             (Schedules, _) if index => Schedule,

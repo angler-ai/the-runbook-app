@@ -9,7 +9,8 @@ import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import { readToolCalls, type ArchiveReader } from '../retention/read.ts';
 import { authorize } from '../authorize.ts';
 import type { PublicRequest } from '../server.ts';
-import { loadCeiling, saveAgentVersionInTransaction, validateEgress, type AgentConfig } from './agents.ts';
+import { checkAnthropicVaultItems } from './anthropic-vaults.ts';
+import { checkProviderKind, loadCeiling, saveAgentVersionInTransaction, validateEgress, type AgentConfig } from './agents.ts';
 import { applyEnvironment } from './environment-agent.ts';
 import { createProposal } from './proposals.ts';
 
@@ -26,6 +27,11 @@ function denied(): never {
 
 function invalid(): never {
   throw new HttpError(422, 'agent.invalid', 'invalid agent configuration');
+}
+
+function runnerDisabled(): never {
+  throw new HttpError(409, 'agent.runner_disabled_for_project',
+    'this runner is turned off for the project; an organization admin can turn it on in Organization settings');
 }
 
 function absent(): never {
@@ -121,7 +127,7 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
       }
       const result = await pool.query(
         `SELECT a.id, a.project_id, a.group_id, a.name, a.description, a.current_version_id, a.created_at, a.updated_at,
-           CASE WHEN a.status = 'active' AND NOT COALESCE(g.projects ? a.project_id, false)
+           CASE WHEN a.status = 'active' AND NOT COALESCE(g.all_projects OR g.projects ? a.project_id, false)
              THEN 'paused' ELSE a.status END AS status, v.config, v.ceiling, v.version
          FROM agents a LEFT JOIN agent_versions v ON v.id = a.current_version_id
          LEFT JOIN groups g ON g.group_id = a.group_id
@@ -178,9 +184,12 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
       if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{0,127}$/.test(name) || name === 'external' ||
           typeof group !== 'string' || !group || typeof description !== 'string' ||
           !['draft', 'active', 'paused', 'archived'].includes(String(status))) invalid();
-      if (group !== current?.group_id) {
-        const allowed = await client.query('SELECT 1 FROM groups WHERE group_id = $1 AND projects ? $2', [group, projectId]);
-        if (!allowed.rowCount) denied();
+      // A new group, or publishing (active), needs the runner on for the project (the core's group registry).
+      if (group !== current?.group_id || status === 'active') {
+        const { rows: [target] } = await client.query<{ allowed: boolean }>(
+          'SELECT all_projects OR projects ? $2 AS allowed FROM groups WHERE group_id = $1', [group, projectId]);
+        if (!target) denied();
+        if (!target.allowed) runnerDisabled();
       }
       if ('limits' in input && (!input.limits || typeof input.limits !== 'object' || Array.isArray(input.limits))) invalid();
       const config = {
@@ -202,6 +211,8 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
             (entry.env_value !== undefined && (entry.env_value !== true || entry.delivery !== 'proxy'))) ||
           !config.limits || typeof config.limits !== 'object' ||
           !Array.isArray(config.mcp) || config.mcp.some((entry) => !entry || typeof entry.server_id !== 'string' || typeof entry.tool !== 'string')) invalid();
+      await checkProviderKind(client, group, config.profiles);
+      await checkAnthropicVaultItems(client, group, config);
       const enabled = await checkEnvValues(client, claims, projectId, current?.config, config);
       await applyEnvironment(client, claims.org_id, input, current?.config, config, action !== 'widen');
       config.egress = validateEgress(config.egress);

@@ -26,6 +26,18 @@ use std::future::Future;
 pub const HEARTBEAT_STALE_MS: i64 = 90_000;
 /// A bootstrap token registers an install within this long.
 pub const BOOTSTRAP_TTL_MS: i64 = 24 * 3600 * 1000;
+/// Issued join tokens expire one hour after issuance.
+pub const JOIN_TOKEN_TTL_MS: i64 = 3_600_000;
+
+/// Encode the digest for storage in the issued-token registry.
+pub fn join_token_hash_text(hash: &SecretHash) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(64);
+    for byte in hash.as_bytes() {
+        write!(encoded, "{byte:02x}").expect("writing to a string is infallible");
+    }
+    encoded
+}
 
 /// The kinds of runner secret, each with its own prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +103,8 @@ pub struct RunnerPrincipal {
     /// Set for claim tokens: the runner's group.
     pub group_id: Option<RunnerGroupId>,
     pub purpose: RunnerPurpose,
+    /// The authenticated runner kind for claim tokens.
+    pub kind: RunnerKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +178,7 @@ pub struct NewInstall {
 }
 #[derive(Clone, Debug)]
 pub struct NewRunner {
+    pub kind: RunnerKind,
     pub id: RunnerId,
     pub name: String,
     pub group_id: RunnerGroupId,
@@ -191,6 +206,16 @@ pub trait RunnerStore {
         install: NewInstall,
         now_ms: i64,
     ) -> impl Future<Output = Result<InstallRecord, RunnerError>>;
+    /// Store a single-use join token for this install and record its issuance.
+    fn issue_join_token(
+        &self,
+        _install: &RunnerInstallId,
+        _hash: &str,
+        _created_by: &str,
+        _expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), RunnerError>> {
+        async { Err(RunnerError::Unsupported) }
+    }
     /// Add a runner and its group with the join token of `install`. A
     /// runner joining again under the same name in the same group keeps
     /// its ID and gets the new claim token (the old one stops working).
@@ -201,10 +226,11 @@ pub trait RunnerStore {
         runner: NewRunner,
         now_ms: i64,
     ) -> impl Future<Output = Result<RunnerId, RunnerError>>;
-    /// The runner token with this hash, of any purpose.
+    /// The active runner token with this hash, of any purpose.
     fn authenticate(
         &self,
         token: &SecretHash,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<RunnerPrincipal>, RunnerError>>;
     fn heartbeat(
         &self,
@@ -228,24 +254,40 @@ pub trait RunnerStore {
     ) -> impl Future<Output = Result<(), RunnerError>> {
         async { Err(RunnerError::Unsupported) }
     }
-    /// `NotFound` when the group is not the org's.
+    /// Set which projects a group serves (Task 16c) and audit the change
+    /// with `actor`. `NotFound` when the group is not the org's.
     fn set_group_projects(
         &self,
         org: &OrganizationId,
         group: &RunnerGroupId,
-        projects: &[ProjectId],
+        projects: &GroupProjects,
+        actor: &str,
+        now_ms: i64,
     ) -> impl Future<Output = Result<(), RunnerError>>;
     /// The install of an org, if any.
     fn install_of(
         &self,
         org: &OrganizationId,
     ) -> impl Future<Output = Result<Option<InstallRecord>, RunnerError>>;
-    /// R0-4: the group of one of the install's runners.
+    /// The group and kind of one of the install's runners.
+    fn runner_assignment(
+        &self,
+        install: &RunnerInstallId,
+        runner: &RunnerId,
+    ) -> impl Future<Output = Result<Option<(RunnerGroupId, RunnerKind)>, RunnerError>>;
+    /// The group of one of the install's runners.
     fn runner_group(
         &self,
         install: &RunnerInstallId,
         runner: &RunnerId,
-    ) -> impl Future<Output = Result<Option<RunnerGroupId>, RunnerError>>;
+    ) -> impl Future<Output = Result<Option<RunnerGroupId>, RunnerError>> {
+        async {
+            Ok(self
+                .runner_assignment(install, runner)
+                .await?
+                .map(|(group, _)| group))
+        }
+    }
     /// R0-4: ready steps of the install's agents in `group`, oldest first.
     fn runner_supports_decisions(
         &self,
@@ -262,6 +304,30 @@ pub trait RunnerStore {
         limit: u64,
         decision_since: Option<i64>,
     ) -> impl Future<Output = Result<Vec<ReadyStepView>, RunnerError>>;
+}
+
+/// Which of its organization's projects a runner group serves (Task 16c).
+/// A group created when its first runner joins serves every project; an org
+/// admin may narrow it to a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupProjects {
+    /// Every project in the organization, including ones created later.
+    All,
+    /// Only these projects.
+    Only(Vec<ProjectId>),
+}
+impl GroupProjects {
+    /// The listed projects (none for `All`).
+    pub fn listed(&self) -> &[ProjectId] {
+        match self {
+            Self::All => &[],
+            Self::Only(projects) => projects,
+        }
+    }
+    /// The audit record of the change: whether every project, and the list.
+    pub fn audit_projects(&self) -> String {
+        serde_json::to_string(self.listed()).unwrap_or_else(|_| "[]".into())
+    }
 }
 
 /// A host without a runner registry yet (the Cloudflare edition until R0b):
@@ -295,7 +361,11 @@ impl RunnerStore for Unsupported {
     ) -> Result<RunnerId, RunnerError> {
         Err(RunnerError::Unsupported)
     }
-    async fn authenticate(&self, _: &SecretHash) -> Result<Option<RunnerPrincipal>, RunnerError> {
+    async fn authenticate(
+        &self,
+        _: &SecretHash,
+        _: i64,
+    ) -> Result<Option<RunnerPrincipal>, RunnerError> {
         Ok(None)
     }
     async fn heartbeat(
@@ -313,18 +383,20 @@ impl RunnerStore for Unsupported {
         &self,
         _: &OrganizationId,
         _: &RunnerGroupId,
-        _: &[ProjectId],
+        _: &GroupProjects,
+        _: &str,
+        _: i64,
     ) -> Result<(), RunnerError> {
         Err(RunnerError::Unsupported)
     }
     async fn install_of(&self, _: &OrganizationId) -> Result<Option<InstallRecord>, RunnerError> {
         Ok(None)
     }
-    async fn runner_group(
+    async fn runner_assignment(
         &self,
         _: &RunnerInstallId,
         _: &RunnerId,
-    ) -> Result<Option<RunnerGroupId>, RunnerError> {
+    ) -> Result<Option<(RunnerGroupId, RunnerKind)>, RunnerError> {
         Ok(None)
     }
     async fn runner_supports_decisions(

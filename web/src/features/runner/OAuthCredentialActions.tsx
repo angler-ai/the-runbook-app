@@ -6,7 +6,8 @@ import { Field } from './presentation';
 import { validateSecret } from './credentialForm';
 import { Button } from '../../ui/primitives/button';
 import { saveCredentialSecrets, verifyVaultSignature } from './seal';
-import { runnerError, runnerRequest, runnerVaultIdentity, type Row } from './api';
+import { runnerError, runnerErrorCode, runnerRequest, runnerVaultIdentity, type Row } from './api';
+import { CLEANUP_PENDING, inAnthropicVault } from './vault-storage';
 import type { Credential } from './Credentials';
 import { credentialBindingHash, destinationBinding } from './destination-binding';
 
@@ -91,6 +92,9 @@ export function OAuthCredentialActions({
   const pendingDiscovery = discovered ?? credential.oauth_status?.discovery_candidate;
   const [busy, setBusy] = useState(false);
   const [disconnect, setDisconnect] = useState(false);
+  // A vault write may have left a copy at Anthropic: retrying the revoke or the disconnect clears it.
+  const [retry, setRetry] = useState<'revoke' | 'disconnect'>();
+  const vaulted = inAnthropicVault(credential);
   const config = pendingDiscovery?.config ?? credential.config;
   const confirmed = pendingDiscovery?.confirmed ?? Boolean(credential.config.issuer);
   const path = `/credentials/${credential.id}`;
@@ -158,22 +162,73 @@ export function OAuthCredentialActions({
   const issuerHost = oauthHost(config.issuer);
   const serverHost = oauthHost(config.url);
 
-  async function operation(action: () => Promise<void>) {
+  async function operation(action: () => Promise<void>, kind: 'revoke' | 'disconnect' = 'revoke') {
     setBusy(true);
     notify('');
     errors('');
     try {
       await action();
+      setRetry(undefined);
       await client.invalidateQueries({ queryKey: ['runner-proxy', install] });
     } catch (error) {
-      errors(runnerError(error));
+      const pendingCleanup = runnerErrorCode(error) === CLEANUP_PENDING;
+      setRetry(pendingCleanup ? kind : undefined);
+      errors(
+        pendingCleanup && kind === 'disconnect'
+          ? 'A copy of the tokens may still be in the Anthropic vault, so the connection isn’t disconnected yet. Choose Retry disconnect: it clears that copy once Anthropic answers.'
+          : runnerError(error),
+      );
     } finally {
       setBusy(false);
     }
   }
 
+  async function disconnectNow() {
+    const result = await runnerRequest<{
+      revoked: boolean;
+      pending_purge: boolean;
+      access_token_remaining_ms: number;
+      anthropic_archived?: boolean;
+    }>(install, `${path}/disconnect`, 'POST', {});
+    setDisconnect(false);
+    notify(
+      result.pending_purge
+        ? `Pending gateway purge. Released access may last up to ${Math.ceil(result.access_token_remaining_ms / 60_000)} more minutes.`
+        : result.anthropic_archived
+          ? 'Disconnected. Anthropic deleted the tokens from its vault.'
+          : result.revoked || vaulted
+            ? 'Disconnected.'
+            : 'Disconnected locally. Revoke the grant at the provider.',
+    );
+  }
+
   return (
     <section className="mt-4 grid gap-3" aria-label="OAuth connection">
+      {retry === 'revoke' && (
+        <Button
+          className="w-fit"
+          variant="secondary"
+          disabled={disabled || busy}
+          onClick={() =>
+            void operation(async () => {
+              await runnerRequest(install, `${path}/revoke`, 'POST', {});
+              notify('Credential revoked.');
+            })
+          }
+        >
+          Retry revoke
+        </Button>
+      )}
+      {retry === 'disconnect' && (
+        <Button
+          className="w-fit"
+          variant="secondary"
+          disabled={disabled || busy}
+          onClick={() => void operation(disconnectNow, 'disconnect')}
+        >
+          Retry disconnect
+        </Button>
+      )}
       {credential.status === 'reconnect_required' && info?.reconnect_reason && (
         <p role="status">Reconnect required ({info.reconnect_reason.replaceAll('_', ' ')}).</p>
       )}
@@ -210,20 +265,24 @@ export function OAuthCredentialActions({
                 if (verifiedAccount.expires <= Date.now()) {
                   throw new Error('The account confirmation expired. Restart authorization.');
                 }
-                const result = await runnerRequest<{ connected: boolean; test?: { ok: boolean } }>(
-                  install,
-                  `${path}/oauth-confirm`,
-                  'POST',
-                  {
-                    binding_hash: verifiedAccount.binding,
-                    confirm_account: verifiedAccount.pending,
-                  },
-                );
+                const result = await runnerRequest<{
+                  connected: boolean;
+                  test?: { ok: boolean };
+                  tools_status?: 'discovered' | 'unknown';
+                }>(install, `${path}/oauth-confirm`, 'POST', {
+                  binding_hash: verifiedAccount.binding,
+                  confirm_account: verifiedAccount.pending,
+                });
+                // Stored in an Anthropic vault (design §6.6): the vault lists the tools on write.
                 if (result.connected)
                   notify(
-                    result.test?.ok === false
-                      ? 'OAuth connected. The MCP connection test failed.'
-                      : 'OAuth connection passed.',
+                    result.tools_status === 'unknown'
+                      ? 'OAuth connected and stored in the Anthropic vault. The server’s tools couldn’t be listed: choose Reconnect to list them again.'
+                      : result.tools_status === 'discovered'
+                        ? 'OAuth connected and stored in the Anthropic vault. Review the discovered tools.'
+                        : result.test?.ok === false
+                          ? 'OAuth connected. The MCP connection test failed.'
+                          : 'OAuth connection passed.',
                   );
               })
             }
@@ -355,7 +414,7 @@ export function OAuthCredentialActions({
             disabled={disabled || busy}
             onClick={() =>
               void operation(async () => {
-                const confirmedDestination = {
+                let confirmedDestination = {
                   type: credential.type,
                   config,
                   groups: pendingDiscovery?.groups ?? credential.groups,
@@ -388,6 +447,7 @@ export function OAuthCredentialActions({
                   nonce_hash: string;
                   session_hash: string;
                   request_id: string;
+                  binding_hash?: string;
                 }>(install, `${path}/connect`, 'POST', {
                   binding_hash,
                   ...(handoff?.user && { initiating_user: handoff.user }),
@@ -395,6 +455,26 @@ export function OAuthCredentialActions({
                     authorization_handoff: handoff.authorizationHandoff,
                   }),
                 });
+                // Design §6.6: reconnecting a vault-stored dynamic client registers it again, which
+                // changes only its client ID. The new destination must hash to what the vault signed.
+                let signedBinding = binding_hash;
+                if (result.binding_hash && result.binding_hash !== binding_hash) {
+                  // Only the vault re-registers, and only a vault-stored dynamic client.
+                  if (
+                    !inAnthropicVault(credential) ||
+                    confirmedDestination.config.registration_mode !== 'dynamic'
+                  )
+                    throw new Error('Could not verify the vault authorization.');
+                  const clientId = new URL(result.authorization_url).searchParams.get('client_id');
+                  const next = {
+                    ...confirmedDestination,
+                    config: { ...confirmedDestination.config, client_id: clientId },
+                  };
+                  if (!clientId || (await credentialBindingHash(next)) !== result.binding_hash)
+                    throw new Error('Could not verify the vault authorization.');
+                  confirmedDestination = next;
+                  signedBinding = result.binding_hash;
+                }
                 try {
                   if (
                     !Number.isSafeInteger(result.expires_at_ms) ||
@@ -407,7 +487,7 @@ export function OAuthCredentialActions({
                     org,
                     install,
                     credential.id,
-                    binding_hash,
+                    signedBinding,
                     result.authorization_url,
                     result.nonce_hash,
                     result.session_hash,
@@ -473,31 +553,17 @@ export function OAuthCredentialActions({
                     : credential.sharing.projects === 'all'
                       ? 'All projects'
                       : 'Private')}
-                . Future calls that need this sign-in will fail. Revoke access at the provider if it
-                cannot be revoked here.
+                .{' '}
+                {vaulted
+                  ? 'Runbook archives the connection in its Anthropic vault, which deletes its tokens. Future calls that need this sign-in will fail. Revoke the app’s access at the provider too if you no longer use it.'
+                  : 'Future calls that need this sign-in will fail. Revoke access at the provider if it cannot be revoked here.'}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="destructive"
                 disabled={disabled || busy}
-                onClick={() =>
-                  void operation(async () => {
-                    const result = await runnerRequest<{
-                      revoked: boolean;
-                      pending_purge: boolean;
-                      access_token_remaining_ms: number;
-                    }>(install, `${path}/disconnect`, 'POST', {});
-                    setDisconnect(false);
-                    notify(
-                      result.pending_purge
-                        ? `Pending gateway purge. Released access may last up to ${Math.ceil(result.access_token_remaining_ms / 60_000)} more minutes.`
-                        : result.revoked
-                          ? 'Disconnected.'
-                          : 'Disconnected locally. Revoke the grant at the provider.',
-                    );
-                  })
-                }
+                onClick={() => void operation(disconnectNow, 'disconnect')}
               >
                 Confirm disconnect
               </Button>

@@ -29,13 +29,14 @@ interface StepSnapshot {
 
 export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, redaction: Redaction): Route {
   return {
-    method: 'ALL', path: '/mcp/{step_run_id}', callers: ['worker'],
-    async handle({ params, body, request, runnerId }): ReturnType<Route['handle']> {
+    method: 'ALL', path: '/mcp/{step_run_id}', callers: ['worker', 'anthropic'],
+    async handle({ params, body, request, runnerId, caller }): ReturnType<Route['handle']> {
       const capability = request?.headers[CAPABILITY_HEADER.toLowerCase()];
       if (typeof capability !== 'string') throw new HttpError(401, 'capability.invalid', 'the step capability is invalid');
       const token = capability;
       const claims = await verifier.verifyCapability(token);
-      const authenticatedRunner = runnerId ?? (config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined);
+      const authenticatedRunner = runnerId ??
+        (caller === 'worker' && config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined);
       if (!authenticatedRunner || claims.runner_id !== authenticatedRunner) {
         throw new HttpError(403, 'mcp.runner_denied', 'worker is not authorized for this runner');
       }

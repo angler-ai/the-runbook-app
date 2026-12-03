@@ -41,7 +41,7 @@ From the repository root, set the variables for your install and register the ru
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.1.3
+export RUNNER_VERSION=0.2.0
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .
@@ -55,7 +55,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile run
 runbook runner status --org "$ORG_ID" --json
 ```
 
-The installer stores the core directory token as `CORE_DIRECTORY_TOKEN` in `deploy/runner-config/api.env`. The runner API uses it for heartbeats and directory sync. A replacement takes effect when you recreate `runner-api`. The runner API reads group project assignments from the core at startup and every minute. Removing a project blocks new admission and shows the affected active agents as paused. Restoring the assignment restores each agent's underlying status.
+The installer stores the core directory token as `CORE_DIRECTORY_TOKEN` in `deploy/runner-config/api.env`. The runner API uses it for heartbeats and directory sync. A replacement takes effect when you recreate `runner-api`. The runner API reads which projects each group serves from the core at startup and every minute. A new group is available to every project in the organization. Turning a project off blocks new admission and shows the affected active agents as paused. Turning it back on restores each agent's underlying status. See [Choose which projects can use each runner](#choose-which-projects-can-use-each-runner).
 
 If the runner origin resolves to a private address, set `RUNBOOK_RUNNER_PRIVATE_NETWORKS=true` on the core. Keep the generated `deploy/runner-config/` directory and runner database backups secure. Compose uses a separate Postgres database and a local key-encryption key held by the vault. [Review the Docker trust boundary](/runner/security/).
 
@@ -89,7 +89,7 @@ Make the file readable by the UID running `runner-vault`, and recreate the vault
 
 ### Verify the vault identity
 
-Fresh setup enrolls the vault identity with the core and prints its SHA-256 fingerprint. Compare it with `vault_identity_fingerprint` from `runbook runner status --org "$ORG_ID" --json` or the fingerprint in **Settings › Organization › Runner › Overview** before entering credentials. If it differs, investigate on the trusted vault host before proceeding.
+Fresh setup enrolls the vault identity with the core and prints its SHA-256 fingerprint. Compare it with `vault_identity_fingerprint` from `runbook runner status --org "$ORG_ID" --json` or the fingerprint on the runner's **Overview** page (**Runners** in the side nav) before entering credentials. If it differs, investigate on the trusted vault host before proceeding.
 
 For a runner with no enrolled identity, read the public key on the vault host using the same Compose options as startup. An organization owner enrolls that key.
 
@@ -111,16 +111,30 @@ Set `VAULT_PUBLIC_KEY` to the public key printed by the vault. Compute its finge
 
 Each core permits one runner installation per organization. Register the second stack to a different organization or a separate core instance. Use a separate checkout or copy of the Compose and installer layout for each stack so each gets its own `deploy/runner-config/`. Assign each a distinct `COMPOSE_PROJECT_NAME`, a different published `RUNNER_API_PORT` and HTTPS origin, a non-overlapping `RUNNER_INTERNAL_SUBNET` with its own `RUNNER_GATEWAY_CONTROL_IP`, and a separate `RUNNER_SANDBOX_SUBNET_POOL` in `runner-config/sandbox-ctl.env`. Point each reverse proxy or tunnel at its own port. If both stacks also run a core on the same host, use different core listen ports and public origins. Each sandbox controller removes every container labeled `runbook.sandbox` when it starts. Start or restart either stack while the other is idle.
 
+### Add the Anthropic Runner
+
+The Anthropic Runner is optional. It joins the installation you just registered as a second runner, in its own group. Set it up after the first runner works. [Anthropic Runner](/runner/anthropic/) explains what it does.
+
+1. As an organization owner, issue a single-use join token with `runbook runner join-token --org "$ORG_ID"`. It expires after an hour.
+2. Join the runner with `kind` set to `anthropic` and a new group ID, as the [GKE steps](/runner/gke/#register-the-runner) show for the first runner. Keep the `runner_id` and `claim_token`.
+3. Copy `deploy/runner-config/anthropic.env.example` and `anthropic-sandbox.env.example` to `anthropic.env` and `anthropic-sandbox.env`. Put the claim token and the matching peer tokens in them.
+4. In `api.env`, `gateway.env`, `sandbox-ctl.env` and `vault.env`, set `RUNNER_RUNNERS` to a JSON list of both runners. Each entry has `id`, `group_id`, `kind` (`native` or `anthropic`) and `capacity`. Remove `RUNNER_GKE_WORKER_URL` and `RUNNER_INSTALL_WORKER_CAPACITY` from those files.
+5. Start both profiles: `docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile runner --profile anthropic up -d`.
+
+The [Compose guide](https://github.com/angler-ai/the-runbook-app/blob/main/deploy/README.md#optional-anthropic-compose-profile) lists the process tokens. The coordinator and the self-hosted sandbox worker run in the `anthropic` profile and reach Anthropic over HTTPS. Then follow [Set up the Claude API platform](/runner/anthropic/#set-up-the-claude-api-platform).
+
 ## Configure the runner
 
 Use the organization ID from your install and project and group IDs from your deployment. If the CLI cannot infer the organization or install, pass `--org` and `--install` where supported. The configuration files below contain only metadata.
 
 1. **Check readiness.** `runbook runner status` should show an online runner with a recent heartbeat and a ready worker.
-2. **Allow a project.** Find the group with `runbook runner group list`. Run `runbook runner group projects "$GROUP_ID" --file projects.json` with `{"project_ids":["PROJECT_ID"]}`, including every project you want to keep. Use `runbook runner group update` for group limits.
+2. **Check project access.** A runner is available to every project by default. To limit it, find the group with `runbook runner group list` and run `runbook runner group projects "$GROUP_ID" --file projects.json` with `{"project_ids":["PROJECT_ID"]}`, including every project you want to keep. `runbook runner group projects "$GROUP_ID" --all` makes it available to every project again. Use `runbook runner group update` for group limits.
 3. **Set limits.** Review `runbook runner policy get`, then apply settings with `runbook runner policy update --file policy.json`. Budget fields such as `org_cost_per_day_usd` (a daily organization cap) need a signed-in browser session: set them under Runner settings in the web app. Give a first step a [small budget that leaves room for a working turn and a final answer](/runner/limits/).
 4. **Set up a model.** For Vertex AI, you can [use a dedicated Vertex inference identity](/runner/models/#vertex-ai-with-the-runners-google-identity). For a stored key, use `runbook runner credential types`, then [create, seal and test a model-provider credential](/runner/credentials/#enter-a-secret-with-the-cli). Use the resulting credential ID in `runbook runner provider create --file provider.json`, then pass the resulting provider ID to `runbook runner profile create --file profile.json`. Share the credential, provider and profile with the project.
 5. **Add MCP tools if needed.** Run `runbook runner mcp-server create --file mcp.json` with the server's `name`, `url`, `transport`, and `sharing`. For an authenticated server, include the `credential_id` of a tested `mcp-bearer` credential bound to the same URL. Run `runbook runner mcp-server discover "$SERVER_ID" --json`, review the tools, then run `runbook runner mcp-server pin "$SERVER_ID" "$SNAPSHOT_ID"`. Set labels with `runbook runner mcp-server label-tools "$SERVER_ID" --file labels.json` using a `tool_labels` map. Use `never_allowed` on the server to exclude tools entirely.
 6. **Run a first step.** [Create an agent](/runner/agents/#create-an-agent) and grant the profile and any integrations it needs. If using the CLI to publish, add `runbooks:read`, `runbooks:write` and `runbooks:publish` to your login scopes. For a new runbook, use `runbook push first-step.yaml --project "$PROJECT_ID" --draft` followed by `runbook publish "$RUNBOOK_ID" --project "$PROJECT_ID"` with the draft's runbook ID. If starting from the CLI, request `executions:start` and `executions:read` as well. Start the published runbook and check the step result, transcript, usage and any wait reason on the run page.
+
+For agents on the Anthropic Runner, use the `anthropic-api` provider type instead. See [Models](/runner/models/#claude-for-the-anthropic-runner).
 
 For a stored model key, use provider metadata such as the following. Replace the endpoint and model with the ones you configured for the credential, and enter your provider's rates per million tokens. Use a separate file for the profile.
 
@@ -146,7 +160,17 @@ For a stored model key, use provider metadata such as the following. Replace the
 }
 ```
 
-The same checklist is in **Settings › Organization › Runner › Overview** for operators using the web app. The web app requires its own browser sign-in and refuses CLI tokens with runner scopes or `project:admin`.
+The same checklist is on the runner's **Overview** page for operators using the web app. The web app requires its own browser sign-in and refuses CLI tokens with runner scopes or `project:admin`.
+
+## Choose which projects can use each runner
+
+Each runner is available to every project in the organization, including projects created later. An organization owner or admin can turn a runner off for some projects in **Organization settings › Runners**. Each runner is listed by name (**Runbook runner**, or **Anthropic (Claude API)** or **Anthropic (Google Cloud)**), with **Available to all projects** and a checkbox for each project.
+
+- **Turning a project off** stops new steps of that project's agents on that runner. Steps already running finish. Agents can't be created or published on the runner in that project (`agent.runner_disabled_for_project`), and the agent list marks existing ones **Runner off**.
+- **Turning a project back on**, or turning **Available to all projects** on, lets its waiting steps start again.
+- **Turning Available to all projects off** keeps the projects currently ticked. New projects then need to be ticked here.
+
+Runners set up before this setting existed keep the projects they were given; tick **Available to all projects** to open them to every project. The change needs a recent second-factor check when your organization requires one, and each change is audited with who made it. The CLI (`runbook runner group projects`), the [Runbook MCP](/reference/mcp/) tool `set_runner_group_projects` and `PUT /v1/orgs/{org}/runner/groups/{g}/projects` with `{"all": true}` or `{"project_ids": [...]}` do the same.
 
 ## Manage from the CLI and Runbook MCP
 

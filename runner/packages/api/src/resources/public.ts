@@ -15,6 +15,7 @@ import { transcriptPage } from './transcripts.ts';
 import type { ArchiveReader } from '../retention/read.ts';
 import { budgetsOverview } from '../ledger/overview.ts';
 import { environmentResources } from './environments.ts';
+import { anthropicVaultResources } from './anthropic-vaults.ts';
 import { readUsage, usageWindow } from './usage.ts';
 
 function denied(): never {
@@ -26,6 +27,7 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
   const environments = environmentResources(pool);
   const catalog = catalogResources(pool, config, sync);
   const credentials = credentialResources(pool, config, sync);
+  const anthropicVaults = anthropicVaultResources(pool, config, sync);
   const proposals = proposalResources(pool, async (request, proposal, client) => {
     const method = proposal.target_id ? 'PATCH' : 'POST';
     if (proposal.kind === 'agent.change') {
@@ -46,6 +48,7 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
     const route = matchPublicRoute(method, url.pathname);
     if (!route) throw new HttpError(404, 'route.not_found', 'no such route');
     if (!claims.scopes.includes(route.scope)) denied();
+    if (method === 'GET' && url.pathname === '/runner/v1/presets') return { body: { items: config.connectionPresets ?? [] } };
     if (method === 'GET' && url.pathname === '/runner/v1/budgets') return { body: await budgetsOverview(pool, claims) };
     if (method === 'GET' && url.pathname === '/runner/v1/usage') {
       const admin = claims.org_role === 'owner' || claims.org_role === 'admin';
@@ -104,6 +107,7 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
       const now = Date.now();
       return { body: await agentActivity(pool, projectId, segments[6] ?? '', new Date(now - 86_400_000), new Date(now)) };
     }
+    if (resource === 'anthropic' && segments[4] === 'vaults') return anthropicVaults.vaults(request, url, segments);
     if (segments[3] === 'projects' && segments[5] === 'agents') {
       return agents(request, segments[4] ?? '', segments[6], segments[7]);
     }

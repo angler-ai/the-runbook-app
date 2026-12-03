@@ -19,11 +19,12 @@ export async function main(): Promise<void> {
   const config = loadConfig('gateway');
   const log = createLogger('gateway');
   const store = new MaterialStore();
-  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, runnerIds: config.runnerIds! });
+  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, runnerIds: (config.runners ?? []).map(({ id }) => id) });
   const redaction = await loadRedaction();
   const sandboxes = sandboxRoute(config, verifier, store, process.env.GATEWAY_SANDBOX_HOST ?? 'gateway');
   const soleRunner = config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined;
-  const server = createGatewayServer({ decisionSupport: true, inboundTokens: config.inboundTokens, workerTokens: config.workerTokens, log }, store, [
+  const server = createGatewayServer({ decisionSupport: true, inboundTokens: config.inboundTokens, workerTokens: config.workerTokens,
+    callerRunners: config.anthropicRunnerId ? { anthropic: config.anthropicRunnerId } : {}, log }, store, [
     stepRedactionRoute(verifier, store, redaction, soleRunner, Date.now, sandboxes.hasSandbox),
     stepRedactionRoute(verifier, store, redaction, soleRunner, Date.now, sandboxes.hasSandbox, async (record, signal) => {
       const timeout = AbortSignal.timeout(10_000);

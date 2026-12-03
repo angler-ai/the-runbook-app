@@ -3,7 +3,7 @@ title: Budgets
 description: Read runner spend, tune caps, and find work waiting on a budget.
 ---
 
-Open **Runner → Budgets** to see caps, spend, percentage used, and the last 30 days of daily spend. Concurrency rows show the number of active slots against the cap. Expand **Blocked now** to see the steps waiting on a budget. The run page and `runbook run get` show the budget named by the scheduler. A compute reservation rejected after admission names the budget in the attempt summary.
+Open a runner's **Budgets** page to see caps, spend, percentage used, and the last 30 days of daily spend. Concurrency rows show the number of active slots against the cap. Expand **Blocked now** to see the steps waiting on a budget. The run page and `runbook run get` show the budget named by the scheduler. A compute reservation rejected after admission names the budget in the attempt summary.
 
 From the CLI, `runbook runner budgets` lists the same budgets with their spend and caps (`--blocked` keeps the ones blocking steps, `--json` adds daily spend and the blocked steps), and `runbook runner usage` shows cost and tokens for a day or a month, grouped by organization, group, runner, project, agent or step.
 
@@ -21,7 +21,7 @@ A reservation must fit every applicable cap. The runner reserves room before dis
 
 The compute hold covers the permitted sandbox footprint and a teardown allowance. If usage runs past a hold, the ledger records the excess separately and counts it against remaining room. Usage reports include the full measured charge.
 
-Use a human browser session with `runner:admin` to set organization, group, and project caps in **Runner → Policy**, environment caps in **Runner → Environments**, and agent caps in the project configuration. Agents can propose changes through the existing proposal flow.
+Use a human browser session with `runner:admin` to set organization, group, and project caps on a runner's **Policy** page, environment caps on its **Environments** page, and agent caps in the project configuration. Agents can propose changes through the existing proposal flow.
 
 The scheduler and ledger read the current cap at each admission. A running attempt keeps its existing reservations. A lower cap can deny its next reservation, including when existing holds or settled spend already meet the new cap. A published agent's version and environment pin can narrow the cap it can use. Raising a setting cannot expand that version's pinned ceiling or reopen a closed agent or environment spend period. A run keeps the lowest cap applied to it by any admitted step.
 

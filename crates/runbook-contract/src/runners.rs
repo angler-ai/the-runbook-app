@@ -42,6 +42,19 @@ fn describe_more(method: &str, path: &str) -> Describe {
                 ("422", &["runner.url_invalid", "runner.url_forbidden"]),
             ],
         },
+        ("POST", "/v1/orgs/{org}/runner/join-tokens") => Describe {
+            summary: "Issue a single-use join token for the organization's existing runner install. The token is shown once and expires after one hour. Issuance is audited. Requires an unrestricted human org owner with runner:admin and follows bootstrap-token MFA policy.",
+            principal: "person",
+            scopes: &["runner:admin"],
+            errors: &[(
+                "403",
+                &[
+                    "auth.mfa_required",
+                    "auth.mfa_step_up",
+                    "auth.mfa_token_replacement_required",
+                ],
+            )],
+        },
         ("GET", "/v1/orgs/{org}/runner") => Describe {
             summary: "The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners. Any active member with runner:read.",
             principal: "person",
@@ -49,10 +62,10 @@ fn describe_more(method: &str, path: &str) -> Describe {
             errors: &[],
         },
         ("PUT", "/v1/orgs/{org}/runner/groups/{g}/projects") => Describe {
-            summary: "Replace the projects allowed on a runner group. A human org owner or admin with runner:admin.",
+            summary: "Set which projects a runner group serves: {\"all\": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {\"project_ids\": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Audited. A human org owner or admin with runner:admin.",
             principal: "person",
             scopes: &["runner:admin"],
-            errors: &[("422", &["runner.project_unknown"])],
+            errors: &[("422", &["request.invalid", "runner.project_unknown"])],
         },
         ("PUT", "/v1/orgs/{org}/runner/vault-identity") => Describe {
             summary: "Record or replace the registered vault identity key and audit the change. An unrestricted human org owner with runner:admin.",
@@ -81,10 +94,10 @@ fn describe_more(method: &str, path: &str) -> Describe {
             summary: "A runner joins the install with the join token and receives its claim token (runner:claim), which claims only steps for agents of its group. Joining again under the same name in the same group keeps the runner ID and replaces its claim token.",
             principal: "join_token",
             scopes: &[],
-            errors: &[("409", &["runner.group_taken"])],
+            errors: &[("409", &["runner.group_taken", "runner.group_kind_mismatch"])],
         },
         ("POST", "/v1/runner-installs/{ri}/heartbeat") => Describe {
-            summary: "The control plane's heartbeat: group names and each runner's status, running steps and capacity. The install is offline after 90 seconds without one.",
+            summary: "The control plane's heartbeat: group names, the install's release and each runner's status, running steps, capacity and release (a release replaces the one recorded at registration or join, so upgrades show; older runners omit it). The install is offline after 90 seconds without one.",
             principal: "directory_token",
             scopes: &[],
             errors: &[],
