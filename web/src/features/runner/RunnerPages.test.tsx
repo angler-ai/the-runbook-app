@@ -91,6 +91,7 @@ const proxyReads: Record<string, unknown> = {
   '/proposals': { items: fixture.proposals },
   [`/projects/${fixture.project.id}/agents`]: { items: [fixture.agent] },
   [`/projects/${fixture.project.id}/agents/${fixture.agent.id}`]: fixture.agent,
+  [`/projects/${fixture.project.id}/agents/${fixture.agent.id}/activity`]: { recent: [] },
   '/usage': { items: [{ kind: 'model', resource_id: fixture.agent.id, cost_usd: '28.54' }] },
 };
 
@@ -186,6 +187,83 @@ test('shows the installation queue and drops the duplicate health table', async 
   openPage('/runner/overview');
   expect(await screen.findByText('2 queued')).toBeVisible();
   expect(screen.queryByRole('table', { name: 'Runner capacity' })).toBeNull();
+});
+
+test('completed setup stays closed on a cold load and expands with a working project selector', async () => {
+  const secondProject = { ...fixture.fixtureProject, id: 'project_other', title: 'Other project' };
+  const activityPath = `/projects/${fixture.project.id}/agents/${fixture.agent.id}/activity`;
+  let markActivityStarted!: () => void;
+  let releaseActivity!: () => void;
+  const activityStarted = new Promise<void>((resolve) => (markActivityStarted = resolve));
+  const activityGate = new Promise<void>((resolve) => (releaseActivity = resolve));
+  const router = openPage(
+    `/runner/${fixture.group}/overview`,
+    undefined,
+    {
+      ...proxyReads,
+      [`/projects/${fixture.project.id}/agents`]: {
+        items: [
+          {
+            ...fixture.agent,
+            config: {
+              ...fixture.agent.config,
+              credentials: [{ credential_id: fixture.credentialRow.id, delivery: 'mcp' }],
+            },
+          },
+        ],
+      },
+      [`/projects/${secondProject.id}/agents`]: { items: [] },
+      [`/projects/${secondProject.id}/mcp-tools`]: { items: [] },
+    },
+    {
+      ...fixture.fixtureStatus,
+      groups: [
+        {
+          ...fixture.fixtureStatus.groups[0],
+          projects: [fixture.project.id, secondProject.id],
+        },
+      ],
+    },
+  );
+  server.use(
+    http.get('*/v1/orgs/:org/projects', () =>
+      HttpResponse.json({ items: [fixture.fixtureProject, secondProject] }),
+    ),
+    http.get(`*/v1/runners/:install/proxy/runner/v1${activityPath}`, async () => {
+      markActivityStarted();
+      await activityGate;
+      return HttpResponse.json({ recent: [{ status: 'succeeded', execution_id: 'exe_sample' }] });
+    }),
+  );
+
+  await activityStarted;
+  try {
+    expect(screen.queryByRole('heading', { name: 'Setup checklist' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Setup complete' })).toBeNull();
+  } finally {
+    releaseActivity();
+  }
+
+  const disclosure = await screen.findByRole('button', { name: 'Setup complete' });
+  expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('link', { name: 'A first step ran' })).toBeNull();
+  expect(screen.queryByRole('combobox', { name: 'Setup project' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+
+  fireEvent.click(disclosure);
+  expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
+    'href',
+    '/x/exe_sample',
+  );
+  const selector = screen.getByRole('combobox', { name: 'Setup project' });
+  expect(selector).toHaveValue(fixture.project.id);
+  await expectNoAxeViolations(document.body);
+
+  fireEvent.change(selector, { target: { value: secondProject.id } });
+  await waitFor(() => expect(router.state.location.search).toEqual({ project: secondProject.id }));
+  expect(await screen.findByRole('heading', { name: 'Setup checklist' })).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Setup project' })).toHaveValue(secondProject.id);
 });
 
 test('uses a neutral sign-in pill for public connections', async () => {
@@ -1229,6 +1307,56 @@ const twoRunnerReads = {
   ...proxyReads,
   '/providers': { items: [fixture.provider, googleProvider] },
 };
+
+test.each([
+  { group: fixture.group, nativeStatus: 'open', count: 1 },
+  { group: 'group_claude', nativeStatus: 'open', count: 2 },
+  { group: fixture.group, nativeStatus: 'approved', count: 0 },
+])(
+  'overview for $group with $nativeStatus native proposal shows $count pending',
+  async ({ group, nativeStatus, count }) => {
+    const claudeProposal = {
+      kind: 'agent.change',
+      status: 'open',
+      diff: { project_id: fixture.project.id, group_id: 'group_claude' },
+    };
+    openPage(
+      `/runner/${group}/overview`,
+      undefined,
+      {
+        ...twoRunnerReads,
+        '/proposals': {
+          items: [
+            {
+              id: 'native_change',
+              kind: 'agent.change',
+              status: nativeStatus,
+              target_id: fixture.agent.id,
+              diff: { project_id: fixture.project.id },
+            },
+            { ...claudeProposal, id: 'claude_change_one' },
+            { ...claudeProposal, id: 'claude_change_two' },
+          ],
+        },
+      },
+      twoRunners,
+    );
+    if (count > 0) {
+      const review = await screen.findByRole('link', {
+        name: `Review ${count} pending ${count === 1 ? 'proposal' : 'proposals'}`,
+      });
+      expect(review).toHaveAttribute('href', `/runner/${group}/proposals`);
+    } else {
+      // Wait for the shared proposals query to populate the side nav.
+      await waitFor(async () =>
+        expect(
+          within(await runnersNav()).getByRole('link', { name: /Anthropic/ }),
+        ).toHaveAccessibleName(/2 pending proposals/),
+      );
+      expect(screen.queryByRole('heading', { name: 'Pending review' })).toBeNull();
+    }
+  },
+);
 
 test('runner pages expand only the current runner and link to the other overview', async () => {
   openPage('/runner/group_claude/overview', undefined, twoRunnerReads, twoRunners);

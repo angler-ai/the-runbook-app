@@ -125,6 +125,8 @@ export async function upContainer(options: {
     RUNBOOK_ORIGIN: url,
     RUNBOOK_BIND_ADDRESS: '127.0.0.1',
     RUNBOOK_HOST_PORT: String(port),
+    // The harness only needs the main origin. Let Docker allocate the secondary port.
+    RUNBOOK_USERCONTENT_HOST_PORT: '0',
     // As in native mode: the pilot's webhooks point at a closed port.
     RUNBOOK_ALLOW_PRIVATE_WEBHOOK_TARGETS: 'true',
     RUNBOOK_ALLOW_LINK_LOCAL_WEBHOOK_TARGETS: 'false',

@@ -239,6 +239,7 @@ resource "kubernetes_manifest" "runner" {
     google_service_account_iam_member.runner_workload_identity,
     google_service_account_iam_member.runner_vertex_minter,
     google_project_iam_member.runner_vertex,
+    google_dns_record_set.runner_claude_googleapis,
     kubernetes_manifest.runner_anthropic_egress,
     google_project_iam_member.runner_anthropic,
     google_service_account_iam_member.runner_anthropic_workload_identity,
@@ -297,7 +298,9 @@ resource "kubernetes_manifest" "runner" {
               }
             } }
           ]
-        }, local.runner_google_api_host_aliases)
+          }, local.runner_google_api_host_aliases, contains(local.runner_anthropic_google_roles, each.key) && var.runner_google_api_dns == "pods" ? {
+          hostAliases = concat(local.runner_google_api_host_aliases.hostAliases, local.runner_claude_host_aliases)
+        } : {})
       }
     })
   }

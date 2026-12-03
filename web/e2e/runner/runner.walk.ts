@@ -13,6 +13,7 @@ const shots =
   process.env.RUNNER_UI_SHOTS ??
   fileURLToPath(new URL('../../../../.reviews/v011-runner-prd/ui-shots', import.meta.url));
 const local = 'http://127.0.0.1:5186';
+const runnerRoot = `/runner/${fixture.group}`;
 const provider = 'https://oauth.example.test';
 const credentialId = 'notion-fixture';
 const connectionId = 'notion-connection';
@@ -375,22 +376,32 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
     });
   };
 
-  await page.goto('/settings/organization/runner');
-  await expect(page).toHaveURL(/\/runner\/overview$/);
+  await page.goto(runnerRoot);
+  await expect(page).toHaveURL(`${runnerRoot}/overview`);
   await expect(page.getByText('$28.54')).toBeVisible();
   await expect(page.getByText('2 queued')).toBeVisible();
   await shot('overview');
 
-  await page.goto('/runner/connections');
+  if (info.project.name.startsWith('phone')) {
+    await page
+      .getByRole('combobox', { name: /^Runner page/ })
+      .selectOption(`${fixture.group}/connections`);
+  } else {
+    await page
+      .getByRole('navigation', { name: 'Runner pages' })
+      .getByRole('link', { name: 'Connections', exact: true })
+      .click();
+  }
+  await expect(page).toHaveURL(`${runnerRoot}/connections`);
   await expect(page.getByRole('heading', { name: 'Warehouse catalog' })).toBeVisible();
   await expect(page.getByText('No sign-in needed')).toHaveCount(2);
   await shot('connections');
-  await page.goto('/runner/connections/warehouse?tab=tools');
+  await page.goto(`${runnerRoot}/connections/warehouse?tab=tools`);
   await expect(page.getByRole('table', { name: 'Pinned tools' })).toBeVisible();
   await page.getByText('Changed', { exact: true }).click();
   await expect(page.getByText('Input schema changed')).toBeVisible();
   await shot('connection-drift');
-  await page.goto('/runner/connections');
+  await page.goto(`${runnerRoot}/connections`);
   await page.getByRole('link', { name: 'Connect a system' }).click();
   await expect(page.getByRole('heading', { name: 'Choose a system' })).toBeVisible();
   await shot('connect-preset');
@@ -415,7 +426,9 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Authorize workspace access' })).toBeVisible();
   await page.getByRole('link', { name: 'Allow access' }).click();
-  await expect(page).toHaveURL(/\/runner\/connections\/notion-connection/);
+  await expect(page).toHaveURL(
+    ({ pathname }) => pathname === `${runnerRoot}/connections/${connectionId}`,
+  );
   await expect(page.getByText(/Provider account Northstar Operations/)).toBeVisible();
   await page.getByRole('button', { name: 'Confirm account and connect' }).click();
   await page.getByRole('button', { name: 'Review tools' }).click();
@@ -481,35 +494,51 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
   await expect(page.getByText('Notion search succeeded.')).toBeVisible();
   await shot('connect-agent-ready');
   await page.getByRole('link', { name: 'View setup checklist' }).click();
+  await expect(page).toHaveURL(({ pathname }) => pathname === `${runnerRoot}/overview`);
+  const setupComplete = page.getByRole('button', { name: 'Setup complete' });
+  const checklist = page.getByRole('heading', { name: 'Setup checklist' });
+  await expect(setupComplete).toBeVisible();
+  await expect(setupComplete).toHaveAttribute('aria-expanded', 'false');
+  await expect(checklist).toBeHidden();
+  await shot('overview-complete');
+  await setupComplete.click();
+  await expect(setupComplete).toHaveAttribute('aria-expanded', 'true');
+  await expect(checklist).toBeVisible();
   const task = page.getByRole('listitem').filter({ hasText: 'An agent can use a shared tool' });
   await expect(task.getByText('Done', { exact: true })).toBeAttached();
   await expect(page.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
     'href',
     '/x/exe_sample',
   );
-  await shot('overview');
+  await shot('overview-checklist');
 
   const pages = [
-    ['models', '/runner/models', 'Model providers'],
-    ['environments', '/runner/environments', 'Allowed image registries'],
-    ['environment', '/runner/environments/environment_sample', 'Environment budgets'],
-    ['budgets', '/runner/budgets', 'Budgets'],
-    ['policy', '/runner/policy', 'Organization budgets'],
-    ['agents', '/runner/agents', 'All agents'],
+    ['models', '/models', 'Model providers'],
+    ['environments', '/environments', 'Allowed image registries'],
+    ['environment', `/environments/${fixture.environment.id}`, 'Environment budgets'],
+    ['budgets', '/budgets', 'Budgets'],
+    ['policy', '/policy', 'Organization budgets'],
+    ['agents', '/agents', 'Agents'],
     [
       'agent-editor',
-      '/p/operations/agents/agent_sample?tab=configuration&connection=notion-connection',
+      `/agents/${fixture.project.slug}/${fixture.agent.id}?tab=configuration&connection=${connectionId}`,
       'Connections and tools',
     ],
-    ['audit', '/runner/audit', 'Audit'],
-    ['proposals', '/runner/proposals', 'Change runner catalog'],
-    ['credentials', '/runner/credentials', 'Credentials'],
+    ['audit', '/audit', 'Audit'],
+    ['proposals', '/proposals', 'Change runner catalog'],
+    ['credentials', '/credentials', 'Credentials'],
   ];
-  for (const [name, url, heading] of pages) {
-    await page.goto(url!);
+  for (const [name, path, heading] of pages) {
+    await page.goto(`${runnerRoot}${path}`);
     await expect(
       page.getByRole('heading', { name: heading!, exact: name !== 'proposals' }),
     ).toBeVisible();
+    if (name === 'agents') {
+      await expect(page.getByRole('link', { name: fixture.agent.name })).toHaveAttribute(
+        'href',
+        `${runnerRoot}/agents/${fixture.project.slug}/${fixture.agent.id}`,
+      );
+    }
     if (name === 'agent-editor') {
       await expect(page.getByRole('checkbox', { name: 'search Read', exact: true })).toBeChecked();
     }

@@ -102,7 +102,7 @@ async function newContext(browser: Browser, stack: E2EState, label: string, view
   return { label, viewport, context, page: await context.newPage() } satisfies Who;
 }
 
-/** A person signed in with a token file, on My tasks. */
+/** A person signed in with a token file, on the pilot project Home. */
 async function openPerson(
   browser: Browser,
   stack: E2EState,
@@ -112,8 +112,8 @@ async function openPerson(
 ): Promise<Who> {
   const who = await newContext(browser, stack, label, viewport);
   await signInWithFile(who.page, tokenFile);
-  await expect(who.page).toHaveURL(/\/tasks$/);
-  await expect(who.page.getByRole('heading', { name: 'My tasks' })).toBeVisible();
+  await expect(who.page).toHaveURL(/\/p\/pilot$/);
+  await expect(who.page.locator('[data-slot="home"]')).toBeVisible();
   return who;
 }
 
@@ -427,6 +427,8 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
 
     await step('02', 'My tasks, empty', async () => {
       for (const who of [alice, alicePhone]) {
+        await who.page.goto('/tasks');
+        await expect(who.page.getByRole('heading', { name: 'My tasks' })).toBeVisible();
         await expect(who.page.getByText('Inbox is clear')).toBeVisible();
         await shot(who, '02', 'tasks-empty', 'My tasks with nothing assigned (empty state)');
       }
@@ -444,7 +446,7 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
     await step('04', 'start dialog, filled', async () => {
       // Phone: through ⌘K → Start a run, filled, then closed without starting.
       const p = alicePhone.page;
-      await p.getByRole('button', { name: 'Open command palette' }).click();
+      await p.getByRole('button', { name: /open command palette/i }).click();
       await p.getByRole('dialog').getByRole('option', { name: 'Start a run' }).click();
       const phoneDialog = await fillStartDialog(p);
       await dialogTop(p);
@@ -465,7 +467,7 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
       await expect(phoneDialog).toBeHidden();
 
       // Desktop: the Start a run button on the runbook list; this one starts.
-      await a.getByRole('button', { name: 'Start a run' }).click();
+      await a.getByRole('button', { name: 'Start a run', exact: true }).click();
       const dialog = await fillStartDialog(a);
       await dialogTop(a);
       await shot(alice, '04a', 'start-dialog-top', 'the start dialog, top (runbook, version)', {
@@ -482,6 +484,8 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
 
     await step('05', 'the live document right after start', async () => {
       await expect(a.getByRole('heading', { name: 'Verify api v2.0.0' })).toBeVisible();
+      // Desktop opens on Graph. The inline actions and rail live on Steps.
+      await a.getByRole('tab', { name: 'Steps', exact: true }).click();
       await alicePhone.page.goto(`/x/${exe}`);
       for (const who of [alice, alicePhone]) {
         await expect(who.page.getByRole('heading', { name: 'Verify api v2.0.0' })).toBeVisible();
@@ -631,7 +635,7 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
 
     await step('13', 'Carol is not eligible', async () => {
       for (const who of [carol, carolPhone]) {
-        await who.page.goto(`/x/${exe}`);
+        await who.page.goto(`/x/${exe}?view=steps`);
         const panel = actions(who.page, signoff);
         // #7: the notice sits inside the approval panel.
         await expect(
@@ -654,8 +658,9 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
 
     await step('09', 'Bob’s approval panel', async () => {
       const b = bob.page;
-      await b.getByRole('button', { name: new RegExp(`Roll back or keep\\?.*${exe}`) }).click();
+      await b.getByRole('button', { name: /Roll back or keep\?.*Verify api v2\.0\.0/ }).click();
       await expect(b).toHaveURL(new RegExp(`/x/${exe}$`));
+      await b.getByRole('tab', { name: 'Steps', exact: true }).click();
       const panel = actions(b, signoff);
       await expect(panel.getByText('Approval required')).toBeVisible();
       await panel.scrollIntoViewIfNeeded();
@@ -736,9 +741,9 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
       await agent.doStep('notify', { summary: 'Report posted to #deploys' });
       for (const who of [alice, alicePhone]) {
         const page = who.page;
-        await expect(page.getByRole('status').filter({ hasText: 'Completed' })).toBeVisible();
+        const header = page.locator('[data-slot="run-header"]');
+        await expect(header.getByRole('status').filter({ hasText: /^Completed$/ })).toBeVisible();
         // #9: "Completed" and the header come from one document read: they agree at once.
-        const header = page.locator('[data-slot="document-header"]');
         const seenAt = Date.now();
         if (!(await header.getByText('Succeeded').first().isVisible())) {
           const pill = (await header.first().innerText()).match(/Queued|Running|Waiting|Paused/);
@@ -756,13 +761,14 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
     });
 
     await step('12', 'the Markdown export', async () => {
+      await a.getByRole('button', { name: 'Export', exact: true }).click();
       const download = a.waitForEvent('download');
-      await a.getByRole('button', { name: 'Download Markdown' }).click();
+      await a.getByRole('menuitem', { name: 'Markdown (.md)' }).click();
       const saved = await (await download).path();
       await copyFile(saved, join(OUT, '12-export-verify-api-v2.0.0.md'));
       index.push({
         file: '12-export-verify-api-v2.0.0.md',
-        what: 'the Markdown the page downloads (Download Markdown), as saved',
+        what: 'the Markdown the page downloads (Export → Markdown), as saved',
       });
       const web = await readFile(saved, 'utf8');
       expect
@@ -785,6 +791,7 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
         const e = who.page;
         await e.goto(`/p/pilot/runbooks/${runbookId}/editor`);
         await expect(e.getByRole('heading', { level: 1, name: 'Editor' })).toBeVisible();
+        await e.getByRole('tab', { name: 'YAML' }).click();
         await expect(e.getByTestId('yaml-editor').locator('.monaco-editor')).toBeVisible();
         await expect(e.getByTestId('step-budget')).toContainText('Step budget: at most');
         await shot(who, '14a', 'editor-yaml', 'the flagship draft in the YAML tab', {
@@ -893,7 +900,7 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
       await a.keyboard.press('Escape');
       const p = alicePhone.page;
       await p.goto('/tasks');
-      await p.getByRole('button', { name: 'Open command palette' }).click();
+      await p.getByRole('button', { name: /open command palette/i }).click();
       await expect(p.getByRole('option', { name: 'Start a run' })).toBeVisible();
       await shot(
         alicePhone,

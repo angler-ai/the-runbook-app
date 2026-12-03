@@ -286,7 +286,7 @@ On Claude on Google Cloud, Managed Agents is billed through Google Cloud and the
 
 1. **Subscribe and enable the API.** Subscribe to Claude in the Google Cloud Marketplace for the Claude project, and enable the Claude service, `claude.googleapis.com`, there.
 2. **Find the workspace ID.** In the Claude Console, copy the ID of the workspace to use. It starts with `wrkspc_`.
-3. **Prepare the cluster.** Enable GKE FQDN network policy on the cluster, as in [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke). The coordinator and sandbox worker reach `claude.googleapis.com` through it.
+3. **Prepare private Google API access.** The coordinator and sandbox worker reach `claude.googleapis.com` through the private VIP (`199.36.153.8/30`) on TCP 443. This platform has no FQDN network policy prerequisite. [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
 4. **Apply Terraform with `platform = "google-cloud"`.** Set `project` to the Claude project and `workspace_id` to the workspace. Terraform creates a Google service account for the coordinator (`runbook-anthropic`) and one for the sandbox worker (`runbook-anthropic-sandbox`), grants each the Claude user role (`roles/claude.user`) on the Claude project, and binds each to its own Kubernetes service account with Workload Identity. Join the runner and add its secrets as in [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
 5. **Add the provider and a profile.** The provider type is `anthropic-google-cloud`, with `auth` set to `attached`, your `project_id`, your `workspace_id` and `region` set to `global`. It has no `credential_id` or `endpoint`.
 
@@ -308,7 +308,7 @@ On Claude on Google Cloud, Managed Agents is billed through Google Cloud and the
 
 Everything else is the same: agents, sandboxes, custom tools, policy, cost and retention. A self-hosted environment needs no environment key: the sandbox worker serves its Anthropic environment with its own Google identity, so the environment's page has nothing to paste. The coordinator and sandbox worker refuse a Claude API provider, and a Google Cloud provider in another project.
 
-If your cluster resolves Google APIs through the VPC (`runner_google_api_dns = "vpc"`), `claude.googleapis.com` resolves to the restricted VIP, which serves only APIs that VPC Service Controls supports. If requests to Claude fail there, set `runner_google_api_dns = "pods"`, where it resolves publicly.
+With `runner_google_api_dns = "vpc"`, the module adds a record for `claude.googleapis.com` in the private VPC zone. Use `"pods"` on a shared VPC to scope the mapping to Anthropic runner pods. The restricted VIP rejects the Claude API.
 
 ## Troubleshoot
 

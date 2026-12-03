@@ -259,7 +259,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.2.1"
+image              = "ghcr.io/angler-ai/runbook:0.2.2"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -332,7 +332,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: bootstrap
-          image: ghcr.io/angler-ai/runbook:0.2.1
+          image: ghcr.io/angler-ai/runbook:0.2.2
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -376,7 +376,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.1"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.2"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -449,7 +449,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.2.1`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.2.2`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:
@@ -563,18 +563,25 @@ runner_connection_presets = [{
 
 ### Optional Anthropic Runner
 
-Keep `runner_anthropic.enabled = false` in production during phase 1. To
-enable it on an enrolled test installation, set `runner_anthropic` in
+To enable the Anthropic Runner on an enrolled installation, set `runner_anthropic` in
 `terraform.tfvars` using the example in this directory. Register an
 Anthropic-kind runner in a separate group under the existing installation.
 Exchange the core-issued single-use join token during enrollment and put the
 returned group-scoped `CORE_CLAIM_TOKEN` in the coordinator's process secret.
 
-Enable GKE FQDN Network Policy on the existing cluster before enabling the
-Anthropic runner. The module relies on the installed `FQDNNetworkPolicy` CRD
-to allow the configured upstream on TCP 443. GKE enables this feature on
-Autopilot clusters through a cluster update and may restart nodes.
+For `platform = "claude-api"`, enable GKE FQDN Network Policy before enabling
+the Anthropic Runner. The `FQDNNetworkPolicy` CRD allows HTTPS to
+`api.anthropic.com`. Set `enable_fqdn_network_policy = true` in a separate
+cluster apply when the module manages the cluster. For an existing cluster,
+enable the feature through GKE. This cluster update may restart Autopilot nodes.
 See [GKE FQDN network policies](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/fqdn-network-policies).
+
+If `create_cluster = true` and FQDN network policy is already enabled (for
+example, if you enabled it with `gcloud` while following the v0.2.1 guide),
+set `enable_fqdn_network_policy = true` before planning, including when using
+`google-cloud`. GKE cannot disable the feature in place. Omitting the setting
+or setting it to `false` makes Terraform plan a cluster replacement, which
+`deletion_protection` blocks by default.
 
 Pin distinct Secret Manager versions for all seven process keys, including
 `anthropic` and `anthropic-sandbox`. Use a runner image that includes
@@ -611,13 +618,20 @@ coordinator and the self-hosted sandbox worker each get their own Google
 service account (`runbook-anthropic`, `runbook-anthropic-sandbox`), each with
 `roles/claude.user` in the selected Claude project, bound through Workload
 Identity to that process's Kubernetes service account only, so neither can
-read the other's process secret. Egress is HTTPS to `claude.googleapis.com`
-(an FQDN policy) plus the GKE metadata server for tokens. With
-`runner_google_api_dns = "vpc"`, the VPC's private `googleapis.com` zone
-resolves `claude.googleapis.com` to the restricted VIP, which serves only APIs
-that VPC Service Controls supports; Google's documentation doesn't say whether
-that includes this API. If requests fail there, use `"pods"`, where it
-resolves publicly.
+read the other's process secret. This platform has no FQDN network policy
+prerequisite. Standard NetworkPolicy allows TCP 443 to the private Google API
+VIP (`199.36.153.8/30`) and access to the GKE metadata server for tokens.
+The private VIP serves `claude.googleapis.com`. The restricted VIP rejects
+the Claude API. Ensure the node subnet has Private Google Access and a route
+to the private VIP.
+
+With `runner_google_api_dns = "vpc"`, the VPC's private `googleapis.com` zone
+maps `claude.googleapis.com` to the private VIP and other Google APIs to the
+restricted VIP. With `"pods"`, host aliases for the Claude API are scoped to
+the coordinator, retention job, and optional self-hosted sandbox worker.
+The `google-cloud` HTTPS rule allows the private VIP, which serves all Google
+APIs including Claude and gives the pods the same practical reach as the v0.2.1
+FQDN rule, which resolved Claude to shared Google front ends.
 
 `roles/claude.user` is granted on the whole project, and it covers every
 workspace and the whole Managed Agents API there. So the sandbox worker's

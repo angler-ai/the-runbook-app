@@ -23,7 +23,8 @@ resource "google_container_cluster" "autopilot" {
     }
   }
 
-  enable_autopilot = true
+  enable_autopilot           = true
+  enable_fqdn_network_policy = var.enable_fqdn_network_policy
   # An explicit channel selects its current default. runner_setup checks the
   # resulting version before enabling runner workloads.
   min_master_version = var.runner_enabled && var.release_channel == null ? "1.32" : null

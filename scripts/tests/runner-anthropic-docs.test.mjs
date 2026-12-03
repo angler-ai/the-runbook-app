@@ -15,14 +15,17 @@ test('both Anthropic platforms ship in this release and the docs say how to set 
   assert.match(google, /wrkspc_/);
   assert.match(google, /roles\/claude\.user/);
   assert.match(google, /platform = "google-cloud"/);
-  assert.match(google, /FQDN network policy/);
-  assert.match(google, /restricted VIP/);
+  assert.match(google, /no FQDN network policy prerequisite/);
+  assert.match(google, /private VIP \(`199\.36\.153\.8\/30`\)/);
   assert.match(doc('gke'), /platform\s+= "google-cloud"/);
 });
 
-test('the FQDN network policy prerequisite is in the GKE guide and the module README', () => {
-  assert.match(doc('gke'), /Enable FQDN network policy on the cluster/);
-  assert.match(read('deploy/terraform/gcp-gke/README.md'), /Enable GKE FQDN Network Policy on the existing cluster before enabling the\s+Anthropic runner/);
+test('the GKE guide and module README give each platform its egress prerequisites', () => {
+  for (const guide of [doc('gke'), read('deploy/terraform/gcp-gke/README.md')]) {
+    assert.match(guide, /for `(?:platform = ")?claude-api"?`, enable GKE FQDN Network Policy/i);
+    assert.match(guide, /no FQDN network policy\s+prerequisite/);
+    assert.match(guide, /199\.36\.153\.8\/30/);
+  }
 });
 
 test('the Claude API key is shared with no project and a step narrowing its network narrows the cloud sandbox', () => {
