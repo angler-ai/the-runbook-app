@@ -493,6 +493,55 @@
       "scope": "runner:read",
       "sensitive": false,
       "mfa_reason": "Read under runner authorization"
+    },
+    {
+      "method": "GET",
+      "path": "/runner/v1/anthropic/vaults",
+      "scope": "runner:read",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization"
+    },
+    {
+      "method": "POST",
+      "path": "/runner/v1/anthropic/vaults",
+      "scope": "runner:admin",
+      "sensitive": true,
+      "mfa_reason": "Creates a named Anthropic vault for a project"
+    },
+    {
+      "method": "GET",
+      "path": "/runner/v1/anthropic/vaults/conflicts",
+      "scope": "runner:read",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization"
+    },
+    {
+      "method": "POST",
+      "path": "/runner/v1/anthropic/vaults/link",
+      "scope": "runner:admin",
+      "sensitive": true,
+      "mfa_reason": "Links an Anthropic vault made in the Claude Console and shares it with projects"
+    },
+    {
+      "method": "PATCH",
+      "path": "/runner/v1/anthropic/vaults/{vault_id}",
+      "scope": "runner:admin",
+      "sensitive": true,
+      "mfa_reason": "Renames an Anthropic vault or changes the projects that may use it"
+    },
+    {
+      "method": "DELETE",
+      "path": "/runner/v1/anthropic/vaults/{vault_id}",
+      "scope": "runner:admin",
+      "sensitive": true,
+      "mfa_reason": "Archives an empty Anthropic vault or unlinks a linked one"
+    },
+    {
+      "method": "GET",
+      "path": "/runner/v1/presets",
+      "scope": "runner:read",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization"
     }
   ]
 }

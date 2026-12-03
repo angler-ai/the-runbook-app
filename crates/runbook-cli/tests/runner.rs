@@ -762,3 +762,234 @@ fn a_vertex_provider_with_its_project_passes_the_metadata_check() {
     let requests = server.join().unwrap();
     assert_eq!(body_of(&requests[0]), body);
 }
+
+#[test]
+fn join_token_prints_once() {
+    let home = tempfile::tempdir().unwrap();
+    let issued = json!({
+        "join_token": "issued-token-for-cli-test",
+        "expires_at": "2099-01-01T00:00:00Z",
+    });
+    for as_json in [false, true] {
+        let (host, server) = serve(vec![Reply::json(201, issued.clone())]);
+        let mut args = vec!["runner", "join-token", "--org", ORG];
+        if as_json {
+            args.push("--json");
+        }
+        let result = cli(&host, home.path(), &args, &token(), None);
+        assert!(result.status.success(), "{}", err(&result));
+        let stdout = out(&result);
+        let secret = issued["join_token"].as_str().unwrap();
+        assert_eq!(stdout.matches(secret).count(), 1);
+        assert!(!err(&result).contains(secret));
+        if as_json {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stdout).unwrap(),
+                issued
+            );
+        } else {
+            assert!(stdout.contains(issued["expires_at"].as_str().unwrap()));
+        }
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            line(&requests[0]),
+            format!("POST /v1/orgs/{ORG}/runner/join-tokens")
+        );
+    }
+}
+
+#[test]
+fn vault_commands_use_the_vault_routes() {
+    // Design §6.6: named Anthropic vaults per project and linked Console vaults.
+    let home = tempfile::tempdir().unwrap();
+    let project = "prj_00000000000000000000000001";
+    let other = "prj_00000000000000000000000002";
+    let cases = [
+        (
+            vec!["vault", "list", "--provider", "prov-1"],
+            "GET anthropic/vaults?provider_id=prov-1",
+            None,
+        ),
+        (
+            vec![
+                "vault",
+                "create",
+                "marketing-prod",
+                "--provider",
+                "prov-1",
+                "--project",
+                project,
+            ],
+            "POST anthropic/vaults",
+            Some(json!({"provider_id":"prov-1","project_id":project,"name":"marketing-prod"})),
+        ),
+        (
+            vec!["vault", "rename", "vlt_1", "campaigns"],
+            "PATCH anthropic/vaults/vlt_1",
+            Some(json!({"name":"campaigns"})),
+        ),
+        (
+            vec!["vault", "archive", "vlt_1"],
+            "DELETE anthropic/vaults/vlt_1",
+            None,
+        ),
+        (
+            vec![
+                "vault",
+                "link",
+                "vlt_console",
+                "shared-crm",
+                "--provider",
+                "prov-1",
+                "--project",
+                project,
+                "--project",
+                other,
+            ],
+            "POST anthropic/vaults/link",
+            Some(json!({
+                "provider_id":"prov-1","vault_id":"vlt_console","name":"shared-crm",
+                "projects":[project, other],
+            })),
+        ),
+        (
+            vec!["vault", "share", "vlt_console", "--project", project],
+            "PATCH anthropic/vaults/vlt_console",
+            Some(json!({"projects":[project]})),
+        ),
+        (
+            vec!["vault", "unlink", "vlt_console"],
+            "DELETE anthropic/vaults/vlt_console",
+            None,
+        ),
+        (
+            vec![
+                "vault",
+                "conflicts",
+                "--project",
+                project,
+                "--names",
+                "default,marketing-prod",
+            ],
+            "GET anthropic/vaults/conflicts?project_id=prj_00000000000000000000000001&names=default,marketing-prod",
+            None,
+        ),
+    ];
+    for (args, expected, body) in cases {
+        let (method, route) = expected.split_once(' ').unwrap();
+        let response = json!({"fixture":true});
+        let (host, server) = serve(vec![Reply::json(200, response.clone())]);
+        let mut command = vec!["runner", "--org", ORG, "--json", "--install", INSTALL];
+        command.extend(args);
+        let result = cli(&host, home.path(), &command, &token(), None);
+        assert!(result.status.success(), "{command:?}: {}", err(&result));
+        let requests = server.join().unwrap();
+        assert_eq!(
+            line(&requests[0]),
+            format!("{method} /v1/runners/{INSTALL}/proxy/runner/v1/{route}")
+        );
+        if let Some(body) = body {
+            assert_eq!(body_of(&requests[0]), body);
+        }
+    }
+
+    // `default` is each project's own vault: a linked vault can't take it.
+    let (host, _server) = serve(vec![]);
+    let refused = cli(
+        &host,
+        home.path(),
+        &[
+            "runner",
+            "--org",
+            ORG,
+            "--install",
+            INSTALL,
+            "vault",
+            "link",
+            "vlt_console",
+            "default",
+            "--provider",
+            "prov-1",
+            "--project",
+            project,
+        ],
+        &token(),
+        None,
+    );
+    assert!(!refused.status.success());
+    assert!(err(&refused).contains("default"), "{}", err(&refused));
+}
+
+#[test]
+fn credential_create_checks_vault_storage_fields() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("credential.json");
+    std::fs::write(
+        &file,
+        json!({
+            "name": "Search key", "type": "secret", "config": {"hosts": ["api.example.com"]},
+            "storage": "anthropic_vault", "provider_id": "prov-1", "vault_name": "Not A Name",
+            "secret_name": "SEARCH_KEY", "sharing": {"projects": ["prj_00000000000000000000000001"]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (host, _server) = serve(vec![]);
+    let refused = cli(
+        &host,
+        home.path(),
+        &[
+            "runner",
+            "credential",
+            "create",
+            "--org",
+            ORG,
+            "--install",
+            INSTALL,
+            "--file",
+            file.to_str().unwrap(),
+        ],
+        &token(),
+        None,
+    );
+    assert!(!refused.status.success());
+    assert!(err(&refused).contains("vault_name"), "{}", err(&refused));
+}
+
+#[test]
+fn set_group_projects_accepts_all() {
+    // Task 16c: `--all` (or a file with {"all": true}) makes the group serve
+    // every project in the organization.
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("all.json");
+    std::fs::write(&file, json!({"all": true}).to_string()).unwrap();
+    let group = "rg_00000000000000000000000001";
+    let file_arg = file.to_str().unwrap();
+    for args in [
+        vec!["group", "projects", group, "--all"],
+        vec!["group", "projects", group, "--file", file_arg],
+    ] {
+        let (host, server) = serve(vec![Reply::empty(204)]);
+        let mut command = vec!["runner", "--org", ORG, "--json"];
+        command.extend(args.iter().copied());
+        let result = cli(&host, home.path(), &command, &token(), None);
+        assert!(result.status.success(), "{args:?}: {}", err(&result));
+        let requests = server.join().unwrap();
+        assert_eq!(
+            line(&requests[0]),
+            format!("PUT /v1/orgs/{ORG}/runner/groups/{group}/projects")
+        );
+        assert_eq!(body_of(&requests[0]), json!({"all": true}));
+    }
+    // Neither, or both, is a usage error before any request.
+    for args in [
+        vec!["group", "projects", group],
+        vec!["group", "projects", group, "--all", "--file", file_arg],
+    ] {
+        let mut command = vec!["runner", "--org", ORG, "--json"];
+        command.extend(args.iter().copied());
+        let result = cli("http://127.0.0.1:9", home.path(), &command, &token(), None);
+        assert!(!result.status.success(), "{args:?}");
+    }
+}

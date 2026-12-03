@@ -1,8 +1,9 @@
+import { foreground, shellSetup } from '@runbook/runner-shared/workspace-shell';
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { ExecRequest, ExecResponse } from '@runbook/runner-shared/contracts/internal';
-import type { ExecutionContext } from '../claim.ts';
+import type { ExecutionContext } from '@runbook/runner-shared/agent/claim';
 import { InternalError, type workerClients } from '../clients.ts';
 import { StepStopped } from './limits.ts';
 import type { AgentTool } from './tools.ts';
@@ -16,32 +17,6 @@ const integer = { type: 'integer', minimum: 1 };
 const schema = (properties: Record<string, object>, required = Object.keys(properties)) =>
   ({ type: 'object', properties, required, additionalProperties: false });
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-
-const shellSetup = String.raw`
-state=$1
-runbook_initial_exports=$(compgen -e)
-if [[ -f "$state" ]]; then source "$state"; fi
-`;
-
-const foreground = shellSetup + String.raw`
-save() {
-  local result=$?
-  (
-    umask 077
-    printf 'cd -- %q 2>/dev/null || cd /workspace || exit\n' "$PWD"
-    while IFS= read -r name; do
-      declaration=$(declare -p "$name" 2>/dev/null) || declaration=
-      if [[ ! "$declaration" =~ ^declare\ -[^[:space:]]*x ]]; then
-        printf 'unset -- %q\n' "$name"
-      fi
-    done <<< "$runbook_initial_exports"
-    export -p
-  ) > "$state.next" && /bin/mv -f -- "$state.next" "$state"
-  return "$result"
-}
-trap save EXIT
-eval "$2" </dev/null
-`;
 
 const background = shellSetup + String.raw`
 eval "$2" </dev/null

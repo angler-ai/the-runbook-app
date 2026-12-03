@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
-import type { DecisionFinish } from '@runbook/runner-worker/claim';
+import type { DecisionFinish } from '@runbook/runner-shared/agent/claim';
 import { runNativeAgent } from '@runbook/runner-worker/loop/native';
-import { decisionPrompt } from '@runbook/runner-worker/loop/prompt';
+import { decisionPrompt } from '@runbook/runner-shared/agent/prompt';
 import type { AgentTool } from '@runbook/runner-worker/loop/tools';
 import { loopLimits } from './subject.ts';
 

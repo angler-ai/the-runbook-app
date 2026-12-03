@@ -116,7 +116,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     }
   }
 
-  const callers = ['worker'] as const;
+  // The Anthropic coordinator runs a self-hosted session's built-in tools here (design §6.3).
+  const callers = ['worker', 'anthropic'] as const;
   const routes: Route[] = [{
     method: 'POST', path: '/internal/sandboxes', callers,
     handle: ({ body, request }) => inSpan('sandbox.create', async () => {

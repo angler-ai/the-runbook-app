@@ -8,9 +8,31 @@ use runbook_model::*;
 
 const COLUMNS: &str = "agent_id, name, project_id, group_id, status, version_id, ceiling";
 
+/// Whether the runner group (SQL expression `$group`) serves the project
+/// (`$project`), Task 16c: every project of its organization when the
+/// group's `all_projects` is set (the project must exist in the group's
+/// org), otherwise the projects it lists. `$project` appears twice, so a
+/// bound parameter must be numbered (`?N`).
+macro_rules! group_allows {
+    ($group:literal, $project:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM runner_groups allowing WHERE allowing.id = ",
+            $group,
+            " AND ((allowing.all_projects = 1 AND EXISTS (SELECT 1 FROM project p \
+             WHERE p.project_id = ",
+            $project,
+            " AND p.org_id = allowing.org_id)) \
+             OR EXISTS (SELECT 1 FROM runner_group_projects gp \
+             WHERE gp.group_id = allowing.id AND gp.project_id = ",
+            $project,
+            ")))"
+        )
+    };
+}
+pub(crate) use group_allows;
+
 // Removing a project's group access immediately fences directory reads.
-const GROUP_ALLOWS: &str = "EXISTS (SELECT 1 FROM runner_group_projects gp \
-    WHERE gp.group_id = runner_agents.group_id AND gp.project_id = runner_agents.project_id)";
+const GROUP_ALLOWS: &str = group_allows!("runner_agents.group_id", "runner_agents.project_id");
 
 fn decode(row: &Row) -> Result<AgentDirectoryEntry, D1Error> {
     let status = match row.text(4)? {
@@ -50,7 +72,7 @@ impl<D: D1> AgentDirectory for D1Runners<D> {
         self.db.batch(vec![
             guard("directory.group_unknown", "EXISTS (SELECT 1 FROM runner_groups WHERE id = ? AND install_id = ?)")
                 .bind(group).bind(install),
-            guard("directory.project_not_allowed", "EXISTS (SELECT 1 FROM runner_group_projects WHERE group_id = ? AND project_id = ?)")
+            guard("directory.project_not_allowed", group_allows!("?2", "?3"))
                 .bind(group).bind(project),
             prepare("INSERT INTO runner_agents (install_id, agent_id, org_id, project_id, group_id, name, status, version_id, ceiling, updated_at_ms)
                      SELECT install_id, ?, org_id, ?, id, ?, ?, ?, ?, ? FROM runner_groups WHERE id = ?

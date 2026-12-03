@@ -116,7 +116,7 @@ variable "sql_maintenance_window_update_track" {
 
 variable "image" {
   type        = string
-  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.1.3)."
+  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.2.0)."
 
   validation {
     condition     = can(regex("(:(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$", var.image))
@@ -156,7 +156,7 @@ variable "auth_methods" {
 variable "auth_allowed_domains" {
   type        = string
   default     = ""
-  description = "Comma-separated list of email domains allowed to sign in (e.g. 'example.com,getangler.ai'). Empty allows any domain."
+  description = "Comma-separated list of email domains allowed to sign in (e.g. 'example.com,example.org'). Empty allows any domain."
 }
 
 variable "smtp_url" {
@@ -467,17 +467,67 @@ variable "runner_sandbox_image" {
   }
 }
 
+variable "runner_anthropic" {
+  description = "Optional Anthropic runner placement. claude-api uses a Claude API key from the vault. google-cloud (Claude on Google Cloud, Anthropic managed) gives the coordinator and the sandbox worker their own Google service accounts with roles/claude.user on project, through Workload Identity, and calls claude.googleapis.com for workspace_id; no keys."
+  type = object({
+    enabled      = bool
+    platform     = string
+    project      = optional(string)
+    workspace_id = optional(string)
+    self_hosted  = bool
+    runner_id    = string
+    group_id     = string
+    capacity     = optional(number, 20)
+  })
+  default = {
+    enabled     = false
+    platform    = "claude-api"
+    self_hosted = false
+    runner_id   = ""
+    group_id    = ""
+  }
+
+  validation {
+    condition     = contains(["claude-api", "google-cloud"], var.runner_anthropic.platform)
+    error_message = "runner_anthropic.platform must be claude-api or google-cloud."
+  }
+
+  validation {
+    condition = !var.runner_anthropic.enabled || (
+      var.runner_enabled &&
+      can(regex("^[A-Za-z0-9_-]+$", var.runner_anthropic.runner_id)) &&
+      can(regex("^[A-Za-z0-9_-]+$", var.runner_anthropic.group_id)) &&
+      var.runner_anthropic.runner_id != try(var.runner_install.runner_id, null) &&
+      var.runner_anthropic.group_id != try(var.runner_install.group_id, null) &&
+      var.runner_anthropic.capacity >= 1 && var.runner_anthropic.capacity <= 10000 &&
+      floor(var.runner_anthropic.capacity) == var.runner_anthropic.capacity
+    )
+    error_message = "Enable the base runner and provide distinct Anthropic runner and group IDs and a whole capacity from 1 to 10000."
+  }
+
+  validation {
+    condition = !var.runner_anthropic.enabled || var.runner_anthropic.platform != "google-cloud" || (
+      can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.runner_anthropic.project)) &&
+      try(trimspace(var.runner_anthropic.workspace_id) != "", false)
+    )
+    error_message = "An enabled google-cloud runner requires a valid project and a workspace_id."
+  }
+}
+
 variable "runner_secret_versions" {
   type        = map(string)
   default     = {}
   description = "Per-process Secret Manager references, in projects/PROJECT/secrets/SECRET/versions/VERSION form."
   validation {
-    condition = !var.runner_enabled || (!var.runner_database_bootstrap_ready && length(var.runner_secret_versions) == 0) || (
-      toset(keys(var.runner_secret_versions)) == toset(["api", "vault", "gateway", "worker", "sandbox-ctl"]) &&
+    condition = !var.runner_enabled || (!var.runner_anthropic.enabled && !var.runner_database_bootstrap_ready && length(var.runner_secret_versions) == 0) || (
+      toset(keys(var.runner_secret_versions)) == toset(concat(
+        ["api", "vault", "gateway", "worker", "sandbox-ctl"],
+        var.runner_anthropic.enabled ? ["anthropic", "anthropic-sandbox"] : []
+      )) &&
       alltrue([for value in values(var.runner_secret_versions) : can(regex("^projects/[^/]+/secrets/[^/]+/versions/[1-9][0-9]*$", value))]) &&
-      length(distinct([for value in values(var.runner_secret_versions) : split("/versions/", value)[0]])) == 5
+      length(distinct([for value in values(var.runner_secret_versions) : split("/versions/", value)[0]])) == length(var.runner_secret_versions)
     )
-    error_message = "Provide a distinct Secret Manager secret with a numeric version for each process."
+    error_message = "Provide distinct Secret Manager secrets pinned to numeric versions for api, vault, gateway, worker, and sandbox-ctl. When Anthropic is enabled also provide anthropic and anthropic-sandbox."
   }
 }
 
@@ -497,6 +547,35 @@ variable "runner_install" {
       can(regex("^[a-z][a-z0-9_]{2,29}$", var.runner_install.role_prefix)), false
     )
     error_message = "Provide runner registration IDs and a PostgreSQL role prefix of 3 to 30 lowercase letters, digits or underscores."
+  }
+}
+
+variable "runner_connection_presets" {
+  type = list(object({
+    name          = string
+    url           = string
+    auth          = string
+    description   = optional(string)
+    default_label = optional(string)
+    oauth = optional(object({
+      scopes           = optional(list(string))
+      extra_parameters = optional(map(string))
+    }))
+  }))
+  default     = []
+  description = "Install-defined presets for the Add connection form, shown after the public presets. Each names an MCP server: name, https url, auth (oauth, bearer or none), optional description, default_label (read, write or destructive), and for oauth optional scopes and extra_parameters (prompt, access_type, login_hint). Passed to runner-api as RUNNER_CONNECTION_PRESETS."
+  validation {
+    condition = length(var.runner_connection_presets) <= 50 && alltrue([for preset in var.runner_connection_presets :
+      length(trimspace(preset.name)) > 0 && startswith(preset.url, "https://") && contains(["oauth", "bearer", "none"], preset.auth) &&
+      (preset.default_label == null || contains(["read", "write", "destructive"], coalesce(preset.default_label, "read"))) &&
+      (preset.oauth == null || preset.auth == "oauth") &&
+      alltrue([for name in keys(try(preset.oauth.extra_parameters, null) == null ? {} : preset.oauth.extra_parameters) : contains(["prompt", "access_type", "login_hint"], name)])
+    ])
+    error_message = "Give each connection preset a name, an https url, auth oauth, bearer or none, an optional default_label of read, write or destructive, and oauth settings (extra_parameters prompt, access_type or login_hint) only with auth oauth. At most 50 presets."
+  }
+  validation {
+    condition     = length(distinct([for preset in var.runner_connection_presets : lower(trimspace(preset.name))])) == length(var.runner_connection_presets) && length(distinct([for preset in var.runner_connection_presets : preset.url])) == length(var.runner_connection_presets)
+    error_message = "Connection preset names and URLs must be unique."
   }
 }
 

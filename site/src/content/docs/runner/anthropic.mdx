@@ -1,0 +1,327 @@
+---
+title: Anthropic Runner
+description: Run agent steps as Claude Managed Agents sessions that Runbook coordinates.
+sidebar:
+  order: 7
+---
+
+The Anthropic Runner is a second runner. It doesn't run the agent loop itself. [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview) is Anthropic's hosted service that runs the loop, manages context and provides sandboxes. The Anthropic Runner starts a Managed Agents **session** for each step and keeps Runbook in charge of everything around it: who can claim the step, approvals, credentials, budgets, the transcript and the audit log.
+
+The side nav's **Runners** section lists two runners: **Runbook runner**, which is the runner described in the rest of this section, and **Anthropic (Claude API)** or **Anthropic (Google Cloud)** (just **Anthropic** until the runner reports its provider). Each has its own settings pages, and the Anthropic runner's **Overview** links to the Claude Console (Claude API) or to your project in the Google Cloud console (Claude on Google Cloud, where only `roles/claude.admin` can open the Claude Console). They fail independently. An Anthropic outage doesn't affect agents on the first runner.
+
+An agent is still defined in Runbook, with the same editor, CLI and MCP tools. It runs on the Anthropic Runner when its **runner group** is the Anthropic group. Runbook copies the agent to Managed Agents for you. The Claude Console is for watching sessions, not for editing agents. If someone edits a synced agent in the Console, Runbook overwrites the edit before the next session and records it in the audit log.
+
+## Choose a platform
+
+The Anthropic Runner reaches Managed Agents through one of two platforms.
+
+| | Claude API | Claude on Google Cloud |
+| --- | --- | --- |
+| Status | Available in v0.2.0 | Available in v0.2.0 |
+| Provider type | `anthropic-api` | `anthropic-google-cloud` |
+| Sign-in | An API key from a Claude Console workspace, stored in the vault | The runner's Google service accounts. No key. |
+| Billing | Anthropic, directly | Google Cloud |
+
+An installation's Anthropic Runner uses one platform. [Set up the Claude API platform](#set-up-the-claude-api-platform) and [Set up Claude on Google Cloud](#set-up-claude-on-google-cloud) show each.
+
+## How a step runs
+
+1. The scheduler admits the step as it does for any runner. It checks concurrency and budgets, and reserves the step's maximum cost.
+2. The Anthropic Runner's **coordinator** claims the step. The coordinator is the process that talks to Managed Agents.
+3. The coordinator makes sure the agent's pinned version and the step's environment exist in Managed Agents. A step that picks another allowed model profile gets it for that session only.
+4. It creates one session for the step. The session has a **hard budget** equal to the step's reservation. Managed Agents stops the session when the budget is reached.
+5. It sends the step prompt and follows the session's events. It keeps the step lease alive, writes the transcript, and redacts each event first.
+6. Runbook actions and MCP tools run on Runbook's side. Managed Agents sees them as **custom tools**: it asks for a call, the coordinator makes the call through the Runbook gateway, and the result goes back to the session.
+7. The step ends when the agent calls `submit_result` or `report_blocked`. If the agent stops without either, the coordinator sends one reminder. If it stops again, the step fails with `agent_ended_without_report`.
+8. The coordinator settles the ledger to the list cost that Managed Agents reports, writes the usage rows and ends the session.
+
+If the coordinator restarts, sessions keep running at Anthropic. Another coordinator replica picks up each session, reconnects to its events and goes on. If the step's lease ran out in the meantime, it stops the orphaned session.
+
+## Set up the Claude API platform
+
+You need an installation with the [runner enrolled](/runner/setup/), the organization owner role for the first two steps, and a Claude Console workspace with an API key.
+
+1. **Run the coordinator.** On Docker, start the `anthropic` Compose profile. On GKE, set `runner_anthropic` in Terraform. See [Add the Anthropic Runner](/runner/setup/#add-the-anthropic-runner) and [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
+
+2. **Join it to the control plane.** An owner issues a join token. It is single use and expires after one hour. If your organization requires multi-factor sign-in, the request needs a fresh check, as the bootstrap token does.
+
+   ```sh
+   runbook runner join-token --org "$ORG_ID"
+   ```
+
+   The join request gives the runner its own group and a claim token for that group only. Set `kind` to `anthropic`, use a new group ID in the format `rg_` followed by a 26-character ULID, and keep the `claim_token` for the coordinator's secret. A group has one kind. You can't add a native runner to the Anthropic group.
+
+   ```sh
+   curl -fsS -X POST "$CORE_URL/v1/runner-installs/$INSTALL_ID/runners" \
+     -H "authorization: Bearer $JOIN_TOKEN" -H "content-type: application/json" \
+     -d '{"kind":"anthropic","name":"anthropic","group_id":"'"$GROUP_ID"'","group_name":"Anthropic","version":"'"$RUNNER_VERSION"'"}'
+   ```
+
+3. **Check project access.** The new group is available to every project. To limit it, as for the first runner, run `runbook runner group projects "$GROUP_ID" --file projects.json` with `{"project_ids":["PROJECT_ID"]}`, or turn it off for some projects in [**Organization settings › Runners**](/runner/setup/#choose-which-projects-can-use-each-runner).
+
+4. **Add the API key.** Create an `api-key` credential for the Claude API key, name the Anthropic group in `groups` and share it with no project. The value `"all"` doesn't count for this group. Only the coordinator reads the key, so no agent or step can use it as a proxy or MCP credential. Runbook refuses a provider whose key is shared with a project, and refuses to share the key with one later. See [Credentials and the Anthropic Runner](/runner/credentials/#credentials-and-the-anthropic-runner).
+
+   ```json title="credential.json"
+   {
+     "name": "Claude API key",
+     "type": "api-key",
+     "config": {"hosts": ["api.anthropic.com"], "header_name": "x-api-key", "header_format": "{}"},
+     "groups": ["ANTHROPIC_GROUP_ID"],
+     "sharing": {"projects": "none"}
+   }
+   ```
+
+   Create it with `runbook runner credential create --file credential.json --json`, then enter the key with `runbook runner credential set CREDENTIAL_ID key`. The prompt keeps the key out of your shell history. Runbook marks the credential for model use when you save a provider that points to it.
+
+5. **Add the provider and a profile.** The provider type is `anthropic-api`. Set `workspace_id` to the ID of the Claude Console workspace the API key belongs to. It starts with `wrkspc_`. Use a dedicated workspace, not the Default Workspace: Runbook refuses the default one. Leave out `endpoint` to use `https://api.anthropic.com`. Enter your rates per million tokens. The runner uses them to price the ledger.
+
+   ```json title="provider.json"
+   {
+     "name": "Claude API",
+     "type": "anthropic-api",
+     "auth": "stored",
+     "credential_id": "CREDENTIAL_ID",
+     "workspace_id": "wrkspc_...",
+     "models": [{"id": "claude-sonnet-5-5", "input_usd_per_million": 3, "output_usd_per_million": 15}],
+     "sharing": {"projects": ["PROJECT_ID"]}
+   }
+   ```
+
+   In the web app, the provider form's **Workspace ID** field takes the same value.
+
+   **Upgrading:** a Claude API provider saved before this release has no workspace ID. Edit it and add the workspace ID before its agents' sessions run.
+
+   Create the provider with `runbook runner provider create --file provider.json`, then a profile for one of its models, as in [Models](/runner/models/). Managed Agents runs Claude models only, so every model ID must start with `claude-`. Share the provider and profile with the project. Their sharing decides which projects can use the Claude API, not the key's.
+
+6. **Choose a sandbox.** The default is Anthropic's cloud sandbox. See [Sandboxes](#sandboxes) for the self-hosted option, which needs an environment key after Runbook creates the environment.
+
+7. **Create an agent.** On the Anthropic runner's **Agents** page, choose a project and **New agent**. The **Runner group** starts as the Anthropic group and a profile from the Claude provider. Profiles and runner groups must match: Claude API and Claude on Google Cloud profiles run only on the Anthropic Runner, and other profiles run only on the first runner. A mismatch fails with `agent.provider_kind`.
+
+Run a first step and check the transcript. The run page shows the runner kind on the step. A step on the Anthropic Runner has the same lifecycle, run page and cost report as any other step.
+
+## Sandboxes
+
+A **sandbox** is where the agent's built-in tools run: `bash`, `read`, `write`, `edit`, `glob` and `grep`. Each environment sets its sandbox mode on the Anthropic runner's **Environments** page. The field appears only under the Anthropic runner.
+
+| | Anthropic cloud | Self-hosted |
+| --- | --- | --- |
+| Where tools run | In a sandbox Anthropic hosts | In a gVisor sandbox on your cluster, started by the sandbox controller |
+| Network | Limited to the hosts the agent is allowed to reach, narrowed by the step's network option, plus the hosts of the step's vault MCP servers. No package managers. | Your egress gateway and the agent's egress rules |
+| Stored secrets and API keys | Not available | Available, with placeholders as on the first runner |
+| Custom image and setup script | Not available | Available |
+| Extra setup | None | A Claude Console environment key for each environment |
+
+In the cloud mode, Anthropic's sandbox never passes through Runbook's egress gateway. That is why stored secrets can't be used there. The sandbox network is limited to the allowed hosts and the hosts of the step's vault MCP servers: Managed Agents requires a session's environment to allow them, so code in the sandbox can also reach those servers directly. It has no package-manager access: `pip`, `npm` and similar tools can't install packages. Use a self-hosted sandbox with a custom image or setup script when an agent needs them. A step whose environment has a custom image or a setup script can't run in the cloud mode, and fails with `anthropic.environment_unsupported`.
+
+### Self-hosted environments
+
+A self-hosted environment runs the tool calls in your own sandbox. A separate worker process, `anthropic-sandbox`, polls Managed Agents for the session's tool calls and runs each one in a sandbox through the sandbox controller. The worker is not in the sandbox, so the environment key and the session credentials never reach code the agent controls.
+
+Managed Agents needs an **environment key** for each self-hosted environment. The Claude Console generates it, and there is no API for it. Runbook creates the Anthropic environment first, so you can generate a key for that exact environment:
+
+1. **Save the environment.** On the Anthropic runner's **Environments** page, set **Sandbox** to **Self-hosted (our cluster)** and save. The form has no key field.
+2. **Use it from an agent.** Choose the environment for an agent in the Anthropic group, with a profile from a Claude API provider. Runbook creates the Anthropic environment once an agent uses it. Until then, the environment's page says so.
+3. **Wait for the environment.** The coordinator checks every minute, so this takes about a minute. The environment's page has an **Anthropic environment** panel that shows **Creating the Anthropic environment…** and checks again every five seconds.
+4. **Generate a key.** The panel then shows the environment's ID, which starts with `env_`, and asks you to generate an environment key for it. In the Claude Console, open that environment and choose **Generate environment key**.
+5. **Paste the key.** Paste it into **Environment key** in the panel and choose **Save key**. The panel shows **Ready**.
+
+Runbook seals the key so only the vault can read it. The key is stored as an API key credential that names the Anthropic group and isn't shared with any project, so it can't be given to an agent or a step. Only the sandbox worker can release it. It is bound to the exact Anthropic environment ID, and the key is never shown again. Runbook refuses to bind any other credential as an environment key: one shared with a project, one with model delivery, or one a provider, agent or MCP server uses.
+
+Keep these points in mind:
+
+- **One key serves every version of the environment.** Runbook reuses the same Anthropic environment when you save a new version, so you don't paste a key again.
+- **To replace a key**, choose **Replace key** on a **Ready** panel, generate a new key for the same environment ID in the Console and paste it.
+- **A replaced Anthropic environment needs a new key.** If Anthropic archives or deletes the environment, Runbook creates a replacement with a new ID. The panel asks for a key for the new ID, and the old key doesn't work.
+- **A key problem shows in the panel and in the step.** If the key bound to the environment isn't shared with the Anthropic group by name (`"all"` doesn't count), the panel says so. Share the credential with that group under **Credentials**. If the key's credential isn't active, add a new key. A step in this environment fails with a message that names the same problem, and a step that runs before any key is saved fails with a request for one.
+- **Only administrators can add the key.** Other people see that an administrator can add it.
+
+Without a key, the worker can't get one from the vault, so sessions in the environment get no tool results. Deploy the worker with `self_hosted = true` in Terraform, or run the `anthropic` Compose profile.
+
+## What reaches Anthropic
+
+Anthropic receives the step prompt, the inputs and outputs of tool calls, the transcript and, in the cloud sandbox, the files the agent creates. This is the same kind of data the first runner sends to Claude through Vertex AI. Runbook redacts known secret values and secret-shaped text from each event before it goes out.
+
+Runbook doesn't send:
+
+- a Runbook claim token or API token;
+- a secret stored in Runbook's vault;
+- an MCP credential stored in Runbook's vault.
+
+Runbook actions and MCP tools run as custom tools on Runbook's side, through the gateway and under the step's grant. The gateway adds any MCP credential there. The agent gets only the results.
+
+The exception is a credential you choose to store in an [Anthropic vault](#anthropic-vault). Its secret is written to Anthropic, which holds it from then on, and its MCP server is called through Anthropic.
+
+## Anthropic vault
+
+By default every credential lives in Runbook's vault, and Anthropic never sees it. For agents on the Anthropic Runner you can store a credential in an **Anthropic vault** instead: a Managed Agents vault in your provider's workspace. Anthropic then calls the MCP server, refreshes its OAuth tokens and injects environment variables itself.
+
+### What is stored where
+
+| | Runbook vault (the default) | Anthropic vault |
+| --- | --- | --- |
+| The secret | Encrypted in Runbook's vault | At Anthropic. Runbook keeps no copy. |
+| What Runbook keeps | The sealed secret and its metadata | Metadata only: name, project, vault, the Anthropic credential ID and the server's tool list |
+| MCP calls | Through Runbook's gateway | Through Anthropic's MCP connection |
+| MCP OAuth refresh | Runbook's vault | Anthropic, with the refresh token Runbook handed over |
+| Test button | Yes | No: Runbook has no copy to test with |
+
+Choose it with **Storage › Anthropic vault** when you add a credential or connect a system under the Anthropic runner (**Credentials** or **Connections**). It is offered for `mcp-bearer`, `mcp-oauth`, `secret` and `api-key` credentials, and only under the Anthropic runner. You pick:
+
+- the Claude provider whose workspace holds the vault;
+- exactly one project: a vault credential is shared with that project only;
+- one of the project's vaults (`default` if you don't choose);
+- for `secret` and `api-key`, the environment variable name the sandbox sees, such as `RATES_KEY`.
+
+You enter the secret as for any credential. The browser or CLI seals it to Runbook's vault process, which writes it to the Anthropic vault with the provider's key or Google identity and forgets it. For an MCP credential, the vault process first lists the server's tools with the secret, and keeps only the list. If it can't, the credential is saved with **Tools unknown**: rotate the token, or reconnect an OAuth connection, to list them again.
+
+A saved credential shows **Stored in Anthropic vault** with the vault's name and the Anthropic credential ID. **Rotate** replaces the secret in the same Anthropic credential. **Revoke** archives it at Anthropic. Once the secret is written, its project, URL, environment variable name and hosts are fixed: revoke and re-create the credential to change them.
+
+### Named vaults
+
+Each project has its own vaults, listed under **Settings › Anthropic › Vaults**. Every project has `default`, which Runbook creates in the workspace the first time a credential goes there. Add more with **New vault**, for example `marketing-prod`. Names are 1 to 40 lowercase letters, digits or `-`, starting with a letter or digit. A vault holds up to 20 credentials, and a full vault refuses another.
+
+Runbook creates and owns these vaults, named `runbook-<project>-<name>` in the Claude Console. You can rename a vault (not `default`) or archive one that holds no credentials.
+
+### Choose vaults per runbook
+
+A runbook lists the vaults its Anthropic steps use in `vaults`:
+
+```yaml
+metadata: { id: campaign-report }
+spec:
+  vaults: [default, marketing-prod]
+  steps:
+    - id: report
+      actor: agent
+```
+
+Without `vaults`, the project's `default` vault is used. Every Anthropic session in a run of the runbook gets exactly these vaults, and any of the runbook's Anthropic agents can use any credential in them, so the runbook's list is the access boundary. The runbook editor's settings panel edits the list under **Anthropic runner › Anthropic vaults**. See the [key reference](/reference/keys/#specvaults).
+
+Publishing checks the list. `spec.vault_unknown` means the project has no vault of that name, and no linked vault is shared with it. `spec.vault_key_clash` means two of the vaults hold a credential for the same MCP server URL or environment variable name, so a session couldn't tell which to use. Select only one of them. The runner checks again when it claims a step, so a vault renamed or unlinked after publishing fails the step with `anthropic.vault_unknown` until the runbook is published again. `runbook runner vault conflicts --project <p> --names <a,b>` runs the same check from the CLI.
+
+### Link Console vaults
+
+A vault made in the Claude Console can be used too. An organization owner links it under **Settings › Anthropic › Vaults › Link a vault**: choose the Console vault, give it the name runbooks use (not `default`) and choose the projects that may use it. Runbooks in those projects can then list it in `vaults`. Only an owner can **Rename** it or change its projects later with **Edit projects**, and **Unlink** makes Runbook forget it.
+
+Runbook shows a linked vault's metadata only: each credential's name, type and MCP server URL or environment variable name. The **Vaults** page lists them live from Anthropic. Publishing and the runner's checks use the copy Runbook took when the vault was linked, so after you change a linked vault in the Console, refresh that copy by linking it again with `runbook runner vault link` or `link_runner_vault` (same vault, name and projects). Runbook never edits, archives or deletes anything in a linked vault.
+
+A connection whose credential is in a linked vault needs no Runbook credential: under **Connections › Connect a system**, choose the sign-in method **Credential in a linked Console vault**. Runbook holds no secret for it, so **Discover tools** lists its tools without signing in. If the server needs a sign-in to list them, an organization admin enters them by hand (the same permission as pinning and classifying discovered tools) under the connection's **Tools** tab with **Enter tools by hand**: each tool's exact name, an optional description and its classification (read, write or destructive). They're pinned as a snapshot marked **Entered by hand**, and agents can use them as they would discovered tools.
+
+The CLI and MCP tools do the same: `runbook runner vault list`, `create`, `rename`, `archive`, `link`, `share` and `unlink`, and `list_runner_vaults`, `create_runner_vault`, `rename_runner_vault`, `archive_runner_vault`, `link_runner_vault`, `share_runner_vault` and `unlink_runner_vault`.
+
+### MCP tools and write permissions
+
+An agent's MCP servers stored in an Anthropic vault are synced to Managed Agents with exactly the tools the agent allows. Read-labeled tools run without asking. Write and destructive tools are set to ask, and Runbook answers each ask by the step's permissions: it allows the call when the step may write through that server and the tool is in the step's tools, and denies it with a reason otherwise. Before the first message, each session is narrowed to the MCP servers that step's grant allows. Every call appears in the transcript and can be cited as evidence.
+
+### Limits
+
+- **Environment variables don't work in self-hosted sandboxes.** Anthropic injects a `secret` or `api-key` credential from a vault only in its cloud sandboxes. A self-hosted step that needs one fails with `anthropic.vault_env_unsupported_self_hosted`. MCP credentials from a vault work in both sandbox modes.
+- **The first runner can't use vault credentials.** Only Anthropic's MCP connection and egress reach them, so an agent on the first runner can't be given one.
+- **A credential's runner groups don't narrow it further.** Whole vaults are attached to a session, so the runbook's `vaults` list decides.
+
+### Revoke and cleanup
+
+Writes to Anthropic aren't retried blindly. If the answer to a write is lost, Runbook looks for the credential by its own metadata before trying again, so a retry never leaves two copies.
+
+| Message | What to do |
+| --- | --- |
+| The outcome of the write is unknown (`anthropic.vault_outcome_unknown`) | Save again to retry, or revoke the credential, which clears any copy. |
+| Cleanup pending (`credential.anthropic_vault_cleanup_pending`) | A write may have left a copy Runbook couldn't clear yet, so the credential isn't revoked. Choose **Retry revoke**. The revoke finishes once Anthropic answers. |
+| Vault full (`anthropic.vault_full`) | The vault holds 20 credentials. Choose or create another vault. |
+| Duplicate (`credential.anthropic_vault_duplicate`) | The vault already holds a credential for this MCP server URL or variable name. |
+| Gone from the vault (`credential.anthropic_vault_missing`) | Someone archived it in the Claude Console. Revoke it and create it again. |
+
+Every write, rotation and archive is audited without the value. The vault process's Anthropic client has logging and tracing turned off.
+
+## Organization policy
+
+Two settings on the Anthropic runner's **Policy** page apply to the Anthropic Runner. Both are off by default.
+
+| Setting | Policy field | What it allows |
+| --- | --- | --- |
+| Web tools | `anthropic_web_tools` | Anthropic's `web_search` and `web_fetch` tools for Anthropic agents. |
+| Unrestricted network in Anthropic cloud | `anthropic_cloud_unrestricted_network` | Cloud sandboxes can reach any host, not only the agent's allowed hosts. A step that narrows its network stays limited to the hosts it names. |
+
+Turn on web tools only when you accept that Anthropic fetches pages for the agent outside Runbook's egress rules. Both settings change the synced agent or environment, so the next session picks them up.
+
+## Cost and limits
+
+Cost is limited twice. The ledger reserves the step's maximum cost before the claim, as on the first runner. The same amount becomes the session's hard budget. A step with no cost cap fails with `max_cost_unset`. Set `max_cost_usd` on the agent or step. [Limits and budgets](/runner/limits/) covers the levels. The ledger settles to the session's list cost, and `/usage` and `runbook runner usage` show both runners by group, runner or agent.
+
+Anthropic also bills the runtime of each session. That charge is separate: the session budget and Runbook's ledger don't cover it. See [Anthropic's pricing](https://platform.claude.com/docs/en/about-claude/pricing) for the current rates.
+
+| Limit | How the Anthropic Runner applies it |
+| --- | --- |
+| `max_cost_usd` | The reservation and the session budget. The session ends with `budget_reached`. |
+| `timeout_s` | The coordinator interrupts the session and waits up to 30 seconds for it to stop. |
+| `max_tokens` | Checked on output tokens after each turn, so a long turn can pass it. The step ends with `limit_reached`. |
+| `max_turns` | Counted from the session's model requests. The step ends with `limit_reached`. |
+
+Per-step effort is set on the model profile, not on the step.
+
+## What Anthropic agents can't do
+
+- **Approval decisions.** Decision work stays on the first runner. The core refuses to give a decision to an Anthropic runner, and the agent editor says approvals aren't available.
+- **Memory stores, outcomes and rubrics, multiagent rosters, scheduled deployments, and file or GitHub resources.** Managed Agents offers these, but Runbook doesn't use them yet.
+- **Step network options beyond the allowed hosts.** A step's `network` option narrows the agent's allowed hosts and can't add others. In the cloud mode the step's sandbox can reach only the hosts it names, even when unrestricted network is on, plus the host of each of the step's [vault MCP servers](#mcp-tools-and-write-permissions), and Runbook keeps a separate Anthropic environment for each such host set. Self-hosted sandboxes apply it in Runbook's egress gateway, as the first runner does.
+
+`mcp-oauth` sign-in during a step works as on the first runner, because MCP runs through the gateway.
+
+## Retention
+
+Managed Agents keeps session history until someone deletes it. The Anthropic Runner has a retention job that deletes a session once it ended longer ago than your live transcript window, which is 30 days by default. See [Retention and archives](/runner/retention/). It deletes a session only after Runbook confirms it holds its own copy of the transcript. A session without a copy is kept and logged. Each deletion is audited as `anthropic.session_deleted`.
+
+On GKE, Terraform runs the job as a daily CronJob at 03:00 UTC. Setting `runner_retention_live_days` to `off` suspends it. On Docker, nothing schedules it. The runner image has an `anthropic-retention` command to run on your own schedule, and `RUNNER_RETENTION_LIVE_DAYS=off` turns it off.
+
+## Set up Claude on Google Cloud
+
+On Claude on Google Cloud, Managed Agents is billed through Google Cloud and the runner signs in with Google identities, so there is no API key or environment key. It runs on GKE. Use a Google Cloud project for Claude that only the Anthropic Runner uses: the Claude user role covers every workspace and the whole Managed Agents API in that project.
+
+1. **Subscribe and enable the API.** Subscribe to Claude in the Google Cloud Marketplace for the Claude project, and enable the Claude service, `claude.googleapis.com`, there.
+2. **Find the workspace ID.** In the Claude Console, copy the ID of the workspace to use. It starts with `wrkspc_`.
+3. **Prepare the cluster.** Enable GKE FQDN network policy on the cluster, as in [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke). The coordinator and sandbox worker reach `claude.googleapis.com` through it.
+4. **Apply Terraform with `platform = "google-cloud"`.** Set `project` to the Claude project and `workspace_id` to the workspace. Terraform creates a Google service account for the coordinator (`runbook-anthropic`) and one for the sandbox worker (`runbook-anthropic-sandbox`), grants each the Claude user role (`roles/claude.user`) on the Claude project, and binds each to its own Kubernetes service account with Workload Identity. Join the runner and add its secrets as in [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
+5. **Add the provider and a profile.** The provider type is `anthropic-google-cloud`, with `auth` set to `attached`, your `project_id`, your `workspace_id` and `region` set to `global`. It has no `credential_id` or `endpoint`.
+
+   ```json title="provider.json"
+   {
+     "name": "Claude on Google Cloud",
+     "type": "anthropic-google-cloud",
+     "auth": "attached",
+     "project_id": "CLAUDE_PROJECT_ID",
+     "workspace_id": "wrkspc_...",
+     "region": "global",
+     "models": [{"id": "claude-sonnet-5-5", "input_usd_per_million": 3, "output_usd_per_million": 15}],
+     "sharing": {"projects": ["PROJECT_ID"]}
+   }
+   ```
+
+   Create it with `runbook runner provider create --file provider.json`, then a profile for one of its models. Share both with the project.
+6. **Create an agent** in the Anthropic group with a profile from this provider, as for the Claude API.
+
+Everything else is the same: agents, sandboxes, custom tools, policy, cost and retention. A self-hosted environment needs no environment key: the sandbox worker serves its Anthropic environment with its own Google identity, so the environment's page has nothing to paste. The coordinator and sandbox worker refuse a Claude API provider, and a Google Cloud provider in another project.
+
+If your cluster resolves Google APIs through the VPC (`runner_google_api_dns = "vpc"`), `claude.googleapis.com` resolves to the restricted VIP, which serves only APIs that VPC Service Controls supports. If requests to Claude fail there, set `runner_google_api_dns = "pods"`, where it resolves publicly.
+
+## Troubleshoot
+
+| Symptom or code | Likely cause |
+| --- | --- |
+| `agent.provider_kind` when saving an agent | The agent's profile and runner group don't match. Use a Claude provider profile with the Anthropic group, or another profile with the first runner's group. |
+| `anthropic.provider_credential_unavailable` | The provider's API key doesn't name this group, is shared with a project, or isn't active. Add the Anthropic group's ID to the credential's `groups` and share it with no project. |
+| `catalog.provider_key_shared` when saving a provider | The API key credential is shared with a project. Share it with no project. |
+| `catalog.invalid` when saving a provider | A model ID doesn't start with `claude-`, the API key credential isn't an active `api-key` or is an environment key, or an `anthropic-api` provider has Google fields. |
+| `provider.anthropic_default_workspace` when saving a provider | The Claude API provider has no workspace ID, or names the Default Workspace. Set `workspace_id` to a dedicated workspace's ID (`wrkspc_...`). |
+| `environment.invalid` naming `environment_key_credential_id` | The credential can't be an environment key: it is shared with a project, has model delivery, or a provider, agent or MCP server uses it. Paste a new key in the environment's panel. |
+| `anthropic.environment_unsupported` | The environment has a custom image or setup script and uses the cloud sandbox. Switch it to self-hosted. |
+| `anthropic.environment_unavailable` | The agent has no environment. Choose one in the agent's configuration. |
+| Step fails with `max_cost_unset` | Set `max_cost_usd` on the agent or the step. |
+| Step fails with `budget_reached` | The session used its whole budget. Raise the step's cost cap. |
+| The environment's panel asks for a key for a new `env_` ID | Anthropic archived the environment and Runbook replaced it. Generate a key for the new ID. |
+| A stored secret doesn't work in the sandbox | The environment uses the cloud sandbox. Use a self-hosted sandbox. |
+| A shared credential isn't used | It is shared with `groups: "all"`. Name the Anthropic group. |
+| `provider.anthropic_workspace_mismatch` when saving a vault credential | The provider's Claude API key belongs to another workspace. Use a key from the provider's workspace, or correct its workspace ID. |
+| Step fails with `anthropic.vault_unknown` | The runbook lists a vault the project doesn't have, for example one renamed after publishing. Publish the runbook with the current names. |
+| Step fails with `anthropic.vault_key_clash` | Two of the runbook's vaults hold a credential for the same key. Select only one of them. |
+| Step fails with `anthropic.vault_env_unsupported_self_hosted` | A self-hosted step needs an environment-variable credential from a vault. Run the agent in a cloud environment, or store the credential in Runbook. |
+| The Anthropic runner shows offline in **Overview** | The coordinator isn't running or can't reach the runner API. Check its claim token and `RUNNER_RUNNERS`. |

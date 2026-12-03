@@ -8,13 +8,13 @@ const profile = { provider: 'vertex-gemini', model: 'gemini-4-hydrogen', credent
   maxOutputTokens: 4096, inputUsdPerMillion: 1.5, outputUsdPerMillion: 7.5, cacheReadUsdPerMillion: 0.075 } as const;
 
 it('uses a pinned isolated Vertex CLI, the fixture MCP, and billed reasoning and cache counts', async () => {
-  const subject = geminiSubject(profile, { project: 'angler-dev', location: 'global' }, () => 1,
+  const subject = geminiSubject(profile, { project: 'example-project', location: 'global' }, () => 1,
     async (args, env, cwd) => {
       expect(args.slice(0, 2)).toEqual(['-y', '@google/gemini-cli@0.70.0']);
       expect(args).toContain('stream-json');
       expect(env.GOOGLE_CLOUD_LOCATION).toBe('global');
-      expect(env.GOOGLE_CLOUD_QUOTA_PROJECT).toBe('angler-dev');
-      expect(env.GEMINI_CLI_CUSTOM_HEADERS).toBe('x-goog-user-project: angler-dev');
+      expect(env.GOOGLE_CLOUD_QUOTA_PROJECT).toBe('example-project');
+      expect(env.GEMINI_CLI_CUSTOM_HEADERS).toBe('x-goog-user-project: example-project');
       const settings = JSON.parse(await readFile(join(env.GEMINI_CLI_HOME!, '.gemini', 'settings.json'), 'utf8'));
       expect(settings.model).toMatchObject({ name: profile.model, maxSessionTurns: 65 });
       expect(settings.tools.core).not.toContain('run_shell_command');

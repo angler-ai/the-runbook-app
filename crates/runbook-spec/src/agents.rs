@@ -8,7 +8,7 @@ use crate::{
     ir::*,
     policy::destructive_reach::{dominated_tasks, reach},
 };
-use runbook_model::{AgentDirectoryEntry, AgentStatus, EXTERNAL_AGENT, RunnerLabel};
+use runbook_model::{AgentDirectoryEntry, AgentStatus, EXTERNAL_AGENT, RunnerKind, RunnerLabel};
 use std::collections::BTreeMap;
 
 fn diagnostic(code: &str, path: String, message: Option<String>) -> Diagnostic {
@@ -32,6 +32,7 @@ pub(crate) fn resolve(
 ) -> Result<(), Vec<Diagnostic>> {
     let dominated = dominated_tasks(ir);
     let mut errors = vec![];
+    let mut anthropic: Vec<&AgentDirectoryEntry> = vec![];
     let mut visit = |node: &mut Node| {
         if let NodeKind::Approval(approval) = &mut node.kind {
             let path = format!("{}/approval", node.source_path);
@@ -41,20 +42,28 @@ pub(crate) fn resolve(
                 directory,
                 false,
                 &mut errors,
-            ) && let Some(limits) = &approval.agent_limits
-            {
-                check_limits(
-                    limits,
-                    entry,
-                    &|key, message| {
-                        diagnostic(
-                            "spec.agent_outside_ceiling",
-                            format!("{path}/{key}"),
-                            Some(message),
-                        )
-                    },
-                    &mut errors,
-                );
+            ) {
+                if entry.ceiling.runner_kind == Some(RunnerKind::Anthropic) {
+                    let code = "spec.agent_runner_cannot_decide";
+                    errors.push(diagnostic(
+                        code,
+                        format!("{path}/agent/name"),
+                        Some(crate::messages::message_for(code, "")),
+                    ));
+                } else if let Some(limits) = &approval.agent_limits {
+                    check_limits(
+                        limits,
+                        entry,
+                        &|key, message| {
+                            diagnostic(
+                                "spec.agent_outside_ceiling",
+                                format!("{path}/{key}"),
+                                Some(message),
+                            )
+                        },
+                        &mut errors,
+                    );
+                }
             }
             return;
         }
@@ -69,13 +78,96 @@ pub(crate) fn resolve(
             dominated.get(node.source_path.as_str()).copied(),
             &mut errors,
         );
+        if let Some(AgentTarget::Runner { name, .. }) = &task.agent_target
+            && let Some(entry) = directory.get(name)
+            && entry.ceiling.runner_kind == Some(RunnerKind::Anthropic)
+            && !anthropic.iter().any(|e| e.agent_id == entry.agent_id)
+        {
+            anthropic.push(entry);
+        }
     };
     for_each_node(&mut ir.steps, &mut visit);
     for_each_node(&mut ir.finally, &mut visit);
+    for entry in anthropic {
+        check_vaults(&ir.vaults, entry, &mut errors);
+    }
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Anthropic runner §6.6: the vaults a runbook selects (`default` when it
+/// names none) must exist in the vault directory its Anthropic agents
+/// carry, and no two of them may hold a credential with the same key (MCP
+/// server URL or secret name). `default` is created on first use, so it
+/// never needs to exist yet. An agent without a directory (an older
+/// runner) leaves both checks to the runner when it claims. Each problem is
+/// reported once, however many agents carry the same directory.
+fn check_vaults(selected: &[String], entry: &AgentDirectoryEntry, errors: &mut Vec<Diagnostic>) {
+    let Some(directory) = &entry.ceiling.anthropic_vaults else {
+        return;
+    };
+    let default = [runbook_model::DEFAULT_VAULT.to_owned()];
+    let names = if selected.is_empty() {
+        &default[..]
+    } else {
+        selected
+    };
+    let mut push = |error: Diagnostic| {
+        if !errors
+            .iter()
+            .any(|e| e.code == error.code && e.path == error.path)
+        {
+            errors.push(error);
+        }
+    };
+    // Which selected vault first held each key.
+    let mut holders: BTreeMap<&str, &str> = BTreeMap::new();
+    for (i, name) in names.iter().enumerate() {
+        // An omitted list has no source location of its own.
+        let path = if selected.is_empty() {
+            "/spec".to_owned()
+        } else {
+            format!("/spec/vaults/{i}")
+        };
+        let Some(vault) = directory.iter().find(|v| &v.name == name) else {
+            if name != runbook_model::DEFAULT_VAULT {
+                let known: Vec<&str> = directory.iter().map(|v| v.name.as_str()).collect();
+                push(diagnostic(
+                    "spec.vault_unknown",
+                    path,
+                    Some(format!(
+                        "No Anthropic vault named '{name}' in this project (vaults: {}).",
+                        if known.is_empty() {
+                            "none yet".to_owned()
+                        } else {
+                            known.join(", ")
+                        }
+                    )),
+                ));
+            }
+            continue;
+        };
+        for key in &vault.keys {
+            match holders.get(key.as_str()) {
+                Some(first) if *first != vault.name.as_str() => {
+                    push(diagnostic(
+                        "spec.vault_key_clash",
+                        path.clone(),
+                        Some(format!(
+                            "Vaults '{first}' and '{name}' both hold a credential for '{key}'; a runbook can select only one of them."
+                        )),
+                    ));
+                    break;
+                }
+                Some(_) => {}
+                None => {
+                    holders.insert(key, &vault.name);
+                }
+            }
+        }
     }
 }
 

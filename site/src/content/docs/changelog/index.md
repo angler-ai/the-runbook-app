@@ -8,6 +8,103 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.0
+
+### Highlights
+
+- **The Anthropic Runner.** A second kind of runner runs agent steps on
+  Claude Managed Agents, on the Claude API or on Claude on Google Cloud.
+  A step runs in an Anthropic cloud sandbox or in a self-hosted sandbox
+  on your own infrastructure. You define agents in Runbook as before, and
+  the runner syncs each agent version to Managed Agents. Runbook budgets,
+  transcripts and the audit log cover these steps as they do the first
+  runner's, and a restarted coordinator reattaches to the sessions it
+  was running. See
+  [Anthropic Runner](https://docs.therunbook.app/runner/anthropic/).
+- **Anthropic vault storage.** Credentials for the Anthropic Runner can
+  live in Anthropic vaults instead of Runbook's. Each project has named
+  vaults (`default` to start), and each runbook chooses the vaults its
+  sessions get with `vaults` in its spec or in the runbook editor's
+  settings. An organization owner can link a vault made in the Claude
+  Console and choose the projects that may use it. Agents reach MCP
+  servers whose credentials are in a vault through Anthropic's MCP proxy,
+  and Runbook still allows or denies each write and destructive tool call
+  by the step's permissions. See
+  [Anthropic vault](https://docs.therunbook.app/runner/anthropic/#anthropic-vault).
+- **Settings for each runner.** Each runner has its own settings pages
+  (**Runbook runner**, and **Anthropic (Claude API)** or
+  **Anthropic (Google Cloud)**), each showing the agents, credentials,
+  connections and models that runner uses. Items both runners can use are
+  marked **Shared with** the other runner. The side nav lists each runner
+  with a dot for online or offline, the steps running now and the pending
+  proposals.
+- **Profile.** The sidebar's separate Settings entry is gone. Open
+  **Profile** from the account menu for your account, tokens and
+  security. Its address is still `/settings`.
+- **Choose which projects can use each runner.** Organization owners and
+  admins turn a runner on or off per project in
+  **Organization settings › Runners**, or with
+  `runbook runner group projects`. A new runner is available to every
+  project, including projects created later. Runners that existed before
+  this release keep their current project list.
+- **Runner kinds and join tokens.** A runner joins as the Runbook runner
+  (`native`) or the Anthropic Runner (`anthropic`), and a group holds
+  runners of one kind. An organization owner issues a single-use join
+  token, valid for an hour, with `runbook runner join-token --org "$ORG_ID"`.
+
+### Behavior changes
+
+- **Connection presets are configuration.** The Add connection form lists
+  the public presets (Notion, Meta Ads, GitHub and Linear), then any MCP
+  servers your install adds, then Custom. The built-in preset for a
+  company-internal MCP server was removed. If you used it, add your server
+  with `RUNNER_CONNECTION_PRESETS` on `runner-api` (Compose: in
+  `deploy/runner-config/api.env`) or the Terraform variable
+  `runner_connection_presets` on GKE. Existing connections keep working.
+  See
+  [Your own MCP servers](https://docs.therunbook.app/runner/credentials/#your-own-mcp-servers).
+- **Claude API providers need a workspace ID.** An `anthropic-api`
+  provider must set `workspace_id` to a dedicated Claude Console workspace
+  (it starts with `wrkspc_`). Runbook refuses a provider with no workspace
+  ID, or one that names the Default Workspace, with
+  `provider.anthropic_default_workspace`, both when you save it and when a
+  step runs.
+- **The runner's version follows upgrades.** The core recorded a runner's
+  version only when it joined, so an upgraded runner kept showing its
+  first release. A 0.2.0 runner sends its release with every heartbeat,
+  and a 0.2.0 core records it for the install and for each runner. A
+  runner older than 0.2.0 keeps showing the version it joined with.
+
+### Upgrade order
+
+New migrations:
+
+- Core Postgres: `0049_runner_kind`, `0050_runner_group_all_projects`.
+- Cloudflare D1: `1034_runner_kind`, `1035_runner_group_all_projects`.
+- Runner Postgres: `0038` to `0045` (the Anthropic Runner, Anthropic
+  vaults and per-project runner access).
+
+1. Back up, then upgrade the core and the sign-in service. The core keeps
+   working with 0.1.x runners.
+2. Upgrade the runner, all of its processes together. Its migrations run
+   first (the Compose `runner-migrate` service or the GKE migration job).
+3. If you have Claude API providers, set each one's workspace ID before
+   its next Anthropic step: add `"workspace_id": "wrkspc_..."` to the
+   provider's JSON and run `runbook runner provider update <ID> --file
+   provider.json`, or edit the provider under **Models**.
+4. Expect each Anthropic agent to be updated once in Managed Agents, on
+   its first step after the deploy, because the agent definition Runbook
+   syncs changed. During a rolling deploy, old and new coordinators can
+   both sync an agent; each update names the agent version it read, so
+   neither overwrites the other unseen.
+5. On GKE, the Anthropic Runner stays off until you set
+   `runner_anthropic.enabled = true` (the default is `false`). Before you
+   turn it on, enable GKE FQDN network policy on the cluster: the module
+   allows each Anthropic process to reach its upstream with an
+   `FQDNNetworkPolicy`. On Autopilot this is a cluster update and may
+   restart nodes. See
+   [Run the Anthropic Runner on GKE](https://docs.therunbook.app/runner/gke/#run-the-anthropic-runner-on-gke).
+
 ## 0.1.3
 
 ### Highlights

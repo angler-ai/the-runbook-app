@@ -28,8 +28,9 @@ interface ContextRow extends BudgetPolicy {
 export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId: string,
   wakeAlerts: () => void, requireDefaultEnvironment = false): Route[] {
   return [
-    { method: 'POST', path: '/internal/ledger/reserve', callers: ['gateway', 'sandbox-ctl'],
-      async handle({ body, caller }) {
+    // The Anthropic coordinator holds each session's budget as a model reservation (design §6.1).
+    { method: 'POST', path: '/internal/ledger/reserve', callers: ['gateway', 'sandbox-ctl', 'anthropic'],
+      async handle({ body, caller, runnerId }) {
         const request = body as ReserveRequest | undefined;
         if (!request || typeof request.capability !== 'string' || typeof request.amount_usd !== 'number' ||
             (request.kind !== 'model' && request.kind !== 'compute') ||
@@ -43,6 +44,9 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
           throw new HttpError(403, 'ledger.kind_denied', 'reservation kind unavailable');
         }
         const claims = await verifier.verifyCapability(request.capability);
+        if (caller === 'anthropic' && claims.runner_id !== runnerId) {
+          throw new HttpError(403, 'ledger.runner_denied', 'the capability belongs to another runner');
+        }
         await attributeLegacySlots(pool, orgId, requireDefaultEnvironment);
         let budgetContext: Parameters<typeof budgetBlock>[0] | undefined;
         try {
@@ -103,7 +107,7 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
           throw error;
         }
       } },
-    { method: 'POST', path: '/internal/ledger/settle', callers: ['gateway', 'sandbox-ctl'],
+    { method: 'POST', path: '/internal/ledger/settle', callers: ['gateway', 'sandbox-ctl', 'anthropic'],
       async handle({ body, caller }) {
         const request = body as (SettleRequest & { capability?: unknown }) | undefined;
         if (!request || (request.capability !== undefined &&

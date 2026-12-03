@@ -360,7 +360,7 @@ pub fn resolve_host(
 }
 
 /// A context name for a server's URL: the host's first label, as a valid
-/// name (`https://runbook.getangler.ai` → `runbook`), else `default`.
+/// name (`https://runbook.example.com` → `runbook`), else `default`.
 pub fn context_name_for(host: &str) -> String {
     let authority = host
         .split_once("://")

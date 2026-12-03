@@ -19,7 +19,7 @@ use crate::{
 use runbook_engine::{AgentTargetRef, Event};
 use runbook_model::{
     ActorRef, AgentDirectoryEntry, AgentStatus, ClaimId, ClaimRef, ClaimRequest, Delivery,
-    GrantKind, GrantRequest, StepRunId, StepStatus,
+    GrantKind, GrantRequest, RunnerGroupId, RunnerKind, StepRunId, StepStatus,
 };
 use runbook_spec::ir::{NodeKind, Task};
 
@@ -83,6 +83,44 @@ pub fn target_agent<S: SessionStore>(
             Some(runbook_spec::ir::AgentTarget::Runner { agent_id, .. }) => Some(agent_id.clone()),
             _ => None,
         },
+    })
+}
+
+/// The directory entry a runner's claim of a step works for: the step's
+/// `agent`, in the claiming runner's group and of its kind, in the run's
+/// project, and active. A grant (first and renewal) requires it, and the
+/// claimed step read asks the same question, so the two cannot disagree on
+/// what the step is (Anthropic runner §6.6).
+pub fn claimed_entry<'a>(
+    entry: Option<&'a AgentDirectoryEntry>,
+    agent: &str,
+    runner_group: &runbook_model::RunnerGroupId,
+    runner_kind: RunnerKind,
+    project: &runbook_model::ProjectId,
+) -> Option<&'a AgentDirectoryEntry> {
+    entry.filter(|e| {
+        e.agent_id == agent
+            && e.group_id == *runner_group
+            && e.ceiling.runner_kind.unwrap_or_default() == runner_kind
+            && e.project_id == *project
+            && e.status == AgentStatus::Active
+    })
+}
+
+/// Anthropic runner §6.6: the Anthropic vaults a step's sessions get, for a
+/// step whose agent runs on the Anthropic runner: its runbook's
+/// `spec.vaults`, or the project's `default` vault when it names none.
+/// `None` for any other step (native runner agents and external agents).
+pub fn anthropic_vaults(
+    ir: &runbook_spec::ir::NormalizedRunbook,
+    entry: Option<&AgentDirectoryEntry>,
+) -> Option<Vec<String>> {
+    (entry?.ceiling.runner_kind == Some(RunnerKind::Anthropic)).then(|| {
+        if ir.vaults.is_empty() {
+            vec![runbook_model::DEFAULT_VAULT.to_owned()]
+        } else {
+            ir.vaults.clone()
+        }
     })
 }
 
@@ -227,7 +265,8 @@ pub async fn runner_claim<S: SessionStore>(
         (Some(agent), Some(entry))
             if entry.agent_id == agent
                 && Some(&entry.group_id) == runner.group_id.as_ref()
-                && entry.project_id == work.runtime.scope.project_id =>
+                && entry.project_id == work.runtime.scope.project_id
+                && entry.ceiling.runner_kind.unwrap_or_default() == runner.kind =>
         {
             entry
         }
@@ -236,6 +275,16 @@ pub async fn runner_claim<S: SessionStore>(
     if entry.status != AgentStatus::Active {
         record_waiting(work, step_run_id, "agent_paused", None).await?;
         return Err(ActorError::rejected("claim.agent_paused"));
+    }
+    if policy.decision && runner.kind == RunnerKind::Anthropic {
+        record_waiting(
+            work,
+            step_run_id,
+            "agent_outside_ceiling",
+            Some("Anthropic runners cannot make approval decisions"),
+        )
+        .await?;
+        return Err(ActorError::rejected("runner.decision_unsupported"));
     }
     if !fits_policy(&policy, entry) {
         record_waiting(work, step_run_id, "agent_outside_ceiling", None).await?;
@@ -297,9 +346,8 @@ pub fn runner_key(runner_id: &runbook_model::RunnerId) -> String {
 pub struct GrantContext<'a> {
     /// The install's release token holder.
     pub runner: &'a RunnerPrincipal,
-    /// The group of the runner the request names (`None`: not one of the
-    /// install's runners).
-    pub runner_group: Option<runbook_model::RunnerGroupId>,
+    /// Group and kind of the requested runner, if it belongs to the install.
+    pub runner_assignment: Option<(RunnerGroupId, RunnerKind)>,
     pub decision_supported: bool,
     pub entry: Option<&'a AgentDirectoryEntry>,
     pub keys: &'a KeyRing,
@@ -316,7 +364,7 @@ pub async fn issue<S: SessionStore>(
 ) -> Result<SignedGrant, ActorError> {
     let not_allowed = || ActorError::rejected("grant.not_allowed");
     let moved = || ActorError::rejected("grant.claim_moved");
-    let runner_group = context.runner_group.clone().ok_or_else(not_allowed)?;
+    let (runner_group, runner_kind) = context.runner_assignment.ok_or_else(not_allowed)?;
     let claim = work
         .snapshot
         .claims
@@ -326,7 +374,7 @@ pub async fn issue<S: SessionStore>(
     let index = work.step_index(step_run_id)?;
     let policy = policy_of(&work, step_run_id)?;
     let step = &work.runtime.state.steps[index];
-    if policy.decision && !context.decision_supported {
+    if policy.decision && (!context.decision_supported || runner_kind == RunnerKind::Anthropic) {
         return Err(not_allowed());
     }
     if claim.released
@@ -353,16 +401,15 @@ pub async fn issue<S: SessionStore>(
     // The agent as it is now: still the run project's, active, and the
     // step still within its current ceiling (first grant and renewal).
     let agent = target_agent(&work, step_run_id)?.ok_or_else(not_allowed)?;
-    let entry = context
-        .entry
-        .filter(|e| {
-            e.agent_id == agent
-                && e.group_id == runner_group
-                && e.project_id == work.runtime.scope.project_id
-                && e.status == AgentStatus::Active
-                && fits_policy(&policy, e)
-        })
-        .ok_or_else(not_allowed)?;
+    let entry = claimed_entry(
+        context.entry,
+        &agent,
+        &runner_group,
+        runner_kind,
+        &work.runtime.scope.project_id,
+    )
+    .filter(|e| fits_policy(&policy, e))
+    .ok_or_else(not_allowed)?;
     let agent_version = step
         .runner
         .agent_version_id
@@ -428,6 +475,9 @@ pub async fn issue<S: SessionStore>(
         credential_id: None,
         credential_version: None,
         delivery: None,
+        anthropic_vaults: (request.kind == GrantKind::Capability)
+            .then(|| anthropic_vaults(work.runtime.state.compiled().ir(), Some(entry)))
+            .flatten(),
         iat: work.at_ms() / 1000,
         exp: deadline / 1000,
         jti: context.jti,

@@ -1,19 +1,20 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
 import {
   ArrowRight,
   BookOpen,
+  Building2,
   Cable,
   CircleCheck,
   GitBranch,
   Globe,
-  Layers3,
   ListTodo,
   Megaphone,
   Plus,
   ShieldCheck,
+  type LucideIcon,
 } from 'lucide-react';
+import type { ConnectionPreset } from '../../../../runner/packages/shared/src/connection-presets';
 import { EmptyState } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
@@ -47,42 +48,113 @@ import {
 } from './runnerForms';
 import { validateSecret } from './credentialForm';
 import { saveCredentialSecrets, verifyCredentialReceipt } from './seal';
+import { inAnthropicVault } from './vault-storage';
+import { readVaultTarget, VaultStorageSummary, VaultTargetFields } from './VaultTarget';
 import { sharedWith, type Connection, type Project, type Share } from './resources';
+import {
+  connectionReaches,
+  credentialReaches,
+  placement,
+  UnusedBadge,
+  RunnerLink,
+  SharedBadge,
+  bindsToGroup,
+  useRunnerNavigate,
+  useRunnerRoot,
+  type RunnerRoot,
+} from './roots';
 
-const presets = [
+/** `linked`: the server's credential is in a linked Console vault (Anthropic runner only). */
+type Auth = 'oauth' | 'bearer' | 'none' | 'linked';
+interface Preset {
+  id: string;
+  name: string;
+  url: string;
+  auth: Auth;
+  detail: string;
+  icon: LucideIcon;
+  oauth?: ConnectionPreset['oauth'];
+  defaultLabel?: ConnectionPreset['default_label'];
+}
+
+/** Generic public presets. An install adds its own (RUNNER_CONNECTION_PRESETS). */
+const presets: Preset[] = [
   {
+    id: 'notion',
     name: 'Notion',
     url: 'https://mcp.notion.com/mcp',
     auth: 'oauth',
     detail: 'Workspace pages and databases',
     icon: BookOpen,
+    oauth: { extra_parameters: { prompt: 'consent' } },
   },
   {
+    id: 'meta-ads',
     name: 'Meta Ads',
     url: 'https://mcp.facebook.com/ads',
     auth: 'bearer',
     detail: 'Ad accounts and campaign data',
     icon: Megaphone,
   },
-  { name: 'Angler MCP', url: '', auth: 'oauth', detail: 'Your Angler deployment', icon: Layers3 },
   {
+    id: 'github',
     name: 'GitHub',
     url: 'https://api.githubcopilot.com/mcp/readonly',
     auth: 'bearer',
     detail: 'Repositories, issues and pull requests',
     icon: GitBranch,
+    defaultLabel: 'read',
   },
   {
+    id: 'linear',
     name: 'Linear',
     url: 'https://mcp.linear.app/mcp/readonly',
     auth: 'bearer',
     detail: 'Issues and project tracking',
     icon: ListTodo,
+    defaultLabel: 'read',
   },
-  { name: 'Custom', url: '', auth: 'none', detail: 'An MCP server you manage', icon: Cable },
-] as const;
+];
+const customPreset: Preset = {
+  id: 'custom',
+  name: 'Custom',
+  url: '',
+  auth: 'none',
+  detail: 'An MCP server you manage',
+  icon: Cable,
+};
 
-type Auth = 'oauth' | 'bearer' | 'none';
+/** The same server URL, ignoring a trailing slash and the host's case. */
+function sameEndpoint(a: string, b: string) {
+  const normal = (value: string) => {
+    try {
+      const url = new URL(value);
+      return url.origin + url.pathname.replace(/\/+$/, '') + url.search;
+    } catch {
+      return value;
+    }
+  };
+  return normal(a) === normal(b);
+}
+
+/** The public presets, then the install's own, then Custom. */
+function presetChoices(install: readonly ConnectionPreset[] = []): Preset[] {
+  return [
+    ...presets,
+    ...install.map((item, index): Preset => ({
+      id: `install-${index}`,
+      name: item.name,
+      url: item.url,
+      auth: item.auth,
+      detail: item.description ?? 'Defined for this installation',
+      icon: Building2,
+      oauth: item.oauth,
+      defaultLabel: item.default_label,
+    })),
+    customPreset,
+  ];
+}
+
 const wizardKey = (credential: string) => `runner-connect:${credential}`;
 function activeConnection(credential: string) {
   try {
@@ -165,10 +237,16 @@ function ConnectionCard({
   connection,
   credential,
   projects,
+  shared = [],
+  unused = false,
 }: {
   connection: Connection;
   credential?: Credential;
   projects: Project[];
+  /** Other runners this connection also serves. */
+  shared?: RunnerRoot[];
+  /** Reaches no runner. */
+  unused?: boolean;
 }) {
   const Icon =
     presets.find((item) => item.url && connection.url.startsWith(item.url))?.icon ?? Cable;
@@ -179,11 +257,12 @@ function ConnectionCard({
         ? 'API key'
         : connection.credential_id
           ? 'Bearer token'
-          : 'None';
+          : connection.storage === 'anthropic_vault'
+            ? 'Linked Console vault'
+            : 'None';
   return (
-    <Link
-      to="/runner/connections/$connection"
-      params={{ connection: connection.id }}
+    <RunnerLink
+      to={`/runner/connections/${encodeURIComponent(connection.id)}`}
       className={
         panel +
         ' group grid gap-4 transition-colors hover:border-border-strong hover:bg-surface-raised'
@@ -196,6 +275,8 @@ function ConnectionCard({
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-semibold">{connection.name}</h2>
           <p className="truncate text-xs text-fg-muted">{connection.url}</p>
+          <SharedBadge with={shared} />
+          <UnusedBadge unused={unused} />
         </div>
         <ArrowRight
           className="size-4 shrink-0 text-fg-muted transition-transform group-hover:translate-x-0.5"
@@ -235,19 +316,23 @@ function ConnectionCard({
           <dd className="mt-0.5 font-medium">{shareLabel(connection, projects)}</dd>
         </div>
       </dl>
-    </Link>
+    </RunnerLink>
   );
 }
 
 function HostConnectionCard({
   credential,
   projects,
+  shared = [],
+  unused = false,
 }: {
   credential: Credential;
   projects: Project[];
+  shared?: RunnerRoot[];
+  unused?: boolean;
 }) {
   const hostShare = credential.sharing.projects;
-  const shared =
+  const sharedProjects =
     hostShare === 'all'
       ? 'All projects'
       : Array.isArray(hostShare) && hostShare.length
@@ -257,9 +342,8 @@ function HostConnectionCard({
             .join(', ') || 'Selected projects'
         : 'Private';
   return (
-    <Link
-      to="/runner/connections/$connection"
-      params={{ connection: `host-${credential.id}` }}
+    <RunnerLink
+      to={`/runner/connections/host-${encodeURIComponent(credential.id)}`}
       className={panel + ' group grid gap-4 transition-colors hover:bg-surface-raised'}
     >
       <div className="flex min-w-0 items-start gap-3">
@@ -269,6 +353,8 @@ function HostConnectionCard({
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-semibold">{credential.name}</h2>
           <p className="truncate text-xs text-fg-muted">{destination(credential)}</p>
+          <SharedBadge with={shared} />
+          <UnusedBadge unused={unused} />
         </div>
         <ArrowRight
           className="size-4 shrink-0 text-fg-muted transition-transform group-hover:translate-x-0.5"
@@ -298,10 +384,10 @@ function HostConnectionCard({
         </div>
         <div>
           <dt className="text-fg-muted">Shared with</dt>
-          <dd className="mt-0.5 font-medium">{shared}</dd>
+          <dd className="mt-0.5 font-medium">{sharedProjects}</dd>
         </div>
       </dl>
-    </Link>
+    </RunnerLink>
   );
 }
 
@@ -311,15 +397,29 @@ export function Connections({ status, editable, projects }: Props) {
   const query = useRunnerQuery<Items<Connection>>(status, '/mcp-servers');
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials');
   const incomplete = credentials.isPending || Boolean(credentials.error);
+  const { root, roots } = useRunnerRoot();
+  // Several runners: the systems this runner's group can use, marked when shared
+  // or unused (shown under the first runner).
+  const placeHost = (item: Credential) =>
+    placement((other) => credentialReaches(item.groups, other), root, roots);
+  const placeConnection = (connection: Connection) =>
+    placement(
+      (other) => connectionReaches(connection, credentials.data?.items, other),
+      root,
+      roots,
+    );
   const hosts =
-    credentials.data?.items.filter((item) => item.type === 'api-key' || item.type === 'secret') ??
-    [];
-  const connections = query.data?.items ?? [];
+    credentials.data?.items.filter(
+      (item) => (item.type === 'api-key' || item.type === 'secret') && placeHost(item).shown,
+    ) ?? [];
+  const connections = (query.data?.items ?? []).filter(
+    (connection) => placeConnection(connection).shown,
+  );
   const action = (
     <Button asChild>
-      <Link to="/runner/connections/$connection" params={{ connection: 'new' }}>
+      <RunnerLink to="/runner/connections/new">
         <Plus aria-hidden /> Connect a system
-      </Link>
+      </RunnerLink>
     </Button>
   );
   return (
@@ -356,13 +456,21 @@ export function Connections({ status, editable, projects }: Props) {
                 key={connection.id}
                 connection={connection}
                 projects={projects}
+                shared={placeConnection(connection).shared}
+                unused={placeConnection(connection).unused}
                 credential={credentials.data?.items.find(
                   (item) => item.id === connection.credential_id,
                 )}
               />
             ))}
             {hosts.map((credential) => (
-              <HostConnectionCard key={credential.id} credential={credential} projects={projects} />
+              <HostConnectionCard
+                key={credential.id}
+                credential={credential}
+                projects={projects}
+                shared={placeHost(credential).shared}
+                unused={placeHost(credential).unused}
+              />
             ))}
           </div>
         </>
@@ -426,9 +534,15 @@ export function ConnectionPage({ id, tab, ...props }: Props & { id: string; tab?
   );
 }
 
-function StartConnection({ status, org }: Props) {
-  const [presetIndex, setPresetIndex] = useState(0);
+function StartConnection({ status, org, projects }: Props) {
+  const installPresets = useRunnerQuery<Items<ConnectionPreset>>(status, '/presets');
+  const choices = presetChoices(installPresets.data?.items);
+  const [presetId, setPresetId] = useState(choices[0]!.id);
   const [auth, setAuth] = useState<Auth>('oauth');
+  const { root, scoped, others } = useRunnerRoot();
+  const [alsoAllow, setAlsoAllow] = useState<string[]>([]);
+  // Anthropic vault storage (design §6.6): under the Anthropic runner only.
+  const [storage, setStorage] = useState<'runbook' | 'anthropic_vault'>('runbook');
   const [registration, setRegistration] = useState('dynamic');
   const [confirmed, setConfirmed] = useState<{
     name: string;
@@ -438,9 +552,10 @@ function StartConnection({ status, org }: Props) {
   const [createdCredential, setCreatedCredential] = useState<Credential>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
+  const navigate = useRunnerNavigate();
   const client = useQueryClient();
-  const preset = presets[presetIndex]!;
+  const preset = choices.find(({ id }) => id === presetId) ?? choices[0]!;
+  const signsIn = auth === 'oauth' || auth === 'bearer';
 
   async function create(data: FormData) {
     const install = status.install_id!;
@@ -454,17 +569,23 @@ function StartConnection({ status, org }: Props) {
         : undefined;
     const method = clientId ? readText(data, 'client-auth') : '';
     let credential = createdCredential;
-    if (auth !== 'none') {
+    const vault =
+      root?.kind === 'anthropic' && signsIn && storage === 'anthropic_vault'
+        ? readVaultTarget(data, projects)
+        : undefined;
+    const presetOAuth =
+      preset.url && sameEndpoint(preset.url, confirmed!.url) ? preset.oauth : undefined;
+    if (signsIn) {
       const type = auth === 'oauth' ? 'mcp-oauth' : 'mcp-bearer';
       const config = {
         url: confirmed!.url,
         ...(type === 'mcp-oauth' && {
           registration_mode: registration,
           ...(clientId && { client_id: clientId, token_endpoint_auth_method: method || 'none' }),
-          ...(preset.name === 'Notion' && { extra_parameters: { prompt: 'consent' } }),
-          ...(preset.name === 'Angler MCP' && {
-            scopes: ['openid', 'email'],
-            extra_parameters: { access_type: 'offline', prompt: 'consent' },
+          // A preset's OAuth settings belong to its server: not to a URL changed under Advanced.
+          ...(presetOAuth?.scopes?.length && { scopes: presetOAuth.scopes }),
+          ...(presetOAuth?.extra_parameters && {
+            extra_parameters: presetOAuth.extra_parameters,
           }),
         }),
       };
@@ -472,9 +593,23 @@ function StartConnection({ status, org }: Props) {
         type,
         config,
         name: confirmed!.name,
-        groups: 'all' as const,
-        sharing: { projects: 'none' as const },
+        // Created under a runner: its group, plus the runners chosen here.
+        groups: bindsToGroup(root, scoped)
+          ? [
+              root!.key,
+              ...(vault ? [] : others)
+                .filter(({ key }) => alsoAllow.includes(key))
+                .map(({ key }) => key),
+            ]
+          : ('all' as const),
+        // A vault credential is shared with exactly the project whose vault holds it.
+        sharing: vault ? { projects: [vault.project] } : { projects: 'none' as const },
         label: readText(data, 'connection-label') || 'destructive',
+        ...(vault && {
+          storage: 'anthropic_vault' as const,
+          provider_id: vault.provider_id,
+          vault_name: vault.vault_name,
+        }),
       };
       const identity = await runnerVaultIdentity(org, install);
       if (!credential) {
@@ -493,13 +628,12 @@ function StartConnection({ status, org }: Props) {
     const connection = await request<Connection>('/mcp-servers', 'POST', {
       ...confirmed,
       ...(credential && { credential_id: credential.id }),
+      ...((inAnthropicVault(credential) || auth === 'linked') && { storage: 'anthropic_vault' }),
       sharing: { projects: 'none' },
     });
     if (credential) rememberConnection(credential.id, connection.id);
     await client.invalidateQueries({ queryKey: ['runner-proxy', install] });
-    await navigate({
-      to: '/runner/connections/$connection',
-      params: { connection: connection.id },
+    await navigate(`/runner/connections/${encodeURIComponent(connection.id)}`, {
       search: { tab: auth === 'oauth' ? 'connect' : 'tools' },
       replace: true,
     });
@@ -559,13 +693,69 @@ function StartConnection({ status, org }: Props) {
               <Input type="password" name="token" autoComplete="new-password" />
             </Field>
           )}
-          {auth === 'bearer' && preset.name === 'Meta Ads' && (
+          {auth === 'bearer' && preset.id === 'meta-ads' && (
             <p className="text-sm text-fg-muted">
               Ask your Meta Business administrator for an access token for the intended ad account
               and permissions.
             </p>
           )}
-          {auth !== 'none' && (
+          {auth === 'linked' && (
+            <p className="text-sm text-fg-muted">
+              A linked Console vault holds its credential. Runbook stores no credential for it, and
+              Anthropic signs in to the server. A linked vault shared with your projects must hold a
+              credential for this URL. Runbook lists its tools without signing in. If the server
+              needs a sign-in for that, enter them by hand under Tools.
+            </p>
+          )}
+          {signsIn && root?.kind === 'anthropic' && (
+            <>
+              <Field label="Storage">
+                <select
+                  className={selectClasses}
+                  value={storage}
+                  disabled={busy || Boolean(createdCredential)}
+                  onChange={(event) =>
+                    setStorage(event.target.value as 'runbook' | 'anthropic_vault')
+                  }
+                >
+                  <option value="runbook">Runbook (our vault)</option>
+                  <option value="anthropic_vault">Anthropic vault</option>
+                </select>
+              </Field>
+              {storage === 'anthropic_vault' && (
+                <VaultTargetFields
+                  status={status}
+                  projects={projects}
+                  disabled={busy || Boolean(createdCredential)}
+                />
+              )}
+            </>
+          )}
+          {signsIn && bindsToGroup(root, scoped) && (
+            <fieldset className="grid gap-2 rounded-md border border-border p-3">
+              <legend className="px-1 text-sm font-medium">Runners</legend>
+              <p className="text-sm text-fg-muted">Used by {root!.title}.</p>
+              {(storage === 'anthropic_vault' ? [] : others).map((other) => (
+                <label className="flex gap-2 text-sm" key={other.key}>
+                  <input
+                    type="checkbox"
+                    className="accent-accent"
+                    checked={alsoAllow.includes(other.key)}
+                    disabled={busy || Boolean(createdCredential)}
+                    onChange={(event) =>
+                      setAlsoAllow((current) =>
+                        event.target.checked
+                          ? [...current, other.key]
+                          : current.filter((key) => key !== other.key),
+                      )
+                    }
+                  />
+                  Also allow {other.title}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {signsIn && (
             <details className="grid gap-3 rounded-md border border-border p-3">
               <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
               <p className="my-2 text-sm text-fg-muted">
@@ -609,7 +799,7 @@ function StartConnection({ status, org }: Props) {
                 <select
                   name="connection-label"
                   className={selectClasses}
-                  defaultValue={['GitHub', 'Linear'].includes(preset.name) ? 'read' : 'destructive'}
+                  defaultValue={preset.defaultLabel ?? 'destructive'}
                   disabled={busy}
                 >
                   <option value="read">Read</option>
@@ -647,20 +837,20 @@ function StartConnection({ status, org }: Props) {
         <>
           <FormSection title="Choose a system">
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {presets.map((option, index) => (
+              {choices.map((option) => (
                 <label
-                  key={option.name}
-                  htmlFor={`connection-preset-${index}`}
-                  className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-3 ${presetIndex === index ? 'border-accent bg-accent-subtle' : 'border-border hover:bg-surface-raised'}`}
+                  key={option.id}
+                  htmlFor={`connection-preset-${option.id}`}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-3 ${preset.id === option.id ? 'border-accent bg-accent-subtle' : 'border-border hover:bg-surface-raised'}`}
                 >
                   <input
-                    id={`connection-preset-${index}`}
+                    id={`connection-preset-${option.id}`}
                     name="preset"
                     type="radio"
                     className="mt-1 accent-accent"
-                    checked={presetIndex === index}
+                    checked={preset.id === option.id}
                     onChange={() => {
-                      setPresetIndex(index);
+                      setPresetId(option.id);
                       setAuth(option.auth);
                       setRegistration('dynamic');
                       setError('');
@@ -676,11 +866,11 @@ function StartConnection({ status, org }: Props) {
             </div>
           </FormSection>
           <FormSection title="Connection details">
-            <div key={presetIndex} className="grid gap-3">
+            <div key={preset.id} className="grid gap-3">
               {preset.url && (
                 <p className="text-sm break-all text-fg-muted">Destination {preset.url}</p>
               )}
-              {preset.name === 'Notion' && auth === 'oauth' && (
+              {preset.id === 'notion' && auth === 'oauth' && (
                 <p className="text-sm text-fg-muted">
                   Expect a Notion sign-in domain. You’ll confirm the exact domain after discovery.
                 </p>
@@ -695,19 +885,15 @@ function StartConnection({ status, org }: Props) {
                   <option value="oauth">OAuth</option>
                   <option value="bearer">Bearer token</option>
                   <option value="none">No authentication</option>
+                  {root?.kind === 'anthropic' && (
+                    <option value="linked">Credential in a linked Console vault</option>
+                  )}
                 </select>
               </Field>
               {!preset.url && (
-                <>
-                  {preset.name === 'Angler MCP' && (
-                    <p className="text-sm text-fg-muted">
-                      Ask your Angler deployment administrator for its HTTPS MCP URL.
-                    </p>
-                  )}
-                  <Field label="MCP server URL">
-                    <Input name="url" inputMode="url" placeholder="https://mcp.example.com/mcp" />
-                  </Field>
-                </>
+                <Field label="MCP server URL">
+                  <Input name="url" inputMode="url" placeholder="https://mcp.example.com/mcp" />
+                </Field>
               )}
               <details className="grid gap-3 rounded-md border border-border p-3">
                 <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
@@ -715,7 +901,7 @@ function StartConnection({ status, org }: Props) {
                   Use the standard HTTP transport unless your server requires server-sent events.
                 </p>
                 <Field label="Connection name">
-                  <Input name="name" defaultValue={preset.name === 'Custom' ? '' : preset.name} />
+                  <Input name="name" defaultValue={preset.id === 'custom' ? '' : preset.name} />
                 </Field>
                 {preset.url && (
                   <Field label="MCP server URL">
@@ -751,7 +937,7 @@ function ConnectionDetail({
   projects,
   tab,
 }: Props & { connection: Connection; credential?: Credential; tab?: string }) {
-  const navigate = useNavigate();
+  const navigate = useRunnerNavigate();
   const mutation = useRunnerMutation(status);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -766,6 +952,14 @@ function ConnectionDetail({
     status.groups.some((group) => group.projects.includes(project.id)),
   );
   const path = `/mcp-servers/${connection.id}`;
+  // Anthropic holds the secret (design §6.6): Runbook can't test it, and rotation writes there.
+  const vaulted = inAnthropicVault(credential);
+  // A vault credential is shared with exactly one project; its connection can serve only that one.
+  const vaultProject =
+    vaulted && Array.isArray(credential?.sharing.projects)
+      ? credential.sharing.projects[0]
+      : undefined;
+  const projectTitle = (id: string) => projects.find((project) => project.id === id)?.title ?? id;
   const credentialPath = `/credentials/${credential?.id ?? '-'}`;
   const setupActive =
     !connection.pinned_snapshot_id ||
@@ -775,9 +969,7 @@ function ConnectionDetail({
   const next = (page: string) => {
     setMessage('');
     setError('');
-    return navigate({
-      to: '/runner/connections/$connection',
-      params: { connection: connection.id },
+    return navigate(`/runner/connections/${encodeURIComponent(connection.id)}`, {
       search: { tab: page },
       replace: true,
     });
@@ -842,6 +1034,9 @@ function ConnectionDetail({
               {connectionStatus(credential, connection.credential_id)} ·{' '}
               {connection.transport === 'sse' ? 'Server-sent events' : 'Streamable HTTP'}
             </p>
+            {credential && inAnthropicVault(credential) && (
+              <VaultStorageSummary credential={credential} projects={projects} />
+            )}
             {credential?.type === 'mcp-oauth' && credential.status !== 'revoked' && (
               <OAuthCredentialActions
                 credential={credential}
@@ -860,7 +1055,11 @@ function ConnectionDetail({
                   variant="secondary"
                   onClick={() => setRotating(!rotating)}
                 >
-                  {rotating ? 'Cancel token entry' : 'Replace bearer token'}
+                  {rotating
+                    ? 'Cancel token entry'
+                    : vaulted
+                      ? 'Rotate bearer token'
+                      : 'Replace bearer token'}
                 </Button>
                 {rotating && (
                   <RunnerForm
@@ -883,11 +1082,13 @@ function ConnectionDetail({
                             identityKey: await runnerVaultIdentity(org, install),
                           },
                         );
-                        await mutation.mutateAsync({
-                          path: credentialPath + '/test',
-                          method: 'POST',
-                          body: {},
-                        });
+                        // The vault rotates an Anthropic copy in place; there's nothing local to test.
+                        if (!vaulted)
+                          await mutation.mutateAsync({
+                            path: credentialPath + '/test',
+                            method: 'POST',
+                            body: {},
+                          });
                         setRotating(false);
                         setMessage('Bearer token saved.');
                       });
@@ -905,29 +1106,31 @@ function ConnectionDetail({
             )}
             {editable && (
               <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="secondary"
-                  disabled={
-                    mutation.isPending ||
-                    Boolean(connection.credential_id && credential?.status !== 'active')
-                  }
-                  onClick={() =>
-                    void perform(async () => {
-                      const response = (await mutation.mutateAsync({
-                        path: credential ? credentialPath + '/test' : path + '/discover',
-                        method: 'POST',
-                        body: {},
-                      })) as { ok?: boolean };
-                      setMessage(
-                        response.ok === false
-                          ? 'Connection test failed.'
-                          : 'Connection test passed.',
-                      );
-                    })
-                  }
-                >
-                  <ShieldCheck aria-hidden /> Test connection
-                </Button>
+                {!vaulted && (
+                  <Button
+                    variant="secondary"
+                    disabled={
+                      mutation.isPending ||
+                      Boolean(connection.credential_id && credential?.status !== 'active')
+                    }
+                    onClick={() =>
+                      void perform(async () => {
+                        const response = (await mutation.mutateAsync({
+                          path: credential ? credentialPath + '/test' : path + '/discover',
+                          method: 'POST',
+                          body: {},
+                        })) as { ok?: boolean };
+                        setMessage(
+                          response.ok === false
+                            ? 'Connection test failed.'
+                            : 'Connection test passed.',
+                        );
+                      })
+                    }
+                  >
+                    <ShieldCheck aria-hidden /> Test connection
+                  </Button>
+                )}
                 {(!connection.credential_id || credential?.status === 'active') && (
                   <Button variant="secondary" onClick={() => void next('tools')}>
                     Review tools
@@ -959,7 +1162,7 @@ function ConnectionDetail({
                     }
                     void perform(async () => {
                       await mutation.mutateAsync({ path, method: 'DELETE' });
-                      await navigate({ to: '/runner/connections' });
+                      await navigate('/runner/connections');
                     });
                   }}
                 >
@@ -994,10 +1197,21 @@ function ConnectionDetail({
                   event.preventDefault();
                   const fields = new FormData(event.currentTarget);
                   const sharing = readShare(fields, 'sharing', connection.sharing, projects);
+                  if (
+                    vaultProject &&
+                    (!Array.isArray(sharing.projects) ||
+                      sharing.projects.some((id) => id !== vaultProject))
+                  ) {
+                    setMessage('');
+                    setError(
+                      `Share it with ${projectTitle(vaultProject)} only: its credential is in that project’s Anthropic vault.`,
+                    );
+                    return;
+                  }
                   void perform(async () => {
                     await mutation.mutateAsync({ path, method: 'PATCH', body: { sharing } });
                     setRetrySharing(undefined);
-                    if (credential && fields.get('share-credential') === 'on') {
+                    if (credential && !vaulted && fields.get('share-credential') === 'on') {
                       try {
                         await shareCredential(sharing);
                       } catch (problem) {
@@ -1009,8 +1223,23 @@ function ConnectionDetail({
                   });
                 }}
               >
-                <ShareFields projects={projects} initial={connection.sharing} />
-                {credential && (
+                {vaultProject && (
+                  <p className="text-sm">
+                    Its credential is in {projectTitle(vaultProject)}’s Anthropic vault and stays
+                    shared with {projectTitle(vaultProject)} only. Agents in other projects can’t
+                    use it, so share this connection with that project.
+                  </p>
+                )}
+                <ShareFields
+                  key={vaultProject ?? 'shared'}
+                  projects={projects}
+                  initial={
+                    vaultProject && connection.sharing.projects === 'none'
+                      ? { projects: [vaultProject] }
+                      : connection.sharing
+                  }
+                />
+                {credential && !vaulted && (
                   <label className="flex items-start gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -1062,24 +1291,23 @@ function ConnectionDetail({
                   to grant specific tools.
                 </p>
                 {eligibleProjects.map((project) => (
-                  <Link
+                  <RunnerLink
                     key={project.id}
                     className={textLink + ' w-fit text-sm'}
-                    to="/runner/agents/$project"
-                    params={{ project: project.slug }}
+                    to={`/runner/agents/${project.slug}`}
                     search={{ connection: connection.id }}
                   >
                     Choose an agent in {project.title}
-                  </Link>
+                  </RunnerLink>
                 ))}
                 {!eligibleProjects.length && (
-                  <Link
+                  <RunnerLink
                     to="/runner/overview"
                     hash="runner-projects"
                     className={textLink + ' text-sm'}
                   >
                     Allow a shared project on the runner to continue
-                  </Link>
+                  </RunnerLink>
                 )}
               </FormSection>
             )}
@@ -1092,9 +1320,9 @@ function ConnectionDetail({
           </FormSection>
         </TabsContent>
       </Tabs>
-      <Link to="/runner/connections" className={textLink + ' justify-self-start text-sm'}>
+      <RunnerLink to="/runner/connections" className={textLink + ' justify-self-start text-sm'}>
         All connections
-      </Link>
+      </RunnerLink>
     </div>
   );
 }

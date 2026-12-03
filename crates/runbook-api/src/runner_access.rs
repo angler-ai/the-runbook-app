@@ -165,7 +165,7 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value)
     }
     let principal = backends
         .runners()
-        .authenticate(&token_hash(secret))
+        .authenticate(&token_hash(secret), backends.wall_clock_ms())
         .await
         .map_err(runner_error)?
         .ok_or((401, "auth.invalid_credential"))?;

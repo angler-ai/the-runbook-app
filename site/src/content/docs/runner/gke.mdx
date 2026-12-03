@@ -73,11 +73,12 @@ such as a Cloudflare Tunnel or a mutually authenticated TLS endpoint.
 | `runner_image`, `runner_sandbox_image` | The matching release's `ghcr.io/angler-ai/runbook-runner@sha256:…` and `ghcr.io/angler-ai/runbook-sandbox@sha256:…` references, or a private mirror of each by the same digest. The repository names must end in `runbook-runner` and `runbook-sandbox`, or in those names with your `name_prefix`. Verify both attestations with `gh attestation verify oci://IMAGE@DIGEST --repo angler-ai/the-runbook-app` before mirroring. |
 | `runner_google_api_dns` | `vpc` (default) adds a private `googleapis.com` zone to the VPC. `pods` maps the runner's Google API hostnames inside the runner pods only. |
 | `runner_install` | Set `id`, `org_id`, `group_id` and `runner_id` from registration, and a unique lowercase `role_prefix` for this installation. Keep the prefix on upgrades and restores. |
-| `runner_secret_versions` | Map each of the five processes to its own versioned Secret Manager resource `projects/PROJECT/secrets/SECRET/versions/NUMBER`. |
+| `runner_secret_versions` | Map each of the five processes to its own versioned Secret Manager resource `projects/PROJECT/secrets/SECRET/versions/NUMBER`. Add `anthropic` and `anthropic-sandbox` when `runner_anthropic.enabled` is true. |
 | `runner_database_bootstrap_ready` | `false` for the infrastructure apply. Set `true` after the one-time database preparation. |
 | `runner_max_sandbox_pods`, `runner_worker_capacity` | Default 20 and 1. Capacity must fit the sandbox quota. |
 | `runner_dns_ip` | Default `169.254.20.10`. Set to the cluster's NodeLocal DNS IPv4 address when it differs. |
 | `runner_kek_rotation_period` | Vault key rotation interval. |
+| `runner_anthropic` | Optional. Adds the [Anthropic Runner](/runner/anthropic/). Leave `enabled = false` (the default) to keep it off. See [Run the Anthropic Runner on GKE](#run-the-anthropic-runner-on-gke). |
 | `runner_vault_vertex_enabled`, `runner_vertex_targets` | Enable attached Vertex with a dedicated inference service account and list the allowed locations for each model project. [Configure Vertex providers](/runner/models/#vertex-ai-with-the-runners-google-identity). |
 
 Create five JSON secret versions directly in Secret Manager. Each secret is
@@ -114,6 +115,46 @@ check rejects unconditional and conditional grants to the sandbox service
 account, namespace, cluster, workload identity pool, or `allAuthenticatedUsers`.
 Existing clusters must be Autopilot with Dataplane V2, GKE 1.32 or later,
 and the `gvisor` RuntimeClass.
+
+## Run the Anthropic Runner on GKE
+
+The [Anthropic Runner](/runner/anthropic/) is optional. Set it up after the first runner is working. It adds a coordinator Deployment with two replicas. With `self_hosted = true` it also adds a sandbox worker Deployment with two replicas. A retention CronJob deletes old Managed Agents sessions daily at 03:00 UTC.
+
+1. **Enable FQDN network policy on the cluster.** The module allows each Anthropic process to reach its upstream on TCP 443 with an `FQDNNetworkPolicy`, so the cluster needs that custom resource. Turn on GKE FQDN network policy for the existing cluster before you enable the Anthropic Runner. On Autopilot this is a cluster update and may restart nodes. See [GKE FQDN network policies](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/fqdn-network-policies).
+2. **Join the runner.** An organization owner runs `runbook runner join-token --org "$ORG_ID"`. POST to `$CORE_URL/v1/runner-installs/$INSTALL_ID/runners` with that token as the Bearer token, as in [Register the runner](#register-the-runner), and add `"kind": "anthropic"` to the body. Use a group ID that differs from the first runner's. Save the `runner_id` and `claim_token`. Assign the projects to the new group in the core.
+3. **Add the secrets.** Pin seven Secret Manager versions in `runner_secret_versions`, not five: add `anthropic` and `anthropic-sandbox`. Terraform requires both whenever the Anthropic Runner is enabled, even with `self_hosted = false`. The `anthropic` secret holds the coordinator's `CORE_CLAIM_TOKEN` and its peer tokens. The [module guide](https://github.com/angler-ai/the-runbook-app/blob/main/deploy/terraform/gcp-gke/README.md#optional-anthropic-runner) lists every token name and which process holds each end. Update the existing five secrets with the matching tokens too.
+4. **Set the variable and apply.** Use the runner image digest that includes the `anthropic`, `anthropic-sandbox` and `anthropic-retention` commands.
+
+   ```hcl
+   runner_anthropic = {
+     enabled     = true
+     platform    = "claude-api"
+     self_hosted = true
+     runner_id   = "RUNNER_ID"
+     group_id    = "GROUP_ID"
+     capacity    = 20
+   }
+   ```
+
+   `runner_id` and `group_id` must differ from the first runner's. `capacity` is the number of concurrent steps, from 1 to 10000. It defaults to 20. Set `self_hosted = false` to use only Anthropic's cloud sandboxes.
+
+The Claude API key and environment keys stay in the vault. Set them up in the web app and CLI, as the [Anthropic Runner page](/runner/anthropic/#set-up-the-claude-api-platform) shows.
+
+For Claude on Google Cloud, set `platform = "google-cloud"`, `project` to your Claude project and `workspace_id` to its `wrkspc_` workspace. Terraform gives the coordinator and the sandbox worker their own Google service accounts with `roles/claude.user` on that project, through Workload Identity, and no key is stored. [Set up Claude on Google Cloud](/runner/anthropic/#set-up-claude-on-google-cloud) lists the Marketplace subscription, the API to enable and the provider.
+
+```hcl
+runner_anthropic = {
+  enabled      = true
+  platform     = "google-cloud"
+  project      = "CLAUDE_PROJECT_ID"
+  workspace_id = "wrkspc_..."
+  self_hosted  = true
+  runner_id    = "RUNNER_ID"
+  group_id     = "GROUP_ID"
+}
+```
+
+With `runner_google_api_dns = "vpc"`, `claude.googleapis.com` resolves to the restricted VIP, which serves only APIs that VPC Service Controls supports. If requests to Claude fail, use `"pods"`.
 
 ## Prepare Cloud SQL once
 

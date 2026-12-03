@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query';
-import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router';
+import { useParams, useNavigate, useSearch, Link, Navigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { useMe } from '../../api/hooks';
@@ -25,7 +25,21 @@ import {
   type Connection,
   type Environment,
 } from '../runner/resources';
-import { OfflineBanner, projectAllowed, Rows, sentenceCase } from '../runner/presentation';
+import {
+  groupServes,
+  OfflineBanner,
+  projectAllowed,
+  Rows,
+  RunnerOffNote,
+  sentenceCase,
+} from '../runner/presentation';
+import {
+  placement,
+  RunnerLink,
+  UnusedBadge,
+  useRunnerNavigate,
+  useRunnerRoot,
+} from '../runner/roots';
 import { StatusPill } from '../../ui/status/StatusPill';
 import {
   Activity,
@@ -44,6 +58,7 @@ type Profile = {
   id: string;
   name: string;
   model: string;
+  provider_id?: string;
   sharing?: { projects: string | string[] };
 };
 type Usage = { resource_id: string; cost_usd: string | number };
@@ -179,7 +194,10 @@ function ProjectAgents({
   /** Controls shown left of New agent, such as the Runner's project switcher. */
   toolbar?: ReactNode;
 }) {
-  const navigate = useNavigate();
+  const runnerNavigate = useRunnerNavigate();
+  const { root, roots, scoped } = useRunnerRoot();
+  // Several runners: only this runner's agents.
+  const placed = (agent: Agent) => placement(({ key }) => key === agent.group_id, root, roots);
   const path = `/projects/${project.id}/agents`;
   const listQuery = useRunnerQuery<Items<Agent>>(status, path);
   const [newAgent, setNewAgent] = useState(false);
@@ -191,6 +209,10 @@ function ProjectAgents({
 
   const [page, setPage] = useState(0);
   const profiles = useRunnerQuery<Items<Profile>>(status, '/profiles');
+  const providerList = useRunnerQuery<Items<{ id: string; type: string }>>(status, '/providers');
+  const providerTypes = Object.fromEntries(
+    (providerList.data?.items ?? []).map((provider) => [provider.id, provider.type]),
+  );
   const shared = (profiles.data?.items ?? []).filter(
     ({ sharing }) =>
       sharing?.projects === 'all' ||
@@ -209,7 +231,7 @@ function ProjectAgents({
   const sharedConnections =
     connections.data?.items.filter((item) => sharedWith(item.sharing, project.id)) ?? [];
   const guided = sharedConnections.find(({ id }) => id === guidedConnection);
-  const agents = listQuery.data?.items ?? [];
+  const agents = (listQuery.data?.items ?? []).filter((agent) => placed(agent).shown);
   const visible = selectedId ? [] : agents.slice(page * 20, page * 20 + 20);
   const detail = useRunnerQuery<Agent>(status, `${path}/${selectedId ?? '-'}`, Boolean(selectedId));
   const selected = detail.data ?? agents.find((agent) => agent.id === selectedId);
@@ -227,22 +249,41 @@ function ProjectAgents({
       runnerQueryOptions<ActivityData>(status, `${path}/${agent.id}/activity`),
     ),
   });
-  const groups = status.groups.filter((group) => group.projects.includes(project.id));
+  // Under a runner, new agents default to its group (listed first).
+  const groups = status.groups
+    .filter((group) => group.projects.includes(project.id))
+    .sort((a, b) => Number(b.id === root?.key) - Number(a.id === root?.key));
   const mutation = useRunnerMutation(status);
   const online = status.status === 'online';
+  // An agent opened under another runner (older links land on the first one)
+  // moves to its own runner's root.
+  const home = selected && roots.find(({ key }) => key === selected.group_id);
+  if (scoped && home && home.key !== root?.key) {
+    return (
+      <Navigate
+        to={`/runner/${encodeURIComponent(home.key)}/agents/${project.slug}/${selected!.id}` as '/'}
+        search={
+          {
+            ...(tab && { tab }),
+            ...(guidedConnection && { connection: guidedConnection }),
+          } as never
+        }
+        replace
+      />
+    );
+  }
   return (
     <div className="grid w-full gap-4">
       {!online && <OfflineBanner offline>{null}</OfflineBanner>}
       {selectedId ? (
         <div className="grid gap-3">
-          <Link
-            to="/runner/agents/$project"
-            params={{ project: project.slug }}
+          <RunnerLink
+            to={`/runner/agents/${project.slug}`}
             search={guidedConnection ? { connection: guidedConnection } : {}}
             className="w-fit text-sm font-medium text-accent underline-offset-4 hover:underline"
           >
             {project.title} agents
-          </Link>
+          </RunnerLink>
           {selected && (
             <div>
               <h2 className="text-lg font-semibold">{selected.name}</h2>
@@ -262,6 +303,7 @@ function ProjectAgents({
               cost={cost?.get(selected.id) ?? (cost ? 0 : undefined)}
               groups={groups}
               profiles={shared}
+              providerTypes={providerTypes}
               environments={environments.data?.items ?? []}
               connections={sharedConnections}
               guided={guided}
@@ -330,9 +372,7 @@ function ProjectAgents({
                   method: 'POST',
                   body: input,
                 })) as { id: string };
-                await navigate({
-                  to: '/runner/agents/$project/$agent',
-                  params: { project: project.slug, agent: result.id },
+                await runnerNavigate(`/runner/agents/${project.slug}/${result.id}`, {
                   search: guidedConnection
                     ? { tab: 'configuration', connection: guidedConnection }
                     : {},
@@ -353,20 +393,27 @@ function ProjectAgents({
               return {
                 id: agent.id,
                 cells: [
-                  <Link
-                    to="/runner/agents/$project/$agent"
-                    params={{ project: project.slug, agent: agent.id }}
-                    search={
-                      guidedConnection ? { tab: 'configuration', connection: guidedConnection } : {}
-                    }
-                    className="font-medium text-accent underline-offset-4 hover:underline"
-                  >
-                    {agent.name}
-                  </Link>,
-                  <StatusPill
-                    status={agent.status === 'active' ? 'succeeded' : 'paused'}
-                    label={sentenceCase(agent.status)}
-                  />,
+                  <div className="grid justify-items-start gap-1">
+                    <RunnerLink
+                      to={`/runner/agents/${project.slug}/${agent.id}`}
+                      search={
+                        guidedConnection
+                          ? { tab: 'configuration', connection: guidedConnection }
+                          : {}
+                      }
+                      className="font-medium text-accent underline-offset-4 hover:underline"
+                    >
+                      {agent.name}
+                    </RunnerLink>
+                    <UnusedBadge unused={placed(agent).unused} />
+                  </div>,
+                  <span className="flex flex-wrap items-start gap-2">
+                    <StatusPill
+                      status={agent.status === 'active' ? 'succeeded' : 'paused'}
+                      label={sentenceCase(agent.status)}
+                    />
+                    {groupServes(status, agent.group_id, project.id) ? null : <RunnerOffNote />}
+                  </span>,
                   profile
                     ? `${profile.name} (${profile.model})`
                     : agent.config?.profiles?.length
@@ -432,6 +479,7 @@ function AgentDetail({
   cost,
   groups,
   profiles,
+  providerTypes,
   environments,
   connections,
   guided,
@@ -447,8 +495,9 @@ function AgentDetail({
   slug: string;
   tab?: string;
   cost?: number;
-  groups: { id: string; name: string }[];
+  groups: { id: string; name: string; kind?: string }[];
   profiles: Profile[];
+  providerTypes?: Record<string, string>;
   environments: Environment[];
   connections: Connection[];
   guided?: Connection;
@@ -458,7 +507,7 @@ function AgentDetail({
   edit: boolean;
   projectAdmin: boolean;
 }) {
-  const navigate = useNavigate({ from: '/runner/agents/$project/$agent' });
+  const navigate = useNavigate();
   const selectedTab = detailTabs.some(([id]) => id === tab) ? tab : 'activity';
   const activity = useRunnerQuery<ActivityData>(
     status,
@@ -501,7 +550,11 @@ function AgentDetail({
     <Tabs
       value={selectedTab}
       onValueChange={(value) =>
-        void navigate({ search: { tab: value, connection: guidedConnection }, replace: true })
+        void navigate({
+          to: '.',
+          search: { tab: value, connection: guidedConnection } as never,
+          replace: true,
+        })
       }
     >
       <TabsList aria-label="Agent details">
@@ -535,6 +588,7 @@ function AgentDetail({
           admin={admin}
           groups={groups}
           profiles={profiles}
+          providerTypes={providerTypes}
           environments={environments}
           connections={connections}
           projectId={projectId}

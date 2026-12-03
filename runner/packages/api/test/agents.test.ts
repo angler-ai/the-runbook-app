@@ -4,6 +4,8 @@ import { gatewayResources } from '../src/resources/gateway.ts';
 import { expect, it } from 'vitest';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 import { computeCeiling, credentialAllowed, loadCeiling, saveAgentVersion } from '../src/resources/agents.ts';
+import type { AgentDirectoryEntry } from '@runbook/runner-shared/contracts/core';
+import { syncDirectory } from '../src/directory-sync.ts';
 
 const config = {
   profiles: ['profile'],
@@ -280,6 +282,123 @@ it.skipIf(!hasTestDatabase)('agent saves pin the project skill body for the capa
     capability.agent_version = (edit.body as { version_id: string }).version_id;
     expect((await load()).body).toMatchObject({ skill_pins: [skill] });
     expect(reads).toHaveLength(2);
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('directory_ceiling_carries_runner_kind', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO groups(group_id,name,projects) VALUES ('rg_anthropic','anthropic','["p"]'),
+      ('rg_native','native','["p"]');
+      INSERT INTO agents(id,project_id,group_id,name,status) VALUES ('claude','p','rg_anthropic','claude','active'),
+        ('native','p','rg_native','native','active')`);
+    for (const agentId of ['claude', 'native']) {
+      await saveAgentVersion(pool, { agentId, projectId: 'p', actorId: 'user', config: { ...config, profiles: [], credentials: [] },
+        ceiling: { profiles: [], credentials: [], tools: [], hosts: [], max_cost_usd: 1, max_tokens: 100, timeout_s: 60 } });
+    }
+    const entries = new Map<string, AgentDirectoryEntry>();
+    // The core's group registry carries each group's kind, fixed when its runner joined.
+    const fetcher = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).endsWith('/groups')) {
+        return Response.json({ install_id: 'install', groups: [{ id: 'rg_anthropic', kind: 'anthropic', name: 'anthropic',
+          projects: ['p'] }, { id: 'rg_native', kind: 'native', name: 'native', projects: ['p'] }] });
+      }
+      const entry = JSON.parse(init?.body as string) as AgentDirectoryEntry;
+      entries.set(entry.agent_id, entry);
+      return new Response(null, { status: 204 });
+    };
+    await syncDirectory(pool, { coreUrl: 'https://core.example', installId: 'install', token: 'test', orgId: 'org', fetch: fetcher });
+    expect((await pool.query('SELECT group_id, kind FROM groups ORDER BY group_id')).rows)
+      .toEqual([{ group_id: 'rg_anthropic', kind: 'anthropic' }, { group_id: 'rg_native', kind: 'native' }]);
+    expect(entries.get('claude')?.ceiling.runner_kind).toBe('anthropic');
+    expect(entries.get('native')?.ceiling).not.toHaveProperty('runner_kind');
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('agent_on_runner_disabled_for_project_is_refused', async () => {
+  // Task 16c: an org admin turned the runner off for project q (its group serves only p).
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO groups(group_id,name,projects) VALUES ('g','Group','["p"]')`);
+    const claims = {
+      session_hash: 'browser', org_id: 'org', org_role: 'owner', principal: 'human', scopes: ['runner:read', 'runner:admin'],
+      project_roles: { p: 'admin', q: 'admin' }, user_id: 'owner',
+    } as unknown as UserAssertionClaims;
+    const resolver = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = (method: string, path: string, body?: unknown) =>
+      resolver({ method, target: `/runner/v1${path}`, claims, body });
+    const agent = { name: 'checks', group_id: 'g', status: 'active' };
+    await expect(call('POST', '/projects/q/agents', agent)).rejects.toMatchObject({
+      status: 409, code: 'agent.runner_disabled_for_project',
+    });
+    await expect(call('POST', '/projects/q/agents', { ...agent, status: 'draft' })).rejects.toMatchObject({
+      code: 'agent.runner_disabled_for_project',
+    });
+    // An unknown group is still a plain denial.
+    await expect(call('POST', '/projects/p/agents', { ...agent, group_id: 'missing' })).rejects.toMatchObject({
+      status: 403, code: 'auth.denied',
+    });
+    const saved = await call('POST', '/projects/p/agents', agent);
+    expect(saved.status).toBe(201);
+    const { id } = saved.body as { id: string };
+    // Turned off for p later: no new version is published, but pausing still works.
+    await db.admin().query(`UPDATE groups SET projects = '[]' WHERE group_id = 'g'`);
+    await expect(call('PATCH', `/projects/p/agents/${id}`, { description: 'new' })).rejects.toMatchObject({
+      code: 'agent.runner_disabled_for_project',
+    });
+    expect((await call('PATCH', `/projects/p/agents/${id}`, { status: 'paused' })).status).toBe(200);
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('all_projects_group_allows_a_project_created_after_the_last_sync', async () => {
+  // Task 16c: the core's registry lists the org's projects as of the last
+  // sync; a group marked all_projects also serves a project created since.
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO groups(group_id,name,projects) VALUES ('g','Group','[]')`);
+    const registry = (all: boolean) => async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).endsWith('/groups')) {
+        return Response.json({ install_id: 'install', groups: [{ id: 'g', kind: 'native', name: 'Group',
+          all_projects: all, projects: ['p'] }] });
+      }
+      synced.push((JSON.parse(init?.body as string) as AgentDirectoryEntry).project_id);
+      return new Response(null, { status: 204 });
+    };
+    const synced: string[] = [];
+    const options = (all: boolean) => ({ coreUrl: 'https://core.example', installId: 'install', token: 'test',
+      orgId: 'org', fetch: registry(all) });
+    await syncDirectory(pool, options(true));
+    expect((await pool.query('SELECT all_projects, projects FROM groups')).rows)
+      .toEqual([{ all_projects: true, projects: ['p'] }]);
+    const claims = {
+      session_hash: 'browser', org_id: 'org', org_role: 'owner', principal: 'human', scopes: ['runner:read', 'runner:admin'],
+      project_roles: { p: 'admin', q: 'admin' }, user_id: 'owner',
+    } as unknown as UserAssertionClaims;
+    const resolver = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = (method: string, path: string, body?: unknown) =>
+      resolver({ method, target: `/runner/v1${path}`, claims, body });
+    // q is newer than the registry's list, but the group serves every project.
+    const saved = await call('POST', '/projects/q/agents', { name: 'checks', group_id: 'g', status: 'active' });
+    expect(saved.status).toBe(201);
+    const { id } = saved.body as { id: string };
+    expect(((await call('GET', `/projects/q/agents/${id}`)).body as { status: string }).status).toBe('active');
+    await syncDirectory(pool, options(true));
+    expect(synced).toContain('q');
+    // Narrowed to a list without q: the agent is fenced again.
+    await syncDirectory(pool, options(false));
+    expect(((await call('GET', `/projects/q/agents/${id}`)).body as { status: string }).status).toBe('paused');
+    await expect(call('PATCH', `/projects/q/agents/${id}`, { description: 'new' })).rejects.toMatchObject({
+      code: 'agent.runner_disabled_for_project',
+    });
   } finally {
     await db.drop();
   }

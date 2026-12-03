@@ -87,6 +87,47 @@ async fn entry_of<B: Backends>(
         .map(|(_, entry)| entry))
 }
 
+/// Anthropic runner §6.6: the vaults a claimed step's sessions get, when
+/// the step's agent is, by the grant's own test (`claimed_entry`), this
+/// runner's Anthropic agent. Only an Anthropic runner's agent step looks its
+/// agent up, and a failed lookup leaves the field out (logged) rather than failing the read.
+async fn step_vaults<B: Backends>(
+    backends: &B,
+    runner: &RunnerPrincipal,
+    work: &ActorWork<B::Execution>,
+    sr: &StepRunId,
+) -> Option<Vec<String>> {
+    // Only an Anthropic runner's steps get vaults: a native runner's read
+    // never looks its agent up.
+    if runner.kind != RunnerKind::Anthropic {
+        return None;
+    }
+    let agent = runbook_core::grants::target_agent(work, sr)
+        .ok()
+        .flatten()?;
+    let group = runner.group_id.as_ref()?;
+    let entry = match entry_of(backends, runner, Some(agent.clone())).await {
+        Ok(entry) => entry,
+        Err((_, code)) => {
+            backends.warn(
+                "runner",
+                &format!(
+                    "step {sr}: agent lookup for its vaults failed ({code}); read without them"
+                ),
+            );
+            return None;
+        }
+    };
+    let entry = runbook_core::grants::claimed_entry(
+        entry.as_ref(),
+        &agent,
+        group,
+        runner.kind,
+        &work.runtime.scope.project_id,
+    )?;
+    runbook_core::grants::anthropic_vaults(work.runtime.state.compiled().ir(), Some(entry))
+}
+
 /// Claim-token step operations: the claim with the runner checks, then the
 /// usual actor flow under the runner's own principal key.
 pub(crate) async fn step_operation<B: Backends>(
@@ -119,9 +160,18 @@ pub(crate) async fn step_operation<B: Backends>(
         {
             return Err((403, "auth.forbidden"));
         }
-        let body = crate::execution_access::claimed_read::<B>(&store, work, &sr, op, r)
+        // Anthropic runner §6.6: which vaults the step's sessions get.
+        let vaults = if op == "step" {
+            step_vaults(backends, runner, &work, &sr).await
+        } else {
+            None
+        };
+        let mut body = crate::execution_access::claimed_read::<B>(&store, work, &sr, op, r)
             .await
             .map_err(api)?;
+        if let Some(vaults) = vaults {
+            body["anthropic_vaults"] = serde_json::json!(vaults);
+        }
         return Ok((200, body));
     }
     let replay = post_identity(r, &identity.key).map_err(api)?;
@@ -226,8 +276,8 @@ pub(crate) async fn issue<B: Backends>(
     let request: GrantRequest = crate::runners::decode(r)?;
     let (sr, scope, execution) = step_scope(backends, runner, &params["sr"]).await?;
     let store = backends.runners();
-    let runner_group = store
-        .runner_group(&runner.install_id, &request.runner_id)
+    let runner_assignment = store
+        .runner_assignment(&runner.install_id, &request.runner_id)
         .await
         .map_err(runner_error)?;
     let decision_supported = store
@@ -251,7 +301,7 @@ pub(crate) async fn issue<B: Backends>(
         work,
         GrantContext {
             runner,
-            runner_group,
+            runner_assignment,
             decision_supported,
             entry: entry.as_ref(),
             keys: &keys,

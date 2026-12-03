@@ -6,6 +6,8 @@ import type pg from 'pg';
 import type { IngestKeyResponse } from '@runbook/runner-shared/contracts/internal';
 import { AssertionVerifier, type AssertionOptions } from '@runbook/runner-shared/user-assertion';
 import { createLogger, type Logger } from '@runbook/runner-shared/log';
+import { AnthropicVaultService } from './anthropic-vaults.ts';
+import type { AnthropicVaultPlatform } from './anthropic-vault-client.ts';
 import { CoreGrants, type CoreOptions } from './core.ts';
 import { GatewayClient, type GatewayOptions } from './gateway.ts';
 import { VaultIdentity } from './identity.ts';
@@ -33,6 +35,8 @@ export interface VaultOptions {
   oauthProvider?: OAuthProvider;
   vertexIdentity?: VertexIdentity;
   secretManager?: Pick<SecretManager, 'access' | 'assertAllowed'>;
+  /** Managed Agents transport for Anthropic vault storage (tests: a fake's URL or a Google token). */
+  anthropic?: AnthropicVaultPlatform;
   /** How often to renew grants and end revoked releases (ms); 0 disables the timers (tests). */
   renewIntervalMs?: number;
 }
@@ -51,6 +55,8 @@ export class Vault {
   readonly assertions: AssertionVerifier | undefined;
   readonly oauth: OAuthAccessService | undefined;
   readonly releases: ReleaseService | undefined;
+  /** Writes credentials with `anthropic_vault` storage to Managed Agents vaults (design §6.6). */
+  readonly anthropicVaults: AnthropicVaultService;
   private rotating?: Promise<number>;
   private readonly timers: NodeJS.Timeout[] = [];
 
@@ -89,9 +95,11 @@ export class Vault {
       },
     });
     const gateway = options.gateway && new GatewayClient(options.gateway);
+    this.anthropicVaults = new AnthropicVaultService({ pool: this.pool, secrets: this.secrets, orgId: this.orgId, now: this.now,
+      log: this.log, platform: options.anthropic, ...(gateway && { gateway }) });
     this.oauth = gateway && options.gateway ? new OAuthAccessService({
       pool: options.pool, gateway, secrets: this.secrets, now: this.now,
-      identity: this.identity, installId: this.installId, log: this.log,
+      identity: this.identity, installId: this.installId, log: this.log, anthropicVaults: this.anthropicVaults,
       provider: options.oauthProvider ?? new TunneledOAuthProvider(options.gateway.baseUrl, options.gateway.token),
     }) : undefined;
     this.releases =
@@ -103,6 +111,7 @@ export class Vault {
             oauth: this.oauth,
             vertex: this.vertex,
             secrets: this.secrets,
+            anthropicVaults: this.anthropicVaults,
             now: this.now,
             log: this.log,
           })

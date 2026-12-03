@@ -28,4 +28,21 @@ describe('diagnosticMessage (walkthrough #11)', () => {
     expect(text).not.toContain('spec.brand_new');
     expect(text).toBe('The compiler reported a problem with “x”.');
   });
+
+  it('explains a vault selection publish refused, even without a message', () => {
+    expect(
+      diagnosticMessage({
+        code: 'spec.vault_unknown',
+        message: 'spec.vault_unknown',
+        path: '/spec/vaults/1',
+      }),
+    ).toBe(
+      '“vaults.1” isn’t an Anthropic vault this project can use. Create it under Settings › Anthropic › Vaults, share a linked vault with the project, or correct the name.',
+    );
+    expect(
+      diagnosticMessage({ code: 'spec.vault_key_clash', message: '', path: '/spec/vaults/1' }),
+    ).toBe(
+      '“vaults.1” holds a credential for the same MCP server or secret name as another selected vault. Select only one of them.',
+    );
+  });
 });

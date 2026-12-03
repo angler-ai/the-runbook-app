@@ -96,6 +96,8 @@ pub(crate) const GUARD_CODES: &[&str] = &[
     "runner.already_registered",
     "runner.url_mismatch",
     "runner.group_taken",
+    "runner.invalid_stored_kind",
+    "runner.group_kind_mismatch",
     "directory.group_unknown",
     "directory.project_not_allowed",
 ];

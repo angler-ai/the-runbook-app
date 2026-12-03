@@ -142,6 +142,33 @@ describe('AccountSettingsPage under PAT sign-in', () => {
   });
 });
 
+describe('AccountSettingsPage about section', () => {
+  it('shows the version the server runs, linked to its release notes', async () => {
+    server.use(
+      ...baseHandlers(),
+      http.get('*/v1/meta', () =>
+        HttpResponse.json({
+          edition: 'self_hosted',
+          version: '0.1.3',
+          schema: {},
+          capabilities: {},
+        }),
+      ),
+    );
+    tokenStore.set('trb_pat_good');
+
+    renderPage();
+
+    const about = await screen.findByRole('region', { name: 'About' });
+    expect(await within(about).findByText('0.1.3')).toBeInTheDocument();
+    expect(within(about).getByText(/Self-hosted/)).toBeInTheDocument();
+    expect(within(about).getByRole('link', { name: 'Release notes' })).toHaveAttribute(
+      'href',
+      'https://github.com/angler-ai/the-runbook-app/releases/tag/v0.1.3',
+    );
+  });
+});
+
 describe('AccountSettingsPage under cookie session', () => {
   it('manages active sessions (lists, revokes session, revokes other sessions)', async () => {
     let revokeCalled = false;

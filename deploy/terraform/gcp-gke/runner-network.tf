@@ -70,6 +70,7 @@ locals {
     "169.254.169.254/32" = 80
     "169.254.169.252/32" = 988
   }
+  runner_core_origin_roles = setunion(toset(["api", "worker", "sandbox-ctl"]), local.runner_anthropic_roles)
   runner_gateway_internet_exclusions = [
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
     "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
@@ -195,7 +196,7 @@ resource "kubernetes_network_policy_v1" "runner" {
     # Keep the public core origin for issuer verification and the core's
     # canonical routing. Limit access to its module-owned HTTPS ingress IP.
     dynamic "egress" {
-      for_each = var.ingress_enabled && contains(["api", "worker", "sandbox-ctl"], each.key) ? [1] : []
+      for_each = var.ingress_enabled && contains(local.runner_core_origin_roles, each.key) ? [1] : []
       content {
         to {
           ip_block {
@@ -210,7 +211,7 @@ resource "kubernetes_network_policy_v1" "runner" {
     }
 
     dynamic "egress" {
-      for_each = each.key == "vault" || (!var.ingress_enabled && contains(["api", "worker", "sandbox-ctl"], each.key)) ? [1] : []
+      for_each = each.key == "vault" || (!var.ingress_enabled && contains(local.runner_core_origin_roles, each.key)) ? [1] : []
       content {
         to {
           namespace_selector {
@@ -230,7 +231,10 @@ resource "kubernetes_network_policy_v1" "runner" {
     dynamic "egress" {
       for_each = contains(local.runner_google_identities, each.key) ? merge(local.runner_google_cidrs, {
         ("${google_sql_database_instance.postgres.private_ip_address}/32") = 3307
-      }) : {}
+        }) : contains(local.runner_anthropic_google_roles, each.key) ? {
+        "169.254.169.254/32" = 80
+        "169.254.169.252/32" = 988
+      } : {}
       content {
         to {
           ip_block {
@@ -376,7 +380,7 @@ resource "kubernetes_network_policy_v1" "vault_core" {
             content {
               key      = "runbook.dev/process"
               operator = "In"
-              values   = ["api", "worker", "sandbox-ctl", "vault"]
+              values   = concat(["api", "worker", "sandbox-ctl", "vault"], sort(tolist(local.runner_anthropic_roles)))
             }
           }
         }
@@ -385,6 +389,41 @@ resource "kubernetes_network_policy_v1" "vault_core" {
         protocol = "TCP"
         port     = "8080"
       }
+    }
+  }
+}
+
+
+# Standard NetworkPolicy handles the DNS and in-cluster peers. This GKE CRD
+# follows the selected upstream's DNS records for the external HTTPS rule.
+# On google-cloud the pods also reach the GKE metadata server for their
+# Workload Identity tokens (see the runner policy). Assumption, unverified in
+# Google's documentation: with runner_google_api_dns = "vpc", the private
+# googleapis.com zone resolves claude.googleapis.com to the restricted VIP,
+# which serves only VPC Service Controls-supported APIs. Allowing the FQDN
+# follows whatever it resolves to; if the restricted VIP doesn't serve
+# claude.googleapis.com, use "pods" (which aliases only the listed Google API
+# hosts, so claude.googleapis.com resolves publicly) or add a private.googleapis.com
+# record for it. The phase 2 live test on prd confirms which.
+resource "kubernetes_manifest" "runner_anthropic_egress" {
+  count = local.runner_anthropic_enabled ? 1 : 0
+
+  manifest = {
+    apiVersion = "networking.gke.io/v1alpha1"
+    kind       = "FQDNNetworkPolicy"
+    metadata = merge({
+      name = "${var.name_prefix}anthropic-upstream", namespace = local.runner_namespace
+    }, length(var.labels) == 0 ? {} : { labels = var.labels })
+    spec = {
+      podSelector = {
+        matchExpressions = [{
+          key = "runbook.dev/process", operator = "In", values = sort(tolist(local.runner_anthropic_roles))
+        }]
+      }
+      egress = [{
+        matches = [{ name = local.runner_anthropic_google_cloud ? "claude.googleapis.com" : "api.anthropic.com" }]
+        ports   = [{ protocol = "TCP", port = 443 }]
+      }]
     }
   }
 }

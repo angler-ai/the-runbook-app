@@ -713,3 +713,38 @@ describe('the builder graph’s insert points', () => {
     });
   });
 });
+
+describe('the runbook settings: Anthropic vaults', () => {
+  // Design §6.6: `spec.vaults` picks the Anthropic vaults a run's steps use.
+  const unknown: Diagnostic = {
+    path: '/spec/vaults/1',
+    code: 'spec.vault_unknown',
+    message: "The vault at /spec/vaults/1 isn't an Anthropic vault this project can use.",
+    line: 6,
+    column: 5,
+  };
+
+  it('edits the vaults list and shows a publish refusal at the field', async () => {
+    const source = SOURCE.replace('spec:\n', 'spec:\n  vaults: [default, crm]\n');
+    const { user } = await openBuilder({ draft: { source, revision: 4 } }, [unknown]);
+    const settings = document.querySelector<HTMLElement>('[data-slot="settings-panel"]')!;
+    const vaults = within(settings).getByRole('group', { name: 'Anthropic vaults' });
+    expect(within(vaults).getByText(/default vault is used/)).toBeVisible();
+    expect(within(vaults).getByLabelText('Vault 2')).toHaveValue('crm');
+    expect(
+      await within(vaults).findByText(
+        "The vault at /spec/vaults/1 isn't an Anthropic vault this project can use.",
+      ),
+    ).toBeVisible();
+    await user.click(within(vaults).getByRole('button', { name: 'Add a vault' }));
+    await user.type(within(vaults).getByLabelText('Vault 3'), 'marketing-prod');
+    await waitFor(() =>
+      expect(
+        (parseDocument(yamlText()).toJS() as { spec: { vaults?: string[] } }).spec.vaults,
+      ).toEqual(['default', 'crm', 'marketing-prod']),
+    );
+    await act(async () => {
+      await expectNoAxeViolations(settings);
+    });
+  });
+});

@@ -241,7 +241,7 @@ once, so they are for people and have no MCP tool:
 | `revoke_runner_credential` | `runbook runner credential revoke <credential> --json` | Revokes credential access. |
 | `list_runner_providers` | `runbook runner provider list --json` |  |
 | `get_runner_provider` | `runbook runner provider get <id> --json` |  |
-| `create_runner_provider` | `runbook runner provider create --file <json> --json` | Use a model-provider credential ID. Enter its key with credential set. |
+| `create_runner_provider` | `runbook runner provider create --file <json> --json` | Use a model-provider credential ID, or an `api-key` credential ID for type `anthropic-api`. Enter its key with credential set. For `anthropic-google-cloud`, send `project_id`, `workspace_id` and `region`, with no credential. |
 | `update_runner_provider` | `runbook runner provider update <id> --file <json> --json` | Use a model-provider credential ID. Enter its key with credential set. |
 | `delete_runner_provider` | `runbook runner provider delete <id> --json` |  |
 | `list_runner_profiles` | `runbook runner profile list --json` |  |
@@ -259,7 +259,7 @@ once, so they are for people and have no MCP tool:
 | `update_runner_group` | `runbook runner group update <id> --file <json> --json` | Send only public configuration. |
 | `get_runner_policy` | `runbook runner policy get --json` |  |
 | `update_runner_policy` | `runbook runner policy update --file <json> --json` | Accepts budgets, limits and other policy fields. |
-| `set_runner_group_projects` | `runbook runner group projects <group> --file <json> --json` | Pass the full project_ids array. |
+| `set_runner_group_projects` | `runbook runner group projects <group> --file <json> --json` or `--all` | Pass the full project_ids array, or `--all` (all: true) for every project. |
 | `discover_runner_mcp_tools` | `runbook runner mcp-server discover <server> --json` | Returns a snapshot ID for review. |
 | `pin_runner_mcp_snapshot` | `runbook runner mcp-server pin <server> <snapshot> --json` | Pins the selected snapshot. |
 | `label_runner_mcp_tools` | `runbook runner mcp-server label-tools <server> --file <json> --json` | Pass the complete tool_labels map. |
@@ -286,11 +286,38 @@ once, so they are for people and have no MCP tool:
 | `list_runner_budgets` | `runbook runner budgets [--scope <s>] [--blocked] --json` | Every page: spend, cap and blocked steps of each budget. Org admins see all; others see their projects. |
 | `get_runner_usage` | `runbook runner usage [--level <l>] [--period day\|month] [--date YYYY-MM-DD] --json` | Cost and tokens grouped by `org`, `group`, `runner`, `project` (default), `agent` or `step`. |
 | `list_runner_audit` | `runbook runner audit --json` | Every page, with the hash-chain check. Org owners and admins. |
+| `list_runner_vaults` | `runbook runner vault list --provider <provider> --json` | A Claude provider's Anthropic vaults: project vaults, linked and linkable Console vaults. Metadata only. Org owners and admins. |
+| `create_runner_vault` | `runbook runner vault create <name> --provider <provider> --project <p> --json` | Adds a named vault to a project. `default` is created on first use. Each vault holds up to 20 credentials. |
+| `rename_runner_vault` | `runbook runner vault rename <vault> <name> --json` | `default` keeps its name. Runbooks that select the old name fail until republished. |
+| `archive_runner_vault` | `runbook runner vault archive <vault> --json` | An empty project vault only: revoke its credentials first. |
+| `link_runner_vault` | `runbook runner vault link <console_vault> <name> --provider <provider> --project <p> --json` | Org owners. Repeat `--project` for each project that may use it. A linked vault can't be named `default` (each project's own vault). Link it again to refresh its metadata. |
+| `share_runner_vault` | `runbook runner vault share <vault> --project <p> --json` | Org owners. Replaces the linked vault's projects; repeat `--project`. |
+| `unlink_runner_vault` | `runbook runner vault unlink <vault> --json` | Org owners. Runbook forgets the vault; nothing at Anthropic changes. |
+| `get_runner_vault_conflicts` | `runbook runner vault conflicts --project <p> --names <a,b> --json` | Unknown names and keys two selected vaults share, for a runbook's `vaults` list. |
 
 People review proposals: `runbook runner proposal reject <proposal> [--json]`
 rejects one, and approving needs the web app (the server refuses tokens).
 Creating and changing sandbox environments, an agent's limits or
 `environment_id`, and budget or group cost fields also need the web app.
+
+Agents on the Anthropic Runner use a group of kind `anthropic` and a Claude
+provider (`anthropic-api` or `anthropic-google-cloud`). The group's kind is
+fixed when its runner joins, and joining needs a token only a person can
+issue, so there is no MCP tool: an organization owner runs `runbook runner join-token [--org <o>] [--json]` to
+get a single-use join token (valid one hour) for the install, then joins the
+runner with `kind` set to `anthropic`. The token is a secret, so keep it out of
+chat, files and logs. Credentials shared with `groups: "all"` don't reach the
+Anthropic group; list its group ID in the credential's `groups`.
+
+An `mcp-bearer`, `mcp-oauth`, `secret` or `api-key` credential for the
+Anthropic Runner can live in an Anthropic vault instead of Runbook's: create
+it with `"storage": "anthropic_vault"`, `"provider_id"`, an optional
+`"vault_name"` (default `default`) and `"sharing": {"projects": [<one
+project>]}`. `secret` and `api-key` also need `"secret_name"` (with the MCP
+tool, `variable_name`), the environment variable the sandbox sees; these don't
+work in self-hosted sandboxes. The secret is then entered as usual and written
+to the vault; Runbook keeps no copy. A runbook picks the vaults its Anthropic
+steps use with `spec.vaults` (default `[default]`).
 
 Credential types (`runbook runner credential types --json` lists their
 fields): `api-key`, a key the gateway sets as a declared header on requests

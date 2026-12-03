@@ -40,7 +40,7 @@ The summary judge scores from 0 to 3 and reports its score separately. Label abo
 To estimate a Claude run on Vertex AI using the global endpoint:
 
 ```sh
-npm run eval -- --provider vertex --project angler-dev --location global --subject new-loop --dry-run
+npm run eval -- --provider vertex --project example-project --location global --subject new-loop --dry-run
 ```
 
 For a live run, use Google Application Default Credentials and replace `--dry-run` with a positive `--max-usd` ceiling. The CLI obtains short-lived OAuth tokens through ADC. The estimate does not read credentials. Use runner subjects for Vertex evaluations.

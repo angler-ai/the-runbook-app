@@ -289,7 +289,7 @@ export class OAuthAccessService extends OAuthConnection {
     const stale = new Date(d.now().getTime() - day);
     const { rows } = await d.pool.query<{ credential_id: string }>(
       `SELECT o.credential_id FROM credential_oauth o JOIN credentials c ON c.id = o.credential_id
-       WHERE c.status = 'active' AND (o.refresh_failures > 0 OR o.refresh_operation IS NOT NULL OR o.grant_expires_at <= $1 OR
+       WHERE c.status = 'active' AND c.storage = 'runbook' AND (o.refresh_failures > 0 OR o.refresh_operation IS NOT NULL OR o.grant_expires_at <= $1 OR
          (o.refresh_version IS NULL AND (o.access_expires_at <= $1 OR o.access_rejected_since IS NOT NULL)) OR
          (o.refresh_version IS NOT NULL AND o.refreshed_at <= $2) OR (o.grant_expires_at <= $3 AND o.warned_at IS NULL))
        ORDER BY o.refreshed_at LIMIT 100`, [d.now(), stale, cutoff]);

@@ -10,6 +10,8 @@ export interface ToolSnapshot {
   snapshot_id: string;
   hash: string;
   tools: Tool[];
+  /** Entered by hand (a server whose credential is in a linked Console vault), not discovered. */
+  manual?: boolean;
 }
 
 export interface PinnedTools {

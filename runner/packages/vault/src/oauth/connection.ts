@@ -7,6 +7,7 @@ import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core'
 import { oauthAuthorizationUrl, oauthUrl } from '@runbook/runner-shared/oauth-binding';
 import { audit } from '../audit.ts';
 import { VaultError } from '../errors.ts';
+import { assertOAuthMethod, type AnthropicVaultService } from '../anthropic-vaults.ts';
 import type { SecretStore } from '../secrets.ts';
 import type { VaultIdentity } from '../identity.ts';
 import type { GatewayClient } from '../gateway.ts';
@@ -28,6 +29,8 @@ export interface OAuthDeps {
   provider: OAuthProvider;
   identity: VaultIdentity;
   installId?: string;
+  /** Design §6.6: where a connection with `anthropic_vault` storage is written. */
+  anthropicVaults?: AnthropicVaultService;
   now(): Date;
   log: Logger;
 }
@@ -165,13 +168,60 @@ export class OAuthConnection {
     });
   }
 
+  /**
+   * The binding pin a connect continues with. For an Anthropic vault mcp-oauth
+   * credential whose confidential client has no secret here, a dynamic client
+   * is registered again (its new binding pin is returned to the caller) and a
+   * pre-registered one is refused with `oauth.client_secret_required`.
+   */
+  private async clientForReconnect(db: pg.PoolClient, id: string, claims: UserAssertionClaims, pin: unknown):
+    Promise<{ pin: unknown; reregistered: boolean }> {
+    const { d } = this;
+    const credential = await oauthCredential(d.secrets, db, id);
+    const config = credential.config;
+    // An Anthropic vault takes none, client_secret_basic or client_secret_post: refused before any registration or exchange.
+    if (credential.storage === 'anthropic_vault') assertOAuthMethod(config);
+    if (credential.storage !== 'anthropic_vault' || !config.issuer || (config.token_endpoint_auth_method ?? 'none') === 'none') {
+      return { pin, reregistered: false };
+    }
+    const { rowCount } = await db.query(`SELECT 1 FROM credential_secret_versions WHERE credential_id = $1 AND field = 'client_secret'
+      AND destroyed_at IS NULL AND wrapped_dek IS NOT NULL LIMIT 1`, [id]);
+    if (rowCount) return { pin, reregistered: false };
+    if (config.registration_mode !== 'dynamic') {
+      throw new VaultError(409, 'oauth.client_secret_required',
+        'seal the OAuth client secret again before reconnecting: it was handed to the Anthropic vault and not kept');
+    }
+    requirePin(pin, d.secrets.binding(credential).hash);
+    const registration = await registerOAuth(d.provider, config);
+    return inTransaction(db, async () => {
+      await locked(db, id);
+      const current = await oauthCredential(d.secrets, db, id);
+      if (!d.secrets.binding(current).hash.equals(d.secrets.binding(credential).hash)) throw conflict();
+      const next = { ...current.config, client_id: registration.clientId };
+      const updated = { ...current, config: next };
+      const binding = d.secrets.binding(updated);
+      await db.query(`UPDATE credentials SET config = $2, binding = $3, binding_hash = $4, updated_at = $5 WHERE id = $1`,
+        [id, JSON.stringify(next), JSON.stringify(binding.binding), binding.hash, d.now()]);
+      if (registration.secret) await writeSecret(d.secrets, db, updated, 'client_secret', registration.secret, claims.user_id);
+      await db.query('UPDATE credential_oauth SET client_secret_expires_at = $2 WHERE credential_id = $1',
+        [id, registration.secretExpiresAt ?? null]);
+      await audit(db, { actor: { kind: 'user', id: claims.user_id }, action: 'credential.oauth_reregistered', resource_type: 'credential',
+        resource_id: id, runner_id: null, group_id: null, detail: {} });
+      return { pin: binding.hash.toString('base64url'), reregistered: true };
+    });
+  }
+
   async start(id: string, claims: UserAssertionClaims, body: unknown) {
     const session = sessionHash(claims);
     if (claims.fresh_mfa !== true) throw new VaultError(403, 'auth.mfa_step_up', 'OAuth connect requires a fresh second factor');
     const { d } = this;
-    const { binding_hash: pin, authorization_handoff: handoff = '' } = record(body);
+    const { binding_hash: given, authorization_handoff: handoff = '' } = record(body);
     if (typeof handoff !== 'string' || (handoff && !digestPattern.test(handoff))) throw conflict();
     return withRefreshLock(d.pool, id, async (db) => {
+      // Design §6.6: an Anthropic vault connection's client secret went to Anthropic with it. Reconnecting a confidential
+      // client needs one here again for the code exchange: a dynamic client registers again; a pre-registered one's
+      // secret must be sealed again.
+      const { pin, reregistered } = await this.clientForReconnect(db, id, claims, given);
       const { authorization, discarded } = await inTransaction(db, async () => {
         await locked(db, id);
         const credential = await oauthCredential(d.secrets, db, id);
@@ -197,7 +247,7 @@ export class OAuthConnection {
           nonce_hash, session, request_id, String(expires_at_ms), handoff,
         ]);
         const authorization = { authorization_url, expires_at_ms, identity_signature, request_id,
-          nonce_hash, session_hash: session };
+          nonce_hash, session_hash: session, ...(reregistered && { binding_hash: pin }) };
         const discarded = await this.pendingRevocation(db, credential, row);
         await destroyFields(db, id, ['oauth_pending'], now);
         const version = await writeSecret(d.secrets, db, credential, 'oauth_pending', JSON.stringify({
@@ -395,12 +445,28 @@ export class OAuthConnection {
         if (!Number.isFinite(expires.getTime()) || expires <= now || limitMs <= now.getTime()) throw unavailable();
         const limit = Number.isFinite(limitMs) ? new Date(limitMs) : null;
         const grantExpiry = pair.refresh ? limit : new Date(Math.min(expires.getTime(), limitMs));
-        const superseded = await this.revocationRequest(db, credential, row, [pair.access, pair.refresh]);
+        const vaulted = credential.storage === 'anthropic_vault';
+        const superseded = vaulted ? undefined : await this.revocationRequest(db, credential, row, [pair.access, pair.refresh]);
         const generation = row.generation + 1;
         await d.gateway.fenceOAuth(id, generation);
         await destroyFields(db, id, ['oauth_pending', 'access_token', 'refresh_token'], now);
-        const accessVersion = await writeSecret(d.secrets, db, credential, 'access_token', pair.access, claims.user_id);
-        const refreshVersion = pair.refresh ? await writeSecret(d.secrets, db, credential, 'refresh_token', pair.refresh, claims.user_id) : null;
+        let accessVersion: number | null = null;
+        let refreshVersion: number | null = null;
+        let toolsStatus: 'discovered' | 'unknown' | undefined;
+        if (vaulted) {
+          // Design §6.6: the connection goes to the Anthropic vault with its refresh block (Anthropic refreshes it from
+          // now on). The client secret goes with it, and Runbook keeps none of the three.
+          if (!d.anthropicVaults) throw unavailable();
+          const clientSecret = await this.clientSecret(db, credential, row);
+          // The server's tools are listed with the new token (in memory, through the gateway's egress) before the write.
+          toolsStatus = (await d.anthropicVaults.writeOAuth(db, credential, { access: pair.access, refresh: pair.refresh ?? undefined,
+            expiresAt: expires, ...(clientSecret !== undefined && { clientSecret }) }, claims.user_id,
+          { binding: d.secrets.binding(credential).binding, generation })).status;
+          await destroyFields(db, id, ['client_secret'], now);
+        } else {
+          accessVersion = await writeSecret(d.secrets, db, credential, 'access_token', pair.access, claims.user_id);
+          refreshVersion = pair.refresh ? await writeSecret(d.secrets, db, credential, 'refresh_token', pair.refresh, claims.user_id) : null;
+        }
         await db.query(`UPDATE credential_oauth SET generation = $2, connection_hash = $3,
           pending_state = NULL, pending_claim = NULL, pending_version = NULL, access_version = $4, refresh_version = $5,
           access_issued_at = $6, access_expires_at = $7, grant_expires_at = $8, refreshed_at = $6,
@@ -420,7 +486,7 @@ export class OAuthConnection {
             expiry_warning: grantExpiry !== null && grantExpiry.getTime() - now.getTime() <= warningMs, connect_result: 'connected' }), now]);
         await audit(db, { actor: { kind: 'user', id: claims.user_id }, action: 'credential.oauth_connected', resource_type: 'credential',
           resource_id: id, runner_id: null, group_id: null, detail: { generation, account_changed: credential.oauth_status?.account_changed === true } });
-        return { generation, superseded };
+        return { generation, superseded, toolsStatus };
       });
     } catch (error) {
       if (!(error instanceof VaultError && ['oauth.operation_conflict', 'oauth.binding_mismatch'].includes(error.code))) {
@@ -431,7 +497,7 @@ export class OAuthConnection {
     if (prior.superseded) {
       await d.provider.request(prior.superseded.endpoint, prior.superseded.request, false).catch(() => undefined);
     }
-    return { connected: true, generation: prior.generation };
+    return { connected: true, generation: prior.generation, ...(prior.toolsStatus && { tools_status: prior.toolsStatus }) };
   }
 
   private async revocationRequest(db: pg.PoolClient, credential: OAuthCredential, row: ConnectionRow,
@@ -561,6 +627,13 @@ export class OAuthConnection {
         return { ...await this.finishPurge(db, id, row), existed: false, material: undefined, discarded: undefined };
       }
       if (!row.access_version && credential.oauth_status?.connect_result === 'disconnected') return undefined;
+      // Design §6.6: a vault-stored connection's tokens are at Anthropic, which refreshes them: its Anthropic
+      // credential is archived first (any failure refuses the disconnect and changes nothing).
+      let archived: boolean | undefined;
+      if (credential.storage === 'anthropic_vault') {
+        if (!d.anthropicVaults) throw unavailable();
+        archived = await d.anthropicVaults.disconnect(db, credential, { kind: 'user', id: claims.user_id });
+      }
       const now = d.now();
       const generation = row.generation + 1;
       const material = await this.revocationRequest(db, credential, row);
@@ -585,14 +658,16 @@ export class OAuthConnection {
         [id, now, JSON.stringify({ connect_result: purgeUntil ? 'pending_purge' : 'disconnected', purge_until: purgeUntil })]);
       await audit(db, { actor: { kind: 'user', id: claims.user_id }, action: 'credential.oauth_disconnected', resource_type: 'credential',
         resource_id: id, runner_id: null, group_id: null, detail: { generation } });
-      return { material, discarded, existed: row.access_version !== null, purged: !purgeUntil, remaining: purgeUntil ? remaining : 0 };
+      return { material, discarded, existed: row.access_version !== null, purged: !purgeUntil, remaining: purgeUntil ? remaining : 0,
+        archived };
     });
+    const vaulted = pending?.archived !== undefined && { anthropic_archived: pending.archived };
     const discarded = pending?.discarded?.request.body === pending?.material?.request.body
       ? undefined : await this.revokeGrant(pending?.discarded);
     if (!pending?.existed) {
       const credential = await d.secrets.credential(id, db);
       return { revoked: discarded ? discarded.status >= 200 && discarded.status < 300 : credential.oauth_status?.upstream_revoked ?? !pending, gateway_purged: pending?.purged ?? true,
-        pending_purge: pending ? !pending.purged : false, access_token_remaining_ms: pending?.remaining ?? 0 };
+        pending_purge: pending ? !pending.purged : false, access_token_remaining_ms: pending?.remaining ?? 0, ...vaulted };
     }
     const result = await this.revokeGrant(pending.material);
     // Local destruction follows the revocation attempt even if the provider
@@ -604,7 +679,8 @@ export class OAuthConnection {
     const revoked = result !== undefined && result.status >= 200 && result.status < 300;
     await db.query('UPDATE credentials SET oauth_status = oauth_status || $2::jsonb WHERE id = $1',
       [id, JSON.stringify({ upstream_revoked: revoked })]);
-    return { revoked, gateway_purged: pending.purged, pending_purge: !pending.purged, access_token_remaining_ms: pending.remaining };
+    return { revoked, gateway_purged: pending.purged, pending_purge: !pending.purged, access_token_remaining_ms: pending.remaining,
+      ...vaulted };
   }
 
   private async finishPurge(db: pg.PoolClient, id: string, row: ConnectionRow) {

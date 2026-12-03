@@ -30,15 +30,17 @@ export const fixtureStatus = {
   install_id: install,
   last_heartbeat_at: Date.parse('2026-11-22T18:42:00Z'),
   queued_steps: 2,
-  groups: [{ id: group, name: 'Primary', projects: [project.id] }],
+  groups: [{ id: group, name: 'Primary', kind: 'native', projects: [project.id] }],
   runners: [
     {
       id: 'runner_sample',
       group_id: group,
+      kind: 'native',
       name: 'US West',
       status: 'ready',
       running: 3,
       capacity: 12,
+      version: '0.1.1',
     },
   ],
 };
@@ -69,6 +71,26 @@ export const environment = {
   },
   created_at: '2026-11-20T12:00:00Z',
   updated_at: '2026-11-22T12:00:00Z',
+} satisfies Environment;
+/** A self-hosted environment on the Anthropic runner whose queue exists and waits for its environment key. */
+export const selfHostedEnvironment = {
+  ...environment,
+  id: 'environment_self_hosted',
+  name: 'Claude sandbox',
+  image: null,
+  image_digest: 'registry.example.test/sandbox@sha256:' + '7e1c'.repeat(16),
+  image_approved: true,
+  credential_env: {},
+  sandbox: 'self_hosted',
+  managed_agents_environments: [
+    {
+      provider_id: 'provider_claude',
+      ma_environment_id: 'env_01queue',
+      key_bound: false,
+      key_problem: null,
+      state: 'needs_key',
+    },
+  ],
 } satisfies Environment;
 const history = [
   5, 7, 6, 7, 7, 5, 9, 11, 8, 10, 11, 6, 8, 12, 11, 10, 9, 11, 7, 12, 12, 8, 11, 13, 11, 13, 14, 11,
@@ -257,6 +279,8 @@ export const policy = {
   run_max_cost_usd: 10,
   credential_max_age_days: 90,
   time_zone: 'America/Los_Angeles',
+  anthropic_web_tools: false,
+  anthropic_cloud_unrestricted_network: false,
   project_limits: { [project.id]: { cost_per_month_usd: 400, alert_threshold_percent: 75 } },
   default_egress: [{ host: 'warehouse.example.test', label: 'read' }],
 };

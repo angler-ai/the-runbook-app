@@ -26,11 +26,32 @@ fn status_of(text: &str) -> Result<AgentStatus, RunnerError> {
     }
 }
 const COLUMNS: &str = "agent_id, name, project_id, group_id, status, version_id, ceiling";
+/// Whether the runner group (SQL expression `$group`) serves the project
+/// (`$project`), Task 16c: every project of its organization when the
+/// group's `all_projects` is set (the project must exist in the group's
+/// org, so a runner cannot name another org's or a made-up project),
+/// otherwise the projects it lists.
+macro_rules! group_allows {
+    ($group:literal, $project:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM runbook.runner_groups allowing WHERE allowing.id = ",
+            $group,
+            " AND ((allowing.all_projects AND EXISTS (SELECT 1 FROM runbook.project p \
+             WHERE p.project_id = ",
+            $project,
+            " AND p.org_id = allowing.org_id)) \
+             OR EXISTS (SELECT 1 FROM runbook.runner_group_projects gp \
+             WHERE gp.group_id = allowing.id AND gp.project_id = ",
+            $project,
+            ")))"
+        )
+    };
+}
+pub(crate) use group_allows;
 /// An agent counts only while its group still allows its project: removing
 /// a project from a group stops publish resolution, claims and grants at
 /// once, without waiting for the runner's next sync (review M3).
-const GROUP_ALLOWS: &str = "EXISTS (SELECT 1 FROM runbook.runner_group_projects gp \
-     WHERE gp.group_id = runner_agents.group_id AND gp.project_id = runner_agents.project_id)";
+const GROUP_ALLOWS: &str = group_allows!("runner_agents.group_id", "runner_agents.project_id");
 fn entry(row: &tokio_postgres::Row) -> Result<AgentDirectoryEntry, RunnerError> {
     Ok(AgentDirectoryEntry {
         agent_id: row.get(0),
@@ -69,14 +90,18 @@ impl AgentDirectory for PostgresRunners {
                 return Err(RunnerError::Forbidden("directory.group_unknown"));
             };
             let org: String = group.get(0);
-            let allowed = c
-                .query_opt(
-                    "SELECT 1 FROM runbook.runner_group_projects WHERE group_id = $1 AND project_id = $2",
+            let allowed: bool = c
+                .query_one(
+                    concat!(
+                        "SELECT ",
+                        group_allows!("$1::text", "$2::text")
+                    ),
                     &[&entry.group_id.as_str(), &entry.project_id.as_str()],
                 )
                 .await
-                .map_err(store)?;
-            if allowed.is_none() {
+                .map_err(store)?
+                .get(0);
+            if !allowed {
                 return Err(RunnerError::Forbidden("directory.project_not_allowed"));
             }
             // The name lock: two agents racing for one name serialize here.

@@ -1,5 +1,5 @@
-// The Docker install's single-worker heartbeat. Runner API owns the
-// directory credential and reports live leases from the scheduler database.
+// Runner API handles multi-runner heartbeats. Legacy Docker installs use
+// the single-worker heartbeat below.
 import { main } from '/app/packages/api/dist/main.js';
 import { DECISION_CONTRACT, DECISION_CONTRACT_HEADER } from '/app/packages/shared/dist/contracts/core.js';
 import { openPool } from '/app/packages/shared/dist/db.js';
@@ -9,7 +9,7 @@ const {
   RUNNER_ALLOWED_RUNNER_IDS: runner, RUNNER_CAPACITY, RUNNER_SCHEDULER_DATABASE_URL,
 } = process.env;
 await main();
-const database = openPool('scheduler', RUNNER_SCHEDULER_DATABASE_URL);
+const database = process.env.RUNNER_RUNNERS?.trim() ? null : openPool('scheduler', RUNNER_SCHEDULER_DATABASE_URL);
 
 async function heartbeat() {
   const signal = AbortSignal.timeout(5_000);
@@ -60,6 +60,8 @@ function stop() {
   clearTimeout(timer);
   void database.end();
 }
-process.once('SIGTERM', stop);
-process.once('SIGINT', stop);
-void heartbeat();
+if (database) {
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  void heartbeat();
+}

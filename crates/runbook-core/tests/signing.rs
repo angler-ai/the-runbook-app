@@ -41,6 +41,7 @@ fn grant(exp: i64) -> GrantClaims {
         credential_id: Some("cred_1".into()),
         credential_version: Some(2),
         delivery: Some(Delivery::Proxy),
+        anthropic_vaults: None,
         iat: NOW - 5,
         exp,
         jti: "jti-1".into(),

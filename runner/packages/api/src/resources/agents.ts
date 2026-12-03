@@ -102,13 +102,18 @@ export async function loadCeiling(db: pg.Pool | pg.PoolClient, config: AgentConf
   omitUnavailable = false): Promise<AgentCeiling> {
   const [profiles, credentials, servers] = await Promise.all([
     db.query<{ id: string; name: string; model: string; sharing: unknown; provider_sharing: unknown;
-      credential_id: string | null; attached_binding_id: string | null; provider_name: string }>(
-      `SELECT p.id, p.name, p.model, p.sharing, v.sharing AS provider_sharing, v.credential_id, v.attached_binding_id, v.name AS provider_name
+      credential_id: string | null; attached_binding_id: string | null; provider_name: string; provider_type: string }>(
+      `SELECT p.id, p.name, p.model, p.sharing, v.sharing AS provider_sharing, v.credential_id, v.attached_binding_id,
+         v.name AS provider_name, v.type AS provider_type
        FROM profiles p JOIN providers v ON v.id = p.provider_id WHERE p.id = ANY($1)`, [config.profiles]),
 
     db.query<Credential>(
+      // An environment key (design §6.3) and a Claude API provider's key (§6.4) are never agent credentials: they
+      // are left out, so they are unavailable.
       `SELECT id, name, sharing, label, delivery, status FROM credentials
-       WHERE org_id = $2 AND (id = ANY($1) OR id IN (
+       WHERE org_id = $2 AND NOT EXISTS (SELECT 1 FROM environment_versions ek WHERE ek.config->>'environment_key_credential_id' = credentials.id)
+         AND NOT EXISTS (SELECT 1 FROM providers ap WHERE ap.type = 'anthropic-api' AND ap.credential_id = credentials.id)
+         AND (id = ANY($1) OR id IN (
          SELECT v.credential_id FROM profiles p JOIN providers v ON v.id = p.provider_id WHERE p.id = ANY($3)
        ))`,
       [config.credentials.map(({ credential_id }) => credential_id), orgId, config.profiles],
@@ -124,13 +129,16 @@ export async function loadCeiling(db: pg.Pool | pg.PoolClient, config: AgentConf
     server.tools.filter((tool) => !server.never_allowed.includes(tool.name)).map(({ name }) => ({
       server_id: server.id, name, label: server.tool_labels[name] ?? 'destructive' as const,
     })));
+  // A Claude API provider's key is the Anthropic coordinator's (read through the vault's provider-key route), not
+  // the step's: it is shared with no project, so its profiles don't depend on its sharing, and it isn't in the ceiling.
+  const claudeApi = (profile: { provider_type: string }) => profile.provider_type === 'anthropic-api';
   const availableProfiles = profiles.rows.filter((profile) => sharedWith(profile.sharing, projectId) &&
     sharedWith(profile.provider_sharing, projectId) &&
-    (!profile.credential_id || credentials.rows.some((credential) =>
+    (!profile.credential_id || claudeApi(profile) || credentials.rows.some((credential) =>
       credential.id === profile.credential_id && credentialAllowed(credential, projectId, 'model'))));
   const catalog = { profiles: availableProfiles, credentials: credentials.rows, tools };
-  config = { ...config, credentials: [...config.credentials, ...availableProfiles.flatMap(({ credential_id }) =>
-    credential_id ? [{ credential_id, delivery: 'model' as const }] : [])] };
+  config = { ...config, credentials: [...config.credentials, ...availableProfiles.flatMap((profile) =>
+    profile.credential_id && !claudeApi(profile) ? [{ credential_id: profile.credential_id, delivery: 'model' as const }] : [])] };
   if (omitUnavailable) {
     config = {
       ...config,
@@ -149,6 +157,27 @@ export async function loadCeiling(db: pg.Pool | pg.PoolClient, config: AgentConf
     }
   }
   return ceiling;
+}
+
+const ANTHROPIC_PROVIDERS = ['anthropic-api', 'anthropic-google-cloud'];
+
+/**
+ * An agent's profiles must suit its group's runner (design §5.3): only the
+ * Anthropic providers back an `anthropic` group, and the native runner can't
+ * use them.
+ */
+export async function checkProviderKind(db: pg.Pool | pg.PoolClient, groupId: string, profileIds: string[]): Promise<void> {
+  const [{ rows: [group] }, { rows: providers }] = await Promise.all([
+    db.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1', [groupId]),
+    db.query<{ type: string }>(
+      'SELECT DISTINCT v.type FROM profiles p JOIN providers v ON v.id = p.provider_id WHERE p.id = ANY($1::text[])', [profileIds]),
+  ]);
+  const anthropic = group?.kind === 'anthropic';
+  if (providers.some(({ type }) => ANTHROPIC_PROVIDERS.includes(type) !== anthropic)) {
+    throw new HttpError(422, 'agent.provider_kind', anthropic
+      ? 'an agent on the Anthropic runner needs Claude API or Claude on Google Cloud profiles'
+      : 'Claude API and Claude on Google Cloud profiles run only on the Anthropic runner');
+  }
 }
 
 interface AgentVersionInput {

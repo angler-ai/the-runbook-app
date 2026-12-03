@@ -207,6 +207,9 @@ impl Backends for PostgresBackends {
     fn trace_id(&self) -> Option<String> {
         crate::telemetry::active_trace_id()
     }
+    fn warn(&self, component: &str, message: &str) {
+        crate::log::warning(component, message);
+    }
     fn runner_private_networks(&self) -> bool {
         self.runner.private_networks
     }

@@ -3,7 +3,16 @@
 // popover).
 import { PictureAvatar } from '../../ui/status/PictureAvatar';
 import { Link } from '@tanstack/react-router';
-import { Check, ChevronsUpDown, LogOut, Monitor, Moon, Settings, Sun } from 'lucide-react';
+import {
+  Check,
+  ChevronsUpDown,
+  LogOut,
+  Monitor,
+  Moon,
+  Settings,
+  Sun,
+  UserRound,
+} from 'lucide-react';
 import type { ProjectView } from '../../api/hooks';
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/primitives/popover';
 import {
@@ -208,8 +217,8 @@ export function UserMenu({
           to="/settings"
           className="mt-2.5 flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm text-fg hover:bg-hover"
         >
-          <Settings className="size-4 text-fg-muted" aria-hidden="true" />
-          Settings
+          <UserRound className="size-4 text-fg-muted" aria-hidden="true" />
+          Profile
         </Link>
         <Link
           to="/settings/organization"

@@ -4,8 +4,9 @@ use crate::sql::{Columns, D1, D1Error, Row, guard, prepare};
 use runbook_core::{
     credentials::SecretHash,
     runners::{
-        BOOTSTRAP_TTL_MS, InstallRecord, NewInstall, NewRunner, RunnerError, RunnerPrincipal,
-        RunnerPurpose, RunnerStore, install_status, no_install,
+        BOOTSTRAP_TTL_MS, GroupProjects, InstallRecord, JOIN_TOKEN_TTL_MS, NewInstall, NewRunner,
+        RunnerError, RunnerPrincipal, RunnerPurpose, RunnerStore, install_status,
+        join_token_hash_text, no_install,
     },
 };
 use runbook_model::*;
@@ -113,6 +114,30 @@ impl<D: D1> RunnerStore for D1Runners<D> {
         })
     }
 
+    async fn issue_join_token(
+        &self,
+        install: &RunnerInstallId,
+        hash: &str,
+        created_by: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), RunnerError> {
+        let install = install.as_str();
+        let created_at_ms = expires_at_ms - JOIN_TOKEN_TTL_MS;
+        self.db.batch(vec![
+            guard("not_found", "EXISTS (SELECT 1 FROM runner_installs WHERE id = ?)").bind(install),
+            prepare("INSERT INTO runner_join_tokens
+                (token_hash, install_id, org_id, created_by, created_at_ms, expires_at_ms)
+                SELECT ?, id, org_id, ?, ?, ? FROM runner_installs WHERE id = ?")
+                .bind(hash).bind(created_by).bind(created_at_ms).bind(expires_at_ms).bind(install),
+            prepare("INSERT INTO runner_join_token_audit (install_id, org_id, action, actor, occurred_at_ms)
+                SELECT id, org_id, 'runner.join_token_issued', ?, ? FROM runner_installs WHERE id = ?")
+                .bind(created_by).bind(created_at_ms).bind(install),
+        ]).await.map(|_| ()).map_err(|error| match error.guard() {
+            Some("not_found") => RunnerError::NotFound,
+            _ => store(error),
+        })
+    }
+
     async fn join(
         &self,
         install: &RunnerInstallId,
@@ -122,18 +147,34 @@ impl<D: D1> RunnerStore for D1Runners<D> {
     ) -> Result<RunnerId, RunnerError> {
         let group = runner.group_id.as_str();
         let install = install.as_str();
+        let hash = join_token_hash_text(join);
+        let kind = runner.kind.as_str();
         let mut outcomes = self.db.batch(vec![
-            guard("runner.invalid_token", "EXISTS (SELECT 1 FROM runner_installs WHERE id = ? AND join_token_hash = ?)")
-                .bind(install).bind(join.as_bytes().as_slice()),
+            guard("runner.invalid_token", "EXISTS (SELECT 1 FROM runner_installs i WHERE id = ?
+                AND (join_token_hash = ? OR EXISTS (SELECT 1 FROM runner_join_tokens t
+                    WHERE t.install_id = i.id AND t.token_hash = ? AND t.used_at_ms IS NULL AND t.expires_at_ms > ?)))")
+                .bind(install).bind(join.as_bytes().as_slice()).bind(&hash).bind(now_ms),
             guard("runner.group_taken", "NOT EXISTS (SELECT 1 FROM runner_groups WHERE id = ? AND install_id <> ?)")
                 .bind(group).bind(install),
-            prepare("INSERT INTO runner_groups (id, install_id, org_id, name) SELECT ?, id, org_id, ? FROM runner_installs WHERE id = ? ON CONFLICT (id) DO UPDATE SET name = excluded.name")
-                .bind(group).bind(&runner.group_name).bind(install),
-            prepare("INSERT INTO runner_runners (id, install_id, group_id, org_id, name, version, claim_token_hash, created_at_ms) SELECT ?, id, ?, org_id, ?, ?, ?, ? FROM runner_installs WHERE id = ? ON CONFLICT (group_id, name) DO UPDATE SET claim_token_hash = excluded.claim_token_hash, version = excluded.version, decision_v1 = 0 RETURNING id")
-                .bind(runner.id.as_str()).bind(group).bind(&runner.name).bind(&runner.version).bind(runner.claim.as_bytes().as_slice()).bind(now_ms).bind(install),
+            guard("runner.invalid_stored_kind", "NOT EXISTS (SELECT 1 FROM runner_groups WHERE id = ? AND kind NOT IN ('native', 'anthropic'))")
+                .bind(group),
+            guard("runner.group_kind_mismatch", "NOT EXISTS (SELECT 1 FROM runner_groups WHERE id = ? AND kind <> ?)")
+                .bind(group).bind(kind),
+            prepare("UPDATE runner_join_tokens SET used_at_ms = ?
+                WHERE install_id = ? AND token_hash = ? AND used_at_ms IS NULL
+                AND NOT EXISTS (SELECT 1 FROM runner_installs WHERE id = ? AND join_token_hash = ?)")
+                .bind(now_ms).bind(install).bind(&hash).bind(install).bind(join.as_bytes().as_slice()),
+            prepare("INSERT INTO runner_groups (id, install_id, org_id, name, kind, all_projects)
+                SELECT ?, id, org_id, ?, ?, 1 FROM runner_installs WHERE id = ? ON CONFLICT (id) DO UPDATE SET name = excluded.name")
+                .bind(group).bind(&runner.group_name).bind(kind).bind(install),
+            prepare("INSERT INTO runner_runners (id, install_id, group_id, org_id, name, version, claim_token_hash, created_at_ms, kind)
+                SELECT ?, id, ?, org_id, ?, ?, ?, ?, ? FROM runner_installs WHERE id = ?
+                ON CONFLICT (group_id, name) DO UPDATE SET claim_token_hash = excluded.claim_token_hash, version = excluded.version, decision_v1 = 0 RETURNING id")
+                .bind(runner.id.as_str()).bind(group).bind(&runner.name).bind(&runner.version).bind(runner.claim.as_bytes().as_slice()).bind(now_ms).bind(kind).bind(install),
         ]).await.map_err(|error| match error.guard() {
             Some("runner.invalid_token") => RunnerError::InvalidToken,
             Some("runner.group_taken") => RunnerError::Conflict("runner.group_taken"),
+            Some("runner.group_kind_mismatch") => RunnerError::Conflict("runner.group_kind_mismatch"),
             _ => store(error),
         })?;
         let row = outcomes
@@ -146,12 +187,15 @@ impl<D: D1> RunnerStore for D1Runners<D> {
     async fn authenticate(
         &self,
         token: &SecretHash,
+        now_ms: i64,
     ) -> Result<Option<RunnerPrincipal>, RunnerError> {
         let rows = self.db.all(prepare(
-            "SELECT org_id, id, NULL, NULL, CASE WHEN directory_token_hash = ?1 THEN 'directory' WHEN release_token_hash = ?1 THEN 'release' ELSE 'join' END AS purpose
+            "SELECT org_id, id, NULL, NULL, CASE WHEN directory_token_hash = ?1 THEN 'directory' WHEN release_token_hash = ?1 THEN 'release' ELSE 'join' END AS purpose, 'native'
              FROM runner_installs WHERE directory_token_hash = ?1 OR release_token_hash = ?1 OR join_token_hash = ?1
-             UNION ALL SELECT org_id, install_id, id, group_id, 'claim' FROM runner_runners WHERE claim_token_hash = ?1"
-        ).bind(token.as_bytes().as_slice())).await.map_err(store)?;
+             UNION ALL SELECT org_id, install_id, id, group_id, 'claim', kind FROM runner_runners WHERE claim_token_hash = ?1
+             UNION ALL SELECT org_id, install_id, NULL, NULL, 'join', 'native'
+             FROM runner_join_tokens WHERE token_hash = ?2 AND used_at_ms IS NULL AND expires_at_ms > ?3"
+        ).bind(token.as_bytes().as_slice()).bind(join_token_hash_text(token)).bind(now_ms)).await.map_err(store)?;
         let principal = match rows.as_slice() {
             [] => return Ok(None),
             [row] => {
@@ -173,6 +217,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
                         .and_then(|id| id.as_deref().map(parse).transpose())
                         .map_err(store)?,
                     purpose,
+                    kind: parse(row.text(5).map_err(store)?).map_err(store)?,
                 }
             }
             _ => return Err(store(D1Error::Range)),
@@ -188,8 +233,9 @@ impl<D: D1> RunnerStore for D1Runners<D> {
     ) -> Result<(), RunnerError> {
         let install = install.as_str();
         let mut statements = vec![
-            prepare("UPDATE runner_installs SET last_heartbeat_at_ms = ? WHERE id = ?")
+            prepare("UPDATE runner_installs SET last_heartbeat_at_ms = ?, version = coalesce(?, version) WHERE id = ?")
                 .bind(now_ms)
+                .bind(heartbeat.version.as_deref())
                 .bind(install),
         ];
         statements.extend(heartbeat.groups.iter().map(|group| {
@@ -199,8 +245,8 @@ impl<D: D1> RunnerStore for D1Runners<D> {
                 .bind(install)
         }));
         statements.extend(heartbeat.runners.iter().map(|runner| {
-            prepare("UPDATE runner_runners SET status = ?, running = ?, capacity = ?, last_heartbeat_at_ms = ?, decision_v1 = ? WHERE id = ? AND install_id = ?")
-                .bind(&runner.status).bind(runner.running.min(i32::MAX as u32)).bind(runner.capacity.min(i32::MAX as u32)).bind(now_ms).bind(u32::from(runner.decision_contract == Some(RUNNER_DECISION_CONTRACT))).bind(runner.id.as_str()).bind(install)
+            prepare("UPDATE runner_runners SET status = ?, running = ?, capacity = ?, last_heartbeat_at_ms = ?, decision_v1 = ?, version = coalesce(?, version) WHERE id = ? AND install_id = ?")
+                .bind(&runner.status).bind(runner.running.min(i32::MAX as u32)).bind(runner.capacity.min(i32::MAX as u32)).bind(now_ms).bind(u32::from(runner.decision_contract == Some(RUNNER_DECISION_CONTRACT))).bind(runner.version.as_deref()).bind(runner.id.as_str()).bind(install)
         }));
         self.db.batch(statements).await.map(|_| ()).map_err(store)
     }
@@ -214,12 +260,15 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             return Ok(no_install());
         };
         let results = self.db.batch(vec![
-            prepare("SELECT g.id, g.name, (SELECT json_group_array(project_id ORDER BY project_id) FROM runner_group_projects WHERE group_id = g.id) AS projects FROM runner_groups g WHERE g.install_id = ? ORDER BY g.id").bind(install.id.as_str()),
-            prepare("SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms FROM runner_runners WHERE install_id = ? ORDER BY id").bind(install.id.as_str()),
-            prepare("SELECT count(*) FROM runner_ready_steps r
+            prepare("SELECT g.id, g.name, CASE WHEN g.all_projects = 1
+                       THEN (SELECT json_group_array(project_id ORDER BY project_id) FROM project WHERE org_id = g.org_id)
+                       ELSE (SELECT json_group_array(project_id ORDER BY project_id) FROM runner_group_projects WHERE group_id = g.id) END AS projects,
+                     g.kind, g.all_projects FROM runner_groups g WHERE g.install_id = ? ORDER BY g.id").bind(install.id.as_str()),
+            prepare("SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind FROM runner_runners WHERE install_id = ? ORDER BY id").bind(install.id.as_str()),
+            prepare(concat!("SELECT count(*) FROM runner_ready_steps r
                      JOIN runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id
-                     JOIN runner_group_projects gp ON gp.group_id = a.group_id AND gp.project_id = r.project_id
-                     WHERE a.install_id = ? AND r.org_id = ? AND a.project_id = r.project_id AND r.decision IS NULL")
+                     WHERE a.install_id = ? AND r.org_id = ? AND a.project_id = r.project_id AND r.decision IS NULL
+                     AND ", crate::agent_directory::group_allows!("a.group_id", "r.project_id")))
                 .bind(install.id.as_str()).bind(org.as_str()),
         ]).await.map_err(store)?;
         let groups = results[0]
@@ -227,8 +276,10 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             .iter()
             .map(|row| {
                 Ok(RunnerGroupView {
+                    kind: parse(row.text(3)?)?,
                     id: parse(row.text(0)?)?,
                     name: row.text(1)?.into(),
+                    all_projects: row.integer(4)? != 0,
                     projects: row.json(2)?,
                 })
             })
@@ -239,6 +290,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             .iter()
             .map(|row| {
                 Ok(RunnerView {
+                    kind: parse(row.text(8)?)?,
                     id: parse(row.text(0)?)?,
                     name: row.text(1)?.into(),
                     group_id: parse(row.text(2)?)?,
@@ -291,8 +343,11 @@ impl<D: D1> RunnerStore for D1Runners<D> {
         &self,
         org: &OrganizationId,
         group: &RunnerGroupId,
-        projects: &[ProjectId],
+        projects: &GroupProjects,
+        actor: &str,
+        now_ms: i64,
     ) -> Result<(), RunnerError> {
+        let all = u32::from(matches!(projects, GroupProjects::All));
         let mut statements = vec![
             guard(
                 "not_found",
@@ -300,12 +355,28 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             )
             .bind(group.as_str())
             .bind(org.as_str()),
+            prepare("UPDATE runner_groups SET all_projects = ? WHERE id = ?")
+                .bind(all)
+                .bind(group.as_str()),
             prepare("DELETE FROM runner_group_projects WHERE group_id = ?").bind(group.as_str()),
         ];
-        statements.extend(projects.iter().map(|project| {
+        statements.extend(projects.listed().iter().map(|project| {
             prepare("INSERT INTO runner_group_projects (group_id, project_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
                 .bind(group.as_str()).bind(project.as_str())
         }));
+        statements.push(
+            prepare(
+                "INSERT INTO runner_group_access_audit
+                 (group_id, org_id, actor, all_projects, project_ids, occurred_at_ms)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(group.as_str())
+            .bind(org.as_str())
+            .bind(actor)
+            .bind(all)
+            .bind(projects.audit_projects())
+            .bind(now_ms),
+        );
         self.db
             .batch(statements)
             .await
@@ -324,21 +395,23 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             .await.map_err(store)?.first().map(install_record).transpose().map_err(store)
     }
 
-    async fn runner_group(
+    async fn runner_assignment(
         &self,
         install: &RunnerInstallId,
         runner: &RunnerId,
-    ) -> Result<Option<RunnerGroupId>, RunnerError> {
+    ) -> Result<Option<(RunnerGroupId, RunnerKind)>, RunnerError> {
         self.db
             .all(
-                prepare("SELECT group_id FROM runner_runners WHERE id = ? AND install_id = ?")
-                    .bind(runner.as_str())
-                    .bind(install.as_str()),
+                prepare(
+                    "SELECT group_id, kind FROM runner_runners WHERE id = ? AND install_id = ?",
+                )
+                .bind(runner.as_str())
+                .bind(install.as_str()),
             )
             .await
             .map_err(store)?
             .first()
-            .map(|row| parse(row.text(0)?))
+            .map(|row| Ok((parse(row.text(0)?)?, parse(row.text(1)?)?)))
             .transpose()
             .map_err(store)
     }
@@ -375,7 +448,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
         decision_since: Option<i64>,
     ) -> Result<Vec<ReadyStepView>, RunnerError> {
         let limit = i64::try_from(limit).map_err(|_| store(D1Error::Range))?;
-        self.db.all(prepare(
+        self.db.all(prepare(concat!(
             "SELECT r.step_run_id, r.execution_id, r.project_id, r.agent_id, r.ready_at_ms, r.max_cost_micro_usd, r.decision
              FROM runner_ready_steps r JOIN runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id
              WHERE a.install_id = ?1 AND a.group_id = ?2 AND a.project_id = r.project_id
@@ -384,8 +457,8 @@ impl<D: D1> RunnerStore for D1Runners<D> {
                  AND EXISTS (SELECT 1 FROM runner_runners worker WHERE worker.install_id = ?1
                      AND worker.group_id = ?2 AND worker.decision_v1 = 1 AND worker.last_heartbeat_at_ms > ?7)))
              AND (?4 IS NULL OR (r.ready_at_ms, r.step_run_id) > (?4, ?5))
-             AND EXISTS (SELECT 1 FROM runner_group_projects gp WHERE gp.group_id = a.group_id AND gp.project_id = r.project_id)
-             ORDER BY r.ready_at_ms, r.step_run_id LIMIT ?6"
+             AND ", crate::agent_directory::group_allows!("a.group_id", "r.project_id"), "
+             ORDER BY r.ready_at_ms, r.step_run_id LIMIT ?6")
         ).bind(install.as_str()).bind(group.as_str()).bind(project.map(ProjectId::as_str))
             .bind(after.map(|(at, _)| at)).bind(after.map(|(_, id)| id.as_str())).bind(limit).bind(decision_since))
             .await.map_err(store)?.iter().map(|row| {

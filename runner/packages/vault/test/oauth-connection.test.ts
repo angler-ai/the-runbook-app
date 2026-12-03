@@ -10,7 +10,8 @@ import type { MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import { sealSecret } from '@runbook/runner-shared/seal-client';
 import { hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 import { credentialBinding } from '../src/types/index.ts';
-import { insertCredential, startHarness, GROUP, ORG, RUNNER, TOKENS, type Harness } from './helpers.ts';
+import { FakeManagedAgents } from '@runbook/runner-anthropic/test-utils/fake-ma';
+import { CLAUDE_KEY, insertClaudeProvider, insertCredential, startHarness, GROUP, ORG, RUNNER, TOKENS, type Harness } from './helpers.ts';
 import type { OAuthProvider } from '../src/oauth/provider.ts';
 
 const mcp = 'https://mcp.example/tenant';
@@ -24,6 +25,9 @@ describe.skipIf(!hasTestDatabase)('vault OAuth against the mock authorization se
   const pushes: MaterialPush[] = [];
   let origin: string;
   let registrations = 0;
+  /** The client_id the next dynamic registration issues (real servers usually issue a new one each time). */
+  let nextClientId = 'mock-client';
+  const issuedClients = new Set(['mock-client']);
   let exchangeCount = 0;
   let refreshCount = 0;
   let transientRefresh = false;
@@ -64,7 +68,8 @@ describe.skipIf(!hasTestDatabase)('vault OAuth against the mock authorization se
       const input = JSON.parse(body) as { grant_types: string[]; redirect_uris: string[]; token_endpoint_auth_method: string };
       if (!input.grant_types.includes('refresh_token') || !input.redirect_uris[0]?.startsWith('https://core.example/v1/runner/oauth/callback/') ||
           input.token_endpoint_auth_method !== 'client_secret_basic') return output(400, {});
-      return output(201, { client_id: 'mock-client', client_secret: 'synthetic-client-secret-marker',
+      issuedClients.add(nextClientId);
+      return output(201, { client_id: nextClientId, client_secret: 'synthetic-client-secret-marker',
         registration_access_token: 'synthetic-registration-token-marker', client_secret_expires_at: 0 });
     }
     const form = new URLSearchParams(body);
@@ -73,8 +78,8 @@ describe.skipIf(!hasTestDatabase)('vault OAuth against the mock authorization se
       revocation = { authorization: request.headers.authorization, form };
       return output(200, {});
     }
-    if (url.pathname !== '/tenant/token' || request.headers.authorization !==
-        `Basic ${Buffer.from('mock-client:synthetic-client-secret-marker').toString('base64')}` ||
+    if (url.pathname !== '/tenant/token' || ![...issuedClients].some((client) => request.headers.authorization ===
+        `Basic ${Buffer.from(`${client}:synthetic-client-secret-marker`).toString('base64')}`) ||
         form.get('resource') !== 'https://mcp.example') return output(400, { error: 'invalid_request' });
     if (form.get('grant_type') === 'authorization_code') {
       exchangeCount++;
@@ -348,6 +353,300 @@ describe.skipIf(!hasTestDatabase)('vault OAuth against the mock authorization se
     const renewed = pushes.findLast((push) => push.release_id === release.json.release_id)!;
     expect(renewed.material.mcp_oauth?.token_version).toBe(2);
     expect(Date.parse(renewed.expires_at)).toBe(claim.deadline * 1000);
+  });
+
+  let sharedMa: FakeManagedAgents | undefined;
+  const managedAgents = async () => {
+    sharedMa ??= new FakeManagedAgents();
+    await sharedMa.start();
+    return sharedMa;
+  };
+  afterAll(async () => { await sharedMa?.stop(); });
+
+  /** An mcp-oauth credential connected to an Anthropic vault (design §6.6), with its fake Managed Agents server. */
+  async function vaultConnection(code: string, ma: FakeManagedAgents) {
+    const provider = await insertClaudeProvider(vault, await ma.start(), `prov_${code}`);
+    const prepared = await prepare(code);
+    await vault.db.admin().query(`UPDATE credentials SET storage = 'anthropic_vault', provider_id = $2,
+      sharing = '{"projects":["pr_ops"]}' WHERE id = $1`, [prepared.id, provider]);
+    return { ...prepared, provider };
+  }
+  const liveVersions = async (id: string) => (await vault.db.admin().query(
+    'SELECT field FROM credential_secret_versions WHERE credential_id = $1 AND destroyed_at IS NULL ORDER BY field', [id])).rows
+    .map((row) => row.field as string);
+  const vaultRow = async (id: string) => (await vault.db.admin().query(
+    `SELECT status, anthropic_vault_id, anthropic_credential_id, anthropic_tools_status, config FROM credentials WHERE id = $1`,
+    [id])).rows[0];
+
+  it('mcp_oauth_maps_with_refresh_block', async () => {
+    // Design §6.6: a connected mcp-oauth credential with Anthropic vault storage goes to a Managed Agents vault as
+    // `mcp_oauth`, with the refresh block so Anthropic refreshes it; Runbook keeps none of its secrets afterwards.
+    // One fake for the file: the tests share a database, and each fake numbers its vaults from 1.
+    const ma = await managedAgents();
+    const { id, callback } = await vaultConnection('fixture-anthropic-vault', ma);
+    const pushed = pushes.length;
+    const confirmed = await callbackAndConfirm(id, callback);
+    expect(confirmed.json).toMatchObject({ connected: true, tools_status: 'discovered' });
+    const row = await vaultRow(id);
+    expect(row).toMatchObject({ status: 'active', anthropic_tools_status: 'discovered' });
+    const remote = ma.vaultCredentials.get(row.anthropic_credential_id);
+    expect(remote?.vault_id).toBe(row.anthropic_vault_id);
+    expect(remote?.auth).toMatchObject({
+      type: 'mcp_oauth', mcp_server_url: mcp, access_token: 'synthetic-access-fixture-anthropic-vault',
+      expires_at: expect.any(String),
+      refresh: {
+        refresh_token: 'synthetic-refresh-fixture-anthropic-vault', client_id: 'mock-client', token_endpoint: `${auth}/token`,
+        token_endpoint_auth: { type: 'client_secret_basic', client_secret: 'synthetic-client-secret-marker' },
+        scope: scopes.join(' '), resource: 'https://mcp.example',
+      },
+    });
+    // No live secret version is left (tokens, pending exchange or client secret). The gateway saw the new token
+    // only for the tool listing (a test release, removed); the audit log has no token.
+    expect(await liveVersions(id)).toEqual([]);
+    expect(pushes.slice(pushed).map((push) => [push.step_run_id.startsWith('test:'), push.material.mcp_oauth?.access_token]))
+      .toEqual([[true, 'synthetic-access-fixture-anthropic-vault']]);
+    const { rows: entries } = await vault.db.admin().query('SELECT action, detail FROM audit_log WHERE resource_id = $1', [id]);
+    expect(entries.map((e) => e.action)).toContain('credential.anthropic_vault_written');
+    for (const marker of ['synthetic-access-fixture-anthropic-vault', 'synthetic-refresh-fixture-anthropic-vault',
+      'synthetic-client-secret-marker']) {
+      expect(JSON.stringify(entries)).not.toContain(marker);
+      expect(vault.logs.text()).not.toContain(marker);
+    }
+  });
+
+  it('vault_oauth_reconnect_reregisters_a_confidential_client', async () => {
+    // The client secret went to Anthropic with the first connection. Reconnecting a dynamic client_secret_basic client
+    // registers it again; the same Anthropic credential is updated with the new tokens and client secret.
+    // One fake for the file: the tests share a database, and each fake numbers its vaults from 1.
+    const ma = await managedAgents();
+    const { id, callback } = await vaultConnection('fixture-vault-first', ma);
+    const firstConfirm = await callbackAndConfirm(id, callback);
+    expect(firstConfirm.json).toMatchObject({ connected: true });
+    const first = await vaultRow(id);
+    const registered = registrations;
+    const pin = bindingHash('mcp-oauth', credentialBinding('mcp-oauth', first.config, 'all')).toString('base64url');
+    const started = await call(id, 'connect', { binding_hash: pin });
+    expect(started.status).toBe(200);
+    expect(registrations).toBe(registered + 1);
+    // After a re-registration the (possibly new) binding pin is returned for the confirmation.
+    expect(started.json.binding_hash).toEqual(expect.any(String));
+    const authorization = new URL(String(started.json.authorization_url));
+    codes.set('fixture-vault-second', { challenge: authorization.searchParams.get('code_challenge')!,
+      redirect: authorization.searchParams.get('redirect_uri')! });
+    const again = await callbackAndConfirm(id, { nonce: started.json.nonce, state: authorization.searchParams.get('state'),
+      code: 'fixture-vault-second', iss: auth });
+    expect(again.json).toMatchObject({ connected: true });
+    const second = await vaultRow(id);
+    expect(second.anthropic_credential_id).toBe(first.anthropic_credential_id);
+    expect(ma.vaultCredentials.get(second.anthropic_credential_id)?.auth).toMatchObject({
+      access_token: 'synthetic-access-fixture-vault-second',
+      refresh: { refresh_token: 'synthetic-refresh-fixture-vault-second', client_id: 'mock-client',
+        token_endpoint_auth: { type: 'client_secret_basic', client_secret: 'synthetic-client-secret-marker' } },
+    });
+    expect(await liveVersions(id)).toEqual([]);
+
+    // A pre-registered client's secret must be sealed again first: a clear refusal, not a failed exchange.
+    await vault.db.admin().query(`UPDATE credentials SET config = config || '{"registration_mode":"pre-registered"}' WHERE id = $1`, [id]);
+    const refused = await call(id, 'connect', { binding_hash: pin });
+    expect(refused.status).toBe(409);
+    expect((refused.json.error as { code: string }).code).toBe('oauth.client_secret_required');
+  });
+
+  /** Connect a vault-stored credential, then start a reconnect and return what's needed to finish it. */
+  async function connectedThenReconnect(code: string, ma: FakeManagedAgents) {
+    const { id, callback } = await vaultConnection(`${code}-first`, ma);
+    expect((await callbackAndConfirm(id, callback)).json).toMatchObject({ connected: true });
+    const first = await vaultRow(id);
+    const pin = bindingHash('mcp-oauth', credentialBinding('mcp-oauth', first.config, 'all')).toString('base64url');
+    const reconnect = async () => {
+      const started = await call(id, 'connect', { binding_hash: pin });
+      expect(started.status).toBe(200);
+      const authorization = new URL(String(started.json.authorization_url));
+      codes.set(`${code}-second`, { challenge: authorization.searchParams.get('code_challenge')!,
+        redirect: authorization.searchParams.get('redirect_uri')! });
+      return callbackAndConfirm(id, { nonce: started.json.nonce, state: authorization.searchParams.get('state'),
+        code: `${code}-second`, iss: auth });
+    };
+    return { id, first, reconnect };
+  }
+
+  it('vault_oauth_new_client_id_replaces_through_lost_create_handling', async () => {
+    // Real servers issue a new client_id on each dynamic registration: the reconnect replaces the Anthropic credential
+    // (client_id is immutable there), and that create, like any other, survives a lost answer without a stray copy.
+    const ma = await managedAgents();
+    const { id, first, reconnect } = await connectedThenReconnect('fixture-vault-newclient', ma);
+    nextClientId = 'mock-client-2';
+    try {
+      ma.dropResponseAfterHandling('POST', /^\/v1\/vaults\/[^/]+\/credentials$/);
+      expect((await reconnect()).json).toMatchObject({ connected: true });
+    } finally {
+      nextClientId = 'mock-client';
+    }
+    const second = await vaultRow(id);
+    expect(second.anthropic_credential_id).not.toBe(first.anthropic_credential_id);
+    const live = [...ma.vaultCredentials.values()].filter((c) => c.vault_id === second.anthropic_vault_id && !c.archived_at &&
+      c.metadata.runbook_credential_id === id);
+    expect(live.map((c) => c.id)).toEqual([second.anthropic_credential_id]);
+    expect(live[0]!.auth).toMatchObject({ refresh: { client_id: 'mock-client-2' } });
+    expect(ma.vaultCredentials.get(first.anthropic_credential_id)!.archived_at).not.toBeNull();
+  });
+
+  it('vault_oauth_reconnect_after_console_archive_creates_again', async () => {
+    // Archived in the Console meanwhile: the reconnect treats it as gone and writes a new one.
+    const ma = await managedAgents();
+    const { id, first, reconnect } = await connectedThenReconnect('fixture-vault-archived', ma);
+    ma.vaultCredentials.get(first.anthropic_credential_id)!.archived_at = new Date().toISOString();
+    expect((await reconnect()).json).toMatchObject({ connected: true });
+    const second = await vaultRow(id);
+    expect(second.anthropic_credential_id).not.toBe(first.anthropic_credential_id);
+    expect(ma.vaultCredentials.get(second.anthropic_credential_id)?.archived_at).toBeNull();
+  });
+
+  it('vault_oauth_connect_refuses_unsupported_client_auth', async () => {
+    const ma = await managedAgents();
+    const { id, first } = await connectedThenReconnect('fixture-vault-jwt', ma);
+    await vault.db.admin().query(`UPDATE credentials SET config = config || '{"token_endpoint_auth_method":"private_key_jwt"}'
+      WHERE id = $1`, [id]);
+    // The refusal comes before any pin or registration (the method also has no binding).
+    const pin = bindingHash('mcp-oauth', credentialBinding('mcp-oauth', first.config, 'all')).toString('base64url');
+    const before = registrations;
+    const refused = await call(id, 'connect', { binding_hash: pin });
+    expect(refused.status).toBe(422);
+    expect((refused.json.error as { code: string }).code).toBe('credential.anthropic_vault_invalid');
+    expect(registrations).toBe(before);
+  });
+
+  it('vault_oauth_adoption_needs_the_same_client', async () => {
+    // A stale copy of this credential for the same server but another OAuth client (an earlier lost write, before a
+    // re-registration): client_id is immutable at Anthropic, so it is archived and a new one created, never adopted.
+    const ma = await managedAgents();
+    const { id, callback, provider } = await vaultConnection('fixture-vault-stale-client', ma);
+    const made = await vault.call('POST', '/internal/anthropic/vaults', { provider_id: provider, project_id: 'pr_ops', name: 'default' });
+    expect(made.status).toBe(201);
+    const stale = await fetch(`${await ma.start()}/v1/vaults/${made.json.id}/credentials`, { method: 'POST',
+      headers: { 'x-api-key': CLAUDE_KEY, 'anthropic-beta': 'managed-agents-2026-04-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ metadata: { runbook_credential_id: id }, auth: { type: 'mcp_oauth', mcp_server_url: mcp,
+        access_token: 'synthetic-stale-access', refresh: { refresh_token: 'synthetic-stale-refresh', client_id: 'stale-client',
+          token_endpoint: `${auth}/token`, token_endpoint_auth: { type: 'none' } } } }) }).then((r) => r.json()) as { id: string };
+    expect((await callbackAndConfirm(id, callback)).json).toMatchObject({ connected: true });
+    const row = await vaultRow(id);
+    expect(row.anthropic_credential_id).not.toBe(stale.id);
+    expect(ma.vaultCredentials.get(row.anthropic_credential_id)?.auth).toMatchObject({ refresh: { client_id: 'mock-client' } });
+    expect(ma.vaultCredentials.get(stale.id)!.archived_at).not.toBeNull();
+  });
+
+  it('vault_oauth_access_only_adopts_no_copy_with_a_client', async () => {
+    // An access-only connection (no refresh block, so no client): a copy of ours that names a client isn't it.
+    const ma = await managedAgents();
+    const { id, callback, provider } = await vaultConnection('fixture-vault-access-only', ma);
+    plans.set('fixture-vault-access-only', 'access_only');
+    const made = await vault.call('POST', '/internal/anthropic/vaults', { provider_id: provider, project_id: 'pr_ops', name: 'default' });
+    const stale = await fetch(`${await ma.start()}/v1/vaults/${made.json.id}/credentials`, { method: 'POST',
+      headers: { 'x-api-key': CLAUDE_KEY, 'anthropic-beta': 'managed-agents-2026-04-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ metadata: { runbook_credential_id: id }, auth: { type: 'mcp_oauth', mcp_server_url: mcp,
+        access_token: 'synthetic-stale-access', refresh: { refresh_token: 'synthetic-stale-refresh', client_id: 'stale-client',
+          token_endpoint: `${auth}/token`, token_endpoint_auth: { type: 'none' } } } }) }).then((r) => r.json()) as { id: string };
+    expect((await callbackAndConfirm(id, callback)).json).toMatchObject({ connected: true });
+    const row = await vaultRow(id);
+    expect(row.anthropic_credential_id).not.toBe(stale.id);
+    expect(ma.vaultCredentials.get(row.anthropic_credential_id)?.auth.refresh).toBeUndefined();
+    expect(ma.vaultCredentials.get(stale.id)!.archived_at).not.toBeNull();
+  });
+
+  it('vault_oauth_retried_create_with_a_lost_answer_is_an_unknown_outcome', async () => {
+    // A stale copy for another client holds the key: the create is refused (409), the copy archived and the create
+    // retried once; that retry lands but its answer is lost and the lookup fails: the outcome is unknown, not refused.
+    const ma = await managedAgents();
+    const { id, callback, provider } = await vaultConnection('fixture-vault-retry-lost', ma);
+    const made = await vault.call('POST', '/internal/anthropic/vaults', { provider_id: provider, project_id: 'pr_ops', name: 'default' });
+    await fetch(`${await ma.start()}/v1/vaults/${made.json.id}/credentials`, { method: 'POST',
+      headers: { 'x-api-key': CLAUDE_KEY, 'anthropic-beta': 'managed-agents-2026-04-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ metadata: { runbook_credential_id: id }, auth: { type: 'mcp_oauth', mcp_server_url: mcp,
+        access_token: 'synthetic-stale-access', refresh: { refresh_token: 'synthetic-stale-refresh', client_id: 'stale-client',
+          token_endpoint: `${auth}/token`, token_endpoint_auth: { type: 'none' } } } }) });
+    let creates = 0;
+    vault.vault.anthropicVaults.platform.fetch = async (input, init) => {
+      if (init?.method === 'POST' && /\/credentials$/.test(new URL(String(input)).pathname) && ++creates === 2) {
+        ma.dropResponseAfterHandling('POST', /^\/v1\/vaults\/[^/]+\/credentials$/);
+        ma.failNext(/\/credentials$/, 503, undefined, 'GET');
+      }
+      return fetch(input, init);
+    };
+    try {
+      const confirmed = await callbackAndConfirm(id, callback);
+      expect(confirmed.status).toBe(502);
+      expect((confirmed.json.error as { code: string }).code).toBe('anthropic.vault_outcome_unknown');
+    } finally {
+      delete vault.vault.anthropicVaults.platform.fetch;
+    }
+    // The copy that may have landed keeps the marker pending, and a revoke sweeps it.
+    const { rows: markers } = await vault.db.admin().query(
+      'SELECT vault_id, state FROM anthropic_credential_writes WHERE credential_id = $1', [id]);
+    expect(markers).toEqual([{ vault_id: made.json.id, state: 'pending' }]);
+    const live = () => [...ma.vaultCredentials.values()].filter((c) => c.vault_id === made.json.id && !c.archived_at &&
+      c.metadata.runbook_credential_id === id);
+    expect(live()).toHaveLength(1);
+    expect((await vault.call('POST', '/internal/revoke', { credential_id: id, destroy: false })).status).toBe(204);
+    expect(live()).toHaveLength(0);
+  });
+
+  it('vault_oauth_disconnect_archives_the_anthropic_credential', async () => {
+    // Anthropic holds (and refreshes) a vault-stored connection's tokens: disconnecting archives that Anthropic
+    // credential, which deletes them, with the revoke's rules: a write that may have landed (`pending`) must be
+    // swept first, else the disconnect is refused and nothing changes.
+    const ma = await managedAgents();
+    const { id, first, reconnect } = await connectedThenReconnect('fixture-vault-disconnect', ma);
+    const vaultId = first.anthropic_vault_id as string;
+    const count = async () => (await vault.db.admin().query('SELECT credential_count FROM anthropic_vaults WHERE id = $1',
+      [vaultId])).rows[0].credential_count as number;
+    const before = await count();
+    const stale = await fetch(`${await ma.start()}/v1/vaults/${vaultId}/credentials`, { method: 'POST',
+      headers: { 'x-api-key': CLAUDE_KEY, 'anthropic-beta': 'managed-agents-2026-04-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ metadata: { runbook_credential_id: id }, auth: { type: 'mcp_oauth', mcp_server_url: `${mcp}/stale`,
+        access_token: 'synthetic-stale-access' } }) }).then((r) => r.json()) as { id: string };
+    await vault.db.admin().query(`UPDATE anthropic_credential_writes SET state = 'pending' WHERE credential_id = $1`, [id]);
+    ma.failNext(/\/credentials$/, 503, undefined, 'GET');
+    const refused = await call(id, 'disconnect');
+    expect(refused.status).toBe(409);
+    expect((refused.json.error as { code: string }).code).toBe('credential.anthropic_vault_cleanup_pending');
+    expect(await vaultRow(id)).toMatchObject({ status: 'active', anthropic_credential_id: first.anthropic_credential_id });
+
+    const disconnected = await call(id, 'disconnect');
+    expect(disconnected.status).toBe(200);
+    expect(disconnected.json).toMatchObject({ anthropic_archived: true });
+    expect(ma.vaultCredentials.get(first.anthropic_credential_id)!.archived_at).not.toBeNull();
+    expect(ma.vaultCredentials.get(stale.id)!.archived_at).not.toBeNull();
+    expect(await vaultRow(id)).toMatchObject({ status: 'needs_secret', anthropic_credential_id: null });
+    expect(await count()).toBe(before - 1);
+    const { rows: markers } = await vault.db.admin().query(
+      'SELECT state FROM anthropic_credential_writes WHERE credential_id = $1', [id]);
+    expect(markers.map(({ state }) => state)).toEqual(['none']);
+    const { rows: entries } = await vault.db.admin().query('SELECT action FROM audit_log WHERE resource_id = $1', [id]);
+    expect(entries.map(({ action }) => action)).toEqual(expect.arrayContaining(['credential.anthropic_vault_archived',
+      'credential.anthropic_vault_swept', 'credential.oauth_disconnected']));
+
+    // Connecting again writes a new Anthropic credential.
+    expect((await reconnect()).json).toMatchObject({ connected: true });
+    const again = await vaultRow(id);
+    expect(again.anthropic_credential_id).not.toBe(first.anthropic_credential_id);
+    expect(ma.vaultCredentials.get(again.anthropic_credential_id)?.archived_at).toBeNull();
+    expect(await count()).toBe(before);
+  });
+
+  it('vault_oauth_revoke_destroys_every_local_version_and_refuses_unknown_client_auth', async () => {
+    // One fake for the file: the tests share a database, and each fake numbers its vaults from 1.
+    const ma = await managedAgents();
+    // Revoked mid-handshake: the client secret and the pending exchange held here are destroyed too.
+    const { id } = await vaultConnection('fixture-vault-revoked', ma);
+    expect(await liveVersions(id)).toEqual(['client_secret', 'oauth_pending']);
+    expect((await vault.call('POST', '/internal/revoke', { credential_id: id, destroy: false })).status).toBe(204);
+    expect(await liveVersions(id)).toEqual([]);
+    // Anthropic vaults take none, client_secret_basic or client_secret_post.
+    const row = await vault.vault.secrets.credential(id);
+    await expect(vault.vault.anthropicVaults.writeOAuth(vault.db.pool('vault'), { ...row, status: 'active',
+      config: { ...(row.config as object), token_endpoint_auth_method: 'private_key_jwt' } },
+    { access: 'synthetic-access-x', expiresAt: new Date(Date.now() + 3_600_000) }, 'us_admin', { binding: {}, generation: 1 }))
+      .rejects.toMatchObject({ code: 'credential.anthropic_vault_invalid' });
   });
 
   it('holds new grants until the initiating administrator confirms the provider account', async () => {

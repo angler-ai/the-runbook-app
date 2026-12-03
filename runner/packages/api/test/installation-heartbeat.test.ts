@@ -1,9 +1,14 @@
 import { expect, it, vi } from 'vitest';
 import type pg from 'pg';
-import { sendInstallationHeartbeat } from '../src/installation-heartbeat.ts';
+import type { RunnerEntry } from '@runbook/runner-shared/config';
+import { RUNNER_VERSION } from '@runbook/runner-shared/version';
+import { RunnerStates, sendInstallationHeartbeat } from '../src/installation-heartbeat.ts';
+
+const NATIVE: RunnerEntry = { id: 'runner_test', group_id: 'rg_native', kind: 'native', worker_url: 'http://worker', capacity: 2 };
+const ANTHROPIC: RunnerEntry = { id: 'rn_anthropic', group_id: 'rg_anthropic', kind: 'anthropic', capacity: 20 };
 
 it('reports installed runner capacity and leases, marking an unreachable worker offline', async () => {
-  const query = vi.fn().mockResolvedValue({ rows: [{ running: 1 }] });
+  const query = vi.fn().mockResolvedValue({ rows: [{ runner_id: 'runner_test', running: 1 }] });
   const fetcher = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -11,15 +16,56 @@ it('reports installed runner capacity and leases, marking an unreachable worker 
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   for (const status of ['ready', 'offline']) {
     await sendInstallationHeartbeat({
-      coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', runnerId: 'runner_test',
-      workerUrl: 'http://worker', capacity: 2, pool: { query } as unknown as pg.Pool, fetch: fetcher,
+      coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', runners: [NATIVE], states: new RunnerStates(),
+      pool: { query } as unknown as pg.Pool, fetch: fetcher,
     });
     expect(fetcher).toHaveBeenLastCalledWith('http://core/v1/runner-installs/ri_test/heartbeat',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({ authorization: 'Bearer test-token' }),
-        body: JSON.stringify({ runners: [{ id: 'runner_test', status, capacity: 2, running: 1 }] }),
+        body: JSON.stringify({ version: RUNNER_VERSION,
+          runners: [{ id: 'runner_test', status, capacity: 2, running: 1, version: RUNNER_VERSION }] }),
       }));
   }
-  expect(query).toHaveBeenCalledWith(expect.objectContaining({ values: ['runner_test'] }));
+  expect(query).toHaveBeenCalledWith(expect.objectContaining({ values: [['runner_test']] }));
+});
+
+it('heartbeats_every_configured_runner', async () => {
+  const query = vi.fn().mockResolvedValue({ rows: [{ runner_id: 'runner_test', running: 1 }, { runner_id: 'rn_anthropic', running: 3 }] });
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+  const states = new RunnerStates();
+  const beat = async (now: number) => {
+    await sendInstallationHeartbeat({
+      coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', states, now: () => now,
+      // A native runner without a worker URL isn't runner-api's to report.
+      runners: [NATIVE, ANTHROPIC, { id: 'rn_compose', group_id: 'rg_native', kind: 'native', capacity: 1 }],
+      pool: { query } as unknown as pg.Pool, fetch: fetcher,
+    });
+    return JSON.parse(fetcher.mock.lastCall?.[1]?.body as string) as { runners: unknown[] };
+  };
+  const version = RUNNER_VERSION;
+  // Before the coordinator reports, its runner is offline at its configured capacity.
+  expect((await beat(1_000)).runners).toEqual([
+    { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version },
+    { id: 'rn_anthropic', status: 'offline', capacity: 20, running: 3, version },
+  ]);
+  states.report('rn_anthropic', { status: 'ready', running: 4, capacity: 16 }, 2_000);
+  expect((await beat(3_000)).runners).toEqual([
+    { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version },
+    { id: 'rn_anthropic', status: 'ready', running: 4, capacity: 16, version },
+  ]);
+  // A state the coordinator stopped refreshing expires.
+  expect((await beat(2_000 + 91_000)).runners)
+    .toContainEqual({ id: 'rn_anthropic', status: 'offline', capacity: 20, running: 3, version });
+  expect(fetcher).not.toHaveBeenCalledWith(expect.stringContaining('compose'), expect.anything());
+});
+
+it('reports_the_runner_release_from_its_package_version', async () => {
+  // The core records a runner's version at join; the heartbeat carries the running release so an upgrade shows.
+  const { readFile } = await import('node:fs/promises');
+  const packageVersion = async (path: string) =>
+    (JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8')) as { version: string }).version;
+  expect(RUNNER_VERSION).toBe(await packageVersion('../../../package.json'));
+  expect(RUNNER_VERSION).toBe(await packageVersion('../../shared/package.json'));
+  expect(RUNNER_VERSION).toMatch(/^[A-Za-z0-9_.+-]{1,64}$/);
 });

@@ -144,6 +144,15 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
   route('GET', '/usage', READ),
   route('GET', '/transcripts/{step_run_id}', READ, true),
   route('GET', '/audit', READ),
+  // Anthropic vault storage (design §6.6): Managed Agents vaults, listed and linked through the vault process.
+  route('GET', '/anthropic/vaults', READ),
+  route('POST', '/anthropic/vaults', freshMfa('Creates a named Anthropic vault for a project')),
+  route('GET', '/anthropic/vaults/conflicts', READ),
+  route('POST', '/anthropic/vaults/link', freshMfa('Links an Anthropic vault made in the Claude Console and shares it with projects')),
+  route('PATCH', '/anthropic/vaults/{vault_id}', freshMfa('Renames an Anthropic vault or changes the projects that may use it')),
+  route('DELETE', '/anthropic/vaults/{vault_id}', freshMfa('Archives an empty Anthropic vault or unlinks a linked one')),
+  // Install-defined connection presets (RUNNER_CONNECTION_PRESETS).
+  route('GET', '/presets', READ),
 ];
 
 /** The JSON document the core embeds (`crates/runbook-api/src/runner_routes.json`). */

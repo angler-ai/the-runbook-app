@@ -819,6 +819,7 @@ impl Reader<'_> {
             outputs: self.data_map(body, "outputs", "/spec")?,
             report: self.optional_string(body, "report", "/spec")?,
             triggers,
+            vaults: self.vaults(body)?,
             source_json: self.spec.source_json().clone(),
             source_yaml: self.spec.raw_source.clone(),
         };
@@ -903,6 +904,29 @@ impl Reader<'_> {
             }
         }
         Ok(())
+    }
+    /// Anthropic runner §6.6: `spec.vaults`, at most
+    /// [`runbook_model::MAX_RUNBOOK_VAULTS`] unique vault names. Whether
+    /// they exist is checked at publish against the agent directory.
+    fn vaults(&self, body: &Map<String, Value>) -> Result<Vec<String>> {
+        let Some(value) = body.get("vaults") else {
+            return Ok(vec![]);
+        };
+        let path = "/spec/vaults";
+        if self.array(value, path)?.len() > runbook_model::MAX_RUNBOOK_VAULTS {
+            return Err(self.err("spec.limit_exceeded", path));
+        }
+        let names = self.strings(value, path)?;
+        for (i, name) in names.iter().enumerate() {
+            let at = pointer(path, &i.to_string());
+            if !runbook_model::valid_vault_name(name) {
+                return Err(self.err("spec.vault_invalid_name", &at));
+            }
+            if names[..i].contains(name) {
+                return Err(self.err("spec.vault_duplicate", &at));
+            }
+        }
+        Ok(names)
     }
     /// LANG9b: `spec.triggers`. Each kind is a list (at most
     /// [`MAX_TRIGGERS`]) of entries with IDs unique across both kinds.

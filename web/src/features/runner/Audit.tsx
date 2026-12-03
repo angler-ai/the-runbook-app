@@ -6,6 +6,7 @@ import { Button } from '../../ui/primitives/button';
 import { runnerError, useRunnerQuery, type RunnerStatus } from './api';
 import { Rows } from './presentation';
 import { useDirectoryNames } from '../context/names';
+import { useRunnerRoot } from './roots';
 
 interface AuditEntry {
   seq: string;
@@ -14,6 +15,8 @@ interface AuditEntry {
   action: string;
   resource_type: string;
   resource_id?: string;
+  group_id?: string | null;
+  runner_id?: string | null;
 }
 export function Audit({ status }: { status: RunnerStatus }) {
   const [filter, setFilter] = useState('');
@@ -26,7 +29,20 @@ export function Audit({ status }: { status: RunnerStatus }) {
     status,
     `/audit?after=${after}`,
   );
-  const entries = query.data?.items ?? [];
+  const { root, roots, scoped } = useRunnerRoot();
+  // Several runners: this runner's events and org-wide ones (no group or runner).
+  const otherRunner = (entry: AuditEntry) => {
+    if (!scoped || !root) return false;
+    if (entry.group_id && entry.group_id !== root.key) return true;
+    if (entry.runner_id && !root.runners.some(({ id }) => id === entry.runner_id)) return true;
+    return (
+      entry.resource_type === 'groups' &&
+      entry.resource_id !== root.key &&
+      roots.some(({ key }) => key === entry.resource_id)
+    );
+  };
+  const page = query.data?.items ?? [];
+  const entries = page.filter((entry) => !otherRunner(entry));
   const search = filter.trim().toLowerCase();
   const visible = entries.filter((entry) =>
     [
@@ -86,8 +102,8 @@ export function Audit({ status }: { status: RunnerStatus }) {
             First page
           </Button>
         )}
-        {entries.length === 1000 && (
-          <Button variant="secondary" onClick={() => setAfter(entries.at(-1)!.seq)}>
+        {page.length === 1000 && (
+          <Button variant="secondary" onClick={() => setAfter(page.at(-1)!.seq)}>
             Next page
           </Button>
         )}

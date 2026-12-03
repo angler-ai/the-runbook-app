@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The image's one entry point: `runner <role>` or RUNNER_ROLE picks the
-// process (api, worker, sandbox-ctl, vault, gateway), each deployed as its own
+// process (api, worker, sandbox-ctl, vault, gateway, anthropic), each deployed as its own
 // container with its own identity (design §5.3). `runner migrate` applies the
 // runner database migrations with the owner's URL (RUNNER_MIGRATE_DATABASE_URL).
 import { readFile } from 'node:fs/promises';
@@ -13,6 +13,9 @@ const ROLES = {
   'ledger-reconcile': '@runbook/runner-api/ledger/reconcile-main',
   'vault-identity': '@runbook/runner-vault/identity-main',
   gateway: '@runbook/runner-gateway/main',
+  anthropic: '@runbook/runner-anthropic/main',
+  'anthropic-retention': '@runbook/runner-anthropic/retention',
+  'anthropic-sandbox': '@runbook/runner-anthropic/sandbox-worker/main',
   migrate: '@runbook/runner-shared/migrate-main',
 };
 

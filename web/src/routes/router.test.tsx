@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { tokenStore } from '../api/token-store';
 import { server } from '../test/msw/server';
+import { expectNoAxeViolations } from '../test/axe';
 import { createAppRouter } from './router';
 
 const meBody = {
@@ -121,6 +122,33 @@ describe('route guards and sign-in flow', () => {
     expect(sessionStorage.getItem('runbook.session.token.v1')).toBeNull();
   });
 
+  it('sidebar_has_no_settings_item', async () => {
+    server.use(...directoryHandlers());
+    tokenStore.set('trb_pat_good');
+    renderAt('/tasks');
+    const navs = await screen.findAllByRole('navigation', { name: 'Primary' });
+    for (const nav of navs) {
+      expect(within(nav).getByRole('link', { name: /inbox/i })).toBeInTheDocument();
+      expect(within(nav).queryByRole('link', { name: /settings/i })).toBeNull();
+    }
+  });
+
+  it('account_menu_shows_profile_and_organization_settings', async () => {
+    server.use(...directoryHandlers());
+    tokenStore.set('trb_pat_good');
+    renderAt('/tasks');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /^account:/i }));
+    const menu = await screen.findByRole('dialog', { name: 'Account' });
+    expect(within(menu).getByRole('link', { name: 'Profile' })).toHaveAttribute('href', '/settings');
+    expect(within(menu).getByRole('link', { name: 'Organization settings' })).toHaveAttribute(
+      'href',
+      '/settings/organization',
+    );
+    expect(within(menu).queryByRole('link', { name: 'Settings' })).toBeNull();
+    await expectNoAxeViolations(document.body);
+  });
+
   it('drops a restored token that no longer qualifies', async () => {
     server.use(
       http.get('*/v1/me', () =>
@@ -207,9 +235,10 @@ describe('route guards and sign-in flow', () => {
     );
     tokenStore.set('trb_pat_good');
     const { router } = renderAt('/settings');
-    expect(await screen.findByRole('heading', { level: 1, name: 'Account settings' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Profile' })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/settings');
     expect(screen.getByRole('tab', { name: /sessions/i })).toBeInTheDocument();
+    await expectNoAxeViolations(document.body);
   });
 
   it('renders skills and webhooks routes inside the shell', async () => {

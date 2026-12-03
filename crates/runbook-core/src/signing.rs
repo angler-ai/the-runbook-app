@@ -382,6 +382,11 @@ pub struct GrantClaims {
     pub credential_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<Delivery>,
+    /// Anthropic runner §6.6: on a capability grant for a step whose agent
+    /// runs on the Anthropic runner, the vaults its sessions get (the
+    /// runbook's `spec.vaults`, or `["default"]`). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_vaults: Option<Vec<String>>,
     pub iat: i64,
     pub exp: i64,
     pub jti: String,

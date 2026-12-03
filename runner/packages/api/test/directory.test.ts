@@ -3,7 +3,7 @@ import { scheduler } from '../src/scheduler/service.ts';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 import { saveAgentVersion } from '../src/resources/agents.ts';
 import type { AgentDirectoryEntry } from '@runbook/runner-shared/contracts/core';
-import { syncAgent, syncDirectory } from '../src/directory-sync.ts';
+import { seedRunners, syncAgent, syncDirectory } from '../src/directory-sync.ts';
 import { expect, it, vi } from 'vitest';
 import { checkCoreContract } from '../src/registration.ts';
 
@@ -121,6 +121,33 @@ it.skipIf(!hasTestDatabase)('mirrors core project removals into the agent list a
     expect((await admit()).body).toMatchObject({ items: [{ step_run_id: 'step' }] });
   } finally {
     vi.unstubAllGlobals();
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('seeds_the_configured_runners_and_their_groups', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO groups(group_id,name,projects) VALUES ('rg_native','default','["p"]');
+      INSERT INTO runners(runner_id,group_id,name,capacity) VALUES ('rn_native','rg_native','gke',2)`);
+    const runners = [
+      { id: 'rn_native', group_id: 'rg_native', kind: 'native' as const, capacity: 4 },
+      { id: 'rn_anthropic', group_id: 'rg_anthropic', kind: 'anthropic' as const, capacity: 20 },
+      // The single-runner variables don't name a group: nothing to seed.
+      { id: 'rn_legacy', group_id: '', kind: 'native' as const, capacity: 1 },
+    ];
+    await seedRunners(pool, runners);
+    await seedRunners(pool, runners);
+    expect((await pool.query('SELECT group_id, name, kind, projects FROM groups ORDER BY group_id')).rows).toEqual([
+      { group_id: 'rg_anthropic', name: 'rg_anthropic', kind: 'anthropic', projects: [] },
+      { group_id: 'rg_native', name: 'default', kind: 'native', projects: ['p'] },
+    ]);
+    expect((await pool.query('SELECT runner_id, group_id, capacity FROM runners ORDER BY runner_id')).rows).toEqual([
+      { runner_id: 'rn_anthropic', group_id: 'rg_anthropic', capacity: 20 },
+      { runner_id: 'rn_native', group_id: 'rg_native', capacity: 4 },
+    ]);
+  } finally {
     await db.drop();
   }
 });

@@ -10,8 +10,9 @@ use runbook_core::{
     directory::{DirectoryStore, OrgRole},
     directory_operations::DirectoryOperations,
     runners::{
-        NewInstall, NewRunner, RunnerError, RunnerPrincipal, RunnerSecretKind, RunnerStore,
-        authorize_person, encode_runner_secret, token_hash, validate_url,
+        GroupProjects, JOIN_TOKEN_TTL_MS, NewInstall, NewRunner, RunnerError, RunnerPrincipal,
+        RunnerSecretKind, RunnerStore, authorize_person, encode_runner_secret,
+        join_token_hash_text, token_hash, validate_url,
     },
 };
 use runbook_model::*;
@@ -116,8 +117,13 @@ fn vault_identity_key(value: String) -> Result<String, Error> {
 
 /// `/v1/orgs/{org}/runner…`: a person's credential.
 async fn person<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value), Error> {
-    let routes: [(&str, &str, Scope); 4] = [
+    let routes: [(&str, &str, Scope); 5] = [
         ("GET", "/v1/orgs/{org}/runner", Scope::RunnerRead),
+        (
+            "POST",
+            "/v1/orgs/{org}/runner/join-tokens",
+            Scope::RunnerAdmin,
+        ),
         (
             "POST",
             "/v1/orgs/{org}/runner/bootstrap-tokens",
@@ -199,6 +205,32 @@ async fn person<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value), 
             };
             Ok((201, serde_json::to_value(view).map_err(storage)?))
         }
+        "/v1/orgs/{org}/runner/join-tokens" => {
+            if actor.org_role != OrgRole::Owner {
+                return Err((403, "auth.forbidden"));
+            }
+            let install = store
+                .install_of(&org)
+                .await
+                .map_err(runner_error)?
+                .ok_or_else(|| runner_error(RunnerError::NotFound))?;
+            let join_token = secret(backends, RunnerSecretKind::Join)?;
+            let expires_at_ms = wall + JOIN_TOKEN_TTL_MS;
+            store
+                .issue_join_token(
+                    &install.id,
+                    &join_token_hash_text(&token_hash(&join_token)),
+                    actor.user_id.as_str(),
+                    expires_at_ms,
+                )
+                .await
+                .map_err(runner_error)?;
+            let view = RunnerJoinTokenView {
+                join_token,
+                expires_at: runbook_core::webhooks::rfc3339(expires_at_ms),
+            };
+            Ok((201, serde_json::to_value(view).map_err(storage)?))
+        }
         "/v1/orgs/{org}/runner/vault-identity" => {
             if actor.org_role != OrgRole::Owner {
                 return Err((403, "auth.forbidden"));
@@ -216,15 +248,20 @@ async fn person<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value), 
                 .parse()
                 .map_err(|_| (404, "resource.not_found"))?;
             let request: RunnerGroupProjectsRequest = decode(r)?;
-            if request
-                .project_ids
+            let projects = match (request.all, request.project_ids) {
+                (true, None) => GroupProjects::All,
+                (false, Some(projects)) => GroupProjects::Only(projects),
+                _ => return Err((422, "request.invalid")),
+            };
+            if projects
+                .listed()
                 .iter()
                 .any(|p| !snapshot.projects.contains_key(p))
             {
                 return Err((422, "runner.project_unknown"));
             }
             store
-                .set_group_projects(&org, &group, &request.project_ids)
+                .set_group_projects(&org, &group, &projects, actor.user_id.as_str(), wall)
                 .await
                 .map_err(runner_error)?;
             Ok((204, Value::Null))
@@ -295,6 +332,7 @@ pub(crate) async fn join<B: Backends>(
             install,
             &token_hash(join),
             NewRunner {
+                kind: request.kind.unwrap_or_default(),
                 id: id(backends, "rn_")?,
                 name: request.name,
                 group_id: request.group_id,
@@ -339,6 +377,14 @@ pub(crate) async fn agent<B: Backends>(
     Ok((204, Value::Null))
 }
 
+/// A release name as a runner reports it: 1 to 64 of `A-Z a-z 0-9 _ . + -`.
+fn release_name(version: &str) -> bool {
+    (1..=64).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+}
+
 /// `POST /v1/runner-installs/{ri}/heartbeat` (directory token).
 pub(crate) async fn heartbeat<B: Backends>(
     backends: &B,
@@ -346,6 +392,12 @@ pub(crate) async fn heartbeat<B: Backends>(
     principal: &RunnerPrincipal,
 ) -> Result<(u16, Value), Error> {
     let request: RunnerHeartbeatRequest = decode(r)?;
+    // The install's and each runner's release replace the recorded ones (upgrades): a release name only.
+    let versions = std::iter::once(&request.version)
+        .chain(request.runners.iter().map(|runner| &runner.version));
+    if versions.flatten().any(|version| !release_name(version)) {
+        return Err((422, "request.invalid"));
+    }
     backends
         .runners()
         .heartbeat(&principal.install_id, &request, backends.wall_clock_ms())

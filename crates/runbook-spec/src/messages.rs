@@ -83,6 +83,41 @@ pub fn message_for(code: &str, path: &str) -> String {
                 "The expression has the wrong type for where it is used.".into()
             }
         }
+        "spec.vault_invalid_name" => {
+            if at_path {
+                format!(
+                    "The vault name at {path} must be 1 to 40 lowercase letters, digits or '-'."
+                )
+            } else {
+                "A vault name must be 1 to 40 lowercase letters, digits or '-'.".into()
+            }
+        }
+        "spec.vault_duplicate" => {
+            if at_path {
+                format!("The vault at {path} is already listed in spec.vaults.")
+            } else {
+                "A vault is listed twice in spec.vaults.".into()
+            }
+        }
+        "spec.vault_unknown" => {
+            if at_path {
+                format!("The vault at {path} isn't an Anthropic vault this project can use.")
+            } else {
+                "A selected vault isn't an Anthropic vault this project can use.".into()
+            }
+        }
+        "spec.vault_key_clash" => {
+            if at_path {
+                format!(
+                    "The vault at {path} holds a credential for the same MCP server or secret name as another selected vault."
+                )
+            } else {
+                "Two selected vaults hold a credential for the same MCP server or secret name.".into()
+            }
+        }
+        "spec.agent_runner_cannot_decide" => {
+            "This agent runs on the Anthropic Runner, which can't make approval decisions yet. Use an agent on the Runner.".into()
+        }
         "spec.agent_approval_destructive" => {
             if at_path {
                 format!(

@@ -6,8 +6,9 @@ use crate::{
 use runbook_core::{
     credentials::SecretHash,
     runners::{
-        BOOTSTRAP_TTL_MS, InstallRecord, NewInstall, NewRunner, RunnerError, RunnerPrincipal,
-        RunnerPurpose, RunnerStore, install_status, no_install,
+        BOOTSTRAP_TTL_MS, GroupProjects, InstallRecord, JOIN_TOKEN_TTL_MS, NewInstall, NewRunner,
+        RunnerError, RunnerPrincipal, RunnerPurpose, RunnerStore, install_status,
+        join_token_hash_text, no_install,
     },
 };
 use runbook_model::*;
@@ -215,6 +216,33 @@ impl RunnerStore for PostgresRunners {
         }
     }
 
+    async fn issue_join_token(
+        &self,
+        install: &RunnerInstallId,
+        hash: &str,
+        created_by: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), RunnerError> {
+        let conn = self.conn().await?;
+        let created_at_ms = expires_at_ms - JOIN_TOKEN_TTL_MS;
+        let inserted = conn.client().execute(
+            "WITH issued AS (
+                INSERT INTO runbook.runner_join_tokens
+                    (token_hash, install_id, org_id, created_by, created_at_ms, expires_at_ms)
+                SELECT $2, id, org_id, $3, $4, $5 FROM runbook.runner_installs WHERE id = $1
+                RETURNING install_id, org_id, created_by, created_at_ms
+             )
+             INSERT INTO runbook.runner_join_token_audit
+                 (install_id, org_id, action, actor, occurred_at_ms)
+             SELECT install_id, org_id, 'runner.join_token_issued', created_by, created_at_ms FROM issued",
+            &[&install.as_str(), &hash, &created_by, &created_at_ms, &expires_at_ms],
+        ).await.map_err(store)?;
+        if inserted == 0 {
+            return Err(RunnerError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn join(
         &self,
         install: &RunnerInstallId,
@@ -230,7 +258,7 @@ impl RunnerStore for PostgresRunners {
             let c = conn.client();
             let Some(row) = c
                 .query_opt(
-                    "SELECT org_id FROM runbook.runner_installs WHERE id = $1 AND join_token_hash = $2 FOR UPDATE",
+                    "SELECT org_id, join_token_hash = $2 FROM runbook.runner_installs WHERE id = $1 FOR UPDATE",
                     &[&install.as_str(), &join.as_bytes().as_slice()],
                 )
                 .await
@@ -238,39 +266,40 @@ impl RunnerStore for PostgresRunners {
             else {
                 return Err(RunnerError::InvalidToken);
             };
-            let org: String = row.get(0);
-            let group = c
-                .query_opt(
-                    "SELECT install_id FROM runbook.runner_groups WHERE id = $1",
+            let org: &str = row.get(0);
+            if !row.get::<_, bool>(1) {
+                let used = c.execute(
+                    "UPDATE runbook.runner_join_tokens SET used_at_ms = $3
+                     WHERE install_id = $1 AND token_hash = $2 AND used_at_ms IS NULL AND expires_at_ms > $3",
+                    &[&install.as_str(), &join_token_hash_text(join), &now_ms],
+                ).await.map_err(store)?;
+                if used != 1 {
+                    return Err(RunnerError::InvalidToken);
+                }
+            }
+            let kind = runner.kind.as_str();
+            let group = c.query_opt(
+                "INSERT INTO runbook.runner_groups (id, install_id, org_id, name, kind, all_projects)
+                 VALUES ($1, $2, $3, $4, $5, true) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+                 WHERE runner_groups.install_id = EXCLUDED.install_id AND runner_groups.kind = EXCLUDED.kind
+                 RETURNING id",
+                &[&runner.group_id.as_str(), &install.as_str(), &org, &runner.group_name, &kind],
+            ).await.map_err(store)?;
+            if group.is_none() {
+                let existing = c.query_one(
+                    "SELECT install_id, kind FROM runbook.runner_groups WHERE id = $1",
                     &[&runner.group_id.as_str()],
-                )
-                .await
-                .map_err(store)?;
-            match group {
-                Some(row) if row.get::<_, &str>(0) != install.as_str() => {
+                ).await.map_err(store)?;
+                if existing.get::<_, &str>(0) != install.as_str() {
                     return Err(RunnerError::Conflict("runner.group_taken"));
                 }
-                Some(_) => {
-                    c.execute(
-                        "UPDATE runbook.runner_groups SET name = $2 WHERE id = $1",
-                        &[&runner.group_id.as_str(), &runner.group_name],
-                    )
-                    .await
-                    .map_err(store)?;
-                }
-                None => {
-                    c.execute(
-                        "INSERT INTO runbook.runner_groups (id, install_id, org_id, name) VALUES ($1, $2, $3, $4)",
-                        &[&runner.group_id.as_str(), &install.as_str(), &org, &runner.group_name],
-                    )
-                    .await
-                    .map_err(store)?;
-                }
+                let _: RunnerKind = parse(existing.get::<_, &str>(1))?;
+                return Err(RunnerError::Conflict("runner.group_kind_mismatch"));
             }
             let row = c
                 .query_one(
                     "INSERT INTO runbook.runner_runners (id, install_id, group_id, org_id, name, version, \
-                     claim_token_hash, created_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                     claim_token_hash, created_at_ms, kind) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
                      ON CONFLICT (group_id, name) DO UPDATE SET claim_token_hash = EXCLUDED.claim_token_hash, \
                      version = EXCLUDED.version, decision_v1 = false RETURNING id",
                     &[
@@ -282,6 +311,7 @@ impl RunnerStore for PostgresRunners {
                         &runner.version,
                         &runner.claim.as_bytes().as_slice(),
                         &now_ms,
+                        &kind,
                     ],
                 )
                 .await
@@ -304,6 +334,7 @@ impl RunnerStore for PostgresRunners {
     async fn authenticate(
         &self,
         token: &SecretHash,
+        now_ms: i64,
     ) -> Result<Option<RunnerPrincipal>, RunnerError> {
         let conn = self.conn().await?;
         let hash = token.as_bytes().as_slice();
@@ -312,13 +343,15 @@ impl RunnerStore for PostgresRunners {
             .query_opt(
                 "SELECT org_id, id, NULL::text, NULL::text, CASE \
                    WHEN directory_token_hash = $1 THEN 'directory' \
-                   WHEN release_token_hash = $1 THEN 'release' ELSE 'join' END \
+                   WHEN release_token_hash = $1 THEN 'release' ELSE 'join' END, 'native' \
                  FROM runbook.runner_installs \
                  WHERE directory_token_hash = $1 OR release_token_hash = $1 OR join_token_hash = $1 \
                  UNION ALL \
-                 SELECT org_id, install_id, id, group_id, 'claim' FROM runbook.runner_runners \
-                 WHERE claim_token_hash = $1",
-                &[&hash],
+                 SELECT org_id, install_id, id, group_id, 'claim', kind FROM runbook.runner_runners \
+                 WHERE claim_token_hash = $1
+                 UNION ALL SELECT org_id, install_id, NULL, NULL, 'join', 'native'
+                 FROM runbook.runner_join_tokens WHERE token_hash = $2 AND used_at_ms IS NULL AND expires_at_ms > $3",
+                &[&hash, &join_token_hash_text(token), &now_ms],
             )
             .await
             .map_err(store)?;
@@ -335,6 +368,7 @@ impl RunnerStore for PostgresRunners {
             runner_id: row.get::<_, Option<&str>>(2).map(parse).transpose()?,
             group_id: row.get::<_, Option<&str>>(3).map(parse).transpose()?,
             purpose,
+            kind: parse(row.get::<_, &str>(5))?,
         }))
     }
 
@@ -351,8 +385,9 @@ impl RunnerStore for PostgresRunners {
         let result = async {
             let c = conn.client();
             c.execute(
-                "UPDATE runbook.runner_installs SET last_heartbeat_at_ms = $2 WHERE id = $1",
-                &[&install.as_str(), &now_ms],
+                "UPDATE runbook.runner_installs SET last_heartbeat_at_ms = $2, \
+                 version = coalesce($3, version) WHERE id = $1",
+                &[&install.as_str(), &now_ms, &heartbeat.version],
             )
             .await?;
             for group in &heartbeat.groups {
@@ -365,7 +400,8 @@ impl RunnerStore for PostgresRunners {
             for runner in &heartbeat.runners {
                 c.execute(
                     "UPDATE runbook.runner_runners SET status = $3, running = $4, capacity = $5, \
-                     last_heartbeat_at_ms = $6, decision_v1 = $7 WHERE id = $1 AND install_id = $2",
+                     last_heartbeat_at_ms = $6, decision_v1 = $7, version = coalesce($8, version) \
+                     WHERE id = $1 AND install_id = $2",
                     &[
                         &runner.id.as_str(),
                         &install.as_str(),
@@ -374,6 +410,7 @@ impl RunnerStore for PostgresRunners {
                         &i32_of(runner.capacity),
                         &now_ms,
                         &(runner.decision_contract == Some(RUNNER_DECISION_CONTRACT)),
+                        &runner.version,
                     ],
                 )
                 .await?;
@@ -403,10 +440,13 @@ impl RunnerStore for PostgresRunners {
         let mut groups = Vec::new();
         for row in c
             .query(
-                "SELECT g.id, g.name, coalesce(array_agg(p.project_id ORDER BY p.project_id) \
-                 FILTER (WHERE p.project_id IS NOT NULL), '{}') \
-                 FROM runbook.runner_groups g LEFT JOIN runbook.runner_group_projects p ON p.group_id = g.id \
-                 WHERE g.install_id = $1 GROUP BY g.id, g.name ORDER BY g.id",
+                "SELECT g.id, g.name, CASE WHEN g.all_projects \
+                   THEN coalesce((SELECT array_agg(p.project_id ORDER BY p.project_id) \
+                     FROM runbook.project p WHERE p.org_id = g.org_id), '{}') \
+                   ELSE coalesce((SELECT array_agg(gp.project_id ORDER BY gp.project_id) \
+                     FROM runbook.runner_group_projects gp WHERE gp.group_id = g.id), '{}') END, \
+                 g.kind, g.all_projects \
+                 FROM runbook.runner_groups g WHERE g.install_id = $1 ORDER BY g.id",
                 &[&install.id.as_str()],
             )
             .await
@@ -414,15 +454,20 @@ impl RunnerStore for PostgresRunners {
         {
             let projects: Vec<String> = row.get(2);
             groups.push(RunnerGroupView {
+                kind: parse(row.get::<_, &str>(3))?,
                 id: parse(row.get::<_, &str>(0))?,
                 name: row.get(1),
-                projects: projects.iter().map(|p| parse(p)).collect::<Result<_, _>>()?,
+                all_projects: row.get(4),
+                projects: projects
+                    .iter()
+                    .map(|p| parse(p))
+                    .collect::<Result<_, _>>()?,
             });
         }
         let mut runners = Vec::new();
         for row in c
             .query(
-                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms \
+                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind \
                  FROM runbook.runner_runners WHERE install_id = $1 ORDER BY id",
                 &[&install.id.as_str()],
             )
@@ -430,6 +475,7 @@ impl RunnerStore for PostgresRunners {
             .map_err(store)?
         {
             runners.push(RunnerView {
+                kind: parse(row.get::<_, &str>(8))?,
                 id: parse(row.get::<_, &str>(0))?,
                 name: row.get(1),
                 group_id: parse(row.get::<_, &str>(2))?,
@@ -442,10 +488,13 @@ impl RunnerStore for PostgresRunners {
         }
         let queued_steps: i64 = c
             .query_one(
-                "SELECT count(*) FROM runbook.runner_ready_steps r \
-                 JOIN runbook.runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id \
-                 JOIN runbook.runner_group_projects gp ON gp.group_id = a.group_id AND gp.project_id = r.project_id \
-                 WHERE a.install_id = $1 AND r.org_id = $2 AND a.project_id = r.project_id AND r.decision IS NULL",
+                concat!(
+                    "SELECT count(*) FROM runbook.runner_ready_steps r \
+                     JOIN runbook.runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id \
+                     WHERE a.install_id = $1 AND r.org_id = $2 AND a.project_id = r.project_id \
+                     AND r.decision IS NULL AND ",
+                    crate::agent_directory::group_allows!("a.group_id", "r.project_id")
+                ),
                 &[&install.id.as_str(), &org.as_str()],
             )
             .await
@@ -494,22 +543,25 @@ impl RunnerStore for PostgresRunners {
         &self,
         org: &OrganizationId,
         group: &RunnerGroupId,
-        projects: &[ProjectId],
+        projects: &GroupProjects,
+        actor: &str,
+        now_ms: i64,
     ) -> Result<(), RunnerError> {
         let mut conn = self.conn().await?;
         conn.begin(crate::execution::READ_COMMITTED)
             .await
             .map_err(store)?;
+        let all = matches!(projects, GroupProjects::All);
         let result = async {
             let c = conn.client();
             let found = c
-                .query_opt(
-                    "SELECT 1 FROM runbook.runner_groups WHERE id = $1 AND org_id = $2 FOR UPDATE",
-                    &[&group.as_str(), &org.as_str()],
+                .execute(
+                    "UPDATE runbook.runner_groups SET all_projects = $3 WHERE id = $1 AND org_id = $2",
+                    &[&group.as_str(), &org.as_str(), &all],
                 )
                 .await
                 .map_err(store)?;
-            if found.is_none() {
+            if found == 0 {
                 return Err(RunnerError::NotFound);
             }
             c.execute(
@@ -518,7 +570,7 @@ impl RunnerStore for PostgresRunners {
             )
             .await
             .map_err(store)?;
-            for project in projects {
+            for project in projects.listed() {
                 c.execute(
                     "INSERT INTO runbook.runner_group_projects (group_id, project_id) VALUES ($1, $2) \
                      ON CONFLICT DO NOTHING",
@@ -527,6 +579,21 @@ impl RunnerStore for PostgresRunners {
                 .await
                 .map_err(store)?;
             }
+            c.execute(
+                "INSERT INTO runbook.runner_group_access_audit \
+                 (group_id, org_id, actor, all_projects, project_ids, occurred_at_ms) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &group.as_str(),
+                    &org.as_str(),
+                    &actor,
+                    &all,
+                    &projects.audit_projects(),
+                    &now_ms,
+                ],
+            )
+            .await
+            .map_err(store)?;
             Ok(())
         }
         .await;
@@ -544,20 +611,20 @@ impl RunnerStore for PostgresRunners {
         install_row(conn.client(), org).await
     }
 
-    async fn runner_group(
+    async fn runner_assignment(
         &self,
         install: &RunnerInstallId,
         runner: &RunnerId,
-    ) -> Result<Option<RunnerGroupId>, RunnerError> {
+    ) -> Result<Option<(RunnerGroupId, RunnerKind)>, RunnerError> {
         let conn = self.conn().await?;
         conn.client()
             .query_opt(
-                "SELECT group_id FROM runbook.runner_runners WHERE id = $1 AND install_id = $2",
+                "SELECT group_id, kind FROM runbook.runner_runners WHERE id = $1 AND install_id = $2",
                 &[&runner.as_str(), &install.as_str()],
             )
             .await
             .map_err(store)?
-            .map(|row| parse(row.get::<_, &str>(0)))
+            .map(|row| Ok((parse(row.get::<_, &str>(0))?, parse(row.get::<_, &str>(1))?)))
             .transpose()
     }
 

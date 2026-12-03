@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { AgentAudit } from './AgentsPage';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/msw/server';
+import { expectNoAxeViolations } from '../../test/axe';
 import type { Credential } from '../runner/Credentials';
 import type { Connection, Environment } from '../runner/resources';
 import { AgentConfiguration } from './AgentConfiguration';
@@ -383,6 +384,87 @@ test('agent_page_lists_recent_decisions_and_abstentions', () => {
   expect(
     screen.getAllByRole('link', { name: 'Transcript' }).map((link) => link.getAttribute('href')),
   ).toContain('/runner/agents/web/transcripts/sr_gate');
+});
+
+test('agent_on_anthropic_group_limits_profiles_and_shows_limits', async () => {
+  const groups = [
+    { id: 'g_native', name: 'Primary', kind: 'native' as const },
+    { id: 'g_anthropic', name: 'Claude group', kind: 'anthropic' as const },
+  ];
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AgentConfiguration
+        agent={{
+          id: 'agent1',
+          name: 'checker',
+          description: '',
+          status: 'active',
+          group_id: 'g_anthropic',
+        }}
+        admin
+        canEdit
+        groups={groups}
+        profiles={[
+          { id: 'p_native', name: 'Native profile', provider_id: 'prov_native' },
+          { id: 'p_claude', name: 'Claude profile', provider_id: 'prov_claude' },
+        ]}
+        providerTypes={{ prov_native: 'anthropic', prov_claude: 'anthropic-api' }}
+        save={async () => {}}
+        operate={async () => {}}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText(/Approvals are not available/)).toBeVisible();
+  const groupSelect = screen.getByLabelText('Runner group');
+  // The provider types name the Anthropic runner's platform.
+  expect(
+    within(groupSelect).getByRole('option', { name: 'Claude group (Anthropic (Claude API))' }),
+  ).toBeInTheDocument();
+  const profileSelect = screen.getByLabelText('Default model profile');
+  await waitFor(() =>
+    expect(within(profileSelect).queryByRole('option', { name: 'Native profile' })).toBeNull(),
+  );
+  expect(within(profileSelect).getByRole('option', { name: 'Claude profile' })).toBeInTheDocument();
+  await expectNoAxeViolations(view.container);
+});
+
+test('switching_to_anthropic_group_does_not_save_hidden_profile', async () => {
+  const save = vi.fn(async (_body: unknown) => {});
+  const groups = [
+    { id: 'g_native', name: 'Primary', kind: 'native' as const },
+    { id: 'g_anthropic', name: 'Claude group', kind: 'anthropic' as const },
+  ];
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AgentConfiguration
+        agent={{
+          id: 'agent1',
+          name: 'checker',
+          description: '',
+          status: 'active',
+          group_id: 'g_native',
+          config: { profiles: ['p_native'] },
+        }}
+        admin
+        canEdit
+        groups={groups}
+        profiles={[
+          { id: 'p_native', name: 'Native profile', provider_id: 'prov_native' },
+          { id: 'p_claude', name: 'Claude profile', provider_id: 'prov_claude' },
+        ]}
+        providerTypes={{ prov_native: 'anthropic', prov_claude: 'anthropic-api' }}
+        save={save}
+        operate={async () => {}}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.change(screen.getByLabelText('Runner group'), { target: { value: 'g_anthropic' } });
+  const profileSelect = screen.getByLabelText('Default model profile');
+  await waitFor(() => expect(profileSelect).toHaveValue('p_claude'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  expect(save.mock.calls[0]![0]).toMatchObject({ group_id: 'g_anthropic', profiles: ['p_claude'] });
+  await expectNoAxeViolations(view.container);
 });
 
 test('agent_page_says_when_there_are_no_decisions', () => {

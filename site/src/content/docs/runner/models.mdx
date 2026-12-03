@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-A model provider defines the destination, authentication, and per-model prices. A profile selects one model and sets options such as the output token limit. In **Runner › Models**, share the provider and profile with the projects that need them, then select the profile in the project's agent configuration.
+A model provider defines the destination, authentication, and per-model prices. A profile selects one model and sets options such as the output token limit. On a runner's **Models** page, which lists the providers of that runner's kind, share the provider and profile with the projects that need them, then select the profile in the project's agent configuration.
 
 ## Vertex AI with the runner's Google identity
 
@@ -15,6 +15,19 @@ A model provider defines the destination, authentication, and per-model prices. 
 4. Select **Vertex Claude** or **Vertex Gemini** in the provider form. For Gemini, choose **Runner’s Google identity**. Enter the Google Cloud project ID and location. Enter base per-million-token prices for each model, including cache rates if you know them. The runner applies its 10% regional uplift to attached Vertex prices outside `global`. Save the provider, then create the profile.
 
 The runner derives the API host from the location: `https://aiplatform.googleapis.com` for `global` and `https://REGION-aiplatform.googleapis.com` for a region. It binds the provider to the project, location, and Anthropic or Google publisher on that host. The vault accepts only projects and locations the installer allows. It mints a fresh 10-minute token for the inference account at release and renewal. The gateway uses it for the bound model, and Google Cloud IAM controls what a copied token can access.
+
+## Claude for the Anthropic Runner
+
+Agents on the [Anthropic Runner](/runner/anthropic/) use two other provider types. Only these types back the Anthropic group, and the first runner can't use them. An agent whose profile and runner group don't match fails with `agent.provider_kind`.
+
+| Type | Platform | Sign-in | Fields |
+| --- | --- | --- | --- |
+| `anthropic-api` | Claude API | An `api-key` credential that names the Anthropic group and is shared with no project | `auth: "stored"`, `credential_id`, `workspace_id` (starts with `wrkspc_`; a dedicated workspace, not the Default Workspace), optional `endpoint` (default `https://api.anthropic.com`) |
+| `anthropic-google-cloud` | Claude on Google Cloud | The runner's Google identity | `auth: "attached"`, `project_id`, `workspace_id` (starts with `wrkspc_`), `region: "global"` |
+
+Both types list Claude models only. Every model ID starts with `claude-`, for example `claude-sonnet-5-5`. Enter per-million-token prices as you do for other providers. Set per-step effort with the profile's `effort` option.
+
+`workspace_id` is only for `anthropic-api` and `anthropic-google-cloud`, and both require it. Leave it out for other types. A Claude API provider saved before this release has none: edit it and add the workspace ID before its agents' sessions run. The Anthropic Runner page shows a complete provider for the [Claude API](/runner/anthropic/#set-up-the-claude-api-platform) and for [Claude on Google Cloud](/runner/anthropic/#set-up-claude-on-google-cloud).
 
 For the CLI, the corresponding provider fields are `type: "vertex"` or `"vertex-gemini"`, `auth: "attached"`, `project_id`, `region`, `models`, and `sharing`. Omit `credential_id` and `endpoint`. To rebind an existing provider, pass the full new destination as `confirm_binding`, including `/v1/projects/PROJECT/locations/LOCATION/publishers/PUBLISHER/models`.
 

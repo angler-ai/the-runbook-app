@@ -1,6 +1,17 @@
 locals {
   runner_google_identities = var.runner_enabled ? toset(["api", "vault", "bootstrap"]) : toset([])
-  runner_processes         = var.runner_enabled ? toset(["api", "worker", "sandbox-ctl", "vault", "gateway"]) : toset([])
+  runner_anthropic_enabled = var.runner_enabled && var.runner_anthropic.enabled
+  runner_anthropic_roles = toset(concat(
+    local.runner_anthropic_enabled ? ["anthropic"] : [],
+    local.runner_anthropic_enabled && var.runner_anthropic.self_hosted ? ["anthropic-sandbox"] : []
+  ))
+  runner_processes = var.runner_enabled ? setunion(
+    toset(["api", "worker", "sandbox-ctl", "vault", "gateway"]), local.runner_anthropic_roles
+  ) : toset([])
+  runner_anthropic_google_cloud = local.runner_anthropic_enabled && var.runner_anthropic.platform == "google-cloud"
+  runner_anthropic_google_roles = local.runner_anthropic_google_cloud ? local.runner_anthropic_roles : toset([])
+  runner_anthropic_platform_env = merge({ RUNNER_ANTHROPIC_PLATFORM = var.runner_anthropic.platform },
+  local.runner_anthropic_google_cloud ? { RUNNER_ANTHROPIC_GOOGLE_PROJECT = var.runner_anthropic.project } : {})
 }
 
 resource "google_kms_key_ring" "runner" {
@@ -45,7 +56,7 @@ locals {
   runner_vault_key_id = one(concat(google_kms_crypto_key.runner_vault[*].id, google_kms_crypto_key.runner_vault_temporary[*].id))
 
   service_account_names = {
-    for name in concat(["runbook-gsa", "runbook-vertex"], [for role in local.runner_google_identities : "runbook-runner-${role}"]) :
+    for name in concat(["runbook-gsa", "runbook-vertex", "runbook-anthropic", "runbook-anthropic-sandbox"], [for role in local.runner_google_identities : "runbook-runner-${role}"]) :
     name => "${var.name_prefix}${name}"
   }
   # Keep the prefix, and hash the full name if it exceeds IAM's 30-character limit.
@@ -121,4 +132,40 @@ resource "google_project_iam_member" "runner_vertex" {
 output "runner_vault_kms_key" {
   description = "Fully qualified KEK name for RUNNER_KEK_GCP_KEY, when runner IAM and KMS are enabled."
   value       = local.runner_vault_key_id
+}
+
+
+# Claude on Google Cloud (phase 2): one Google identity per Anthropic process,
+# each `roles/claude.user` on the Claude project and bound to its own
+# Kubernetes service account only. The sandbox worker's identity can't read
+# the coordinator's process secret (each identity reads only its own).
+locals {
+  runner_anthropic_gsa_names = {
+    anthropic           = "runbook-anthropic"
+    "anthropic-sandbox" = "runbook-anthropic-sandbox"
+  }
+}
+
+resource "google_service_account" "runner_anthropic" {
+  for_each = local.runner_anthropic_google_roles
+
+  project      = var.project_id
+  account_id   = local.service_account_ids[local.runner_anthropic_gsa_names[each.key]]
+  display_name = each.key == "anthropic" ? "Runbook Anthropic Runner coordinator" : "Runbook Anthropic Runner sandbox worker"
+}
+
+resource "google_project_iam_member" "runner_anthropic" {
+  for_each = local.runner_anthropic_google_roles
+
+  project = var.runner_anthropic.project
+  role    = "roles/claude.user"
+  member  = "serviceAccount:${google_service_account.runner_anthropic[each.key].email}"
+}
+
+resource "google_service_account_iam_member" "runner_anthropic_workload_identity" {
+  for_each = local.runner_anthropic_google_roles
+
+  service_account_id = google_service_account.runner_anthropic[each.key].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[${local.runner_namespace_name}/${var.name_prefix}${each.key}]"
 }

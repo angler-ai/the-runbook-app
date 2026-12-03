@@ -1,7 +1,7 @@
 import { CoreError } from '@runbook/runner-shared/core-client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { admissionLoop } from '../src/admission.ts';
-import { runClaim } from '../src/claim.ts';
+import { admissionLoop } from '@runbook/runner-shared/agent/admission';
+import { runClaim } from '@runbook/runner-shared/agent/claim';
 
 afterEach(() => {
   vi.useRealTimers();

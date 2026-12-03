@@ -347,12 +347,15 @@ const runnerSettingsRoute = createRoute({
   },
 });
 
+// `/runner` and the pre-runner-root addresses (`/runner/{page}…`) open the
+// settings page, which redirects them to the first runner's root.
 const runnerIndexRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/runner',
-  beforeLoad: () => {
-    throw redirect({ to: '/runner/overview', replace: true });
-  },
+  component: lazyRouteComponent(
+    () => import('../features/runner/RunnerSettingsPage'),
+    'RunnerSettingsPage',
+  ),
 });
 
 const runnerPages = [
@@ -366,6 +369,7 @@ const runnerPages = [
   'credentials',
   'audit',
   'proposals',
+  'vaults',
 ] as const;
 const runnerPage = lazyRouteComponent(
   () => import('../features/runner/RunnerSettingsPage'),
@@ -395,6 +399,30 @@ const runnerConnectionsDetailRoute = createRoute({
 const runnerEnvironmentRoute = runnerRoute('/runner/environments/$environment');
 const runnerSectionRoutes = runnerPages.map((page) => runnerRoute(`/runner/${page}` as const));
 
+// One root per runner (design §6.7): /runner/{runner group}/{page}.
+const runnerRootRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/$runner',
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: '/runner/$runner/overview',
+      params: { runner: params.runner },
+      replace: true,
+    });
+  },
+});
+const runnerRootSectionRoutes = runnerPages.map((page) =>
+  runnerRoute(`/runner/$runner/${page}` as const),
+);
+const runnerRootConnectionRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/$runner/connections/$connection',
+  validateSearch: (search: Record<string, unknown>): { tab?: string } =>
+    typeof search.tab === 'string' ? { tab: search.tab } : {},
+  component: runnerPage,
+});
+const runnerRootEnvironmentRoute = runnerRoute('/runner/$runner/environments/$environment');
+
 const projectSettingsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/settings',
@@ -416,6 +444,18 @@ const runnerProjectAgentsRoute = createRoute({
 const runnerProjectAgentRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/runner/agents/$project/$agent',
+  validateSearch: agentsSearch,
+  component: runnerPage,
+});
+const runnerRootProjectAgentsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/$runner/agents/$project',
+  validateSearch: agentsSearch,
+  component: runnerPage,
+});
+const runnerRootProjectAgentRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/$runner/agents/$project/$agent',
   validateSearch: agentsSearch,
   component: runnerPage,
 });
@@ -537,6 +577,12 @@ const routeTree = rootRoute.addChildren([
     runnerTranscriptRoute,
     runnerProjectAgentsRoute,
     runnerProjectAgentRoute,
+    runnerRootRoute,
+    ...runnerRootSectionRoutes,
+    runnerRootConnectionRoute,
+    runnerRootEnvironmentRoute,
+    runnerRootProjectAgentsRoute,
+    runnerRootProjectAgentRoute,
     projectTranscriptRedirectRoute,
     projectSkillsRoute,
     projectWebhooksRoute,

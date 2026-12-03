@@ -10,6 +10,7 @@ import { Rows } from './presentation';
 import { Field } from './presentation';
 import { Problem, selectClasses, textLink } from './runnerForms';
 import type { Budget, BudgetOverview, Project } from './resources';
+import { ALL_RUNNERS, useRunnerRoot } from './roots';
 
 function stepLink(execution: string, step: string) {
   return `/x/${encodeURIComponent(execution)}?view=steps&step=${encodeURIComponent(step)}`;
@@ -179,7 +180,12 @@ export function BudgetTable({
   timeZone: string;
   filtered?: boolean;
 }) {
-  if (!items.length)
+  const { root, scoped, href } = useRunnerRoot();
+  // Several runners: this runner's group budget; org and other budgets apply to every runner.
+  const rows = items.filter(
+    (budget) => !scoped || budget.scope !== 'group' || budget.id === root?.key,
+  );
+  if (!rows.length)
     return (
       <EmptyState
         icon={Gauge}
@@ -191,7 +197,7 @@ export function BudgetTable({
         }
         action={
           !filtered && (
-            <a className={textLink} href="/runner/policy">
+            <a className={textLink} href={href('/runner/policy')}>
               Open policy
             </a>
           )
@@ -205,14 +211,17 @@ export function BudgetTable({
         label="Runner budgets"
         stackOnMobile
         columns={['Budget', 'Period', 'Used / cap', 'Last 30 days', 'Alert at', 'Blocked now']}
-        rows={items.map((budget) => ({
+        rows={rows.map((budget) => ({
           id: `${budget.scope}:${budget.id}:${budget.period}`,
           cells: [
             <>
-              <a className={textLink} href={editLink(budget, projects)}>
+              <a className={textLink} href={href(editLink(budget, projects))}>
                 {budgetName(budget, projects)}
               </a>
               <p className="text-xs text-fg-muted ">{scopeNames[budget.scope]}</p>
+              {scoped && budget.scope === 'org' && (
+                <p className="text-xs text-fg-muted">{ALL_RUNNERS}</p>
+              )}
             </>,
             periodNames[budget.period],
             <div className="min-w-28">

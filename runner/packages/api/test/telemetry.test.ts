@@ -10,7 +10,7 @@ import {
   fetchWithTrace, identifier, inSpan, samplingRatio, setLabels, tracedServer, traceSampler,
 } from '@runbook/runner-shared/telemetry';
 import { createApiServer } from '../src/server.ts';
-import { runClaim } from '../../worker/src/claim.ts';
+import { runClaim } from '@runbook/runner-shared/agent/claim';
 
 const traceId = '1234567890abcdef1234567890abcdef';
 const originSpan = 'aabbccddeeff0011';

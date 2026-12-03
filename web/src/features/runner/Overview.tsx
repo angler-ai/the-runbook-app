@@ -21,7 +21,16 @@ import {
   type Row,
   type RunnerStatus,
 } from './api';
-import { docs, panel, sentenceCase, VaultIdentityFingerprint } from './presentation';
+import {
+  docs,
+  panel,
+  Rows,
+  runnerDisplayName,
+  sentenceCase,
+  VaultIdentityFingerprint,
+} from './presentation';
+import { ALL_RUNNERS, useRunnerRoot } from './roots';
+import { ConsoleLinks } from './ClaudeConsole';
 
 export function Checklist({
   online,
@@ -45,23 +54,24 @@ export function Checklist({
   projectControl?: React.ReactNode;
 }) {
   const projectUrl = project ? `/p/${project}` : undefined;
+  const { href } = useRunnerRoot();
   const items = [
     { done: online, label: 'Runner is online', href: `${docs}/setup/` },
     {
       done: profiles?.some(({ verified_at }) => Boolean(verified_at)),
       label: 'A model profile works',
-      href: '/runner/models',
+      href: href('/runner/models'),
     },
     { done: hasProject, label: 'A project is allowed', href: '#runner-projects' },
     {
       done: hasAgent,
       label: 'A first agent exists',
-      href: project ? `/runner/agents/${project}` : '/runner/agents',
+      href: href(project ? `/runner/agents/${project}` : '/runner/agents'),
     },
     {
       done: hasTool,
       label: 'An agent can use a shared tool',
-      href: connectionLink ?? '/runner/connections',
+      href: connectionLink ?? href('/runner/connections'),
     },
     {
       done: Boolean(runId),
@@ -127,6 +137,10 @@ export function Overview({
 }) {
   const client = useQueryClient();
   const navigate = useNavigate();
+  const { root, scoped, href } = useRunnerRoot();
+  // Several runners: this runner's own runners, group and spend.
+  const runners = scoped && root ? root.runners : status.runners;
+  const groupsShown = scoped && root ? [root.group] : status.groups;
   const hash = useLocation({ select: (location) => location.hash });
   const [diagnostics, setDiagnostics] = useState(hash === 'runner-heartbeat');
   const policy = useRunnerQuery<Row>(status, '/policy');
@@ -134,7 +148,7 @@ export function Overview({
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials');
   const connections = useRunnerQuery<Items<Connection>>(status, '/mcp-servers');
   const daily = budgets.data?.items.find((item) => item.scope === 'org' && item.period === 'day');
-  const running = status.runners.reduce((total, runner) => total + runner.running, 0);
+  const running = runners.reduce((total, runner) => total + runner.running, 0);
   const queued = status.queued_steps;
   const warnings = [
     ...(credentials.data?.items.flatMap((item) =>
@@ -142,7 +156,7 @@ export function Overview({
         ? [
             {
               name: item.name,
-              href: '/runner/credentials',
+              href: href('/runner/credentials'),
               reason: item.status === 'reconnect_required' ? 'Reconnect required' : 'Expires soon',
             },
           ]
@@ -152,7 +166,7 @@ export function Overview({
       .filter((item) => item.drift)
       .map((item) => ({
         name: item.name,
-        href: `/runner/connections/${item.id}?tab=tools`,
+        href: href(`/runner/connections/${item.id}?tab=tools`),
         reason: 'Tools changed since pin',
       })) ?? []),
   ];
@@ -165,14 +179,21 @@ export function Overview({
       idle_ms?: number;
     }>
   >(status, '/groups');
-  const usage = useRunnerQuery<Items<{ kind: string; cost_usd: string }>>(
+  const usage = useRunnerQuery<Items<{ kind: string; cost_usd: string; resource_id?: string }>>(
     status,
-    '/usage?level=org&period=day',
+    scoped ? '/usage?level=group&period=day' : '/usage?level=org&period=day',
   );
+  const usageRows = usage.data?.items.filter((item) => !scoped || item.resource_id === root?.key);
   const profiles = useRunnerQuery<Items<{ verified_at?: string | null; sharing?: Share }>>(
     status,
     '/profiles',
   );
+  const providers = useRunnerQuery<Items<{ type: string; project_id?: string | null }>>(
+    status,
+    '/providers',
+  );
+  const providerTypes = providers.data?.items.map((provider) => provider.type);
+  const runnerKind = (kind: string) => runnerDisplayName(kind, providerTypes);
   const allowedProjects = projects.filter(({ id }) =>
     status.groups.some((group) => group.projects.includes(id)),
   );
@@ -274,8 +295,12 @@ export function Overview({
       ]);
     },
   });
-  const compute = Number(usage.data?.items.find(({ kind }) => kind === 'compute')?.cost_usd ?? 0);
-  const model = Number(usage.data?.items.find(({ kind }) => kind === 'model')?.cost_usd ?? 0);
+  const spent = (kind: string) =>
+    (usageRows ?? [])
+      .filter((item) => item.kind === kind)
+      .reduce((total, item) => total + Number(item.cost_usd), 0);
+  const compute = spent('compute');
+  const model = spent('model');
   const backend = groups.data?.items.find(
     ({ sandbox }) => sandbox?.backend || sandbox?.type,
   )?.sandbox;
@@ -319,7 +344,9 @@ export function Overview({
             runId={runId}
             connectionLink={
               setupConnection && project && agent
-                ? `/runner/agents/${project.slug}/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`
+                ? href(
+                    `/runner/agents/${project.slug}/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`,
+                  )
                 : undefined
             }
             projectControl={
@@ -331,8 +358,8 @@ export function Overview({
                     value={project?.id ?? ''}
                     onChange={(event) => {
                       void navigate({
-                        to: '/runner/overview',
-                        search: { project: event.target.value },
+                        to: href('/runner/overview') as '/',
+                        search: { project: event.target.value } as never,
                       });
                     }}
                   >
@@ -352,15 +379,18 @@ export function Overview({
             <Coins className="size-4" aria-hidden /> Today’s spend
           </h2>
           <p className="mt-2 font-mono text-xl tabular-nums">
-            {daily ? dollars(daily.spend) : usage.data ? dollars(model + compute) : '—'}
+            {daily && !scoped ? dollars(daily.spend) : usage.data ? dollars(model + compute) : '—'}
           </p>
-          <a href="/runner/budgets" className={textLink + ' text-xs'}>
+          <a href={href('/runner/budgets')} className={textLink + ' text-xs'}>
             {daily
               ? `of ${dollars(daily.cap)} daily cap`
               : policy.data?.org_cost_per_day_usd != null
                 ? `of ${dollars(Number(policy.data.org_cost_per_day_usd))} daily cap`
                 : 'View budgets'}
           </a>
+          {scoped && (daily || policy.data?.org_cost_per_day_usd != null) && (
+            <p className="text-xs text-fg-muted">{ALL_RUNNERS}</p>
+          )}
         </section>
         <section className={panel}>
           <h2 className="flex items-center gap-2 text-sm text-fg-muted">
@@ -372,10 +402,37 @@ export function Overview({
           </p>
         </section>
       </div>
+      <section className="grid gap-3">
+        <h2 className="font-semibold">Runners</h2>
+        <Rows
+          label="Runners"
+          stackOnMobile
+          columns={['Runner', 'Kind', 'Group', 'Status', 'Running']}
+          rows={runners.map((runner) => ({
+            id: runner.id,
+            cells: [
+              runner.name,
+              runnerKind(runner.kind),
+              status.groups.find((group) => group.id === runner.group_id)?.name ?? 'Unknown group',
+              sentenceCase(runner.status),
+              `${runner.running} of ${runner.capacity}`,
+            ],
+          }))}
+        />
+      </section>
+      {root?.kind === 'anthropic' && (
+        <section className={panel}>
+          <h2 className="font-semibold">Claude Console</h2>
+          <p className="mt-1 text-sm text-fg-muted">
+            Watch this runner&apos;s agents, environments and sessions where Anthropic runs them.
+          </p>
+          <ConsoleLinks className="mt-3" providers={providers.data?.items ?? []} />
+        </section>
+      )}
       {pending > 0 && (
         <section className={panel}>
           <h2 className="font-semibold">Pending review</h2>
-          <a className={textLink + ' text-sm'} href="/runner/proposals">
+          <a className={textLink + ' text-sm'} href={href('/runner/proposals')}>
             Review {pending} pending {pending === 1 ? 'proposal' : 'proposals'}
           </a>
         </section>
@@ -420,40 +477,54 @@ export function Overview({
       </details>
       <section id="runner-projects" className={panel}>
         <h2 className="font-semibold">Allowed projects</h2>
-        {status.groups.map((group) => (
-          <form
-            key={`${group.id}:${group.projects.join()}`}
-            className="mt-3 grid gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              assignment.mutate({
-                group: group.id,
-                projectIds: new FormData(event.currentTarget).getAll('projects').map(String),
-              });
-            }}
-          >
-            <fieldset className="grid gap-2" disabled={!editable || assignment.isPending}>
-              <legend className="text-sm font-medium">{group.name}</legend>
-              {projects.map((project) => (
-                <label className="flex items-center gap-2 text-sm" key={project.id}>
-                  <input
-                    className="accent-accent"
-                    type="checkbox"
-                    name="projects"
-                    value={project.id}
-                    defaultChecked={group.projects.includes(project.id)}
-                  />
-                  {project.title}
-                </label>
-              ))}
-              {editable && (
-                <Button className="w-fit" type="submit" variant="secondary">
-                  Save allowed projects
-                </Button>
-              )}
-            </fieldset>
-          </form>
-        ))}
+        {groupsShown.map((group) =>
+          group.all_projects ? (
+            // Task 16c: saving a list here would quietly narrow the group.
+            <p key={group.id} className="mt-3 text-sm">
+              {group.name} ({runnerKind(group.kind)}) is available to all projects. Choose projects
+              in{' '}
+              <a className={textLink} href="/settings/organization?tab=runners">
+                Organization settings › Runners
+              </a>
+              .
+            </p>
+          ) : (
+            <form
+              key={`${group.id}:${group.projects.join()}`}
+              className="mt-3 grid gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                assignment.mutate({
+                  group: group.id,
+                  projectIds: new FormData(event.currentTarget).getAll('projects').map(String),
+                });
+              }}
+            >
+              <fieldset className="grid gap-2" disabled={!editable || assignment.isPending}>
+                <legend className="text-sm font-medium">
+                  {group.name} ({runnerKind(group.kind)})
+                </legend>
+                {projects.map((project) => (
+                  <label className="flex items-center gap-2 text-sm" key={project.id}>
+                    <input
+                      className="accent-accent"
+                      type="checkbox"
+                      name="projects"
+                      value={project.id}
+                      defaultChecked={group.projects.includes(project.id)}
+                    />
+                    {project.title}
+                  </label>
+                ))}
+                {editable && (
+                  <Button className="w-fit" type="submit" variant="secondary">
+                    Save allowed projects
+                  </Button>
+                )}
+              </fieldset>
+            </form>
+          ),
+        )}
         {assignment.error && (
           <p role="alert" className="text-danger">
             {runnerError(assignment.error)}

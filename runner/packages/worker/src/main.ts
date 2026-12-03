@@ -4,8 +4,8 @@ import { loadConfig, required } from '@runbook/runner-shared/config';
 import { loadRedaction } from '@runbook/runner-shared/redact';
 import { createJsonServer } from '@runbook/runner-shared/http';
 import { createLogger } from '@runbook/runner-shared/log';
-import { admissionLoop } from './admission.ts';
-import { runClaim } from './claim.ts';
+import { admissionLoop } from '@runbook/runner-shared/agent/admission';
+import { runClaim } from '@runbook/runner-shared/agent/claim';
 import { claimExecutor } from './execute.ts';
 import { workerClients } from './clients.ts';
 

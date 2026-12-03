@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # The runner image (design §5.3): one image, one process per container,
-# picked by RUNNER_ROLE (api, worker, sandbox-ctl, vault, gateway) or the
+# picked by RUNNER_ROLE (api, worker, sandbox-ctl, vault, gateway, anthropic) or the
 # first argument; `migrate` applies the runner database migrations.
 # Build from the repository root: docker build -f runner/Dockerfile .
 # No secrets are baked in; everything is configured by environment.
@@ -38,6 +38,7 @@ COPY runner/packages/worker/package.json packages/worker/
 COPY runner/packages/sandbox-ctl/package.json packages/sandbox-ctl/
 COPY runner/packages/vault/package.json packages/vault/
 COPY runner/packages/gateway/package.json packages/gateway/
+COPY runner/packages/anthropic/package.json packages/anthropic/
 COPY runner/packages/evals/package.json packages/evals/
 # No dependency lifecycle scripts (F102, .npmrc).
 RUN --mount=type=cache,id=runbook-npm-cache,target=/root/.npm,sharing=locked \
@@ -45,7 +46,7 @@ RUN --mount=type=cache,id=runbook-npm-cache,target=/root/.npm,sharing=locked \
 COPY runner/ ./
 RUN npx tsc -b \
  && npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
- && mkdir -p packages/worker/node_modules
+ && for p in shared api worker sandbox-ctl vault gateway anthropic; do mkdir -p packages/$p/node_modules; done
 
 FROM ${NODE_IMAGE} AS runtime
 # tini: PID 1 that forwards SIGTERM and reaps children.
@@ -61,24 +62,33 @@ COPY --from=build /src/runner/bin ./bin
 COPY --from=build /src/runner/packages/api/package.json ./packages/api/
 COPY --from=build /src/runner/packages/api/migrations ./packages/api/migrations
 COPY --from=build /src/runner/packages/api/dist ./packages/api/dist
+COPY --from=build /src/runner/packages/api/node_modules ./packages/api/node_modules
 COPY --from=build /src/runner/packages/shared/package.json ./packages/shared/
 COPY --from=build /src/runner/packages/shared/dist ./packages/shared/dist
+COPY --from=build /src/runner/packages/shared/node_modules ./packages/shared/node_modules
 COPY --from=wasm /out/runbook_redact.wasm ./packages/shared/wasm/runbook_redact.wasm
 COPY --from=build /src/runner/packages/worker/package.json ./packages/worker/
 COPY --from=build /src/runner/packages/worker/dist ./packages/worker/dist
-# npm can keep the worker's Ajv version under the workspace after pruning.
+# npm can keep a workspace's own dependency versions (e.g. Ajv 8) under the workspace after pruning.
 COPY --from=build /src/runner/packages/worker/node_modules ./packages/worker/node_modules
 COPY --from=build /src/runner/packages/sandbox-ctl/package.json ./packages/sandbox-ctl/
 COPY --from=build /src/runner/packages/sandbox-ctl/dist ./packages/sandbox-ctl/dist
+COPY --from=build /src/runner/packages/sandbox-ctl/node_modules ./packages/sandbox-ctl/node_modules
 COPY --from=build /src/runner/packages/vault/package.json ./packages/vault/
 COPY --from=build /src/runner/packages/vault/dist ./packages/vault/dist
+COPY --from=build /src/runner/packages/vault/node_modules ./packages/vault/node_modules
 COPY --from=build /src/runner/packages/gateway/package.json ./packages/gateway/
 COPY --from=build /src/runner/packages/gateway/dist ./packages/gateway/dist
+COPY --from=build /src/runner/packages/gateway/node_modules ./packages/gateway/node_modules
+COPY --from=build /src/runner/packages/anthropic/package.json ./packages/anthropic/
+COPY --from=build /src/runner/packages/anthropic/dist ./packages/anthropic/dist
+# npm keeps the Anthropic runner's Ajv 8 under the workspace (the hoisted one is 6.x).
+COPY --from=build /src/runner/packages/anthropic/node_modules ./packages/anthropic/node_modules
 # Node writes no diagnostic reports or heap snapshots unless asked to
 # (design §7.3: no crash dumps in the vault or gateway); nothing here asks.
 ENV NODE_ENV=production \
     HOME=/home/runner
 RUN install -d -m 0700 -o runner -g runner /var/lib/runbook/runner-archives
 USER 10001:10001
-RUN node --input-type=module -e 'for (const role of ["worker", "sandbox-ctl", "api", "gateway", "vault"]) await import("./packages/" + role + "/dist/main.js")'
+RUN node --input-type=module -e 'for (const module of ["worker/dist/main", "sandbox-ctl/dist/main", "api/dist/main", "gateway/dist/main", "vault/dist/main", "anthropic/dist/main", "anthropic/dist/retention", "anthropic/dist/sandbox-worker/main"]) await import("./packages/" + module + ".js")'
 ENTRYPOINT ["/usr/bin/tini", "--", "node", "/app/bin/runner.mjs"]

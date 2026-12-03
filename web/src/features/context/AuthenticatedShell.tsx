@@ -20,17 +20,7 @@ import { useInbox } from '../inbox/hooks';
 import { PaletteHost } from '../palette/PaletteHost';
 import { CreateProjectDialog } from '../admin/CreateProjectDialog';
 import { StartRunDialog } from '../start/StartRunDialog';
-import {
-  BookOpen,
-  Brain,
-  House,
-  Inbox,
-  Play,
-  Settings,
-  Server,
-  Sparkles,
-  Webhook,
-} from 'lucide-react';
+import { BookOpen, Brain, House, Inbox, Play, Sparkles, Webhook } from 'lucide-react';
 import {
   AppShell,
   BrandLockup,
@@ -54,7 +44,9 @@ import { MfaGate } from '../mfa/MfaGate';
 import { OrgProvider, useOrgContext } from './OrgContext';
 import { pickProject, rememberProject, useLastProject } from './currentProject';
 
-import { useRunnerStatus } from '../runner/api';
+import { useRunnerQuery, useRunnerStatus, type Items } from '../runner/api';
+import { runnerRoots } from '../runner/roots';
+import { RunnerSideNav } from '../runner/RunnerSideNav';
 
 function ShellChrome({ children }: { children?: ReactNode }) {
   const me = useMe();
@@ -74,6 +66,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
     remembered,
   });
   const runner = useRunnerStatus(orgId);
+  const runnerProviders = useRunnerQuery<Items<{ type: string }>>(runner.data, '/providers');
   const fromPage =
     projects.length > 0 &&
     (Boolean(params.project && current && [current.id, current.slug].includes(params.project)) ||
@@ -186,6 +179,14 @@ function ShellChrome({ children }: { children?: ReactNode }) {
       : tasks.data.items.length
     : undefined;
   const home = current ? `/p/${current.slug}` : null;
+  const runnerReader = Boolean(me.data?.credential.scopes?.includes('runner:read'));
+  const runnerCrumbs =
+    runner.data?.install_id && pathname.startsWith('/runner/')
+      ? runnerRoots(
+          runner.data,
+          runnerProviders.data?.items.map(({ type }) => type),
+        )
+      : [];
   const items: SidebarNavItem[] = [
     ...(current
       ? [
@@ -242,47 +243,12 @@ function ShellChrome({ children }: { children?: ReactNode }) {
       active: pathname === '/tasks',
       ...(inboxCount !== undefined ? { count: inboxCount } : {}),
     },
-    {
-      id: 'settings',
-      label: 'Settings',
-      href: '/settings',
-      icon: Settings,
-      active: pathname === '/settings' || pathname.startsWith('/settings/'),
-    },
-    ...(runner.data?.install_id && me.data?.credential.scopes?.includes('runner:read')
-      ? [
-          {
-            id: 'runner',
-            label: 'Runner',
-            href: '/runner/overview',
-            icon: Server,
-            active: pathname.startsWith('/runner'),
-          },
-        ]
-      : []),
   ];
 
   const renderNavLink = ({ item, className, children }: RenderLinkProps) => {
     if (item.id === 'tasks') {
       return (
         <Link to="/tasks" className={className} aria-current={item.active ? 'page' : undefined}>
-          {children}
-        </Link>
-      );
-    }
-    if (item.id === 'runner')
-      return (
-        <Link
-          to="/runner/overview"
-          className={className}
-          aria-current={item.active ? 'page' : undefined}
-        >
-          {children}
-        </Link>
-      );
-    if (item.id === 'settings') {
-      return (
-        <Link to="/settings" className={className} aria-current={item.active ? 'page' : undefined}>
           {children}
         </Link>
       );
@@ -334,6 +300,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
       />
       <SidebarSectionLabel className="mt-5">Workspace</SidebarSectionLabel>
       <SidebarNav ariaLabel="Primary" items={items} renderLink={renderNavLink} />
+      {runnerReader && <RunnerSideNav status={runner.data} pathname={pathname} />}
 
       <div className="mt-auto border-t border-border py-3">
         <UserMenu
@@ -361,6 +328,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
         <BrandMark />
       </Link>
       <SidebarNav compact ariaLabel="Primary" items={items} renderLink={renderNavLink} />
+      {runnerReader && <RunnerSideNav compact status={runner.data} pathname={pathname} />}
       <div className="mt-auto pt-2">
         <UserMenu
           userId={me.data?.user?.id}
@@ -391,7 +359,13 @@ function ShellChrome({ children }: { children?: ReactNode }) {
         rail={rail}
         breadcrumbs={
           <Breadcrumbs
-            items={shellBreadcrumbs(pathname, current, paletteRunbooks.data, crumbRun)}
+            items={shellBreadcrumbs(
+              pathname,
+              current,
+              paletteRunbooks.data,
+              crumbRun,
+              runnerCrumbs,
+            )}
             renderLink={({ href, className, children }) => (
               <Link to={href} className={className}>
                 {children}
@@ -469,11 +443,26 @@ export interface CrumbRun {
  * A runbook's pages name the runbook by its title (from the project's
  * catalog, by ID or slug), or "Runbook" until the catalog loads.
  */
+const RUNNER_PAGES: Record<string, string> = {
+  overview: 'Overview',
+  agents: 'Agents',
+  proposals: 'Proposals',
+  connections: 'Connections',
+  credentials: 'Credentials',
+  models: 'Models',
+  environments: 'Environments',
+  budgets: 'Budgets',
+  policy: 'Policy',
+  audit: 'Audit',
+  vaults: 'Vaults',
+};
+
 export function shellBreadcrumbs(
   pathname: string,
   project: ProjectView | undefined,
   runbooks: readonly CrumbRunbook[] = [],
   run?: CrumbRun,
+  runners: readonly { key: string; title: string }[] = [],
 ): BreadcrumbItem[] {
   if (pathname === '/tasks') return [{ label: 'Inbox' }];
   if (pathname === '/search') {
@@ -481,15 +470,24 @@ export function shellBreadcrumbs(
       ? [{ label: project.title, href: `/p/${project.slug}` }, { label: 'Search' }]
       : [{ label: 'Search' }];
   }
-  if (pathname.startsWith('/runner')) return [{ label: 'Runner', href: '/runner/overview' }];
+  if (pathname === '/runner' || pathname.startsWith('/runner/')) {
+    // The runner's name, linking to its root, then the page.
+    const [, , key, page] = pathname.split('/');
+    const root = runners.find((item) => item.key === key);
+    if (!root) return [{ label: 'Runner', href: '/runner' }];
+    return [
+      { label: root.title, href: `/runner/${encodeURIComponent(root.key)}/overview` },
+      { label: RUNNER_PAGES[page ?? ''] ?? 'Overview' },
+    ];
+  }
   if (pathname.startsWith('/settings/organization')) {
     return [{ label: 'Settings' }, { label: 'Organization' }];
   }
   if (pathname === '/settings/security') {
-    return [{ label: 'Account settings', href: '/settings' }, { label: 'Security' }];
+    return [{ label: 'Profile', href: '/settings' }, { label: 'Security' }];
   }
   if (pathname === '/settings' || pathname.startsWith('/settings/')) {
-    return [{ label: 'Account settings' }];
+    return [{ label: 'Profile' }];
   }
   if (pathname.startsWith('/x/')) {
     // Project › Runbooks › the runbook › this run, each but the last linked.

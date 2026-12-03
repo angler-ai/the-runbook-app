@@ -1,7 +1,7 @@
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 import { loadRedaction } from '@runbook/runner-shared/redact';
 import { expect, it } from 'vitest';
-import { transcriptWriter } from '../src/transcript.ts';
+import { transcriptWriter } from '@runbook/runner-shared/agent/transcript';
 import { transcriptEvidence } from '../src/evidence.ts';
 import { gatewayResources } from '../../api/src/resources/gateway.ts';
 import { redactStepValue, stepRedactionRoute } from '../../gateway/src/redact-route.ts';

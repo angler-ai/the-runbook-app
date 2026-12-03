@@ -6,6 +6,9 @@ import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test
 import { parseSealedBlob } from '@runbook/runner-shared/seal-client';
 import { expect, it, vi } from 'vitest';
 import { credentialConfiguration, credentialState, credentialResources } from '../src/resources/credentials.ts';
+import { checkRunnerPolicy } from '@runbook/runner-vault/policy';
+import { saveAgentVersion } from '../src/resources/agents.ts';
+import { gatewayResources } from '../src/resources/gateway.ts';
 
 it('credential_destination_change_requires_new_secret', () => {
   const config = (host: string) => credentialConfiguration('api-key',
@@ -265,5 +268,68 @@ it.skipIf(!hasTestDatabase)('applies an approved credential policy through the v
       .toEqual([{ status: 'approved', decided_by: 'us_admin' }]);
   } finally {
     await h.close();
+  }
+});
+
+// Design §5.3: a credential for "all groups" doesn't reach the Anthropic
+// runner's group; only an explicit group list naming it does. Checked where
+// runner-api lists a step's credentials and again where the vault releases one.
+async function groupCase(groups: string) {
+  const db = await createTestDatabase();
+  const admin = db.admin();
+  await admin.query(`INSERT INTO groups(group_id,name,kind,projects) VALUES
+      ('rg_anthropic','anthropic','anthropic','["p"]'), ('rg_native','native','native','["p"]');
+    INSERT INTO agents(id,project_id,group_id,name,status) VALUES
+      ('anthropic_agent','p','rg_anthropic','claude','active'), ('native_agent','p','rg_native','native','active')`);
+  await admin.query(`INSERT INTO credentials(id,org_id,name,type,label,sharing,delivery,status,groups)
+    VALUES ('shared','org','datadog','api-key','read','{"projects":["p"]}','["proxy","mcp"]','active',$1)`, [groups]);
+  const pool = db.pool('api');
+  const versions: Record<string, string> = {};
+  for (const agent of ['anthropic_agent', 'native_agent']) {
+    versions[agent] = (await saveAgentVersion(pool, { agentId: agent, projectId: 'p', actorId: 'user',
+      config: { profiles: [], credentials: [{ credential_id: 'shared', delivery: 'proxy' }, { credential_id: 'shared', delivery: 'mcp' }],
+        limits: { max_cost_usd: 1, max_tokens: 100, timeout_s: 60 } },
+      ceiling: { profiles: [], credentials: [], tools: [], hosts: [], max_cost_usd: 1, max_tokens: 100, timeout_s: 60 } })).id;
+  }
+  const capability = (agent: 'anthropic_agent' | 'native_agent') => ({
+    sub: 'step', runner_id: 'runner', group_id: agent === 'anthropic_agent' ? 'rg_anthropic' : 'rg_native', project_id: 'p',
+    agent_id: agent, agent_version: versions[agent]!, connections: null, destructive: false, model_profile: null,
+  });
+  const visible = async (agent: 'anthropic_agent' | 'native_agent') => {
+    const verifier = { verifyCapability: async () => capability(agent) } as unknown as Parameters<typeof gatewayResources>[1];
+    const route = gatewayResources(pool, verifier, 'org').find(({ path }) => path === '/internal/egress/policy')!;
+    const egress = await route.handle({ caller: 'gateway', params: {}, body: { capability: 'fixture' } });
+    return (egress.body as { credentialLabels: Record<string, string> }).credentialLabels;
+  };
+  const released = async (agent: 'anthropic_agent' | 'native_agent') => {
+    const vault = db.pool('vault');
+    const { rows: [credential] } = await vault.query('SELECT * FROM credentials WHERE id = $1', ['shared']);
+    return checkRunnerPolicy(vault, capability(agent) as Parameters<typeof checkRunnerPolicy>[1], credential, 'proxy')
+      .then(() => true, (error: { status?: number }) => { expect(error.status).toBe(403); return false; });
+  };
+  return { db, visible, released };
+}
+
+it.skipIf(!hasTestDatabase)('all_groups_credential_not_released_to_anthropic_group', async () => {
+  const { db, visible, released } = await groupCase('"all"');
+  try {
+    expect(await visible('native_agent')).toEqual({ shared: 'read' });
+    expect(await released('native_agent')).toBe(true);
+    expect(await visible('anthropic_agent')).toEqual({});
+    expect(await released('anthropic_agent')).toBe(false);
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('explicit_anthropic_group_credential_released', async () => {
+  const { db, visible, released } = await groupCase('["rg_anthropic"]');
+  try {
+    expect(await visible('anthropic_agent')).toEqual({ shared: 'read' });
+    expect(await released('anthropic_agent')).toBe(true);
+    expect(await visible('native_agent')).toEqual({});
+    expect(await released('native_agent')).toBe(false);
+  } finally {
+    await db.drop();
   }
 });

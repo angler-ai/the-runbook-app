@@ -5,7 +5,7 @@ import type { Label, UserAssertionClaims } from '@runbook/runner-shared/contract
 import { HttpError } from '@runbook/runner-shared/http';
 import { authorize } from '../authorize.ts';
 
-const snapshotColumns = "id AS snapshot_id, encode(hash, 'hex') AS hash, tools";
+const snapshotColumns = "id AS snapshot_id, encode(hash, 'hex') AS hash, tools, manual";
 const latestFirst = 'ORDER BY pinned_at DESC, id DESC LIMIT 1';
 
 function toolDefinitions(snapshot: ToolSnapshot | undefined): ToolSnapshot | null {

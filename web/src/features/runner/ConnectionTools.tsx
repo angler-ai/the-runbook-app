@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { GitCompare, RefreshCw, Wrench } from 'lucide-react';
+import { GitCompare, PencilLine, RefreshCw, Wrench } from 'lucide-react';
 import { EmptyState } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { StatusPill } from '../../ui/status/StatusPill';
@@ -104,6 +104,113 @@ function ToolDiff({ before, after }: { before?: Tool; after?: Tool }) {
   );
 }
 
+type EnteredTool = { name: string; description: string; label: ToolLabel };
+
+/**
+ * The tools of a server whose credential is in a linked Console vault, entered
+ * by hand: Runbook holds no secret to list them with when the server needs a
+ * sign-in. Saving pins them as a snapshot marked as entered by hand.
+ */
+function ManualTools({
+  initial,
+  disabled,
+  onCancel,
+  onSave,
+}: {
+  initial: EnteredTool[];
+  disabled: boolean;
+  onCancel(): void;
+  onSave(tools: EnteredTool[]): Promise<void>;
+}) {
+  const [rows, setRows] = useState<EnteredTool[]>(
+    initial.length ? initial : [{ name: '', description: '', label: 'destructive' }],
+  );
+  const [problem, setProblem] = useState('');
+  const update = (index: number, change: Partial<EnteredTool>) =>
+    setRows(rows.map((row, at) => (at === index ? { ...row, ...change } : row)));
+  return (
+    <div
+      role="group"
+      aria-label="Enter tools by hand"
+      className="grid gap-3 rounded-md border border-border p-3"
+    >
+      <p className="text-sm text-fg-muted">
+        Use this when the server needs a sign-in to list its tools. Enter each tool’s exact name as
+        the server publishes it. Anthropic signs in with the linked vault’s credential when an agent
+        calls one.
+      </p>
+      {rows.map((row, index) => (
+        <div key={index} className="grid gap-2 sm:grid-cols-[1fr_2fr_auto_auto] sm:items-end">
+          <Field label={`Tool ${index + 1} name`}>
+            <Input
+              value={row.name}
+              disabled={disabled}
+              onChange={(event) => update(index, { name: event.target.value })}
+            />
+          </Field>
+          <Field label={`Tool ${index + 1} description (optional)`}>
+            <Input
+              value={row.description}
+              disabled={disabled}
+              onChange={(event) => update(index, { description: event.target.value })}
+            />
+          </Field>
+          <Field label={`Tool ${index + 1} classification`}>
+            <select
+              className={selectClasses}
+              disabled={disabled}
+              value={row.label}
+              onChange={(event) => update(index, { label: event.target.value as ToolLabel })}
+            >
+              <option value="read">Read</option>
+              <option value="write">Write</option>
+              <option value="destructive">Destructive</option>
+            </select>
+          </Field>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={disabled || rows.length === 1}
+            aria-label={`Remove tool ${index + 1}`}
+            onClick={() => setRows(rows.filter((_, at) => at !== index))}
+          >
+            Remove
+          </Button>
+        </div>
+      ))}
+      <Problem>{problem}</Problem>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={disabled || rows.length >= 500}
+          onClick={() => setRows([...rows, { name: '', description: '', label: 'destructive' }])}
+        >
+          Add tool
+        </Button>
+        <Button
+          type="button"
+          disabled={disabled}
+          onClick={() => {
+            const names = rows.map((row) => row.name.trim());
+            if (names.some((name) => !name) || new Set(names).size !== names.length) {
+              setProblem('Give each tool a unique name.');
+              return;
+            }
+            setProblem('');
+            void onSave(rows.map((row, index) => ({ ...row, name: names[index]! })));
+          }}
+        >
+          Save tools
+        </Button>
+        <Button type="button" variant="secondary" disabled={disabled} onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function ConnectionTools({
   connection,
   status,
@@ -133,6 +240,9 @@ export function ConnectionTools({
   const [review, setReview] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
+  const [entering, setEntering] = useState(false);
+  // Its credential is in a linked Console vault: Runbook can list its tools only when they need no sign-in.
+  const enterable = connection.storage === 'anthropic_vault' && !connection.credential_id;
   const tools = candidate?.tools ?? pinned?.tools ?? [];
   const diff = driftQuery.data?.changes;
   const currentTools = new Map(latest?.tools.map((tool) => [tool.name, tool]));
@@ -236,6 +346,34 @@ export function ConnectionTools({
     }
   }
 
+  async function enter(entered: EnteredTool[]) {
+    setError('');
+    setMessage('');
+    try {
+      const names = new Set(entered.map((tool) => tool.name));
+      await mutation.mutateAsync({
+        path: path + '/pin',
+        method: 'POST',
+        body: {
+          manual_tools: entered.map(({ name, description, label }) => ({
+            name,
+            ...(description.trim() && { description: description.trim() }),
+            label,
+          })),
+          never_allowed: (connection.never_allowed ?? []).filter((name) => names.has(name)),
+        },
+      });
+      setEntering(false);
+      setReviewId(undefined);
+      setLabelEdits({});
+      setAccessEdits({});
+      setMessage('Tools saved and pinned.');
+      if (!connection.pinned_snapshot_id) onPinned?.();
+    } catch (problem) {
+      setError(runnerError(problem));
+    }
+  }
+
   async function save() {
     setError('');
     setMessage('');
@@ -275,6 +413,11 @@ export function ConnectionTools({
               <RefreshCw aria-hidden /> {mutation.isPending ? 'Working…' : 'Discover tools'}
             </Button>
           )}
+          {editable && enterable && !entering && (
+            <Button variant="secondary" disabled={disabled} onClick={() => setEntering(true)}>
+              <PencilLine aria-hidden /> Enter tools by hand
+            </Button>
+          )}
           {editable && tools.length > 0 && (
             <>
               <Button
@@ -310,6 +453,18 @@ export function ConnectionTools({
             </>
           )}
         </div>
+        {entering && (
+          <ManualTools
+            initial={(pinned?.tools ?? []).map((tool) => ({
+              name: tool.name,
+              description: tool.description ?? '',
+              label: labelFor(tool.name),
+            }))}
+            disabled={disabled}
+            onCancel={() => setEntering(false)}
+            onSave={enter}
+          />
+        )}
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Search tools">
             <Input
@@ -335,6 +490,7 @@ export function ConnectionTools({
         <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface py-2">
           <p role="status" className="text-xs text-fg-muted">
             {allowedCount} allowed · {tools.length - allowedCount} blocked
+            {!candidate && pinned?.manual && ' · Entered by hand'}
           </p>
           {editable && !candidate && latest && latest.snapshot_id !== pinned?.snapshot_id && (
             <Button
@@ -448,7 +604,11 @@ export function ConnectionTools({
                   ? 'No tools in the pinned snapshot'
                   : 'No tools pinned'
             }
-            description={'Discover and review the tools this system makes available.'}
+            description={
+              enterable
+                ? 'Discover the tools this system makes available, or enter them by hand if listing them needs a sign-in.'
+                : 'Discover and review the tools this system makes available.'
+            }
           />
         )}
       </FormSection>

@@ -1184,6 +1184,12 @@ pub struct ClaimedStepRead {
     pub evidence: Option<StepEvidencePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_limits: Option<RunnerStepLimits>,
+    /// Anthropic runner §6.6: on a runner's read of a step whose agent runs
+    /// on the Anthropic runner, the Anthropic vaults its sessions get: the
+    /// runbook's `spec.vaults`, or `["default"]` when it names none. Absent
+    /// for every other step and read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_vaults: Option<Vec<String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

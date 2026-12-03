@@ -37,6 +37,11 @@ pub struct NormalizedRunbook {
     /// Left out of the stored form when there are none.
     #[serde(default, skip_serializing_if = "Triggers::is_empty")]
     pub triggers: Triggers,
+    /// Anthropic runner §6.6: the Anthropic vaults this runbook's
+    /// Anthropic steps use (`spec.vaults`); empty means the project's
+    /// `default` vault. Left out of the stored form when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vaults: Vec<String>,
     /// Original data preserves opaque extensions at every source location.
     #[serde(
         serialize_with = "crate::schema::storage::serialize_value",

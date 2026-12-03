@@ -214,6 +214,7 @@ registry!(
     ],
     d1_own: [
         runner_registration_and_rejoin,
+        runner_group_project_access,
         a_release_never_strands_a_waiter_queued_meanwhile,
         an_admission_rechecks_a_pool_released_meanwhile,
         one_replay_key_reserves_one_run,

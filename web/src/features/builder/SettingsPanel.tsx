@@ -1,6 +1,7 @@
 // UI-4: the runbook's own settings, in the side panel while no step is
 // selected: title, description, tags, owners, inputs, fields, defaults,
-// triggers, the run's title, timeout and concurrency, and the `finally` steps.
+// triggers, the run's title, timeout and concurrency, the Anthropic vaults
+// its steps use, and the `finally` steps.
 import { AlertCircle, Plus, Settings2 } from 'lucide-react';
 import { useId } from 'react';
 import { useBuilder } from './context';
@@ -50,6 +51,7 @@ export function SettingsPanel({ stepBudget }: { stepBudget: number | null | unde
   const at = (pointer: string) => api.problemsAt(pointer);
   const tags = useStringList(['metadata', 'tags'], metadata.tags);
   const owners = useStringList(['metadata', 'owners'], metadata.owners);
+  const vaults = useStringList(['spec', 'vaults'], spec.vaults);
 
   const id = str(metadata.id);
   const idProblem =
@@ -269,6 +271,17 @@ export function SettingsPanel({ stepBudget }: { stepBudget: number | null | unde
               ? `at most ${stepBudget} step runs (provisional)`
               : 'known once the runbook compiles'}
           </p>
+        </Section>
+        <Section title="Anthropic runner">
+          <StringListField
+            label="Anthropic vaults"
+            {...vaults}
+            itemLabel={(n) => `Vault ${n}`}
+            addLabel="Add a vault"
+            mono
+            hint="The project’s Anthropic vaults this runbook’s steps on the Anthropic runner may use, by name. With none listed, the project’s default vault is used. Any of the runbook’s Anthropic agents can use any credential in them."
+            problems={at('/spec/vaults')}
+          />
         </Section>
         <Section title="Finally">
           <p className="text-xs text-fg-muted">Steps that run at the end of every run.</p>

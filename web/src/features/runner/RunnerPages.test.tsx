@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { BudgetTable } from './Budgets';
 import { readVariables } from './Environments';
 import { createMemoryHistory } from '@tanstack/react-router';
@@ -9,6 +9,7 @@ import { App } from '../../App';
 import { sessionStore } from '../../api/token-store';
 import { createAppRouter } from '../../routes/router';
 import { server } from '../../test/msw/server';
+import { expectNoAxeViolations } from '../../test/axe';
 import * as fixture from '../../../e2e/runner/fixtures';
 
 afterEach(() => {
@@ -24,7 +25,7 @@ test('shows spend, alert threshold and the reason an environment budget blocked 
         {
           scope: 'environment',
           id: 'env1',
-          name: 'Angler data',
+          name: 'Warehouse data',
           project_id: null,
           period: 'day',
           cap: 20,
@@ -38,7 +39,7 @@ test('shows spend, alert threshold and the reason an environment budget blocked 
               step_run_id: 'step1',
               execution_id: 'run1',
               title: 'Fetch data',
-              reason: 'Angler data daily budget reached',
+              reason: 'Warehouse data daily budget reached',
             },
           ],
         },
@@ -46,13 +47,13 @@ test('shows spend, alert threshold and the reason an environment budget blocked 
       projects={[]}
     />,
   );
-  expect(screen.getByRole('link', { name: 'Angler data' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Warehouse data' })).toHaveAttribute(
     'href',
     '/runner/environments/env1#environment-budgets',
   );
   expect(screen.getByText('100%')).toBeVisible();
   expect(screen.getByText('80%')).toBeVisible();
-  expect(screen.getByText('Angler data daily budget reached')).toBeInTheDocument();
+  expect(screen.getByText('Warehouse data daily budget reached')).toBeInTheDocument();
   expect(screen.getByText('1 of 26 blocked steps')).toBeInTheDocument();
   expect(screen.getByText('Fetch data').closest('a')).toHaveAttribute(
     'href',
@@ -93,7 +94,12 @@ const proxyReads: Record<string, unknown> = {
   '/usage': { items: [{ kind: 'model', resource_id: fixture.agent.id, cost_usd: '28.54' }] },
 };
 
-function openPage(path: string, scope = ['runner:read', 'runner:admin'], reads = proxyReads) {
+function openPage(
+  path: string,
+  scope = ['runner:read', 'runner:admin'],
+  reads = proxyReads,
+  status: Record<string, unknown> = fixture.fixtureStatus,
+) {
   sessionStore.setCookieSession();
   server.use(
     http.get('*/v1/me', () =>
@@ -111,7 +117,7 @@ function openPage(path: string, scope = ['runner:read', 'runner:admin'], reads =
     http.get('*/v1/projects/:project/members', () => HttpResponse.json({ items: [] })),
     http.get('*/v1/projects/:project/runbooks', () => HttpResponse.json({ items: [] })),
     http.get('*/v1/projects/:project/executions', () => HttpResponse.json({ items: [] })),
-    http.get('*/v1/orgs/:org/runner', () => HttpResponse.json(fixture.fixtureStatus)),
+    http.get('*/v1/orgs/:org/runner', () => HttpResponse.json(status)),
     http.get('*/v1/runners/:install/proxy/runner/v1/*', ({ request }) => {
       const path = new URL(request.url).pathname.split('/proxy/runner/v1')[1]!;
       if (reads[path] !== undefined) return HttpResponse.json(reads[path]);
@@ -156,13 +162,17 @@ test.each([
 test('the old Runner settings address opens the corresponding Runner page', async () => {
   const router = openPage('/settings/organization/runner?tab=providers');
   expect(await screen.findByRole('heading', { name: 'Models' })).toBeVisible();
-  expect(router.state.location.pathname).toBe('/runner/models');
+  expect(router.state.location.pathname).toBe(`/runner/${fixture.group}/models`);
 });
 
 test('old project agent addresses open the agent inside the Runner section', async () => {
   const router = openPage('/p/operations/agents/agent_sample?tab=configuration');
   expect(await screen.findByRole('heading', { name: 'Connections and tools' })).toBeVisible();
-  expect(router.state.location.pathname).toBe('/runner/agents/operations/agent_sample');
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(
+      `/runner/${fixture.group}/agents/operations/agent_sample`,
+    ),
+  );
   expect(router.state.location.search).toEqual({ tab: 'configuration' });
 });
 
@@ -333,11 +343,11 @@ test('R09 groups Runner destinations', async () => {
   const agents = within(nav).getByRole('group', { name: 'Agents' });
   expect(within(agents).getByRole('link', { name: 'Agents' })).toHaveAttribute(
     'href',
-    '/runner/agents',
+    `/runner/${fixture.group}/agents`,
   );
   expect(within(agents).getByRole('link', { name: 'Proposals' })).toHaveAttribute(
     'href',
-    '/runner/proposals',
+    `/runner/${fixture.group}/proposals`,
   );
 });
 
@@ -466,6 +476,569 @@ test('shows archived transcript entries with the read-only date', async () => {
   expect(screen.getByText('Archived on 2026-11-23; read-only.')).toBeVisible();
 });
 
+test('overview_lists_both_runners_with_kind', async () => {
+  const status = {
+    ...fixture.fixtureStatus,
+    groups: [
+      { id: fixture.group, name: 'Primary', kind: 'native', projects: [fixture.project.id] },
+      {
+        id: 'group_anthropic',
+        name: 'Claude group',
+        kind: 'anthropic',
+        projects: [fixture.project.id],
+      },
+    ],
+    runners: [
+      {
+        id: 'runner_native',
+        group_id: fixture.group,
+        kind: 'native',
+        name: 'US West',
+        status: 'ready',
+        running: 1,
+        capacity: 12,
+        version: '0.1.1',
+      },
+      {
+        id: 'runner_anthropic',
+        group_id: 'group_anthropic',
+        kind: 'anthropic',
+        name: 'Claude',
+        status: 'ready',
+        running: 0,
+        capacity: 4,
+        version: '0.2.0',
+      },
+    ],
+  };
+  // Each runner's root lists its own runners by name.
+  const reads = {
+    ...proxyReads,
+    '/providers': { items: [{ ...fixture.provider, type: 'anthropic-api' }] },
+  };
+  openPage('/runner/overview', undefined, reads, status);
+  let runners = await screen.findByRole('table', { name: 'Runners' });
+  expect(await within(runners).findByText('Runbook runner')).toBeVisible();
+  expect(within(runners).queryByText('Anthropic (Claude API)')).toBeNull();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  openPage('/runner/group_anthropic/overview', undefined, reads, status);
+  runners = await screen.findByRole('table', { name: 'Runners' });
+  expect(await within(runners).findByText('Anthropic (Claude API)')).toBeVisible();
+  expect(within(runners).queryByText('Runbook runner')).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('provider_form_offers_claude_api_and_google_cloud', async () => {
+  openPage('/runner/models');
+  fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }));
+  expect(screen.getByRole('option', { name: 'Claude API' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Claude on Google Cloud' })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Provider preset'), {
+    target: { value: 'anthropic-google-cloud' },
+  });
+  expect(await screen.findByText(/Marketplace subscription/)).toBeVisible();
+  expect(screen.getByLabelText('Workspace ID')).toBeVisible();
+  await expectNoAxeViolations(document.body);
+});
+
+test('google_cloud_provider_requires_workspace_id', async () => {
+  openPage('/runner/models');
+  fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }));
+  fireEvent.change(screen.getByLabelText('Provider preset'), {
+    target: { value: 'anthropic-google-cloud' },
+  });
+  fireEvent.change(screen.getByLabelText('Provider name'), { target: { value: 'Claude GCP' } });
+  fireEvent.change(screen.getByLabelText('Google Cloud project ID'), {
+    target: { value: 'claude-fixture-project' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save provider and choose a model' }));
+  expect(
+    (await screen.findAllByText(/Workspace ID must start with wrkspc_/)).length,
+  ).toBeGreaterThan(0);
+  await expectNoAxeViolations(document.body);
+});
+
+test('claude_api_provider_requires_workspace_id', async () => {
+  openPage('/runner/models');
+  fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }));
+  fireEvent.change(screen.getByLabelText('Provider preset'), {
+    target: { value: 'anthropic-api' },
+  });
+  const workspace = screen.getByLabelText('Workspace ID');
+  expect(screen.getByText('Use a dedicated workspace, not the Default Workspace.')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Provider name'), { target: { value: 'Claude API' } });
+  const save = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Save provider and choose a model' }));
+  save();
+  expect(
+    (await screen.findAllByText(/Workspace ID must start with wrkspc_/)).length,
+  ).toBeGreaterThan(0);
+  for (const value of ['default', 'Default Workspace', 'wrkspc_']) {
+    fireEvent.change(workspace, { target: { value } });
+    save();
+    expect(
+      (await screen.findAllByText(/Workspace ID must start with wrkspc_/)).length,
+    ).toBeGreaterThan(0);
+  }
+  await expectNoAxeViolations(document.body);
+});
+
+test('environment_sandbox_select_only_for_anthropic_group', async () => {
+  const anthropicStatus = {
+    ...fixture.fixtureStatus,
+    groups: [
+      { id: fixture.group, name: 'Primary', kind: 'anthropic', projects: [fixture.project.id] },
+    ],
+    runners: [
+      {
+        id: 'runner_anthropic',
+        group_id: fixture.group,
+        kind: 'anthropic',
+        name: 'Claude',
+        status: 'ready',
+        running: 0,
+        capacity: 4,
+        version: '0.2.0',
+      },
+    ],
+  };
+  openPage(
+    `/runner/environments/${fixture.environment.id}`,
+    undefined,
+    proxyReads,
+    anthropicStatus,
+  );
+  expect(await screen.findByLabelText('Sandbox')).toBeVisible();
+  expect(screen.getByRole('option', { name: 'Anthropic cloud' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Self-hosted (our cluster)' })).toBeInTheDocument();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  sessionStore.clearCookieSession();
+  openPage(`/runner/environments/${fixture.environment.id}`);
+  expect(await screen.findByRole('heading', { name: 'Environment budgets' })).toBeVisible();
+  expect(screen.queryByLabelText('Sandbox')).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('policy_toggles_default_off', async () => {
+  openPage('/runner/policy', undefined, proxyReads, anthropicStatus);
+  const webTools = await screen.findByRole('checkbox', { name: /Web search and fetch/ });
+  const network = screen.getByRole('checkbox', { name: /Unrestricted network/ });
+  expect(webTools).not.toBeChecked();
+  expect(network).not.toBeChecked();
+  await expectNoAxeViolations(document.body);
+});
+
+/** Opens the policy page and records what its first form saves. */
+function savePolicy(status: Record<string, unknown> = fixture.fixtureStatus) {
+  const saved: Record<string, unknown>[] = [];
+  openPage('/runner/policy', undefined, proxyReads, status);
+  server.use(
+    http.put('*/v1/runners/:install/proxy/runner/v1/policy', async ({ request }) => {
+      saved.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json(fixture.policy);
+    }),
+  );
+  return saved;
+}
+
+test('policy_shows_and_sends_anthropic_settings_only_with_an_anthropic_group', async () => {
+  const saved = savePolicy();
+  expect(await screen.findByRole('heading', { name: 'Organization budgets' })).toBeVisible();
+  expect(screen.queryByRole('checkbox', { name: /Web search and fetch/ })).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: /Unrestricted network/ })).toBeNull();
+  expect(screen.queryByText('Anthropic runner')).toBeNull();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save limits' })[0]!);
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(saved[0]).not.toHaveProperty('anthropic_web_tools');
+  expect(saved[0]).not.toHaveProperty('anthropic_cloud_unrestricted_network');
+  cleanup();
+  sessionStore.clearCookieSession();
+
+  const withAnthropic = savePolicy(anthropicStatus);
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Web search and fetch/ }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save limits' })[0]!);
+  await waitFor(() => expect(withAnthropic).toHaveLength(1));
+  expect(withAnthropic[0]).toMatchObject({
+    anthropic_web_tools: true,
+    anthropic_cloud_unrestricted_network: false,
+  });
+});
+
+test('clearing_an_organization_cap_sends_null', async () => {
+  const saved = savePolicy();
+  await screen.findByRole('heading', { name: 'Organization budgets' });
+  const cap = document.querySelector<HTMLInputElement>('input[name="org:cost_per_day_usd"]')!;
+  expect(cap).toHaveValue('60');
+  fireEvent.change(cap, { target: { value: '' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save limits' })[0]!);
+  const dialog = await screen.findByRole('dialog', { name: 'Review budget increases' });
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Remove/ }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  // A cleared cap is sent as null, which removes it; the others keep their values.
+  expect(saved[0]).toMatchObject({
+    org_cost_per_day_usd: null,
+    org_cost_per_month_usd: 1200,
+    org_concurrency: 20,
+  });
+});
+
+test('changing_vertex_provider_to_claude_api_sends_null_cloud_fields', async () => {
+  const vertexProvider = {
+    id: 'prov_vertex',
+    name: 'Vertex Claude',
+    type: 'vertex',
+    auth: 'attached',
+    endpoint:
+      'https://aiplatform.googleapis.com/v1/projects/claude-fixture-project/locations/global/publishers/anthropic/models',
+    credential_id: null,
+    project_id: 'claude-fixture-project',
+    region: 'global',
+    workspace_id: null,
+    models: [{ id: 'claude-sonnet-5-5', input_usd_per_million: 2, output_usd_per_million: 10 }],
+    sharing: { projects: 'all' },
+  };
+  const apiKey = {
+    id: 'key_claude',
+    name: 'Claude key',
+    type: 'api-key',
+    groups: [fixture.group],
+    status: 'active',
+    label: 'destructive',
+    delivery: ['proxy'],
+    sharing: { projects: [fixture.project.id] },
+    config: { hosts: ['api.anthropic.com'], header_name: 'x-api-key', header_format: '{}' },
+    secret_meta: {},
+  };
+  let saved: Record<string, unknown> | undefined;
+  openPage('/runner/models', undefined, {
+    ...proxyReads,
+    '/providers': { items: [vertexProvider] },
+    '/credentials': { items: [apiKey] },
+  });
+  server.use(
+    http.patch('*/v1/runners/:install/proxy/runner/v1/providers/:id', async ({ request }) => {
+      saved = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(vertexProvider);
+    }),
+  );
+  const card = (await screen.findByRole('heading', { name: 'Vertex Claude' })).closest('article')!;
+  fireEvent.click(within(card).getByRole('button', { name: /Edit/ }));
+  fireEvent.change(screen.getByLabelText('Provider preset'), {
+    target: { value: 'anthropic-api' },
+  });
+  fireEvent.change(screen.getByLabelText('API key credential'), {
+    target: { value: 'key_claude' },
+  });
+  fireEvent.change(screen.getByLabelText('Workspace ID'), { target: { value: 'wrkspc_runbook' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(saved).toBeDefined());
+  expect(saved).toMatchObject({
+    type: 'anthropic-api',
+    auth: 'stored',
+    credential_id: 'key_claude',
+    project_id: null,
+    workspace_id: 'wrkspc_runbook',
+    region: null,
+  });
+  await expectNoAxeViolations(document.body);
+});
+
+const anthropicStatus = {
+  ...fixture.fixtureStatus,
+  groups: [
+    { id: fixture.group, name: 'Primary', kind: 'anthropic', projects: [fixture.project.id] },
+  ],
+  runners: [
+    {
+      id: 'runner_anthropic',
+      group_id: fixture.group,
+      kind: 'anthropic',
+      name: 'Claude',
+      status: 'ready',
+      running: 0,
+      capacity: 4,
+      version: '0.2.0',
+    },
+  ],
+};
+
+test('environment_switch_to_cloud_sends_null_environment_key', async () => {
+  const env = {
+    ...fixture.environment,
+    sandbox: 'self_hosted' as const,
+    environment_key_credential_id: 'env_key_old',
+  };
+  let saved: Record<string, unknown> | undefined;
+  openPage(
+    `/runner/environments/${fixture.environment.id}`,
+    undefined,
+    { ...proxyReads, [`/environments/${fixture.environment.id}`]: env },
+    anthropicStatus,
+  );
+  server.use(
+    http.patch('*/v1/runners/:install/proxy/runner/v1/environments/:id', async ({ request }) => {
+      saved = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(env);
+    }),
+  );
+  fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'cloud' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save environment' }));
+  await waitFor(() => expect(saved).toBeDefined());
+  expect(saved).toMatchObject({ sandbox: 'cloud', environment_key_credential_id: null });
+  await expectNoAxeViolations(document.body);
+});
+
+/** A vault identity and ingest key, generated per test, so the real seal flow runs against MSW. */
+async function vaultFixture() {
+  const { lengthPrefixed, toBase64Url } = await import('./encoding');
+  const { credentialBindingHash } = await import('./destination-binding');
+  const { sealSuite } = await import('./seal-client');
+  const identity = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const identityKey = toBase64Url(
+    new Uint8Array(await crypto.subtle.exportKey('raw', identity.publicKey)),
+  );
+  const sign = async (fields: string[]) =>
+    toBase64Url(
+      new Uint8Array(
+        await crypto.subtle.sign(
+          'Ed25519',
+          identity.privateKey,
+          new Uint8Array(lengthPrefixed(fields)),
+        ),
+      ),
+    );
+  const suite = sealSuite();
+  const kem = await suite.kem.generateKeyPair();
+  const ingestPublic = toBase64Url(
+    new Uint8Array(await suite.kem.serializePublicKey(kem.publicKey)),
+  );
+  const expires = '2099-01-01T00:00:00Z';
+  const ingest = {
+    ingest_key_id: 'key_1',
+    public_key: ingestPublic,
+    expires_at: expires,
+    org_id: fixture.org,
+    install_id: fixture.install,
+    identity_signature: await sign([
+      'runbook-runner/ingest-key/v1',
+      fixture.org,
+      fixture.install,
+      'key_1',
+      ingestPublic,
+      expires,
+    ]),
+  };
+  const bodies: {
+    credential?: Record<string, unknown>;
+    secret?: Record<string, unknown>;
+    names: string[];
+  } = { names: [] };
+  // Credential names are unique in the organization (another admin's identical name is a conflict).
+  const taken = new Set<string>();
+  const handlers = [
+    http.post('*/v1/runners/:install/proxy/runner/v1/credentials', async ({ request }) => {
+      const credential = (await request.json()) as Record<string, unknown>;
+      bodies.credential = credential;
+      const name = String(credential.name);
+      if (taken.has(name))
+        return HttpResponse.json(
+          {
+            error: { code: 'credential.name_conflict', message: 'credential name already exists' },
+          },
+          { status: 409 },
+        );
+      taken.add(name);
+      bodies.names.push(name);
+      const id = bodies.names.length === 1 ? 'env_key_cred' : `env_key_cred_${bodies.names.length}`;
+      const hash = await credentialBindingHash(
+        credential as unknown as Parameters<typeof credentialBindingHash>[0],
+      );
+      const receipt = await sign([
+        'runbook-runner/credential-create/v1',
+        fixture.org,
+        fixture.install,
+        id,
+        name,
+        hash,
+        String(credential.label),
+        JSON.stringify((credential.sharing as { projects: unknown }).projects),
+      ]);
+      return HttpResponse.json({
+        id,
+        secret_meta: {},
+        type: credential.type,
+        config: credential.config,
+        groups: credential.groups,
+        creation_receipt: receipt,
+      });
+    }),
+    http.get('*/v1/runners/:install/proxy/runner/v1/ingest-key', () => HttpResponse.json(ingest)),
+    http.post(
+      '*/v1/runners/:install/proxy/runner/v1/credentials/:id/secrets/:field',
+      async ({ request }) => {
+        bodies.secret = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({});
+      },
+    ),
+  ];
+  return { identityKey, handlers, bodies, taken };
+}
+
+const claudeProvider = { id: 'provider_claude', name: 'Claude API', type: 'anthropic-api' };
+const selfHostedPath = `/environments/${fixture.selfHostedEnvironment.id}`;
+const selfHostedReads = {
+  ...proxyReads,
+  '/providers': { items: [claudeProvider] },
+  [selfHostedPath]: fixture.selfHostedEnvironment,
+};
+
+test('create_form_has_no_key_field', async () => {
+  openPage(
+    '/runner/environments/new',
+    undefined,
+    { ...proxyReads, '/providers': { items: [claudeProvider] } },
+    anthropicStatus,
+  );
+  fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'self_hosted' } });
+  expect(screen.queryByLabelText('Environment key')).toBeNull();
+  expect(screen.queryByLabelText('Environment key credential')).toBeNull();
+  expect(screen.queryByText(/Claude Console/)).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('self_hosted_environment_shows_creating_then_key_prompt', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let reads = 0;
+    const creating = {
+      ...fixture.selfHostedEnvironment,
+      managed_agents_environments: [
+        {
+          provider_id: 'provider_claude',
+          ma_environment_id: null,
+          key_bound: false,
+          key_problem: null,
+          state: 'creating',
+        },
+      ],
+    };
+    openPage('/runner' + selfHostedPath, undefined, selfHostedReads, anthropicStatus);
+    server.use(
+      http.get(`*/v1/runners/:install/proxy/runner/v1${selfHostedPath}`, () => {
+        reads += 1;
+        return HttpResponse.json(reads < 2 ? creating : fixture.selfHostedEnvironment);
+      }),
+    );
+    expect(await screen.findByText('Creating the Anthropic environment…')).toBeVisible();
+    expect(screen.queryByLabelText('Environment key')).toBeNull();
+    await expectNoAxeViolations(document.body);
+    // The page polls every 5 seconds while the environment is being created.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await screen.findByLabelText('Environment key')).toBeVisible();
+    const prompt = screen.getByRole('region', { name: 'Anthropic environment' });
+    expect(prompt).toHaveTextContent(
+      'Generate an environment key for env_01queue in the Claude Console, then paste it here.',
+    );
+    expect(within(prompt).getByText('env_01queue').tagName).toBe('CODE');
+    expect(screen.queryByText('Creating the Anthropic environment…')).toBeNull();
+    expect(reads).toBe(2);
+    await expectNoAxeViolations(document.body);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('pasting_key_binds_it_to_the_shown_environment', async () => {
+  const vault = await vaultFixture();
+  let patched: Record<string, unknown> | undefined;
+  const ready = {
+    ...fixture.selfHostedEnvironment,
+    environment_key_credential_id: 'env_key_cred',
+    environment_key_ma_environment_id: 'env_01queue',
+    managed_agents_environments: [
+      {
+        provider_id: 'provider_claude',
+        ma_environment_id: 'env_01queue',
+        key_bound: true,
+        key_problem: null,
+        state: 'ready',
+      },
+    ],
+  };
+  openPage('/runner' + selfHostedPath, undefined, selfHostedReads, {
+    ...anthropicStatus,
+    vault_identity_key: vault.identityKey,
+  });
+  server.use(
+    ...vault.handlers,
+    // After the binding, the environment reads as ready.
+    http.get(`*/v1/runners/:install/proxy/runner/v1${selfHostedPath}`, () =>
+      HttpResponse.json(patched ? ready : fixture.selfHostedEnvironment),
+    ),
+    http.patch(`*/v1/runners/:install/proxy/runner/v1${selfHostedPath}`, async ({ request }) => {
+      patched = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(ready);
+    }),
+  );
+  const fakeKey = ['env', 'key', 'value', 'for', 'this', 'test'].join('-');
+  fireEvent.change(await screen.findByLabelText('Environment key'), {
+    target: { value: fakeKey },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
+  await waitFor(() => expect(patched).toBeDefined());
+  // The key is sealed for the vault as an api-key for the Anthropic group, then bound to the queue shown.
+  expect(vault.bodies.credential).toMatchObject({
+    type: 'api-key',
+    groups: [fixture.group],
+    sharing: { projects: 'none' },
+  });
+  expect(vault.bodies.names[0]).toContain('environment key for env_01queue');
+  expect(patched).toEqual({
+    environment_key_credential_id: 'env_key_cred',
+    environment_key_ma_environment_id: 'env_01queue',
+  });
+  expect(JSON.stringify(patched)).not.toContain(fakeKey);
+  expect(JSON.stringify(vault.bodies.credential)).not.toContain(fakeKey);
+  expect(JSON.stringify(vault.bodies.secret)).not.toContain(fakeKey);
+  expect(await screen.findByText('Environment key saved.')).toBeVisible();
+  expect(screen.queryByLabelText('Environment key')).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('a_ready_environment_offers_replace_key', async () => {
+  openPage(
+    '/runner' + selfHostedPath,
+    undefined,
+    {
+      ...selfHostedReads,
+      [selfHostedPath]: {
+        ...fixture.selfHostedEnvironment,
+        managed_agents_environments: [
+          {
+            provider_id: 'provider_claude',
+            ma_environment_id: 'env_01queue',
+            key_bound: true,
+            key_problem: null,
+            state: 'ready',
+          },
+        ],
+      },
+    },
+    anthropicStatus,
+  );
+  const prompt = await screen.findByRole('region', { name: 'Anthropic environment' });
+  expect(within(prompt).getByText('Ready')).toBeVisible();
+  expect(screen.queryByLabelText('Environment key')).toBeNull();
+  fireEvent.click(within(prompt).getByRole('button', { name: 'Replace key' }));
+  expect(screen.getByLabelText('Environment key')).toBeVisible();
+  expect(prompt).toHaveTextContent(
+    'Generate a new environment key for env_01queue in the Claude Console, then paste it here.',
+  );
+  await expectNoAxeViolations(document.body);
+});
+
 test('shows archived tool calls on the agent Tools tab with their step links', async () => {
   const path = `/projects/${fixture.project.id}/agents/${fixture.agent.id}/tool-calls`;
   openPage('/p/operations/agents/agent_sample?tab=tools', undefined, {
@@ -492,4 +1065,995 @@ test('shows archived tool calls on the agent Tools tab with their step links', a
     'href',
     '/runner/agents/operations/transcripts/step_archive',
   );
+});
+
+test('replace_key_by_another_admin_gets_its_own_credential', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const vault = await vaultFixture();
+    // Another admin's key for the same environment ID, under the name the earlier flow used.
+    vault.taken.add('Claude sandbox environment key');
+    const patches: Record<string, unknown>[] = [];
+    const ready = {
+      ...fixture.selfHostedEnvironment,
+      managed_agents_environments: [
+        {
+          provider_id: 'provider_claude',
+          ma_environment_id: 'env_01queue',
+          key_bound: true,
+          key_problem: null,
+          state: 'ready',
+        },
+      ],
+    };
+    openPage(
+      '/runner' + selfHostedPath,
+      undefined,
+      { ...selfHostedReads, [selfHostedPath]: ready },
+      {
+        ...anthropicStatus,
+        vault_identity_key: vault.identityKey,
+      },
+    );
+    server.use(
+      ...vault.handlers,
+      http.patch(`*/v1/runners/:install/proxy/runner/v1${selfHostedPath}`, async ({ request }) => {
+        patches.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json(ready);
+      }),
+    );
+    const replace = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Replace key' }));
+      fireEvent.change(screen.getByLabelText('Environment key'), {
+        target: { value: ['replacement', 'key', String(patches.length)].join('-') },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
+      await waitFor(() => expect(screen.queryByLabelText('Environment key')).toBeNull());
+    };
+    vi.setSystemTime(new Date('2026-12-02T10:00:00Z'));
+    await replace();
+    // A second admin replaces it again for the same environment ID.
+    vi.setSystemTime(new Date('2026-12-02T10:05:00Z'));
+    await replace();
+    expect(patches).toEqual([
+      {
+        environment_key_credential_id: 'env_key_cred',
+        environment_key_ma_environment_id: 'env_01queue',
+      },
+      {
+        environment_key_credential_id: 'env_key_cred_2',
+        environment_key_ma_environment_id: 'env_01queue',
+      },
+    ]);
+    expect(vault.bodies.names).toHaveLength(2);
+    expect(new Set(vault.bodies.names).size).toBe(2);
+    for (const name of vault.bodies.names) expect(name).toContain('env_01queue');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await expectNoAxeViolations(document.body);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('switching_to_cloud_keeps_a_key_bound_to_its_queue', async () => {
+  const bound = {
+    ...fixture.selfHostedEnvironment,
+    environment_key_credential_id: 'env_key_cred',
+    environment_key_ma_environment_id: 'env_01queue',
+  };
+  let saved: Record<string, unknown> | undefined;
+  openPage(
+    '/runner' + selfHostedPath,
+    undefined,
+    { ...selfHostedReads, [selfHostedPath]: bound },
+    anthropicStatus,
+  );
+  server.use(
+    http.patch(`*/v1/runners/:install/proxy/runner/v1${selfHostedPath}`, async ({ request }) => {
+      saved = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(bound);
+    }),
+  );
+  fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'cloud' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save environment' }));
+  await waitFor(() => expect(saved).toBeDefined());
+  // Agents pinned to an older self-hosted version still use the queue: the binding stays.
+  expect(saved).toMatchObject({ sandbox: 'cloud' });
+  expect(saved).not.toHaveProperty('environment_key_credential_id');
+  expect(saved).not.toHaveProperty('environment_key_ma_environment_id');
+  await expectNoAxeViolations(document.body);
+});
+
+test('a_bound_key_problem_is_shown_instead_of_a_missing_key', async () => {
+  const withProblem = (problem: 'group' | 'inactive') => ({
+    ...fixture.selfHostedEnvironment,
+    managed_agents_environments: [
+      { ...fixture.selfHostedEnvironment.managed_agents_environments[0]!, key_problem: problem },
+    ],
+  });
+  openPage(
+    '/runner' + selfHostedPath,
+    undefined,
+    { ...selfHostedReads, [selfHostedPath]: withProblem('group') },
+    anthropicStatus,
+  );
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(
+    'The key bound to env_01queue is not shared with the Anthropic runner group by name.',
+  );
+  expect(screen.getByLabelText('Environment key')).toBeVisible();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  sessionStore.clearCookieSession();
+  openPage(
+    '/runner' + selfHostedPath,
+    undefined,
+    { ...selfHostedReads, [selfHostedPath]: withProblem('inactive') },
+    anthropicStatus,
+  );
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The key bound to env_01queue is not active.',
+  );
+  await expectNoAxeViolations(document.body);
+});
+
+// One settings root per runner (design §6.7).
+const twoRunners = {
+  ...fixture.fixtureStatus,
+  vault_identity_key: 'vault-identity-fixture',
+  groups: [
+    { id: fixture.group, name: 'Primary', kind: 'native', projects: [fixture.project.id] },
+    { id: 'group_claude', name: 'Claude', kind: 'anthropic', projects: [fixture.project.id] },
+  ],
+  runners: [
+    { ...fixture.fixtureStatus.runners[0]!, running: 3, capacity: 12 },
+    {
+      id: 'runner_claude',
+      group_id: 'group_claude',
+      kind: 'anthropic',
+      name: 'Claude',
+      status: 'ready',
+      running: 1,
+      capacity: 20,
+      version: '0.2.0',
+    },
+  ],
+};
+const googleProvider = {
+  id: 'provider_google',
+  name: 'Claude on Google Cloud',
+  type: 'anthropic-google-cloud',
+  models: [],
+};
+const twoRunnerReads = {
+  ...proxyReads,
+  '/providers': { items: [fixture.provider, googleProvider] },
+};
+
+test('two_runners_render_two_roots_with_nested_pages', async () => {
+  openPage('/runner/group_claude/overview', undefined, twoRunnerReads, twoRunners);
+  const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
+  const native = within(nav).getByRole('group', { name: 'Runbook runner' });
+  const claude = await within(nav).findByRole('group', { name: 'Anthropic (Google Cloud)' });
+  for (const [page, label] of [
+    ['overview', 'Overview'],
+    ['agents', 'Agents'],
+    ['proposals', 'Proposals'],
+    ['connections', 'Connections'],
+    ['credentials', 'Credentials'],
+    ['models', 'Models'],
+    ['environments', 'Environments'],
+    ['budgets', 'Budgets'],
+    ['policy', 'Policy'],
+    ['audit', 'Audit'],
+  ] as const) {
+    expect(within(native).getByRole('link', { name: label })).toHaveAttribute(
+      'href',
+      `/runner/${fixture.group}/${page}`,
+    );
+    expect(within(claude).getByRole('link', { name: label })).toHaveAttribute(
+      'href',
+      `/runner/group_claude/${page}`,
+    );
+  }
+  // Vaults belong to the Anthropic runner only.
+  expect(within(native).queryByRole('link', { name: 'Vaults' })).toBeNull();
+  expect(within(claude).getByRole('link', { name: 'Overview' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  expect(within(native).getByRole('link', { name: 'Overview' })).not.toHaveAttribute(
+    'aria-current',
+  );
+  // The page is titled by its runner and shows that runner's own status.
+  expect(screen.getAllByText('Anthropic (Google Cloud)').length).toBeGreaterThan(0);
+  expect(await screen.findByText('1 of 20')).toBeVisible();
+  expect(screen.queryByText('3 of 12')).toBeNull();
+  await expectNoAxeViolations(document.body);
+
+  fireEvent.click(within(claude).getByRole('link', { name: 'Vaults' }));
+  expect(await screen.findByRole('heading', { name: 'Vaults' })).toBeVisible();
+  await expectNoAxeViolations(document.body);
+});
+
+test('single_runner_renders_one_root', async () => {
+  const router = openPage('/runner/overview');
+  const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
+  expect(within(nav).getAllByRole('group', { name: /runner|anthropic/i })).toHaveLength(1);
+  const root = within(nav).getByRole('group', { name: 'Runbook runner' });
+  expect(within(root).getByRole('link', { name: 'Credentials' })).toHaveAttribute(
+    'href',
+    `/runner/${fixture.group}/credentials`,
+  );
+  expect(within(root).queryByRole('link', { name: 'Vaults' })).toBeNull();
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/runner/${fixture.group}/overview`),
+  );
+  expect(await screen.findByRole('heading', { name: 'Setup checklist' })).toBeVisible();
+  await expectNoAxeViolations(document.body);
+});
+
+test('shared_credential_shows_badge_under_both', async () => {
+  const credential = (id: string, name: string, groups: unknown) => ({
+    ...fixture.credentialRow,
+    id,
+    name,
+    groups,
+  });
+  const reads = {
+    ...twoRunnerReads,
+    '/credentials': {
+      items: [
+        credential('both', 'Shared warehouse key', [fixture.group, 'group_claude']),
+        credential('all', 'Every native group key', 'all'),
+        credential('claude', 'Claude-only key', ['group_claude']),
+      ],
+    },
+  };
+  openPage(`/runner/${fixture.group}/credentials`, undefined, reads, twoRunners);
+  let table = await screen.findByRole('table', { name: 'Credentials' });
+  let shared = within(table).getByRole('button', { name: 'Shared warehouse key' }).closest('tr')!;
+  expect(within(shared).getByText('Shared with Anthropic (Google Cloud)')).toBeVisible();
+  expect(within(table).getByRole('button', { name: 'Every native group key' })).toBeVisible();
+  expect(within(table).queryByRole('button', { name: 'Claude-only key' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+
+  cleanup();
+  openPage('/runner/group_claude/credentials', undefined, reads, twoRunners);
+  table = await screen.findByRole('table', { name: 'Credentials' });
+  shared = within(table).getByRole('button', { name: 'Shared warehouse key' }).closest('tr')!;
+  expect(within(shared).getByText('Shared with Runbook runner')).toBeVisible();
+  expect(within(table).getByRole('button', { name: 'Claude-only key' })).toBeVisible();
+  // "All groups" never reaches the Anthropic runner (design §5.3).
+  expect(within(table).queryByRole('button', { name: 'Every native group key' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('creating_under_a_runner_scopes_to_its_group', async () => {
+  const posted: Record<string, unknown>[] = [];
+  openPage('/runner/group_claude/credentials', undefined, twoRunnerReads, twoRunners);
+  server.use(
+    http.post('*/v1/runners/:install/proxy/runner/v1/credentials', async ({ request }) => {
+      posted.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json(
+        { error: { code: 'fixture.stop', message: 'Stopped by the test' } },
+        { status: 409 },
+      );
+    }),
+  );
+  const create = async (alsoNative: boolean) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Add credential' }));
+    fireEvent.change(screen.getByLabelText('Credential type'), {
+      target: { value: 'mcp-bearer' },
+    });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Claude MCP token' } });
+    fireEvent.change(screen.getByLabelText('MCP server URL'), {
+      target: { value: 'https://mcp.example.com/mcp' },
+    });
+    fireEvent.change(screen.getByLabelText('Token', { selector: 'input[type="password"]' }), {
+      target: { value: 'fixture-token-value-1234567890' },
+    });
+    const also = screen.getByRole('checkbox', { name: 'Also allow Runbook runner' });
+    expect(also).not.toBeChecked();
+    if (alsoNative) fireEvent.click(also);
+    await expectNoAxeViolations(document.body);
+    fireEvent.submit(screen.getByRole('button', { name: 'Save credential' }).closest('form')!);
+    await waitFor(() => expect(posted).toHaveLength(alsoNative ? 2 : 1));
+  };
+  await create(false);
+  expect(posted[0]).toMatchObject({ groups: ['group_claude'] });
+  cleanup();
+  openPage('/runner/group_claude/credentials', undefined, twoRunnerReads, twoRunners);
+  await create(true);
+  expect(posted[1]).toMatchObject({ groups: ['group_claude', fixture.group] });
+
+  // An agent created under a runner defaults to that runner's group.
+  cleanup();
+  openPage(
+    `/runner/group_claude/agents/${fixture.project.slug}`,
+    undefined,
+    twoRunnerReads,
+    twoRunners,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'New agent' }));
+  expect(await screen.findByLabelText('Runner group')).toHaveValue('group_claude');
+  await expectNoAxeViolations(document.body);
+});
+
+test('old_runner_routes_redirect', async () => {
+  let router = openPage('/runner/models', undefined, twoRunnerReads, twoRunners);
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/runner/${fixture.group}/models`),
+  );
+  cleanup();
+  router = openPage(
+    '/runner/connections/warehouse?tab=tools',
+    undefined,
+    twoRunnerReads,
+    twoRunners,
+  );
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/runner/${fixture.group}/connections/warehouse`),
+  );
+  expect(router.state.location.search).toEqual({ tab: 'tools' });
+  expect(await screen.findByRole('table', { name: 'Pinned tools' })).toBeVisible();
+  cleanup();
+  router = openPage('/runner', undefined, twoRunnerReads, twoRunners);
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/runner/${fixture.group}/overview`),
+  );
+  cleanup();
+  // An unknown runner key falls back to the first runner, on the same page.
+  router = openPage('/runner/group_gone/policy', undefined, twoRunnerReads, twoRunners);
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/runner/${fixture.group}/policy`),
+  );
+});
+
+// Connection presets are configuration, not code (design §6.8).
+test('install_presets_appear_and_apply_oauth_parameters', async () => {
+  const posted: Record<string, unknown>[] = [];
+  openPage(
+    '/runner/connections/new',
+    undefined,
+    {
+      ...proxyReads,
+      '/presets': {
+        items: [
+          {
+            name: 'Internal data',
+            url: 'https://mcp.example.com/mcp',
+            auth: 'oauth',
+            description: 'Company data tools',
+            oauth: {
+              scopes: ['openid', 'email'],
+              extra_parameters: { access_type: 'offline', prompt: 'consent' },
+            },
+            default_label: 'read',
+          },
+        ],
+      },
+    },
+    { ...fixture.fixtureStatus, vault_identity_key: 'vault-identity-fixture' },
+  );
+  server.use(
+    http.post('*/v1/runners/:install/proxy/runner/v1/credentials', async ({ request }) => {
+      posted.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json(
+        { error: { code: 'fixture.stop', message: 'Stopped by the test' } },
+        { status: 409 },
+      );
+    }),
+  );
+  const internal = await screen.findByRole('radio', { name: /Internal data/ });
+  // After the public presets, before Custom.
+  const names = screen.getAllByRole('radio').map((radio) => radio.closest('label')!.textContent);
+  expect(names.findIndex((name) => name?.includes('Internal data'))).toBeGreaterThan(
+    names.findIndex((name) => name?.includes('Linear')),
+  );
+  expect(names.at(-1)).toContain('Custom');
+  expect(screen.getByText('Company data tools')).toBeVisible();
+  fireEvent.click(internal);
+  expect(screen.getByText('Destination https://mcp.example.com/mcp')).toBeVisible();
+  expect(screen.getByLabelText('Sign-in method')).toHaveValue('oauth');
+  await expectNoAxeViolations(document.body);
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  expect(await screen.findByLabelText('Credential classification')).toHaveValue('read');
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to discovery' }));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  expect(posted[0]).toMatchObject({
+    type: 'mcp-oauth',
+    name: 'Internal data',
+    label: 'read',
+    config: {
+      url: 'https://mcp.example.com/mcp',
+      scopes: ['openid', 'email'],
+      extra_parameters: { access_type: 'offline', prompt: 'consent' },
+    },
+  });
+});
+
+test('no_internal_preset', async () => {
+  // The company's own MCP server isn't a built-in preset (design §6.8). Built from parts: no internal names in sources.
+  const company = new RegExp(['ang', 'ler'].join(''), 'i');
+  openPage('/runner/connections/new');
+  await screen.findByRole('radio', { name: /Notion/ });
+  for (const name of [/Notion/, /Meta Ads/, /GitHub/, /Linear/, /Custom/]) {
+    expect(screen.getByRole('radio', { name })).toBeInTheDocument();
+  }
+  expect(screen.queryByRole('radio', { name: company })).toBeNull();
+  expect(document.body.textContent).not.toMatch(company);
+  await expectNoAxeViolations(document.body);
+});
+
+test('runner_pages_show_their_runner_and_org_wide_settings', async () => {
+  const reads = {
+    ...twoRunnerReads,
+    '/budgets': {
+      time_zone: 'UTC',
+      items: [
+        fixture.budgetRows[0]!,
+        { ...fixture.budgetRows[3]!, scope: 'group', id: fixture.group, name: 'Primary' },
+        { ...fixture.budgetRows[3]!, scope: 'group', id: 'group_claude', name: 'Claude' },
+      ],
+    },
+    '/groups': {
+      items: [
+        { group_id: fixture.group, name: 'Primary' },
+        { group_id: 'group_claude', name: 'Claude' },
+      ],
+    },
+    '/audit': {
+      chain: { ok: true },
+      items: [
+        { ...fixture.audit.items[0]!, seq: '3', action: 'native.changed', group_id: fixture.group },
+        {
+          ...fixture.audit.items[0]!,
+          seq: '2',
+          action: 'claude.changed',
+          group_id: 'group_claude',
+        },
+        { ...fixture.audit.items[1]!, seq: '1', action: 'org.changed' },
+      ],
+    },
+  };
+  // Models: providers and profiles of the runner's kind.
+  openPage(`/runner/${fixture.group}/models`, undefined, reads, twoRunners);
+  expect(await screen.findByRole('heading', { name: fixture.provider.name })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: googleProvider.name })).toBeNull();
+  cleanup();
+  openPage('/runner/group_claude/models', undefined, reads, twoRunners);
+  expect(await screen.findByRole('heading', { name: googleProvider.name })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: fixture.provider.name })).toBeNull();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+
+  // Environments: the sandbox choice only under the Anthropic runner.
+  openPage(
+    `/runner/group_claude/environments/${fixture.environment.id}`,
+    undefined,
+    reads,
+    twoRunners,
+  );
+  expect(await screen.findByLabelText('Sandbox')).toBeVisible();
+  cleanup();
+  openPage(
+    `/runner/${fixture.group}/environments/${fixture.environment.id}`,
+    undefined,
+    reads,
+    twoRunners,
+  );
+  expect(await screen.findByRole('heading', { name: 'Environment budgets' })).toBeVisible();
+  expect(screen.queryByLabelText('Sandbox')).toBeNull();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+
+  // Budgets: this runner's group, and the org cap labeled as applying to all runners.
+  openPage('/runner/group_claude/budgets', undefined, reads, twoRunners);
+  const budgets = await screen.findByRole('table', { name: 'Runner budgets' });
+  const orgRow = within(budgets).getByRole('link', { name: 'Organization' }).closest('tr')!;
+  expect(within(orgRow).getByText('Applies to all runners')).toBeVisible();
+  expect(within(budgets).getByRole('link', { name: 'Claude' })).toHaveAttribute(
+    'href',
+    '/runner/group_claude/policy#group-group_claude',
+  );
+  expect(within(budgets).queryByRole('link', { name: 'Primary' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+
+  // Policy: org-wide sections say so; Anthropic settings only under Anthropic.
+  openPage(`/runner/${fixture.group}/policy`, undefined, reads, twoRunners);
+  const orgBudgets = await screen.findByRole('heading', { name: 'Organization budgets' });
+  expect(orgBudgets.closest('section')).toHaveTextContent('Applies to all runners');
+  expect(screen.queryByRole('heading', { name: 'Anthropic runner' })).toBeNull();
+  expect(await screen.findByRole('heading', { name: 'Primary runner group' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'Claude runner group' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  openPage('/runner/group_claude/policy', undefined, reads, twoRunners);
+  expect(await screen.findByRole('heading', { name: 'Anthropic runner' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'Claude runner group' })).toBeVisible();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+
+  // Audit: events for this runner and org-wide ones.
+  openPage('/runner/group_claude/audit', undefined, reads, twoRunners);
+  const audit = await screen.findByRole('table', { name: 'Runner audit' });
+  expect(within(audit).getByText('Claude changed')).toBeVisible();
+  expect(within(audit).getByText('Org changed')).toBeVisible();
+  expect(within(audit).queryByText('Native changed')).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+// The side nav lists each configured runner (addendum to design §6.7).
+const runnersNav = () => screen.findByRole('navigation', { name: 'Runners' });
+
+test('side_nav_shows_configured_runners_with_status_dots', async () => {
+  const status = {
+    ...twoRunners,
+    runners: [twoRunners.runners[0]!, { ...twoRunners.runners[1]!, status: 'offline' }],
+  };
+  openPage('/tasks', undefined, twoRunnerReads, status);
+  const nav = await runnersNav();
+  const native = within(nav).getByRole('link', { name: /Runbook runner/ });
+  expect(native).toHaveAttribute('href', `/runner/${fixture.group}/overview`);
+  expect(within(native).getByText('Online')).toBeInTheDocument();
+  const claude = await within(nav).findByRole('link', { name: /Anthropic \(Google Cloud\)/ });
+  expect(claude).toHaveAttribute('href', '/runner/group_claude/overview');
+  expect(within(claude).getByText('Offline')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Set up a runner' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('unconfigured_runner_is_hidden', async () => {
+  openPage('/tasks', undefined, twoRunnerReads, {
+    ...twoRunners,
+    runners: [twoRunners.runners[0]!],
+  });
+  const nav = await runnersNav();
+  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toBeVisible();
+  expect(within(nav).queryByRole('link', { name: /Anthropic/ })).toBeNull();
+});
+
+test('no_runners_shows_setup_link_only', async () => {
+  openPage('/tasks', undefined, twoRunnerReads, { ...twoRunners, runners: [] });
+  const setup = await screen.findByRole('link', { name: /Set up a runner/ });
+  expect(setup).toHaveAttribute('href', 'https://docs.therunbook.app/runner/setup/');
+  expect(setup).toHaveAttribute('target', '_blank');
+  expect(screen.queryByRole('navigation', { name: 'Runners' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test('runner_entry_shows_running_count', async () => {
+  openPage('/tasks', undefined, twoRunnerReads, twoRunners);
+  const nav = await runnersNav();
+  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toHaveTextContent('3 running');
+  expect(within(nav).getByRole('link', { name: /Anthropic/ })).toHaveTextContent('1 running');
+});
+
+test('runner_entry_shows_pending_proposals', async () => {
+  const agentProposal = (id: string, agent: string, status = 'open') => ({
+    id,
+    kind: 'agent.change',
+    status,
+    target_id: agent,
+    reason: 'More tools',
+    diff: { project_id: fixture.project.id, name: 'warehouse-checker' },
+  });
+  openPage(
+    '/tasks',
+    undefined,
+    {
+      ...twoRunnerReads,
+      '/proposals': {
+        items: [
+          agentProposal('p1', fixture.agent.id),
+          agentProposal('p2', fixture.agent.id, 'approved'),
+          {
+            ...agentProposal('p3', ''),
+            target_id: null,
+            diff: { project_id: fixture.project.id, group_id: fixture.group },
+          },
+        ],
+      },
+    },
+    twoRunners,
+  );
+  const nav = await runnersNav();
+  const native = within(nav).getByRole('link', { name: /Runbook runner/ });
+  await waitFor(() => expect(native).toHaveTextContent('2 pending proposals'));
+  expect(within(nav).getByRole('link', { name: /Anthropic/ })).not.toHaveTextContent(/pending/);
+  await expectNoAxeViolations(document.body);
+});
+
+test('zero_counts_hidden', async () => {
+  openPage(
+    '/tasks',
+    undefined,
+    { ...twoRunnerReads, '/proposals': { items: [] } },
+    {
+      ...twoRunners,
+      runners: [twoRunners.runners[0]!, { ...twoRunners.runners[1]!, running: 0 }],
+    },
+  );
+  const nav = await runnersNav();
+  const claude = await within(nav).findByRole('link', { name: /Anthropic/ });
+  expect(claude).not.toHaveTextContent(/running|pending/);
+});
+
+// Links to the Claude Console from the Anthropic runner's pages.
+test('anthropic_overview_links_to_console_for_claude_api', async () => {
+  openPage(
+    '/runner/group_claude/overview',
+    undefined,
+    {
+      ...proxyReads,
+      '/providers': { items: [fixture.provider, { ...claudeProvider, models: [] }] },
+    },
+    twoRunners,
+  );
+  const link = await screen.findByRole('link', { name: /Open Claude Console/ });
+  expect(link).toHaveAttribute('href', 'https://platform.claude.com/');
+  expect(link).toHaveAttribute('target', '_blank');
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  // Not on the native runner's overview.
+  openPage(
+    `/runner/${fixture.group}/overview`,
+    undefined,
+    {
+      ...proxyReads,
+      '/providers': { items: [fixture.provider, { ...claudeProvider, models: [] }] },
+    },
+    twoRunners,
+  );
+  expect(await screen.findByRole('heading', { name: 'Setup checklist' })).toBeVisible();
+  expect(screen.queryByRole('link', { name: /Claude Console/ })).toBeNull();
+});
+
+test('google_cloud_links_to_google_console_claude_page', async () => {
+  openPage(
+    '/runner/group_claude/overview',
+    undefined,
+    {
+      ...proxyReads,
+      '/providers': { items: [{ ...googleProvider, project_id: 'claude-fixture' }] },
+    },
+    twoRunners,
+  );
+  const link = await screen.findByRole('link', { name: /Open Google Cloud console/ });
+  expect(link.getAttribute('href')).toBe(
+    'https://console.cloud.google.com/home/dashboard?project=claude-fixture',
+  );
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link.getAttribute('title')).toMatch(/roles\/claude\.admin/);
+  expect(screen.getByText(/Only roles\/claude\.admin can open the Claude Console/)).toBeVisible();
+  await expectNoAxeViolations(document.body);
+});
+
+test('proposals_page_shows_its_runner_agents', async () => {
+  const reads = {
+    ...twoRunnerReads,
+    '/proposals': {
+      items: [
+        ...fixture.proposals,
+        {
+          id: 'claude_agent',
+          kind: 'agent.change',
+          status: 'open',
+          target_id: null,
+          reason: 'A Claude agent for reports',
+          diff: { project_id: fixture.project.id, group_id: 'group_claude', name: 'reporter' },
+        },
+      ],
+    },
+  };
+  openPage(`/runner/${fixture.group}/proposals`, undefined, reads, twoRunners);
+  expect(await screen.findByRole('heading', { name: 'Change runner catalog' })).toBeVisible();
+  expect(screen.queryByText('A Claude agent for reports')).toBeNull();
+  cleanup();
+  openPage('/runner/group_claude/proposals', undefined, reads, twoRunners);
+  expect(await screen.findByText('A Claude agent for reports')).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Change runner catalog' })).toBeVisible();
+  await expectNoAxeViolations(document.body);
+});
+
+// Review round 1.
+const stopCredentialPosts = (posted: Record<string, unknown>[]) =>
+  server.use(
+    http.post('*/v1/runners/:install/proxy/runner/v1/credentials', async ({ request }) => {
+      posted.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json(
+        { error: { code: 'fixture.stop', message: 'Stopped by the test' } },
+        { status: 409 },
+      );
+    }),
+  );
+
+test('items_no_runner_uses_show_under_the_first_runner', async () => {
+  const credential = (id: string, name: string, groups: unknown) => ({
+    ...fixture.credentialRow,
+    id,
+    name,
+    groups,
+  });
+  const reads = {
+    ...twoRunnerReads,
+    '/credentials': {
+      items: [
+        credential('none', 'Unbound key', []),
+        credential('gone', 'Deleted group key', ['group_deleted']),
+        credential('claude', 'Claude-only key', ['group_claude']),
+      ],
+    },
+    '/mcp-servers': {
+      items: [
+        {
+          ...fixture.existingConnections[1]!,
+          id: 'orphan',
+          name: 'Orphan MCP',
+          credential_id: 'gone',
+        },
+      ],
+    },
+    [`/projects/${fixture.project.id}/agents`]: {
+      items: [{ ...fixture.agent, id: 'stray', name: 'stray-agent', group_id: 'group_deleted' }],
+    },
+  };
+  openPage(`/runner/${fixture.group}/credentials`, undefined, reads, twoRunners);
+  const table = await screen.findByRole('table', { name: 'Credentials' });
+  for (const name of ['Unbound key', 'Deleted group key']) {
+    const row = within(table).getByRole('button', { name }).closest('tr')!;
+    expect(within(row).getByText('Not used by any runner')).toBeVisible();
+  }
+  expect(within(table).queryByRole('button', { name: 'Claude-only key' })).toBeNull();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  openPage('/runner/group_claude/credentials', undefined, reads, twoRunners);
+  const claude = await screen.findByRole('table', { name: 'Credentials' });
+  expect(within(claude).getByRole('button', { name: 'Claude-only key' })).toBeVisible();
+  expect(within(claude).queryByRole('button', { name: 'Unbound key' })).toBeNull();
+  expect(within(claude).queryByRole('button', { name: 'Deleted group key' })).toBeNull();
+  cleanup();
+
+  openPage(`/runner/${fixture.group}/connections`, undefined, reads, twoRunners);
+  const card = await screen.findByRole('link', { name: /Orphan MCP/ });
+  expect(within(card).getByText('Not used by any runner')).toBeVisible();
+  cleanup();
+  openPage('/runner/group_claude/connections', undefined, reads, twoRunners);
+  await screen.findByRole('link', { name: /Claude-only key/ });
+  expect(screen.queryByRole('link', { name: /Unbound key/ })).toBeNull();
+  expect(screen.queryByRole('link', { name: /Orphan MCP/ })).toBeNull();
+  cleanup();
+
+  openPage(`/runner/${fixture.group}/agents`, undefined, reads, twoRunners);
+  const agents = await screen.findByRole('table', { name: 'Organization agents' });
+  const stray = within(agents).getByRole('link', { name: 'stray-agent' }).closest('tr')!;
+  expect(within(stray).getByText('Not used by any runner')).toBeVisible();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  openPage(`/runner/${fixture.group}/agents/${fixture.project.slug}`, undefined, reads, twoRunners);
+  const project = await screen.findByRole('table', { name: 'Project agents' });
+  expect(await within(project).findByText('Not used by any runner')).toBeVisible();
+  cleanup();
+  openPage('/runner/group_claude/agents', undefined, reads, twoRunners);
+  await screen.findByRole('combobox', { name: 'Project' });
+  expect(screen.queryByRole('link', { name: 'stray-agent' })).toBeNull();
+});
+
+test('side_nav_proposal_count_matches_the_proposals_page', async () => {
+  const reads = {
+    ...twoRunnerReads,
+    '/proposals': {
+      items: [
+        ...fixture.proposals,
+        {
+          id: 'credential_change',
+          kind: 'credential.change',
+          status: 'open',
+          target_id: 'warehouse_key',
+          reason: 'Rotate',
+          diff: {},
+        },
+        {
+          id: 'claude_agent',
+          kind: 'agent.change',
+          status: 'open',
+          target_id: null,
+          reason: 'A Claude agent',
+          diff: { project_id: fixture.project.id, group_id: 'group_claude', name: 'reporter' },
+        },
+      ],
+    },
+  };
+  openPage('/runner/group_claude/proposals', undefined, reads, twoRunners);
+  const nav = await runnersNav();
+  // Catalog and credential proposals show under both runners; the agent one under Claude.
+  await waitFor(() =>
+    expect(within(nav).getByRole('link', { name: /Anthropic/ })).toHaveTextContent(
+      '3 pending proposals',
+    ),
+  );
+  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toHaveTextContent(
+    '2 pending proposals',
+  );
+  expect(await screen.findByText('A Claude agent')).toBeVisible();
+  expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(3);
+});
+
+test('side_nav_waits_for_runner_status', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  openPage('/tasks', undefined, twoRunnerReads, twoRunners);
+  server.use(
+    http.get('*/v1/orgs/:org/runner', async () => {
+      await gate;
+      return HttpResponse.json({ ...twoRunners, runners: [] });
+    }),
+  );
+  await screen.findByRole('navigation', { name: 'Primary' });
+  expect(screen.queryByRole('link', { name: /Set up a runner/ })).toBeNull();
+  release();
+  expect(await screen.findByRole('link', { name: /Set up a runner/ })).toBeVisible();
+  cleanup();
+  openPage('/tasks', undefined, twoRunnerReads, twoRunners);
+  server.use(
+    http.get('*/v1/orgs/:org/runner', () =>
+      HttpResponse.json({ error: { code: 'internal', message: 'down' } }, { status: 500 }),
+    ),
+  );
+  await screen.findByRole('navigation', { name: 'Primary' });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByRole('link', { name: /Set up a runner/ })).toBeNull();
+  expect(screen.queryByRole('navigation', { name: 'Runners' })).toBeNull();
+});
+
+test('anthropic_title_waits_for_providers', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  openPage('/runner/group_claude/overview', undefined, twoRunnerReads, twoRunners);
+  server.use(
+    http.get('*/v1/runners/:install/proxy/runner/v1/providers', async () => {
+      await gate;
+      return HttpResponse.json({ items: [googleProvider] });
+    }),
+  );
+  const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
+  expect(within(nav).getByRole('group', { name: 'Anthropic' })).toBeInTheDocument();
+  expect(screen.queryByText('Anthropic (Claude API)')).toBeNull();
+  release();
+  expect(await within(nav).findByRole('group', { name: 'Anthropic (Google Cloud)' })).toBeVisible();
+});
+
+test('preset_oauth_settings_skip_a_changed_url', async () => {
+  const posted: Record<string, unknown>[] = [];
+  openPage(
+    '/runner/connections/new',
+    undefined,
+    {
+      ...proxyReads,
+      '/presets': {
+        items: [
+          {
+            name: 'Internal data',
+            url: 'https://mcp.example.com/mcp',
+            auth: 'oauth',
+            oauth: { scopes: ['openid'], extra_parameters: { prompt: 'consent' } },
+          },
+        ],
+      },
+    },
+    { ...fixture.fixtureStatus, vault_identity_key: 'vault-identity-fixture' },
+  );
+  stopCredentialPosts(posted);
+  fireEvent.click(await screen.findByRole('radio', { name: /Internal data/ }));
+  fireEvent.change(screen.getByLabelText('MCP server URL'), {
+    target: { value: 'https://elsewhere.example.com/mcp' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue to discovery' }));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  const config = posted[0]!.config as Record<string, unknown>;
+  expect(config.url).toBe('https://elsewhere.example.com/mcp');
+  expect(config).not.toHaveProperty('scopes');
+  expect(config).not.toHaveProperty('extra_parameters');
+});
+
+test('cross_runner_agent_redirect_keeps_the_connection', async () => {
+  const router = openPage(
+    `/runner/${fixture.group}/agents/${fixture.project.slug}/${fixture.agent.id}?tab=configuration&connection=warehouse`,
+    undefined,
+    {
+      ...twoRunnerReads,
+      [`/projects/${fixture.project.id}/agents/${fixture.agent.id}`]: {
+        ...fixture.agent,
+        group_id: 'group_claude',
+      },
+    },
+    twoRunners,
+  );
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(
+      `/runner/group_claude/agents/${fixture.project.slug}/${fixture.agent.id}`,
+    ),
+  );
+  expect(router.state.location.search).toEqual({ tab: 'configuration', connection: 'warehouse' });
+});
+
+test('connect_a_system_also_allows_the_other_runner', async () => {
+  const posted: Record<string, unknown>[] = [];
+  const connect = async (also: boolean) => {
+    openPage('/runner/group_claude/connections/new', undefined, twoRunnerReads, twoRunners);
+    stopCredentialPosts(posted);
+    fireEvent.click(await screen.findByRole('radio', { name: /GitHub/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    const allow = await screen.findByRole('checkbox', { name: 'Also allow Runbook runner' });
+    expect(allow).not.toBeChecked();
+    if (also) fireEvent.click(allow);
+    fireEvent.change(screen.getByLabelText('Bearer token'), {
+      target: { value: 'fixture-token-value-1234567890' },
+    });
+    await expectNoAxeViolations(document.body);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and connect' }));
+    await waitFor(() => expect(posted).toHaveLength(also ? 2 : 1));
+  };
+  await connect(false);
+  expect(posted[0]).toMatchObject({ groups: ['group_claude'] });
+  cleanup();
+  await connect(true);
+  expect(posted[1]).toMatchObject({ groups: ['group_claude', fixture.group] });
+});
+
+test('connections_list_with_shared_badge_passes_axe', async () => {
+  openPage(`/runner/${fixture.group}/connections`, undefined, twoRunnerReads, twoRunners);
+  const card = await screen.findByRole('link', { name: /Warehouse catalog/ });
+  expect(await within(card).findByText('Shared with Anthropic (Google Cloud)')).toBeVisible();
+  await expectNoAxeViolations(document.body);
+});
+
+test('agent_on_disabled_runner_shows_warning', async () => {
+  // Task 16c: an org admin turned the runner off for the agent's project.
+  const status = {
+    ...fixture.fixtureStatus,
+    groups: fixture.fixtureStatus.groups.map((group) => ({
+      ...group,
+      all_projects: false,
+      projects: [],
+    })),
+  };
+  openPage('/runner/agents', undefined, proxyReads, status);
+  const table = await screen.findByRole('table', { name: 'Organization agents' });
+  const row = within(table).getByRole('link', { name: fixture.agent.name }).closest('tr')!;
+  // Beside the agent's own status, not instead of it.
+  expect(within(row).getByText('Active')).toBeVisible();
+  expect(within(row).getByText('Runner off')).toBeVisible();
+  expect(row).toHaveTextContent(/turned off for this project in Organization settings/);
+  await expectNoAxeViolations(document.body);
+});
+
+test('agent_on_disabled_runner_shows_warning_on_the_project_agents_page', async () => {
+  // The project still has a runner (another group), but not the agent's.
+  const status = {
+    ...fixture.fixtureStatus,
+    groups: [
+      ...fixture.fixtureStatus.groups.map((group) => ({
+        ...group,
+        all_projects: false,
+        projects: [],
+      })),
+      {
+        id: 'group_other',
+        name: 'Other',
+        kind: 'native',
+        all_projects: false,
+        projects: [fixture.project.id],
+      },
+    ],
+  };
+  openPage(`/runner/agents/${fixture.project.slug}`, undefined, proxyReads, status);
+  const table = await screen.findByRole('table', { name: 'Project agents' });
+  const row = within(table).getByRole('link', { name: fixture.agent.name }).closest('tr')!;
+  expect(within(row).getByText('Active')).toBeVisible();
+  expect(within(row).getByText('Runner off')).toBeVisible();
+  await expectNoAxeViolations(document.body);
 });

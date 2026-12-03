@@ -658,6 +658,16 @@ when you publish.
 **Fix:** remove `allow_agents`, or put a human approval between this one and
 the destructive task.
 
+### `spec.agent_runner_cannot_decide`
+
+> This agent runs on the Anthropic Runner, which can't make approval decisions yet. Use an agent on the Runner.
+
+An approval names an agent on the Anthropic Runner, which cannot make
+approval decisions. Reported when you publish.
+
+**Fix:** name an agent on the native Runner, or remove `agent` to leave the
+approval with its human approvers.
+
 ### `spec.agent_requires_allow_agents`
 
 > A runner target requires allow_agents: true on this approval.
@@ -1037,6 +1047,51 @@ a runbook's `finally`, doesn't count.
 
 **Fix:** put an approval that people decide before the task, in the same
 sequence or one that encloses it.
+
+## Anthropic vaults
+
+### `spec.vault_invalid_name`
+
+> A vault name must be 1 to 40 lowercase letters, digits or '-'.
+
+A name in `spec.vaults` isn't 1 to 40 lowercase letters, digits or `-`.
+
+**Fix:** use the vault's name as Settings › Anthropic › Vaults shows it.
+
+### `spec.vault_duplicate`
+
+> A vault is listed twice in spec.vaults.
+
+`spec.vaults` lists the same vault twice.
+
+**Fix:** list each vault once.
+
+### `spec.vault_unknown`
+
+> A selected vault isn't an Anthropic vault this project can use.
+
+`spec.vaults` names a vault the project can't use: neither one of its own
+Anthropic vaults nor a linked vault shared with it. Publish checks names
+against the vault list the runner sends with the project's Anthropic
+agents, so it works while the runner is offline; `default` is always
+accepted because it is created on first use. A runbook with no Anthropic
+steps, or a runner that doesn't send the list yet, has only the names'
+spelling checked, and the runner refuses an unknown vault when it claims
+the step.
+
+**Fix:** create the vault (or share a linked vault with the project), or
+correct the name.
+
+### `spec.vault_key_clash`
+
+> Two selected vaults hold a credential for the same MCP server or secret name.
+
+Two vaults the runbook selects hold a credential for the same MCP server
+URL or the same secret name, so a session couldn't tell which to use.
+Leaving `spec.vaults` out selects `default`.
+
+**Fix:** select only one of the two vaults, or revoke one of the two
+credentials.
 
 ## Internal
 

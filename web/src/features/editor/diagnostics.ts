@@ -34,6 +34,11 @@ const KNOWN: Record<string, (field: string) => string> = {
   'spec.unresolved_skill': (f) => `“${f}” names a skill the library does not have.`,
   'spec.unknown_variable': (f) => `“${f}” uses a variable that is not declared.`,
   'spec.yaml_syntax': () => 'The YAML does not parse.',
+  // Anthropic vaults a runbook selects (design §6.6).
+  'spec.vault_unknown': (f) =>
+    `“${f}” isn’t an Anthropic vault this project can use. Create it under Settings › Anthropic › Vaults, share a linked vault with the project, or correct the name.`,
+  'spec.vault_key_clash': (f) =>
+    `“${f}” holds a credential for the same MCP server or secret name as another selected vault. Select only one of them.`,
 };
 
 /** The human message: the compiler's own, else one made from the code and path. */

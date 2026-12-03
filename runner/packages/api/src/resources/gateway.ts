@@ -34,6 +34,41 @@ function denied(): never {
   throw new HttpError(403, 'gateway.resource_unavailable', 'gateway resource unavailable');
 }
 
+/**
+ * The credentials a step may use with a delivery, by label: listed on the
+ * pinned agent version (or the profile's model credential), shared with the
+ * project, active, and allowed in the step's group. A credential for "all"
+ * groups is not allowed in a group of kind `anthropic`: only an explicit
+ * group list naming it counts there (design §5.3). An environment key, a
+ * Claude API provider's key and a credential stored in an Anthropic vault
+ * (§6.6) are never a step's credential.
+ */
+export async function credentialLabels(pool: pg.Pool | pg.PoolClient, orgId: string,
+  claims: Pick<GrantClaims, 'connections' | 'reach' | 'project_id' | 'group_id'>, config: AgentConfig, delivery: Delivery,
+  modelCredential?: string) {
+  const allowed = modelCredential ? [modelCredential] : config.credentials
+    .filter((item) => item.delivery === delivery &&
+      (claims.connections === null || claims.connections.includes(item.credential_id)))
+    .map(({ credential_id }) => credential_id);
+  const bound = claims.reach === 'read' ? allowed.filter((id) => claims.connections?.includes(id)) : allowed;
+  const { rows } = await pool.query<{ id: string; label: Label }>(
+    `SELECT id, label FROM credentials WHERE id = ANY($1::text[]) AND org_id = $2
+     AND (status = 'active' OR ($4 = 'mcp' AND type = 'mcp-oauth' AND status <> 'revoked'))
+     AND (sharing->>'projects' = 'all' OR (sharing->'projects') ? $3)
+     AND delivery ? $4 AND storage = 'runbook' AND NOT EXISTS (SELECT 1 FROM environment_versions ek WHERE ek.config->>'environment_key_credential_id' = credentials.id)
+     AND NOT EXISTS (SELECT 1 FROM providers ap WHERE ap.type = 'anthropic-api' AND ap.credential_id = credentials.id)
+     AND (groups ? $5 OR (groups = '"all"'::jsonb
+       AND NOT EXISTS (SELECT 1 FROM groups g WHERE g.group_id = $5 AND g.kind = 'anthropic')))`,
+    [bound, orgId, claims.project_id, delivery, claims.group_id],
+  );
+  return Object.fromEntries(rows.filter(({ label }) => claims.reach !== 'read' || label === 'read').map(({ id, label }) => [id, label])) as Record<string, Label>;
+}
+
+export function allowsCredential(labels: Record<string, Label>, id: string, destructive: boolean) {
+  if (!Object.hasOwn(labels, id)) return false;
+  return destructive || labels[id] === 'read' || labels[id] === 'write';
+}
+
 export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, orgId = ''): Route[] {
   async function pinned(body: unknown) {
     const capability = (body as { capability?: unknown } | null)?.capability;
@@ -48,26 +83,8 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     return { claims, config: version.config };
   }
 
-  async function labels(claims: GrantClaims, config: AgentConfig, delivery: Delivery, modelCredential?: string) {
-    const allowed = modelCredential ? [modelCredential] : config.credentials
-      .filter((item) => item.delivery === delivery &&
-        (claims.connections === null || claims.connections.includes(item.credential_id)))
-      .map(({ credential_id }) => credential_id);
-    const bound = claims.reach === 'read' ? allowed.filter((id) => claims.connections?.includes(id)) : allowed;
-    const { rows } = await pool.query<{ id: string; label: Label }>(
-      `SELECT id, label FROM credentials WHERE id = ANY($1::text[]) AND org_id = $2
-       AND (status = 'active' OR ($4 = 'mcp' AND type = 'mcp-oauth' AND status <> 'revoked'))
-       AND (sharing->>'projects' = 'all' OR (sharing->'projects') ? $3)
-       AND delivery ? $4 AND (groups = '"all"'::jsonb OR groups ? $5)`,
-      [bound, orgId, claims.project_id, delivery, claims.group_id],
-    );
-    return Object.fromEntries(rows.filter(({ label }) => claims.reach !== 'read' || label === 'read').map(({ id, label }) => [id, label])) as Record<string, Label>;
-  }
-
-  function allowsCredential(labels: Record<string, Label>, id: string, destructive: boolean) {
-    if (!Object.hasOwn(labels, id)) return false;
-    return destructive || labels[id] === 'read' || labels[id] === 'write';
-  }
+  const labels = (claims: GrantClaims, config: AgentConfig, delivery: Delivery, modelCredential?: string) =>
+    credentialLabels(pool, orgId, claims, config, delivery, modelCredential);
 
   async function credentialTypes(ids: string[]) {
     if (!ids.length) return {};
@@ -304,7 +321,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         `SELECT m.id, m.url, m.transport, m.credential_id, m.sharing, m.tool_labels, m.never_allowed, s.tools, c.type AS credential_type
          FROM mcp_servers m JOIN mcp_tool_snapshots s ON s.server_id = m.id AND s.id = m.pinned_snapshot_id
          LEFT JOIN credentials c ON c.id = m.credential_id
-         WHERE m.id = ANY($1::text[])`,
+         WHERE m.id = ANY($1::text[]) AND m.storage = 'runbook'`,
         [(config.mcp ?? []).map(({ server_id }) => server_id)],
       );
       const credentialLabels = await labels(claims, config, 'mcp');

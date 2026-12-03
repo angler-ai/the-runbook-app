@@ -3,7 +3,7 @@ title: Environments
 description: Configure versioned runner sandboxes, CLI setup, and credential placeholders.
 ---
 
-Open **Runner → Environments** to manage the sandboxes agents use. The organization starts with a **Default** environment based on the installation image. An agent can select a different environment in its project configuration. Publishing an agent pins an environment version. Publish the agent again to adopt a new image, setup script, or variable configuration. Lower budget ceilings take effect at the next admission. Use a human browser session with `runner:admin` to edit an environment.
+Open a runner's **Environments** page to manage the sandboxes agents use. The organization starts with a **Default** environment based on the installation image. An agent can select a different environment in its project configuration. Publishing an agent pins an environment version. Publish the agent again to adopt a new image, setup script, or variable configuration. Lower budget ceilings take effect at the next admission. Use a human browser session with `runner:admin` to edit an environment.
 
 ## Images and registry approval
 
@@ -14,6 +14,17 @@ Use a full reference like `ghcr.io/example/sandbox:stable` or `ghcr.io/example/s
 On GKE, a custom image also needs its full digest reference in Terraform's `runner_sandbox_images`. Apply that configuration before publishing agents that use the image. Until then the app shows **Not yet approved for this cluster**. Keep any older digests required by published agents in that list. For tag resolution on GKE, set `runner_registry_https_cidrs` to the public IPv4 ranges of the registry and any anonymous token endpoint. You can also supply a digest resolved by your image build.
 
 Docker uses the local image ID for the installation sandbox. Load each approved custom image by its full digest on the sandbox host using your registry and mirror controls. The runner requires that exact digest locally before starting a sandbox. If you upgrade the installation image, use **Update to latest** on the default environment, then publish agents that should adopt it.
+
+## Sandbox for the Anthropic Runner
+
+When the organization has an Anthropic group, each environment has a **Sandbox** setting. It decides where agents on the [Anthropic Runner](/runner/anthropic/) run their built-in tools. The first runner ignores it.
+
+| Value | Where tools run | Notes |
+| --- | --- | --- |
+| `cloud` (default) | Anthropic's cloud sandbox | Network is limited to the agent's allowed hosts, with no package-manager access. No custom image or setup script, and no stored secrets. |
+| `self_hosted` | A gVisor sandbox on your cluster | Uses this environment's image, setup script, variables and egress rules. Needs an environment key from the Claude Console, added after Runbook creates the Anthropic environment. |
+
+For `self_hosted`, the environment's page shows an **Anthropic environment** panel once an agent uses the environment. When Runbook has created the Anthropic environment, the panel shows its ID and asks for an environment key generated for it in the Claude Console. The web app seals the key and binds it to that environment ID. It is stored as an `api-key` credential that names the Anthropic group and isn't shared with any project. Runbook sets `environment_key_credential_id` and `environment_key_ma_environment_id` on the environment for you. See [Self-hosted environments](/runner/anthropic/#self-hosted-environments) for the steps. Runbook creates the matching Managed Agents environment itself.
 
 ## Setup and variables
 

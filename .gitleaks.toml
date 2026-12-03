@@ -188,3 +188,12 @@ paths = ["(?:^|/)runner/packages/shared/test/secret-shape\\.test\\.ts$"]
 regexes = [
   "\\A\\x67hp_FAKEfakeFAKEfakeFAKEfakeFAKEfake1234\\z",
 ]
+
+[[allowlists]]
+description = "Synthetic Claude workspace IDs in the runner-api vault tests."
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ["(?:^|/)runner/packages/api/test/anthropic-vaults\\.test\\.ts$"]
+regexes = [
+  "\\Awrkspc_01[A-Za-z]+\\z",
+]

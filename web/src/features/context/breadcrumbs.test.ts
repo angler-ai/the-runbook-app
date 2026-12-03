@@ -54,6 +54,43 @@ describe('the shell breadcrumbs', () => {
     ]);
   });
 
+  it('name the runner and link to its root', () => {
+    const runners = [
+      { key: 'rg_native', title: 'Runbook runner' },
+      { key: 'rg_claude', title: 'Anthropic (Google Cloud)' },
+    ];
+    expect(
+      shellBreadcrumbs('/runner/rg_claude/credentials', project, runbooks, undefined, runners),
+    ).toEqual([
+      { label: 'Anthropic (Google Cloud)', href: '/runner/rg_claude/overview' },
+      { label: 'Credentials' },
+    ]);
+    expect(
+      shellBreadcrumbs(
+        '/runner/rg_native/agents/prod/agent_1',
+        project,
+        runbooks,
+        undefined,
+        runners,
+      ),
+    ).toEqual([
+      { label: 'Runbook runner', href: '/runner/rg_native/overview' },
+      { label: 'Agents' },
+    ]);
+    // Before the status loads, and for older addresses.
+    expect(shellBreadcrumbs('/runner/models', project, runbooks)).toEqual([
+      { label: 'Runner', href: '/runner' },
+    ]);
+  });
+
+  it('name the account page Profile', () => {
+    expect(shellBreadcrumbs('/settings', project, runbooks)).toEqual([{ label: 'Profile' }]);
+    expect(shellBreadcrumbs('/settings/security', project, runbooks)).toEqual([
+      { label: 'Profile', href: '/settings' },
+      { label: 'Security' },
+    ]);
+  });
+
   it('name the skills and webhooks pages', () => {
     expect(shellBreadcrumbs('/p/prod/skills', project, runbooks)).toEqual([
       { label: 'Production', href: '/p/prod' },

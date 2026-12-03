@@ -1,5 +1,5 @@
 import type { LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4Message, LanguageModelV4StreamPart } from '@ai-sdk/provider';
-import { whileActive } from '../lease.ts';
+import { whileActive } from '@runbook/runner-shared/agent/lease';
 import { deadline, StepStopped } from './limits.ts';
 
 type Assistant = Extract<LanguageModelV4Message, { role: 'assistant' }>;

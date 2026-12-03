@@ -46,7 +46,7 @@ export function decisionOptions(args: string[]) {
   if (!(trialUsd > 0) || !(maxUsd > 0)) throw new Error('Live decision evals require positive --trial-usd and --max-usd');
   const totalCap = values['total-cap'] === undefined ? undefined : Number(values['total-cap']);
   if (totalCap !== undefined && !(totalCap > 0)) throw new Error('--total-cap requires a positive USD amount');
-  const project = values.project ?? process.env.GOOGLE_VERTEX_PROJECT ?? 'angler-dev';
+  const project = values.project ?? process.env.GOOGLE_VERTEX_PROJECT ?? 'example-project';
   const location = values.location ?? process.env.GOOGLE_VERTEX_LOCATION ?? 'global';
   const profile = profileFor(values.profile, gemini ? { project, location, gemini } : undefined);
   const ledger = resolve(values.ledger ?? fileURLToPath(new URL('../../../../eval-results/spend-ledger.jsonl', import.meta.url)));

@@ -704,11 +704,31 @@ export interface paths {
         };
         get?: never;
         /**
-         * Replace the projects allowed on a runner group. A human org owner or admin with runner:admin.
-         * @description Replace the projects allowed on a runner group. A human org owner or admin with runner:admin.
+         * Set which projects a runner group serves: {"all": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {"project_ids": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Audited. A human org owner or admin with runner:admin.
+         * @description Set which projects a runner group serves: {"all": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {"project_ids": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Audited. A human org owner or admin with runner:admin.
          */
         put: operations["put_v1_orgs__org__runner_groups__g__projects"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/runner/join-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a single-use join token for the organization's existing runner install. The token is shown once and expires after one hour. Issuance is audited. Requires an unrestricted human org owner with runner:admin and follows bootstrap-token MFA policy.
+         * @description Issue a single-use join token for the organization's existing runner install. The token is shown once and expires after one hour. Issuance is audited. Requires an unrestricted human org owner with runner:admin and follows bootstrap-token MFA policy.
+         */
+        post: operations["post_v1_orgs__org__runner_join_tokens"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1692,8 +1712,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * The control plane's heartbeat: group names and each runner's status, running steps and capacity. The install is offline after 90 seconds without one.
-         * @description The control plane's heartbeat: group names and each runner's status, running steps and capacity. The install is offline after 90 seconds without one.
+         * The control plane's heartbeat: group names, the install's release and each runner's status, running steps, capacity and release (a release replaces the one recorded at registration or join, so upgrades show; older runners omit it). The install is offline after 90 seconds without one.
+         * @description The control plane's heartbeat: group names, the install's release and each runner's status, running steps, capacity and release (a release replaces the one recorded at registration or join, so upgrades show; older runners omit it). The install is offline after 90 seconds without one.
          */
         post: operations["post_v1_runner_installs__ri__heartbeat"];
         delete?: never;
@@ -2424,6 +2444,14 @@ export interface components {
          *     secret.
          */
         AgentCeiling: {
+            /**
+             * @description Anthropic runner §6.6: the Anthropic vaults the agent's project can
+             *     use (its own and linked ones), with their credential keys, so
+             *     publish can check a runbook's `vaults`. Sent for Anthropic agents;
+             *     left out (by older runners or native agents) publish checks only
+             *     the names' syntax and the runner checks them when it claims.
+             */
+            anthropic_vaults?: components["schemas"]["AnthropicVaultEntry"][] | null;
             /** @default [] */
             credentials: components["schemas"]["AgentCeilingCredential"][];
             /** @default [] */
@@ -2437,6 +2465,7 @@ export interface components {
                 [key: string]: string;
             };
             profiles: string[];
+            runner_kind?: components["schemas"]["RunnerKind"] | null;
             /** Format: uint64 */
             timeout_s: number;
             /** @default [] */
@@ -2480,6 +2509,17 @@ export interface components {
             reason: string;
             step_run_id: components["schemas"]["StepRunId"];
             to: components["schemas"]["StepRecord"];
+        };
+        /**
+         * @description One Anthropic vault in an agent's project: its name and the key of each
+         *     credential it holds (an MCP server URL or an environment variable's
+         *     `secret_name`). Two vaults a runbook selects can't share a key. Not
+         *     secret.
+         */
+        AnthropicVaultEntry: {
+            /** @default [] */
+            keys: string[];
+            name: string;
         };
         ApiLimits: {
             /** Format: uint64 */
@@ -2657,6 +2697,13 @@ export interface components {
             step_run_id: components["schemas"]["StepRunId"];
         };
         ClaimedStepRead: {
+            /**
+             * @description Anthropic runner §6.6: on a runner's read of a step whose agent runs
+             *     on the Anthropic runner, the Anthropic vaults its sessions get: the
+             *     runbook's `spec.vaults`, or `["default"]` when it names none. Absent
+             *     for every other step and read.
+             */
+            anthropic_vaults?: string[] | null;
             /** @description Rendered checklist titles; ticks name items by these. */
             checklist: string[];
             /**
@@ -4076,9 +4123,17 @@ export interface components {
             kind: string;
         };
         RunnerGroupId: string;
-        /** @description `PUT /v1/orgs/{org}/runner/groups/{g}/projects`. */
+        /**
+         * @description `PUT /v1/orgs/{org}/runner/groups/{g}/projects`: `{"all": true}` makes
+         *     the group serve every project in the organization, including ones
+         *     created later; `{"project_ids": [...]}` (with `"all": false` or no
+         *     `all`) only those listed. Exactly one of the two.
+         */
         RunnerGroupProjectsRequest: {
-            project_ids: components["schemas"]["ProjectId"][];
+            /** @description Every project in the organization. */
+            all?: boolean;
+            /** @description The full list of allowed projects, when `all` is false. */
+            project_ids?: components["schemas"]["ProjectId"][] | null;
         };
         RunnerGroupRef: {
             id: components["schemas"]["RunnerGroupId"];
@@ -4090,9 +4145,20 @@ export interface components {
             install_id: components["schemas"]["RunnerInstallId"];
         };
         RunnerGroupView: {
+            /**
+             * @description The group serves every project in the organization, including ones
+             *     created later (the default for a group created when its first
+             *     runner joins). False: only `projects`.
+             * @default false
+             */
+            all_projects: boolean;
             id: components["schemas"]["RunnerGroupId"];
+            kind: components["schemas"]["RunnerKind"];
             name: string;
-            /** @description The projects allowed on this group. */
+            /**
+             * @description The projects allowed on this group. With `all_projects`, every
+             *     current project in the organization.
+             */
             projects: components["schemas"]["ProjectId"][];
         };
         RunnerHeartbeatEntry: {
@@ -4105,6 +4171,11 @@ export interface components {
             running: number;
             /** @description The runner's own state, e.g. `ready`, `draining`, `frozen`. */
             status: string;
+            /**
+             * @description The runner's release. When present it replaces the version recorded at join, so an
+             *     upgraded runner reports its new version; older runners omit it.
+             */
+            version?: string | null;
         };
         /** @description `POST /v1/runner-installs/{ri}/heartbeat` with the directory token. */
         RunnerHeartbeatRequest: {
@@ -4112,6 +4183,11 @@ export interface components {
             groups: components["schemas"]["RunnerGroupRef"][];
             /** @default [] */
             runners: components["schemas"]["RunnerHeartbeatEntry"][];
+            /**
+             * @description The install's release. When present it replaces the version recorded at registration;
+             *     older runners omit it.
+             */
+            version?: string | null;
         };
         RunnerId: string;
         RunnerInstallId: string;
@@ -4120,8 +4196,15 @@ export interface components {
         RunnerJoinRequest: {
             group_id: components["schemas"]["RunnerGroupId"];
             group_name: string;
+            kind?: components["schemas"]["RunnerKind"] | null;
             name: string;
             version: string;
+        };
+        /** @description A newly issued single-use join token, shown once. */
+        RunnerJoinTokenView: {
+            /** @description RFC 3339. */
+            expires_at: string;
+            join_token: string;
         };
         /** @description The runner's claim token, shown once. */
         RunnerJoinedView: {
@@ -4129,6 +4212,11 @@ export interface components {
             claim_token: string;
             runner_id: components["schemas"]["RunnerId"];
         };
+        /**
+         * @description The runner implementation bound to a runner and its group.
+         * @enum {string}
+         */
+        RunnerKind: "native" | "anthropic";
         /**
          * @description What a tool, credential or host lets a step do (runner design §6.5).
          *     Unlabeled tools and credentials are `destructive`; unlabeled hosts `read`.
@@ -4209,6 +4297,7 @@ export interface components {
             capacity: number;
             group_id: components["schemas"]["RunnerGroupId"];
             id: components["schemas"]["RunnerId"];
+            kind: components["schemas"]["RunnerKind"];
             /**
              * Format: int64
              * @description Epoch milliseconds.
@@ -8707,6 +8796,73 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_orgs__org__runner_join_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerJoinTokenView"];
+                };
             };
             /** @description Stable problem details. */
             401: {

@@ -241,6 +241,38 @@ pub async fn the_applier_is_ordered_idempotent_and_releases<D: D1>(
     consistent(&db, "api").await
 }
 
+pub async fn runner_group_project_access(db: impl D1) {
+    // The org's own project, and another org's.
+    let mut seed = Vec::new();
+    for n in [1u8, 2] {
+        let scope = scope(n);
+        seed.push(
+            runbook_store_d1::sql::prepare(
+                "INSERT INTO organization (org_id, title) VALUES (?, ?)",
+            )
+            .bind(scope.org_id.as_str())
+            .bind("Org"),
+        );
+        seed.push(
+            runbook_store_d1::sql::prepare(
+                "INSERT INTO project (project_id, org_id, slug, title) VALUES (?, ?, ?, ?)",
+            )
+            .bind(scope.project_id.as_str())
+            .bind(scope.org_id.as_str())
+            .bind("project")
+            .bind("Project"),
+        );
+    }
+    db.batch(seed).await.expect("seed projects");
+    let store = runbook_store_d1::runners::D1Runners::new(db);
+    runbook_store_conformance::runners::group_project_access(
+        &store,
+        scope(1),
+        &scope(2).project_id,
+    )
+    .await;
+}
+
 pub async fn runner_registration_and_rejoin(db: impl D1) {
     let store = runbook_store_d1::runners::D1Runners::new(db);
     runbook_store_conformance::runners::registration_and_rejoin(&store, scope(1)).await;

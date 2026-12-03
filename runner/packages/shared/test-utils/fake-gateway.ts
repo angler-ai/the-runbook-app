@@ -18,6 +18,15 @@ export class FakeGateway {
   /** Simulate a network failure class for tests. */
   testOutcome: 'unreachable' | 'tls' | undefined;
   failPushes = false;
+  /**
+   * MCP discovery: the tools each server URL lists, or `fail` for a refusal. A
+   * discovery with a release must find its material (it records the value used,
+   * for tests to compare, and the material is gone once the vault removes it).
+   */
+  readonly mcpTools = new Map<string, unknown[] | 'fail'>();
+  readonly discoveries: { url: string; release_id?: string; secret?: string }[] = [];
+  /** Hold each discovery answer this long (a slow or hung MCP server). */
+  discoverDelayMs = 0;
   private epoch = 1;
   private readonly server: http.Server;
 
@@ -99,6 +108,17 @@ export class FakeGateway {
       const r = await fetch(upstream, { method: t.request.method, headers });
       // Leaky on purpose: the upstream body (which may echo the key) is returned.
       return send(200, { outcome: 'response', status: r.status, body: await r.text() });
+    }
+    if (req.method === 'POST' && path === '/internal/mcp/discover') {
+      const d = JSON.parse(text) as { url: string; release_id?: string };
+      const m = d.release_id === undefined ? undefined : this.material.get(d.release_id);
+      if (d.release_id !== undefined && !m) return send(404, { error: { code: 'material.unknown' } });
+      const secret = m && (m.material.mcp_oauth?.access_token ?? Object.values(m.material.fields)[0]);
+      this.discoveries.push({ url: d.url, ...(d.release_id && { release_id: d.release_id }), ...(secret && { secret }) });
+      if (this.discoverDelayMs) await new Promise((resolve) => setTimeout(resolve, this.discoverDelayMs));
+      const tools = this.mcpTools.get(d.url);
+      if (!tools || tools === 'fail') return send(502, { error: { code: 'mcp.unreachable' } });
+      return send(200, { tools });
     }
     return send(404, { error: { code: 'route.not_found' } });
   }

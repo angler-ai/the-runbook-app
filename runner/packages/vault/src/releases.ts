@@ -27,16 +27,17 @@ import { ATTACHED_VERTEX_PREFIX, type VertexBinding } from '@runbook/runner-shar
 import { withTransaction } from '@runbook/runner-shared/db';
 import { JwtError } from '@runbook/runner-shared/jwt';
 import { errorFields, type Logger } from '@runbook/runner-shared/log';
+import type { AnthropicVaultService } from './anthropic-vaults.ts';
 import { AUDIT_UNAVAILABLE, audit } from './audit.ts';
 import type { CoreGrants } from './core.ts';
 import { VaultError } from './errors.ts';
 import type { GatewayClient } from './gateway.ts';
-import { checkRunnerPolicy, notAllowed } from './policy.ts';
+import { checkRunnerPolicy, notAllowed, sharedWithNoProject } from './policy.ts';
 import { Renewer } from './renewer.ts';
 import type { OAuthAccess, OAuthAccessService } from './oauth/access.ts';
 import { getConnection, unavailable } from './oauth/state.ts';
 import type { SecretStore } from './secrets.ts';
-import { groupAllowed, typeImpl } from './types/index.ts';
+import { canonicalGroups, groupAllowed, typeImpl } from './types/index.ts';
 import { ATTACHED_VERTEX_FIELD, checkVertexPolicy, type VertexIdentity } from './vertex-identity.ts';
 
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -50,6 +51,7 @@ export interface ReleaseDeps {
   secrets: SecretStore;
   oauth?: OAuthAccessService;
   vertex?: VertexIdentity;
+  anthropicVaults?: AnthropicVaultService;
   now: () => Date;
   log: Logger;
 }
@@ -135,7 +137,7 @@ export class ReleaseService {
 
   async revoke(credentialId: string, destroy: boolean, claims: UserAssertionClaims): Promise<void> {
     const current = await this.d.secrets.credential(credentialId);
-    if (current.type === 'mcp-oauth' && current.status !== 'revoked' && this.d.oauth) {
+    if (current.type === 'mcp-oauth' && current.status !== 'revoked' && current.storage !== 'anthropic_vault' && this.d.oauth) {
       await this.d.oauth.disconnect(credentialId, claims);
     }
     await withTransaction(this.d.pool, async (client) => {
@@ -145,6 +147,17 @@ export class ReleaseService {
       const projectAdmin = !destroy && credential.project_id && Object.hasOwn(claims.project_roles, credential.project_id) &&
         claims.project_roles[credential.project_id] === 'admin';
       if (!claims.scopes.includes('runner:admin') || (!orgAdmin && !projectAdmin)) throw notAllowed();
+      if (credential.status !== 'revoked' && credential.storage === 'anthropic_vault') {
+        // Design §6.6: archive at Anthropic first (it purges the secret); a failure leaves the credential as it was.
+        if (!this.d.anthropicVaults) throw new VaultError(503, 'anthropic.vault_unavailable', 'Anthropic vault storage is unavailable');
+        await this.d.anthropicVaults.archive(client, credential, claims.principal === 'human'
+          ? { kind: 'user', id: claims.user_id } : { kind: 'agent', id: claims.user_id });
+      }
+      if (credential.storage === 'anthropic_vault') {
+        // Whatever an OAuth handshake left here (a client secret, a pending exchange) goes too.
+        await client.query(`UPDATE credential_secret_versions SET wrapped_dek = NULL, destroyed_at = $2
+          WHERE credential_id = $1 AND destroyed_at IS NULL`, [credential.id, this.d.now()]);
+      }
       const now = this.d.now();
       await client.query(
         `UPDATE credentials SET status = 'revoked', revoked_at = COALESCE(revoked_at, $2), updated_at = $2,
@@ -180,6 +193,65 @@ export class ReleaseService {
       throw new VaultError(403, 'release.invalid_capability', 'claim is not held by this runner');
     }
     await this.renewer.endClaim(claims, 'claim.ended');
+  }
+
+  /**
+   * POST /internal/anthropic/provider-key (the Anthropic coordinator only): an
+   * `anthropic-api` provider's Claude API key, for the coordinator's
+   * control-plane calls (agent and environment sync, sessions, retention),
+   * which a step-scoped release to the gateway doesn't fit. Only a key whose
+   * groups explicitly name the coordinator's own Anthropic group, with `model`
+   * delivery, shared with no project (so no agent can use it as a proxy or MCP
+   * credential), and not revoked. Audited both ways, never with the value.
+   */
+  async providerKey(body: { provider_id?: unknown } | undefined, runnerId: string): Promise<{ api_key: string; endpoint: string | null }> {
+    if (typeof body?.provider_id !== 'string' || !ID.test(body.provider_id)) bad('provider_id');
+    const providerId = body.provider_id;
+    const group = await this.runnerGroup(runnerId);
+    const entry = (action: string, credentialId: string | null, detail: Record<string, unknown>) => audit(this.d.pool, {
+      actor: { kind: 'process', id: 'vault' }, action, resource_type: 'credential', resource_id: credentialId,
+      group_id: group, runner_id: runnerId, detail: { provider_id: providerId, ...detail },
+    });
+    let credentialId: string | null = null;
+    let opened: Awaited<ReturnType<SecretStore['openForRelease']>>;
+    let endpoint: string | null;
+    try {
+      const { rows: [provider] } = await this.d.pool.query<{ type: string; credential_id: string | null; endpoint: string | null }>(
+        'SELECT type, credential_id, endpoint FROM providers WHERE id = $1', [providerId]);
+      if (provider?.type !== 'anthropic-api' || !provider.credential_id) throw notAllowed();
+      credentialId = provider.credential_id;
+      endpoint = provider.endpoint;
+      const { rows: [kind] } = await this.d.pool.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1', [group]);
+      if (kind?.kind !== 'anthropic') throw notAllowed();
+      const credential = await this.d.secrets.credential(credentialId).catch(() => { throw notAllowed(); });
+      const { rows: [delivery] } = await this.d.pool.query<{ delivery: unknown }>(
+        'SELECT delivery FROM credentials WHERE id = $1', [credentialId]);
+      if (credential.type !== 'api-key' || credential.status !== 'active' || !sharedWithNoProject(credential.sharing) ||
+          !Array.isArray(delivery?.delivery) || !delivery.delivery.includes('model')) throw notAllowed();
+      let groups;
+      try {
+        groups = canonicalGroups(credential.groups);
+      } catch {
+        throw notAllowed();
+      }
+      // "All groups" doesn't reach an Anthropic group: only an explicit list naming it.
+      if (groups === 'all' || !groupAllowed(groups, group)) throw notAllowed();
+      opened = await this.d.secrets.openForRelease({ credentialId, field: typeImpl(credential.type).secretFields[0] });
+    } catch (e) {
+      const code = e instanceof VaultError ? e.code : 'internal';
+      this.d.log.warn('provider key denied', { provider_id: providerId, code });
+      await entry('anthropic.provider_key_denied', credentialId, { code });
+      throw e;
+    }
+    let value: string;
+    try {
+      value = opened.value.toString('utf8');
+    } finally {
+      opened.value.fill(0);
+    }
+    await entry('anthropic.provider_key_released', credentialId, {});
+    this.d.log.info('provider key released', { provider_id: providerId, credential_id: credentialId });
+    return { api_key: value, endpoint };
   }
 
   async release(body: Partial<ReleaseRequest>, runnerId: string): Promise<ReleaseResponse> {

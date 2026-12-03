@@ -11,6 +11,7 @@ import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
 import {
   runnerError,
+  runnerErrorCode,
   runnerRequest,
   runnerVaultIdentity,
   useRunnerMutation,
@@ -21,7 +22,7 @@ import {
 } from './api';
 import { OAuthCredentialActions, oauthReturn } from './OAuthCredentialActions';
 import { canonicalJson, destinationBinding } from './destination-binding';
-import { Field, panel, Rows } from './presentation';
+import { Field, list, panel, Rows } from './presentation';
 import {
   FieldError,
   RunnerForm,
@@ -32,10 +33,27 @@ import {
 } from './runnerForms';
 import { formDestination, validateSecret } from './credentialForm';
 import type { Project, Share } from './resources';
+import { readVaultTarget, VaultStorageSummary, VaultTargetFields } from './VaultTarget';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { saveCredentialSecrets, verifyCredentialReceipt, type CredentialBinding } from './seal';
+import {
+  bindsToGroup,
+  credentialReaches,
+  placement,
+  SharedBadge,
+  UnusedBadge,
+  useRunnerRoot,
+} from './roots';
+import {
+  environmentVariableType,
+  CLEANUP_PENDING,
+  inAnthropicVault,
+  vaultHostsProblem,
+  vaultStorable,
+  type VaultFields,
+} from './vault-storage';
 
-export interface Credential extends CredentialBinding {
+export interface Credential extends CredentialBinding, VaultFields {
   name: string;
   creation_receipt?: string;
   status: string;
@@ -101,6 +119,11 @@ export function Credentials({
   providerKey?: { type: string; endpoint: string; onSaved(credential: Credential): void };
 }) {
   const data = useRunnerQuery<Items<Credential>>(status, '/credentials');
+  const { root, roots, scoped, others, href } = useRunnerRoot();
+  // Several runners: the credentials this runner's group can use (unused ones under the first).
+  const placed = (row: Credential) =>
+    placement((item) => credentialReaches(row.groups, item), root, roots);
+  const listed = (data.data?.items ?? []).filter((row) => placed(row).shown);
   const client = useQueryClient();
   const mutation = useRunnerMutation(status);
   const [oauth] = useState(() => (providerKey ? undefined : oauthReturn()));
@@ -124,11 +147,56 @@ export function Credentials({
   );
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState<'revoke' | 'delete'>();
+  const [retryRevoke, setRetryRevoke] = useState(false);
+  // Anthropic vault storage (design §6.6): chosen at create, under the Anthropic runner only.
+  const [storageOverride, setStorageOverride] = useState<'runbook' | 'anthropic_vault'>();
   const credential = data.data?.items.find(({ id }) => id === selected);
   const chosenType = credential?.type ?? type;
   const manifest = Object.hasOwn(CREDENTIAL_TYPES, chosenType)
     ? CREDENTIAL_TYPES[chosenType as CredentialType]
     : undefined;
+  const anthropicRoot = root?.kind === 'anthropic';
+  const storageChoice =
+    !credential && !providerKey && anthropicRoot && vaultStorable(manifest?.type);
+  const vaultStored =
+    inAnthropicVault(credential) || Boolean(storageChoice && storageOverride === 'anthropic_vault');
+  const vaultWritten = Boolean(credential?.anthropic_credential_id);
+  const environmentVariable = vaultStored && environmentVariableType(manifest?.type);
+  async function revoke(id: string) {
+    setError('');
+    setMessage('');
+    try {
+      await mutation.mutateAsync({ method: 'POST', path: `/credentials/${id}/revoke` });
+      setConfirm(undefined);
+      setRetryRevoke(false);
+      setMessage('Credential revoked.');
+    } catch (problem) {
+      setRetryRevoke(runnerErrorCode(problem) === CLEANUP_PENDING);
+      setConfirm(undefined);
+      setError(runnerError(problem));
+    }
+  }
+  function readVaultStorage(fields: FormData) {
+    const target = readVaultTarget(fields, projects);
+    const secretName = String(fields.get('secret-name') ?? '').trim();
+    if (environmentVariable && !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(secretName))
+      throw new FieldError(
+        'secret-name',
+        'Use letters, digits and _, starting with a letter or _, such as RATES_KEY.',
+      );
+    return {
+      project: target.project,
+      storage: {
+        storage: 'anthropic_vault' as const,
+        provider_id: target.provider_id,
+        vault_name: target.vault_name,
+        ...(environmentVariable && {
+          secret_name: secretName,
+          inject_body: fields.get('inject-body') === 'on',
+        }),
+      },
+    };
+  }
   const source =
     sourceOverride ?? (credential?.config.secret_source ? 'gcp-secret-manager' : 'sealed');
   const registration =
@@ -147,11 +215,14 @@ export function Credentials({
       ? []
       : (manifest?.secretFields ?? []);
   const credentialFields =
-    manifest?.configFields.filter((field) =>
-      oauthConfigured
-        ? ['scopes', 'extra_parameters'].includes(field.name)
-        : registration !== 'dynamic' ||
-          !['client_id', 'token_endpoint_auth_method'].includes(field.name),
+    manifest?.configFields.filter(
+      (field) =>
+        // Anthropic holds a vault credential: Runbook's Test request doesn't apply.
+        !(vaultStored && field.name === 'test') &&
+        (oauthConfigured
+          ? ['scopes', 'extra_parameters'].includes(field.name)
+          : registration !== 'dynamic' ||
+            !['client_id', 'token_endpoint_auth_method'].includes(field.name)),
     ) ?? [];
   const secretEntry = editable && credential?.status !== 'revoked';
   function choose(id: string | null) {
@@ -161,6 +232,8 @@ export function Credentials({
     setSourceOverride(undefined);
     setRegistrationOverride(undefined);
     setGroupsOverride(undefined);
+    setStorageOverride(undefined);
+    setRetryRevoke(false);
     setMessage('');
     setError('');
     setConfirm(undefined);
@@ -184,20 +257,26 @@ export function Credentials({
           label="Credentials"
           stackOnMobile
           columns={['Name', 'Type', 'Destination', 'Delivery', 'Projects', 'Status', 'Fingerprint']}
-          rows={(data.data?.items ?? []).map((row) => ({
+          rows={listed.map((row) => ({
             id: row.id,
             cells: [
-              <Button
-                variant="link"
-                size="inline"
-                disabled={pending}
-                onClick={() => choose(row.id)}
-              >
-                {row.name}
-              </Button>,
+              <div className="grid justify-items-start gap-1">
+                <Button
+                  variant="link"
+                  size="inline"
+                  disabled={pending}
+                  onClick={() => choose(row.id)}
+                >
+                  {row.name}
+                </Button>
+                <SharedBadge with={placed(row).shared} />
+                <UnusedBadge unused={placed(row).unused} />
+              </div>,
               CREDENTIAL_TYPES[row.type as keyof typeof CREDENTIAL_TYPES]?.title ?? row.type,
               <span className="break-all">{destination(row)}</span>,
-              row.delivery.map((mode) => deliveryNames[mode] ?? mode).join(', '),
+              inAnthropicVault(row)
+                ? 'Anthropic vault'
+                : row.delivery.map((mode) => deliveryNames[mode] ?? mode).join(', '),
               Array.isArray(row.sharing.projects)
                 ? projects
                     .filter((project) => (row.sharing.projects as string[]).includes(project.id))
@@ -279,19 +358,32 @@ export function Credentials({
                 setError('');
                 setMessage('');
                 try {
+                  // Anthropic's own limits on an environment-variable credential's hosts, said plainly.
+                  const hostsProblem = environmentVariable
+                    ? vaultHostsProblem(list(String(fields.get('hosts') ?? '')))
+                    : undefined;
+                  if (hostsProblem) throw new FieldError('hosts', hostsProblem);
                   const enteredDestination = formDestination(
                     fields,
                     manifest,
                     oauthConfigured ? credential?.config : undefined,
                   );
                   const label = String(fields.get('label'));
+                  const name = requiredText(fields, 'name', 'Credential name');
+                  const vault = vaultStored && !credential ? readVaultStorage(fields) : undefined;
                   const input = {
-                    name: requiredText(fields, 'name', 'Credential name'),
+                    name,
                     ...enteredDestination,
-                    sharing: readShare(fields, 'sharing', credential?.sharing, projects),
+                    // A vault credential is shared with its vault's project, fixed once written.
+                    sharing: vault
+                      ? { projects: [vault.project] }
+                      : vaultStored && credential
+                        ? credential.sharing
+                        : readShare(fields, 'sharing', credential?.sharing, projects),
                     ...((!credential ||
                       credential.label_initialized === false ||
                       label !== credential.label) && { label }),
+                    ...(vault && vault.storage),
                   };
                   const reference = enteredDestination.config.secret_source;
                   const bindingChanged = Boolean(
@@ -361,7 +453,11 @@ export function Credentials({
                       identityKey,
                     },
                   );
-                  setMessage('Credential saved.');
+                  setMessage(
+                    vaultStored && !Object.keys(values).length
+                      ? 'Settings saved. No secret was sent to the Anthropic vault: to write it, enter it under Rotate and save.'
+                      : 'Credential saved.',
+                  );
                   providerKey?.onSaved(updated);
                 } catch (error) {
                   if (error instanceof FieldError) throw error;
@@ -382,6 +478,58 @@ export function Credentials({
                 <Field label="Name">
                   <Input name="name" required defaultValue={credential?.name} />
                 </Field>
+                {storageChoice && (
+                  <Field label="Storage">
+                    <select
+                      className={selectClasses}
+                      value={storageOverride ?? 'runbook'}
+                      onChange={(event) =>
+                        setStorageOverride(event.target.value as 'runbook' | 'anthropic_vault')
+                      }
+                    >
+                      <option value="runbook">Runbook (our vault)</option>
+                      <option value="anthropic_vault">Anthropic vault</option>
+                    </select>
+                  </Field>
+                )}
+                {storageChoice && vaultStored && (
+                  <VaultTargetFields status={status} projects={projects} />
+                )}
+                {credential && vaultStored && (
+                  <VaultStorageSummary credential={credential} projects={projects} />
+                )}
+                {environmentVariable && (
+                  <>
+                    <div className="grid gap-1">
+                      <Field label="Environment variable name">
+                        <Input
+                          name="secret-name"
+                          className="font-mono"
+                          autoComplete="off"
+                          readOnly={Boolean(credential)}
+                          aria-describedby={credential ? 'secret-name-fixed' : undefined}
+                          defaultValue={credential?.anthropic_secret_name ?? ''}
+                        />
+                      </Field>
+                      <p id="secret-name-fixed" className="text-xs text-fg-muted">
+                        {credential
+                          ? 'Revoke and re-create to change.'
+                          : 'The name agents see in the sandbox, such as RATES_KEY.'}
+                      </p>
+                    </div>
+                    {!credential && (
+                      <label className="flex gap-2 text-sm">
+                        <input type="checkbox" name="inject-body" className="accent-accent" />
+                        Also allow the value in request bodies (headers only by default)
+                      </label>
+                    )}
+                    <p role="note" className="rounded-md border border-warn p-2 text-sm">
+                      Doesn’t work in self-hosted sandboxes: only Anthropic’s cloud sandboxes can
+                      use an environment-variable credential from a vault. MCP credentials work in
+                      both.
+                    </p>
+                  </>
+                )}
                 {credentialFields.map((field) => {
                   if (field.name === 'extra_parameters') {
                     const values = credential?.config.extra_parameters as
@@ -465,6 +613,9 @@ export function Credentials({
                     );
                   }
                   const value = credential?.config[field.name];
+                  // Once written, Anthropic keys the credential by them (design §6.6).
+                  const fixed =
+                    vaultStored && vaultWritten && (field.name === 'url' || field.name === 'hosts');
                   const initial =
                     value == null
                       ? ''
@@ -493,11 +644,19 @@ export function Credentials({
                             name={field.name}
                             defaultValue={initial}
                             required={field.required}
+                            readOnly={fixed}
+                            aria-describedby={fixed ? `${field.name}-fixed` : undefined}
                             inputMode={field.kind === 'url' ? 'url' : undefined}
                           />
                         )}
                       </Field>
-                      {field.help && <p className="text-xs text-fg-muted">{field.help}</p>}
+                      {fixed ? (
+                        <p id={`${field.name}-fixed`} className="text-xs text-fg-muted">
+                          Fixed once written to the Anthropic vault. Revoke and re-create to change.
+                        </p>
+                      ) : (
+                        field.help && <p className="text-xs text-fg-muted">{field.help}</p>
+                      )}
                     </div>
                   );
                 })}
@@ -508,36 +667,58 @@ export function Credentials({
                       Client authentication is decided by registration for dynamic clients.
                     </p>
                   )}
-                <fieldset className="grid gap-2 rounded-md border border-border p-3">
-                  <legend className="px-1 text-sm font-medium">Bound runner groups</legend>
-                  <label className="flex gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      name="all-groups"
-                      checked={allGroups}
-                      onChange={(event) => setGroupsOverride(event.target.checked)}
-                      className="accent-accent"
-                    />
-                    All runner groups
-                  </label>
-                  {!allGroups &&
-                    status.groups.map((group) => (
-                      <label className="flex gap-2 text-sm" key={group.id}>
-                        <input
-                          type="checkbox"
-                          name="groups"
-                          value={group.id}
-                          className="accent-accent"
-                          defaultChecked={
-                            Array.isArray(credential?.groups) &&
-                            credential.groups.includes(group.id)
-                          }
-                        />
-                        {group.name}
-                      </label>
-                    ))}
-                </fieldset>
-                <ShareFields initial={credential?.sharing} projects={projects} />
+                {bindsToGroup(root, scoped) && root && !credential ? (
+                  // Created under a runner: bound to its group, other runners by choice.
+                  <fieldset className="grid gap-2 rounded-md border border-border p-3">
+                    <legend className="px-1 text-sm font-medium">Runners</legend>
+                    <input type="hidden" name="groups" value={root.key} />
+                    <p className="text-sm text-fg-muted">Used by {root.title}.</p>
+                    {/* Only the Anthropic runner reaches a vault credential. */}
+                    {!vaultStored &&
+                      others.map((other) => (
+                        <label className="flex gap-2 text-sm" key={other.key}>
+                          <input
+                            type="checkbox"
+                            name="groups"
+                            value={other.key}
+                            className="accent-accent"
+                          />
+                          Also allow {other.title}
+                        </label>
+                      ))}
+                  </fieldset>
+                ) : (
+                  <fieldset className="grid gap-2 rounded-md border border-border p-3">
+                    <legend className="px-1 text-sm font-medium">Bound runner groups</legend>
+                    <label className="flex gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        name="all-groups"
+                        checked={allGroups}
+                        onChange={(event) => setGroupsOverride(event.target.checked)}
+                        className="accent-accent"
+                      />
+                      All runner groups
+                    </label>
+                    {!allGroups &&
+                      status.groups.map((group) => (
+                        <label className="flex gap-2 text-sm" key={group.id}>
+                          <input
+                            type="checkbox"
+                            name="groups"
+                            value={group.id}
+                            className="accent-accent"
+                            defaultChecked={
+                              Array.isArray(credential?.groups) &&
+                              credential.groups.includes(group.id)
+                            }
+                          />
+                          {roots.find(({ key }) => key === group.id)?.title ?? group.name}
+                        </label>
+                      ))}
+                  </fieldset>
+                )}
+                {!vaultStored && <ShareFields initial={credential?.sharing} projects={projects} />}
                 <Field label="Label">
                   <select
                     className={selectClasses}
@@ -584,7 +765,7 @@ export function Credentials({
                     </dl>
                   </section>
                 )}
-                {secretEntry && manifest.secretSources && (
+                {secretEntry && manifest.secretSources && !vaultStored && (
                   <>
                     <Field label="Secret source">
                       <select
@@ -627,7 +808,9 @@ export function Credentials({
                     <Field
                       key={field.name}
                       label={
-                        credential ? `Replace ${field.label.toLowerCase()} (optional)` : field.label
+                        credential
+                          ? `${vaultStored ? 'Rotate' : 'Replace'} ${field.label.toLowerCase()} (optional)`
+                          : field.label
                       }
                     >
                       <Input
@@ -660,34 +843,42 @@ export function Credentials({
           )}
           {credential && editable && (
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                disabled={locked || credential.status !== 'active'}
-                onClick={async () => {
-                  setError('');
-                  setMessage('');
-                  try {
-                    const result = (await mutation.mutateAsync({
-                      method: 'POST',
-                      path: `/credentials/${credential.id}/test`,
-                    })) as { ok: boolean; error_class?: string };
-                    setMessage(
-                      result.ok
-                        ? 'Connection passed.'
-                        : `Connection failed (${result.error_class ?? 'unknown error'}).`,
-                    );
-                  } catch (error) {
-                    setError(runnerError(error));
-                  }
-                }}
-              >
-                Test connection
-              </Button>
-              {credential.status !== 'revoked' && credential.type !== 'mcp-oauth' && (
-                <Button variant="secondary" disabled={locked} onClick={() => setConfirm('revoke')}>
-                  Revoke
+              {/* Anthropic holds a vault credential's secret: Runbook has nothing to test with. */}
+              {!vaultStored && (
+                <Button
+                  variant="secondary"
+                  disabled={locked || credential.status !== 'active'}
+                  onClick={async () => {
+                    setError('');
+                    setMessage('');
+                    try {
+                      const result = (await mutation.mutateAsync({
+                        method: 'POST',
+                        path: `/credentials/${credential.id}/test`,
+                      })) as { ok: boolean; error_class?: string };
+                      setMessage(
+                        result.ok
+                          ? 'Connection passed.'
+                          : `Connection failed (${result.error_class ?? 'unknown error'}).`,
+                      );
+                    } catch (error) {
+                      setError(runnerError(error));
+                    }
+                  }}
+                >
+                  Test connection
                 </Button>
               )}
+              {credential.status !== 'revoked' &&
+                (credential.type !== 'mcp-oauth' || vaultStored) && (
+                  <Button
+                    variant="secondary"
+                    disabled={locked}
+                    onClick={() => setConfirm('revoke')}
+                  >
+                    Revoke
+                  </Button>
+                )}
               <Button variant="secondary" disabled={locked} onClick={() => setConfirm('delete')}>
                 Delete
               </Button>
@@ -696,12 +887,24 @@ export function Credentials({
           {selectedCredential && (
             <a
               className="mt-3 inline-block text-sm text-accent underline"
-              href="/runner/connections"
+              href={href('/runner/connections')}
             >
               All connections
             </a>
           )}
-          {manifest && credential && <p className="mt-2 text-sm text-fg-muted">{manifest.test}</p>}
+          {manifest && credential && !vaultStored && (
+            <p className="mt-2 text-sm text-fg-muted">{manifest.test}</p>
+          )}
+          {credential && retryRevoke && credential.status !== 'revoked' && (
+            <Button
+              className="mt-3"
+              variant="secondary"
+              disabled={locked}
+              onClick={() => void revoke(credential.id)}
+            >
+              Retry revoke
+            </Button>
+          )}
           {confirm && credential && (
             <div
               className="mt-3 grid justify-items-start gap-2"
@@ -718,18 +921,20 @@ export function Credentials({
                   variant="destructive"
                   disabled={locked}
                   onClick={async () => {
+                    if (confirm === 'revoke') return revoke(credential.id);
                     setError('');
                     try {
                       await mutation.mutateAsync({
-                        method: confirm === 'delete' ? 'DELETE' : 'POST',
-                        path: `/credentials/${credential.id}${confirm === 'revoke' ? '/revoke' : ''}`,
+                        method: 'DELETE',
+                        path: `/credentials/${credential.id}`,
                       });
-                      if (confirm === 'delete') choose(null);
+                      choose(null);
                       setConfirm(undefined);
-                      setMessage(
-                        confirm === 'delete' ? 'Credential deleted.' : 'Credential revoked.',
-                      );
+                      setMessage('Credential deleted.');
                     } catch (error) {
+                      // Deleting archives at Anthropic first: a pending cleanup is finished by a revoke.
+                      setRetryRevoke(runnerErrorCode(error) === CLEANUP_PENDING);
+                      setConfirm(undefined);
                       setError(runnerError(error));
                     }
                   }}

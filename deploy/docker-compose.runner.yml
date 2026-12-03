@@ -1,6 +1,6 @@
 # Included by both native Compose editions. Enable with --profile runner.
 x-runner: &runner
-  image: ${RUNNER_IMAGE:-ghcr.io/angler-ai/runbook-runner:0.1.3}
+  image: ${RUNNER_IMAGE:-ghcr.io/angler-ai/runbook-runner:0.2.0}
   profiles: [runner]
   restart: unless-stopped
   read_only: true
@@ -46,6 +46,10 @@ services:
 
   runner-api:
     <<: *runner
+    # Optional install-defined presets for the Add connection form. Add one
+    # line to runner-config/api.env and recreate runner-api, for example:
+    #   RUNNER_CONNECTION_PRESETS=[{"name":"Internal data","url":"https://mcp.example.com/mcp","auth":"oauth","description":"Company data tools","oauth":{"scopes":["openid","email"],"extra_parameters":{"prompt":"consent"}},"default_label":"read"}]
+    # runner-api refuses to start when the list is invalid.
     env_file:
       - path: ./runner-config/api.env
         required: false
@@ -131,6 +135,35 @@ services:
         ipv4_address: "${RUNNER_GATEWAY_CONTROL_IP:-172.31.89.10}"
         aliases: [runner-gateway-control]
       runner-egress: {}
+
+  runner-anthropic:
+    <<: *runner
+    profiles: [anthropic]
+    command: [anthropic]
+    env_file:
+      - path: ./runner-config/anthropic.env
+        required: false
+        format: raw
+    expose: ["8095"]
+    depends_on:
+      runner-api:
+        condition: service_started
+      runner-vault:
+        condition: service_started
+      runner-sandbox-ctl:
+        condition: service_started
+
+  runner-anthropic-sandbox:
+    <<: *runner
+    profiles: [anthropic]
+    command: [anthropic-sandbox]
+    env_file:
+      - path: ./runner-config/anthropic-sandbox.env
+        required: false
+        format: raw
+    depends_on:
+      runner-anthropic:
+        condition: service_started
 
 networks:
   runner-internal:

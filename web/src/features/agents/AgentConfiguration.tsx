@@ -1,3 +1,4 @@
+import { useRunnerRoot } from '../runner/roots';
 import { useState } from 'react';
 import { Button } from '../../ui/primitives/button';
 import { Input, fieldClasses } from '../../ui/primitives/input';
@@ -9,14 +10,15 @@ import {
   type RunnerStatus,
 } from '../runner/api';
 import type { Credential } from '../runner/Credentials';
-import { Field, list } from '../runner/presentation';
-import type {
-  AgentToolCall,
-  Connection,
-  EgressRule,
-  Environment,
-  Limits,
-  Named,
+import { Field, list, runnerDisplayName } from '../runner/presentation';
+import {
+  isAnthropicProviderType,
+  type AgentToolCall,
+  type Connection,
+  type EgressRule,
+  type Environment,
+  type Limits,
+  type Named,
 } from '../runner/resources';
 import {
   BudgetFields,
@@ -176,6 +178,7 @@ export function AgentConfiguration({
   credentials = [],
   projectId,
   status,
+  providerTypes,
   save,
   operate,
 }: {
@@ -184,8 +187,9 @@ export function AgentConfiguration({
   projectSlug?: string;
   canEdit: boolean;
   admin: boolean;
-  groups: Named[];
-  profiles: Named[];
+  groups: (Named & { kind?: string })[];
+  profiles: (Named & { provider_id?: string })[];
+  providerTypes?: Record<string, string>;
   environments?: Environment[];
   connections?: Connection[];
   credentials?: Credential[];
@@ -196,11 +200,26 @@ export function AgentConfiguration({
 }) {
   const config = agent.config;
   const [pending, setPending] = useState(false);
+  const { href } = useRunnerRoot();
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [review, setReview] = useState<{ body: Row; tools: string[]; changes: CapChange[] }>();
   const [completed, setCompleted] = useState<{ tools: string[]; startedAt: number }>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
   const [profile, setProfile] = useState(config?.profiles?.[0] ?? '');
+  const [groupId, setGroupId] = useState(agent.group_id);
+  const isAnthropicGroup = groups.find((group) => group.id === groupId)?.kind === 'anthropic';
+  const providerTypeList = providerTypes && Object.values(providerTypes);
+  const visibleProfiles = profiles.filter((item) => {
+    if (!item.provider_id || !providerTypes) return true;
+    const type = providerTypes[item.provider_id];
+    if (!type) return true;
+    return isAnthropicProviderType(type) === isAnthropicGroup;
+  });
+  // A profile hidden by the group's runner kind must not be saved: the
+  // server would reject it. Fall back to the first visible profile.
+  const effectiveProfile = visibleProfiles.some((item) => item.id === profile)
+    ? profile
+    : (visibleProfiles[0]?.id ?? '');
   const [environmentId, setEnvironmentId] = useState(config?.environment_id ?? '');
   const [selectedTools, setTools] = useState(config?.mcp ?? []);
   const override = config?.environment_overrides;
@@ -411,13 +430,13 @@ export function AgentConfiguration({
       name,
       group_id,
       status: readText(data, 'status'),
-      profiles: profile
+      profiles: effectiveProfile
         ? [
-            profile,
+            effectiveProfile,
             ...data
               .getAll('extra-profile')
               .map(String)
-              .filter((id) => id !== profile),
+              .filter((id) => id !== effectiveProfile),
           ]
         : [],
       environment_id: environmentId || null,
@@ -440,7 +459,7 @@ export function AgentConfiguration({
     };
   }
   const profileOptions = [
-    ...profiles,
+    ...visibleProfiles,
     ...(config?.profiles ?? [])
       .filter((id) => !profiles.some((item) => item.id === id))
       .map((id) => ({ id, name: 'Unavailable profile' })),
@@ -593,7 +612,9 @@ export function AgentConfiguration({
                 </a>
                 <a
                   className={textLink}
-                  href={`/runner/overview?project=${encodeURIComponent(projectId!)}&agent=${encodeURIComponent(agent.id)}&connection=${encodeURIComponent(guided.id)}`}
+                  href={href(
+                    `/runner/overview?project=${encodeURIComponent(projectId!)}&agent=${encodeURIComponent(agent.id)}&connection=${encodeURIComponent(guided.id)}`,
+                  )}
                 >
                   View setup checklist
                 </a>
@@ -669,11 +690,24 @@ export function AgentConfiguration({
         {admin && (
           <>
             <FormSection id="agent-model" title="Model and sandbox">
+              {isAnthropicGroup && (
+                <div className="grid gap-1 text-sm">
+                  <p className="font-medium">Anthropic runner limits</p>
+                  <ul className="grid list-disc gap-1 pl-5 text-fg-muted">
+                    <li>Approvals are not available on the Anthropic runner.</li>
+                    <li>
+                      Step network options must stay within the environment allowed hosts in
+                      Anthropic cloud.
+                    </li>
+                    <li>Per-step effort is set on the model profile, not on the step.</li>
+                  </ul>
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Default model profile">
                   <select
                     className={selectClasses}
-                    value={profile}
+                    value={effectiveProfile}
                     onChange={(event) => setProfile(event.target.value)}
                   >
                     <option value="">No default profile</option>
@@ -685,10 +719,15 @@ export function AgentConfiguration({
                   </select>
                 </Field>
                 <Field label="Runner group">
-                  <select className={selectClasses} name="group_id" defaultValue={agent.group_id}>
+                  <select
+                    className={selectClasses}
+                    name="group_id"
+                    value={groupId}
+                    onChange={(event) => setGroupId(event.target.value)}
+                  >
                     {groups.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.name}
+                        {item.name} ({runnerDisplayName(item.kind, providerTypeList)})
                       </option>
                     ))}
                   </select>
@@ -728,13 +767,13 @@ export function AgentConfiguration({
                   </select>
                 </Field>
               </div>
-              {profile && profileOptions.some((item) => item.id !== profile) && (
+              {effectiveProfile && profileOptions.some((item) => item.id !== effectiveProfile) && (
                 <fieldset className="grid gap-2">
                   <legend className="mb-2 text-sm font-medium">
                     Additional allowed model profiles
                   </legend>
                   {profileOptions
-                    .filter((item) => item.id !== profile)
+                    .filter((item) => item.id !== effectiveProfile)
                     .map((item) => (
                       <label className="flex gap-2 text-sm" key={item.id}>
                         <input

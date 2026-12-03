@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { fromBase64Url } from './encoding';
 import type { ReactNode } from 'react';
 import type { RunnerStatus } from './api';
+import { StatusPill } from '../../ui/status/StatusPill';
 
 export const panel = 'rounded-lg border border-border bg-surface p-4';
 export const docs = 'https://docs.therunbook.app/runner';
@@ -12,6 +13,39 @@ export function projectAllowed(status: RunnerStatus | undefined, projectId?: str
     status?.install_id &&
     status.groups.some((group) => group.projects.includes(projectId)),
   );
+}
+
+/**
+ * A runner's name, the same everywhere (Task 16c): the Runbook runner, or
+ * the Anthropic runner with its platform once its providers say which
+ * (`anthropic-api` or `anthropic-google-cloud`), and "Anthropic" until then.
+ */
+export function runnerDisplayName(kind: string | undefined, providerTypes?: readonly string[]) {
+  if (kind !== 'anthropic') return 'Runbook runner';
+  const api = providerTypes?.includes('anthropic-api');
+  const cloud = providerTypes?.includes('anthropic-google-cloud');
+  if (api && !cloud) return 'Anthropic (Claude API)';
+  if (cloud && !api) return 'Anthropic (Google Cloud)';
+  return 'Anthropic';
+}
+
+/** Shown beside an agent's status when its runner is turned off for its project. */
+export function RunnerOffNote() {
+  return (
+    <span className="grid justify-items-start gap-1">
+      <StatusPill status="paused" label="Runner off" />
+      <span className="text-xs text-fg-muted">
+        The runner is turned off for this project in Organization settings. New steps wait; running
+        steps finish.
+      </span>
+    </span>
+  );
+}
+
+/** Whether a runner group serves a project: every project, or its list (Task 16c). */
+export function groupServes(status: RunnerStatus | undefined, groupId: string, projectId: string) {
+  const group = status?.groups.find(({ id }) => id === groupId);
+  return Boolean(group && (group.all_projects || group.projects.includes(projectId)));
 }
 
 export function VaultIdentityFingerprint({ publicKey }: { publicKey?: string | null }) {

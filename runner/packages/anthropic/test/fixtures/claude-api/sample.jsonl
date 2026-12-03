@@ -1,0 +1,2 @@
+{"id":"sevt_0001","type":"session.status_running","processed_at":"2026-01-01T00:00:00.000Z"}
+{"id":"sevt_0002","type":"agent.message","content":[{"type":"text","text":"hello"}],"processed_at":"2026-01-01T00:00:01.000Z"}

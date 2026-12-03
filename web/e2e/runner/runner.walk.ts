@@ -401,7 +401,7 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
     const meta = page.getByRole('radio', { name: /Meta Ads/ });
     await expect(meta).toBeFocused();
     await meta.press('ArrowRight');
-    await expect(page.getByRole('radio', { name: /Angler MCP/ })).toBeFocused();
+    await expect(page.getByRole('radio', { name: /GitHub/ })).toBeFocused();
     await notion.check();
   }
   await page.getByRole('button', { name: 'Continue', exact: true }).click();

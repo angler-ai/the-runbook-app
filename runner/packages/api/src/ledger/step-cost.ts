@@ -8,7 +8,7 @@ import { settleInTransaction } from './settle.ts';
 export function stepCostRoute(pool: pg.Pool, verifier: Pick<CapabilityVerifier, 'verifyCapability'>,
   wakeAlerts: () => void): Route {
   return {
-    method: 'POST', path: '/internal/slots/{slot_id}/cost', callers: ['worker'],
+    method: 'POST', path: '/internal/slots/{slot_id}/cost', callers: ['worker', 'anthropic'],
     async handle({ body, runnerId, params }) {
       const denied = () => new HttpError(403, 'ledger.slot_unavailable', 'step cost unavailable');
       const capability = (body as { capability?: unknown } | null)?.capability;

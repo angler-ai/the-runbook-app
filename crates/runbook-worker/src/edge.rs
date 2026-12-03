@@ -727,7 +727,7 @@ async fn target(
         // object's router rechecks the token, route and live claim.
         let principal = backends
             .runners()
-            .authenticate(&token_hash(secret))
+            .authenticate(&token_hash(secret), backends.wall_clock_ms())
             .await
             .map_err(|error| match error {
                 RunnerError::Store(error) => error,

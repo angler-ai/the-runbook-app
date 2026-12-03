@@ -14,6 +14,10 @@ const SR_ID: &str = "^sr_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const CLAIM_ID: &str = "^clm_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const RBV_ID: &str = "^rbv_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const SEGMENT: &str = "^[A-Za-z0-9_-]{1,128}$";
+/// A runner identifier (`ops::runner_segment`).
+const RUNNER_ID: &str = "^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,127}$";
+/// An Anthropic vault's name (`ops::check_vault_name`).
+const VAULT_NAME: &str = "^[a-z0-9][a-z0-9-]{0,39}$";
 /// The runner credential types, one line each (`list_runner_credential_types`
 /// returns their config and secret fields).
 const CREDENTIAL_TYPES: &str = "api-key: a key the gateway sets as a declared header on requests to the bound hosts. \
@@ -472,7 +476,15 @@ fn runner_definitions() -> Vec<Value> {
                         }}
                     }
                 },
-                "label": {"enum":["read","write","destructive"]}}),
+                "label": {"enum":["read","write","destructive"]},
+                "groups": {"oneOf":[{"enum":["all"]},string_list("Runner group IDs that may use it (an Anthropic group must be named; all never reaches one)")]},
+                "projects": {"oneOf":[{"enum":["none","all"]},string_list("Project IDs it is shared with (Anthropic vault storage: exactly one)")]},
+                "storage": {"enum":["runbook","anthropic_vault"],
+                    "description": "Where the secret lives: runbook (Runbook's vault, the default) or anthropic_vault (written to an Anthropic vault of the project; mcp-bearer, mcp-oauth, secret and api-key only)"},
+                "provider_id": pattern(RUNNER_ID, "With anthropic_vault: the Claude API or Claude on Google Cloud provider whose workspace holds the vault"),
+                "vault_name": pattern(VAULT_NAME, "With anthropic_vault: the project's vault (default: default, created on first use)"),
+                "variable_name": pattern("^[A-Za-z_][A-Za-z0-9_]{0,127}$", "With anthropic_vault, for secret and api-key: the environment variable the value is known by in the sandbox, sent as secret_name (doesn't work in self-hosted sandboxes)"),
+                "inject_body": {"type":"boolean","description":"With anthropic_vault, for secret and api-key: Anthropic may also put the value in request bodies (default: headers only)"}}),
             &["install_id", "name", "type", "config"],
         ),
         tool(
@@ -1778,6 +1790,23 @@ async fn runner_proxy<B: AsyncBackend + ?Sized>(
             if let Some(label) = a.opt("label") {
                 metadata["label"] = json!(label);
             }
+            // `variable_name` is the vault's `secret_name` (no tool argument names a secret).
+            for (argument, field) in [
+                ("storage", "storage"),
+                ("provider_id", "provider_id"),
+                ("vault_name", "vault_name"),
+                ("variable_name", "secret_name"),
+                ("inject_body", "inject_body"),
+                ("groups", "groups"),
+            ] {
+                if let Some(value) = a.0.get(argument) {
+                    metadata[field] = value.clone();
+                }
+            }
+            if let Some(projects) = a.0.get("projects") {
+                metadata["sharing"] = json!({ "projects": projects });
+            }
+            ops::check_runner_metadata("credentials", &metadata)?;
             ("POST", format!("{base}/credentials"), metadata)
         }
         "revoke_runner_credential" => {
@@ -1811,7 +1840,11 @@ async fn runner_proxy<B: AsyncBackend + ?Sized>(
     let call = if name == "list_runner_credential_types" {
         HttpCall::get(path).query("presets", "true")
     } else if method == "GET" {
-        HttpCall::get(path)
+        runner_config::proxy_query(name, a)?
+            .into_iter()
+            .fold(HttpCall::get(path), |call, (key, value)| {
+                call.query(key, value)
+            })
     } else {
         HttpCall::write(method, path, body, b.random_token()?)
     };

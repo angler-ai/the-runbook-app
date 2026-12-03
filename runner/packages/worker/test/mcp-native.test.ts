@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { ExecutionContext } from '../src/claim.ts';
+import type { ExecutionContext } from '@runbook/runner-shared/agent/claim';
 import { mcpTools } from '../src/loop/tools.ts';
 
 it('disambiguates MCP tools from built-ins and each other while preserving the original wire names', async () => {

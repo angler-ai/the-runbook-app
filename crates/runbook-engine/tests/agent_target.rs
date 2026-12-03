@@ -19,6 +19,7 @@ fn entry(name: &str, id: &str) -> AgentDirectoryEntry {
         status: AgentStatus::Active,
         version_id: format!("{id}_v1"),
         ceiling: AgentCeiling {
+            runner_kind: None,
             profiles: vec!["fast".into()],
             profile_models: Default::default(),
             max_cost_usd: 1.0,
@@ -27,6 +28,7 @@ fn entry(name: &str, id: &str) -> AgentDirectoryEntry {
             credentials: vec![],
             tools: vec![],
             hosts: vec![],
+            anthropic_vaults: None,
         },
     }
 }
