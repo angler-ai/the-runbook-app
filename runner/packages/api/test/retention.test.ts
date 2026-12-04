@@ -2,11 +2,12 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import type { Pool } from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@runbook/runner-shared/config';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@runbook/runner-shared/test-utils/pg';
-import { archiveKey, runRetention, sha256 } from '../src/retention/job.ts';
+import { archiveKey, retentionLeaderLock, runRetention, sha256 } from '../src/retention/job.ts';
 import { retentionConfig } from '../src/retention/config.ts';
 import { archiveStore, type ArchiveStore } from '../src/retention/storage.ts';
 import { publicResources } from '../src/resources/public.ts';
@@ -27,6 +28,12 @@ const user: UserAssertionClaims = {
 };
 const transcript = '/runner/v1/transcripts/step';
 const tools = '/runner/v1/projects/project/agents/agent/tool-calls?step_run_id=step';
+
+async function waitForRetentionLeaderToExit(pool: Pool) {
+  // A failed pass discards its connection before Postgres releases the session lock.
+  // This statement waits for that release and drops its own lock at statement end.
+  await pool.query('SELECT pg_advisory_xact_lock($1)', [retentionLeaderLock]);
+}
 
 it('defaults to 30 live days and keeps archives indefinitely', () => {
   expect(config).toMatchObject({ liveDays: 30, archiveDays: null });
@@ -119,6 +126,7 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     const admin = db.admin();
     expect((await admin.query('SELECT 1 FROM transcripts')).rowCount).toBe(1);
     expect((await admin.query('SELECT 1 FROM runner_archive_steps')).rowCount).toBe(0);
+    await waitForRetentionLeaderToExit(pool);
     expect(await runRetention(pool, store, org, config, tomorrow)).toBe(1);
     expect(await runRetention(pool, store, org, config, tomorrow)).toBe(0);
     const files = await readdir(join(dir, sha256(org)));
@@ -226,8 +234,12 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
       await addTranscript('step', now);
     } };
     await expect(runRetention(pool, concurrent, org, config, now)).rejects.toThrow('detail changed');
+    await waitForRetentionLeaderToExit(pool);
     expect(await runRetention(pool, store, org, config, now)).toBe(0);
-    expect((await db.admin().query('SELECT 1 FROM transcripts')).rowCount).toBe(2);
+    const admin = db.admin();
+    expect((await admin.query('SELECT archived_at, sha256 FROM runner_archive_days')).rows)
+      .toEqual([{ archived_at: now, sha256: null }]);
+    expect((await admin.query('SELECT 1 FROM transcripts')).rowCount).toBe(2);
     expect(await readdir(join(dir, sha256(org)))).toHaveLength(0);
   });
 
