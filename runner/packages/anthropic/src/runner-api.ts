@@ -13,6 +13,10 @@ export function anthropicApi(request: InternalRequest): AnthropicApi {
   return {
     step: (stepRunId, claimId, capability, profile) => request<AnthropicStep>('api', '/internal/anthropic/step',
       { body: { step_run_id: stepRunId, claim_id: claimId, capability, ...(profile && { profile }) } }),
+    verifyModel: (stepRunId, claimId, capability, profile, verification) =>
+      request<void>('api', '/internal/anthropic/model/verified', {
+        timeoutMs: 2000, body: { step_run_id: stepRunId, claim_id: claimId, capability, profile, verification },
+      }),
     recordAgent: (versionId, body) => request<void>('api', `/internal/anthropic/agents/${enc(versionId)}`,
       { method: 'PUT', body }),
     recordEnvironment: (versionId, body) => request<void>('api', `/internal/anthropic/environments/${enc(versionId)}`,

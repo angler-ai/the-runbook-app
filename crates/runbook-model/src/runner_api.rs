@@ -129,6 +129,8 @@ pub struct RunnerGroupRef {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerHeartbeatEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<crate::function::FunctionRunnerCapability>,
     pub id: RunnerId,
     /// The runner's own state, e.g. `ready`, `draining`, `frozen`.
     pub status: String,
@@ -177,6 +179,8 @@ pub struct RunnerGroupView {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<crate::function::FunctionRunnerCapability>,
     pub kind: RunnerKind,
     pub id: RunnerId,
     pub name: String,
@@ -469,6 +473,8 @@ pub struct RunnerTaskCost {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReadyStepView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<crate::function::FunctionExecutionPin>,
     #[serde(default)]
     pub kind: RunnerWorkKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -487,6 +493,7 @@ pub enum RunnerWorkKind {
     #[default]
     Step,
     Decision,
+    Function,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

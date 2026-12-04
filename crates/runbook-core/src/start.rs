@@ -324,6 +324,7 @@ fn runner_projection(
             && record.agent_notes.is_empty())
         .then(|| crate::decisions::decision_input(state, step, approval));
         return Some(crate::StepRunnerProjection {
+            function: None,
             agent_id: agent_id.clone(),
             ready_at_ms: record.requested.as_ref()?.request.agent_ready_at_ms?,
             max_cost_usd: limits.and_then(|l| l.max_cost_usd),
@@ -333,6 +334,19 @@ fn runner_projection(
     let NodeKind::Task(task) = &node.kind else {
         return None;
     };
+    if let Some(pin) = task
+        .function
+        .as_ref()
+        .and_then(|target| target.execution.as_ref())
+    {
+        return Some(crate::StepRunnerProjection {
+            function: Some(pin.clone()),
+            agent_id: "function".into(),
+            ready_at_ms: step.opened_at_ms.unwrap_or(state.at_ms),
+            max_cost_usd: None,
+            decision: None,
+        });
+    }
     // After a handoff the task continues with a person only (claims refuse
     // the runner), so it is no longer runner work.
     if step.human_continuation {
@@ -342,6 +356,7 @@ fn runner_projection(
         return None;
     };
     Some(crate::StepRunnerProjection {
+        function: None,
         agent_id: agent_id.clone(),
         ready_at_ms: step.opened_at_ms.unwrap_or(state.at_ms),
         max_cost_usd: task.agent_limits.as_ref().and_then(|l| l.max_cost_usd),
@@ -416,7 +431,16 @@ pub async fn prepare_start_commit(
     // CF13b: a version published before a publish-time limit restores (its
     // runs load), but a new run on it is refused (a call's child: the step
     // fails with `start.invalid`).
-    compiled.admit_new_run().map_err(diagnostics)?;
+    if compiled.ir().function_feature_tasks().next().is_some()
+        || !compiled.ir().functions.is_empty()
+    {
+        catalog
+            .admit_function_start(&compiled, record.number.is_none())
+            .await?;
+        compiled.admit_function_run().map_err(diagnostics)?;
+    } else {
+        compiled.admit_new_run().map_err(diagnostics)?;
+    }
     if compiled.hash() != &record.semantic_hash {
         return Err(StartError::Store(StoreError::Backend(
             "start.snapshot_hash_mismatch",

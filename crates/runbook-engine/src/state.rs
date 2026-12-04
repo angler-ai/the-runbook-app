@@ -21,6 +21,8 @@ pub struct StepState {
     pub scope: Vec<crate::IterationRef>,
     pub foreach: Option<crate::ForeachSnapshot>,
     pub deadline_at_ms: Option<i64>,
+    /// The original deadline while a send awaits confirmation.
+    pub function_send_deadline_at_ms: Option<i64>,
     pub wait: Option<crate::WaitState>,
     /// LANG4: a call step's link to its child execution.
     pub call: Option<crate::CallState>,
@@ -217,6 +219,7 @@ impl StepState {
             wait: None,
             call: None,
             deadline_at_ms: None,
+            function_send_deadline_at_ms: None,
             satisfied: false,
             exhausted: false,
             id: None,

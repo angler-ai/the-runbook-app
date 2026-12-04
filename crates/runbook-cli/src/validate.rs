@@ -35,7 +35,7 @@ pub fn validate_source(source: &str) -> ValidateReport {
     };
 
     let compile_context = runbook_spec::CompileContext::default();
-    match runbook_spec::compile(&spec, &compile_context) {
+    match runbook_spec::compile_with_functions(&spec, &compile_context, &Default::default()) {
         Ok(compiled) => ValidateReport {
             ok: true,
             diagnostics: Vec::new(),

@@ -468,6 +468,7 @@ impl<D: D1> D1Catalog<D> {
         Ok(GitProposalWork {
             proposal: view,
             source: String::from_utf8(bytes).map_err(unavailable)?,
+            dependencies: Vec::new(),
         })
     }
 
@@ -1154,7 +1155,10 @@ impl<D: D1> D1Catalog<D> {
                     "UPDATE runbook SET origin='ui',git_detached=1 WHERE org_id=? AND project_id=? AND runbook_id=?").bind(id.as_str())),
                 Effect::ProposalSource(id,source) => {
                     let p = m.proposals.iter_mut().find(|p| p.proposal_id==id).ok_or(GitStoreError::Unavailable)?;
-                    p.source_ref = Some(self.put_body(&format!("{}-{}",id,p.revision),source.into_bytes()).await?);
+                    if !source.dependencies.is_empty() {
+                        return Err(GitStoreError::Invalid("edition.unsupported"));
+                    }
+                    p.source_ref = Some(self.put_body(&format!("{}-{}",id,p.revision),source.source.into_bytes()).await?);
                 }
             }
             for p in &m.proposals {
@@ -1741,6 +1745,7 @@ mod tests {
                 base_version_id: facts.version_id.clone(),
                 git_base: facts.last_import.clone(),
                 source,
+                dependencies: Vec::new(),
                 summary: "Change the check".into(),
             }))
         };

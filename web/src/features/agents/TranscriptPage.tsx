@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { Link, Navigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMe } from '../../api/hooks';
 import { PageHeader } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { useOrgContext } from '../context/OrgContext';
 import { runnerError, useRunnerQuery, useRunnerStatus, type Items } from '../runner/api';
+import { runnerRoots } from '../runner/roots';
 import { panel, projectAllowed } from '../runner/presentation';
 
 type Entry = { seq: number | string; claim_id?: string | null; entry: unknown };
@@ -29,28 +30,51 @@ function transcriptEntries(data: Items<Entry> | string | undefined): Entry[] {
 }
 
 export function TranscriptPage() {
-  const { project, step } = useParams({ strict: false }) as { project: string; step: string };
+  const { project, step, runner } = useParams({ strict: false }) as {
+    project: string;
+    step: string;
+    runner?: string;
+  };
   const { claim_id } = useSearch({ strict: false }) as { claim_id?: string };
-  const { resolveProject } = useOrgContext();
+  const { resolveProject, isLoading } = useOrgContext();
   const projectId = resolveProject(project)?.id;
   const me = useMe();
   const status = useRunnerStatus(me.data?.org.id);
   const [cursor, setCursor] = useState('0');
   const allowed = projectAllowed(status.data, projectId);
+  const roots = status.data ? runnerRoots(status.data) : [];
+  const root =
+    roots.find(({ key }) => key === runner) ??
+    roots.find(
+      ({ group }) => group.all_projects || group.projects.some((id) => id === projectId),
+    ) ??
+    roots[0];
   const query = new URLSearchParams({ after: cursor, ...(claim_id && { claim_id }) });
   const transcript = useRunnerQuery<Items<Entry> | string>(
     status.data,
     `/transcripts/${encodeURIComponent(step)}?${query}`,
-    allowed,
+    Boolean(runner) && allowed,
   );
+  if (status.isLoading || isLoading) return <p role="status">Loading transcript…</p>;
+  if (root && root.key !== runner) {
+    return (
+      <Navigate
+        to="/runner/$runner/agents/$project/transcripts/$step"
+        params={{ runner: root.key, project, step }}
+        search={{ claim_id }}
+        replace
+      />
+    );
+  }
   const entries = transcriptEntries(transcript.data);
   const archiveDate = typeof transcript.data === 'object' ? transcript.data.archived_at : undefined;
   return (
     <div className="grid gap-3">
       <PageHeader title="Step transcript" description={step} />
       <Link
-        to="/runner/agents/$project"
-        params={{ project }}
+        to={root ? '/runner/$runner/agents' : '/runner/agents'}
+        params={root ? { runner: root.key } : undefined}
+        search={{ project }}
         className="w-fit font-medium text-accent underline-offset-4 hover:underline"
       >
         All agents

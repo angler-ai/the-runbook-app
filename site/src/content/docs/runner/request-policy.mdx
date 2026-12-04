@@ -1,0 +1,88 @@
+---
+title: Request policy
+description: Versioned HTTPS request rules for function and native agent connections, checked in the gateway before any credential is minted.
+sidebar:
+  order: 13
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Request policy v1 lets an administrator bind versioned HTTPS request rules
+to a managed connection that a function or native agent uses. The gateway
+applies the policy before it mints credentials or forwards the request. A
+request outside the policy is denied. No code in the sandbox can widen it.
+
+Bind a policy to any managed HTTPS connection, including a [Google
+identity](/runner/google-identity/) connection. The rules and template
+digests sit in the reviewed binding fingerprint. Widening any of them needs
+a fresh review and republish. Narrowing or revoking applies at once. A
+secret can rotate under the same binding without a republish.
+
+## What a rule holds
+
+Each rule names one allowed call:
+
+| Field | What it fixes |
+| --- | --- |
+| Method and path | One HTTP method and an anchored path. Path parameters use `{name}` segments |
+| Effect | `read`, `write`, or `destructive`. The gateway rejects a write on a read connection |
+| Typed parameters | Caller fields with a declared type. String takes a max length. Integer takes min and max. Boolean takes no extra keys |
+| Query and body template | A closed JSON template. `{"$parameter":"name"}` inserts one typed scalar. Trusted defaults are inserted by the gateway |
+| Numeric ceilings | JSON pointers to fields the provider honors, with nonnegative integer caps, including decimal Int64 strings |
+| Observed references | Response fields saved as named references for later calls on the same connection in the same attempt |
+
+The gateway re-encodes a canonical body. It rejects unknown or duplicate
+keys and unsupported encodings. It fails closed when it cannot inspect the
+request. It binds path and query parameters and applies per-connection
+request and rate limits.
+
+For example, a read rule for a query endpoint can fix the query text to one
+reviewed template, accept two typed parameters, and cap a bytes-billed field
+in the outgoing body. The gateway emits the fixed query with the cap
+serialized as an Int64 string. Caller-supplied execution options and
+arbitrary query text are refused. Result polling can use only job references
+the gateway observed on the same claim, project, and location.
+
+## What stays denied
+
+- Any method, path, host, or field the policy does not name. Matching is
+  denied by default.
+- Writes on read connections, unknown calls, and privilege escalation. The
+  server refuses these at publish or at release, as applicable.
+- Redirects, WebSocket upgrades, CONNECT tunneling beyond the bounded HTTP
+  parser, unrestricted sockets, and open relays.
+- IP literals and private, loopback, link-local, metadata, and control-plane
+  destinations, including after DNS resolution. The gateway connects to the
+  vetted address and keeps the verified TLS name.
+- Client-supplied alternate auth headers. For functions, placeholder
+  substitution stays in the configured auth header. Query and body
+  substitution, token delivery, credential files, and direct provider
+  material stay off.
+
+Classify a route as read only after you check the permitted request forms
+and the identity IAM grants. A POST can still count as read when the
+permitted request cannot mutate data or trigger outside effects. A method
+and path allowlist or a body-size cap alone cannot enforce resource use or
+query semantics. If your deployment cannot enforce the policy and the
+provider byte ceiling together, block direct query submission. Use a
+separately controlled bounded read endpoint instead, or report the
+measurement as unavailable. Only the provider can measure billable use. A
+provider quota alone does not set a precise spend ceiling.
+
+## Limits that still apply
+
+The policy sits inside the ordinary gateway limits. Each request still needs
+an exact normalized HTTPS host on port 443, verified upstream TLS, and no
+redirects. Response limits apply as well as request limits. Function steps
+keep their attempt caps: 32 upstream requests, 256 KiB per request, 1 MiB
+per response, 4 MiB per attempt, and 15 seconds per call within the step
+deadline. See [Function step limits](/language/functions/#limits).
+
+## Next
+
+- [Google identity](/runner/google-identity/) covers token minting and the
+  operator allowlist.
+- [Credentials](/runner/credentials/) covers connection labels, sharing,
+  and revocation.
+- [Runner security](/runner/security/) covers the sandbox and gateway
+  boundaries.

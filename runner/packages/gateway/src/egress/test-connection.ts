@@ -3,6 +3,7 @@ import { HttpError, type Route } from '@runbook/runner-shared/http';
 import { materialValues, type MaterialStore } from '../material.ts';
 import { pinnedFetch } from './fetch.ts';
 import { connectUpstream, UpstreamAccessBlocked } from '../mcp/upstream.ts';
+import { RequestPolicies } from './request-policy.ts';
 import { injectHeader } from './inject.ts';
 
 function requestFor(release: MaterialPush, request: GatewayTestRequest['request']) {
@@ -61,13 +62,22 @@ export function testConnectionRoute(store: MaterialStore, send = pinnedFetch): R
           const value = request.headers?.[name];
           if (typeof value === 'string') headers.set(name, value);
         }
+        if (release.delivery === 'proxy' && release.binding.request_policy !== undefined) {
+          const prepared = new RequestPolicies().prepare(release.credential_id, release.binding.request_policy, {
+            host: url.hostname, target: url.pathname + url.search, method: request.method, headers,
+            body: Buffer.from(request.body ?? ''),
+          });
+          if (prepared.route.effect !== 'read' || prepared.target !== url.pathname + url.search || prepared.body.length) {
+            throw new Error('test route unavailable');
+          }
+        }
         const fields = materialValues(release.material);
         if (fields.length !== 1 || !fields[0]) throw new Error('test material unavailable');
         injectHeader(headers, release.binding, fields[0]);
         const response = await send(url, {
           headers, method: request.method,
           ...(request.method === 'POST' && typeof request.body === 'string' && { body: request.body }),
-          signal: AbortSignal.timeout(10_000), redirect: 'error',
+          signal: AbortSignal.any([AbortSignal.timeout(10_000), store.signal(release)]), redirect: 'error',
         });
         await response.body?.cancel();
         result = { outcome: 'response', status: response.status };

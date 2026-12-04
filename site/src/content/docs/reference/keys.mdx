@@ -1734,6 +1734,9 @@ Lets the person or agent doing the task report it `skipped`
 
 How a failed attempt is retried; the same keys as
 [`spec.defaults.retry`](#specdefaultsretry), which it replaces key by key.
+A function can have at most three attempts. To enable retries on a function,
+set `on: [transient]` on the step itself, even if it inherits
+`max_attempts`.
 
 ```yaml title="Example"
 - id: smoke_test
@@ -3039,4 +3042,137 @@ a matching type (`spec.call_unknown_output`, `spec.call_output_type`).
     with: { service: api }
     outputs:
       error_rate: { type: number }
+```
+
+## Function steps
+
+Function steps are available in the PostgreSQL edition. A project administrator
+enables the beta and attaches a runner group that serves the selected runtime.
+Publishing pins the reviewed source, runtime, Environment and connections.
+
+### `spec.functions`
+
+<p class="rb-keymeta"><span>Type</span> <code>map of aliases to paths</code></p>
+
+Declare project function aliases for `run.function`. Use a normalized
+project-relative `.py` or `.ts` path. The server resolves an uploaded
+function by its provenance path, then by an unambiguous basename.
+
+```yaml title="Example"
+metadata: { id: library-function }
+spec:
+  functions:
+    normalize: ./functions/normalize.ts
+  steps:
+    - id: normalize
+      run: { function: normalize }
+```
+
+### `spec.steps[].run`
+
+<p class="rb-keymeta"><span>Type</span> <code>object</code></p>
+
+Select a function task. Supply either `script` for inline code or
+`function` for a project function alias. Use `with` for input values and
+`outputs` for output declarations. Omit `connections` to run without network
+access.
+
+```yaml title="Example"
+- id: transform
+  run: { runtime: node@26, script: 'console.log(JSON.stringify({outputs: {}}))' }
+```
+
+### `spec.steps[].run.script`
+
+<p class="rb-keymeta"><span>Type</span> <code>string</code></p>
+
+Inline Python or TypeScript source, up to 32 KiB of UTF-8. Choose a runtime
+with `run.runtime`.
+
+```yaml title="Example"
+- id: transform
+  run:
+    runtime: python@3.12
+    script: |
+      import json
+      print(json.dumps({"outputs": {"count": 7}}))
+  outputs: { count: { type: integer } }
+```
+
+### `spec.steps[].run.function`
+
+<p class="rb-keymeta"><span>Type</span> <code>string</code></p>
+
+Name an alias declared in `spec.functions`. The project function's contract
+provides the default input and output declarations.
+
+```yaml title="Example"
+metadata: { id: normalize-data }
+spec:
+  functions: { normalize: ./functions/normalize.ts }
+  steps:
+    - id: normalize
+      run: { function: normalize }
+```
+
+### `spec.steps[].run.runtime`
+
+<p class="rb-keymeta"><span>Type</span> <code>string</code></p>
+
+Use `python` or `node` to select the operator's configured family default,
+or specify `python@3.12`, `python@3.13`, `node@24` or `node@26`.
+Inline code requires this field. A project function can infer the family
+from the alias path.
+
+```yaml title="Example"
+- id: transform
+  run: { runtime: node@26, script: 'console.log(JSON.stringify({outputs: {}}))' }
+```
+
+### `spec.steps[].run.inputs`
+
+<p class="rb-keymeta"><span>Type</span> <code>declaration map</code></p>
+
+Declare the typed inputs of an inline function and pass their values with
+`with`. On a project function, input declarations must match its contract.
+
+```yaml title="Example"
+- id: double
+  run:
+    runtime: python
+    inputs: { count: { type: integer, required: true } }
+    script: |
+      import json, sys
+      count = json.load(sys.stdin)["inputs"]["count"]
+      print(json.dumps({"outputs": {"count": count * 2}}))
+  with: { count: 7 }
+  outputs: { count: { type: integer } }
+```
+
+### `spec.steps[].environment`
+
+<p class="rb-keymeta"><span>Type</span> <code>string</code></p>
+
+Select a named runner Environment for this function. The published version
+pins its exact version and image digest.
+
+```yaml title="Example"
+- id: transform
+  environment: data-tools
+  run: { runtime: node@26, script: 'console.log(JSON.stringify({outputs: {}}))' }
+```
+
+### `spec.steps[].idempotency_key`
+
+<p class="rb-keymeta"><span>Type</span> <code>string or expression</code></p>
+
+Give a function or agent operation a stable key for receipt lookup. The
+evaluated key must contain 1–128 UTF-8 bytes and no control characters.
+Use a key that identifies one intended external operation across attempts.
+
+```yaml title="Example"
+- id: submit_order
+  actor: agent
+  idempotency_key: order-42
+  instructions: Submit order 42.
 ```

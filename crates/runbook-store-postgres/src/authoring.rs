@@ -55,7 +55,7 @@ impl PostgresAuthoring {
     }
 }
 pub struct PostgresAuthoringCatalog {
-    store: PostgresExecutionStore,
+    pub(crate) store: PostgresExecutionStore,
     fail: Rc<Cell<bool>>,
 }
 // The factory's scoped adapter delegates existing catalog/blob interfaces; only
@@ -93,6 +93,9 @@ impl AuthoringStore for PostgresAuthoringCatalog {
     type Catalog = PostgresExecutionStore;
     fn catalog(&self) -> &Self::Catalog {
         &self.store
+    }
+    fn functions(&self) -> Option<&impl runbook_core::function_store::FunctionStore> {
+        Some(&self.store)
     }
     async fn runner_agents(&self) -> Result<runbook_core::authoring::RunnerAgents, StoreError> {
         let s = &self.store;

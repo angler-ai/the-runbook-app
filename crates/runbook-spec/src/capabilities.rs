@@ -49,6 +49,8 @@ enum Context {
     RemovedDispatch,
     Nodes(&'static str),
     Node,
+    Run,
+    HiddenRunControl,
     Instructions,
     Evidence,
     EvidenceKinds,
@@ -95,6 +97,7 @@ impl Context {
         match self {
             Root | Version | Kind | Metadata => "A1/A5/B1/B3",
             Body | Node => "A7-A20/B8",
+            Run => "functions",
             Execution => "A4/A18/A19/B5",
             Concurrency | Queue => "B5",
             Defaults | Retry => "A5/A15/A18",
@@ -117,7 +120,7 @@ impl Context {
             Call => "LANG4",
             Join => "A11",
             Atom(owner) | Data(owner) | Nodes(owner) => owner,
-            Advisory | Extension | RemovedDispatch | Retired => unreachable!(),
+            Advisory | Extension | RemovedDispatch | Retired | HiddenRunControl => unreachable!(),
         }
     }
 
@@ -146,6 +149,7 @@ impl Context {
             (Body, "fields") => Declarations(true),
             (Body, "vars") => Data("A4/A5"),
             (Body, "defaults") => Defaults,
+            (Body, "functions") => Data("functions"),
             (Body, "skills") => Data("A4/A5/A20/B3"),
             (Body, "agents") => Agents,
             (Body, "triggers") => Triggers,
@@ -224,6 +228,15 @@ impl Context {
             (Agent, "name" | "model" | "max_cost_usd" | "max_tokens") => Atom("R0"),
             (Agent, "network") => Data("R0"),
             (Agent, "runner") => Retired,
+            (Node, "run") => Run,
+            (Node, "environment" | "idempotency_key") => Atom("functions"),
+            (Run, "script" | "function" | "runtime") => Atom("functions"),
+            (Run, "inputs") => Declarations(false),
+            (
+                Run,
+                "steps" | "call" | "catch" | "finally" | "parallel" | "foreach" | "loop" | "switch"
+                | "approval" | "wait" | "set" | "end",
+            ) => HiddenRunControl,
             (Node, "connections") => Data("R0"),
             (Node, "steps" | "catch" | "finally") => Nodes("A7/A14/A19"),
             (Node, "parallel") => Nodes("A11"),
@@ -315,6 +328,7 @@ pub fn classify(path: &str, value: &Value) -> Support {
         context = match context.child(&part) {
             Some(RemovedDispatch) => return rejected("spec.agents_dispatch_removed"),
             Some(Retired) => return rejected("spec.retired_key"),
+            Some(HiddenRunControl) => return rejected("spec.function_step_conflict"),
             Some(next) => next,
             None => return rejected("spec.unknown_key"),
         };
@@ -446,4 +460,40 @@ pub fn validate_capabilities(spec: &crate::Spec) -> Vec<crate::Diagnostic> {
     let mut diagnostics = Vec::new();
     visit(spec, "", spec.source_json(), &mut diagnostics);
     diagnostics
+}
+
+/// Discover the PostgreSQL-only authoring shape before normalization.
+pub(crate) fn function_feature_path(spec: &crate::Spec) -> Option<String> {
+    fn visit(context: Context, path: &str, value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => map.iter().find_map(|(key, child)| {
+                let next = context.child(key)?;
+                let path = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                if matches!(context, Context::Body) && key == "functions"
+                    || matches!(context, Context::Node)
+                        && matches!(key.as_str(), "run" | "idempotency_key")
+                {
+                    return Some(path);
+                }
+                match next {
+                    Context::Body
+                    | Context::Nodes(_)
+                    | Context::Node
+                    | Context::Foreach
+                    | Context::Loop
+                    | Context::Switch
+                    | Context::Cases
+                    | Context::Case
+                    | Context::Branch => visit(next, &path, child),
+                    _ => None,
+                }
+            }),
+            Value::Array(items) => items.iter().enumerate().find_map(|(index, child)| {
+                let index = index.to_string();
+                visit(context.child(&index)?, &format!("{path}/{index}"), child)
+            }),
+            _ => None,
+        }
+    }
+    visit(Context::Root, "", spec.source_json())
 }

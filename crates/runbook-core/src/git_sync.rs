@@ -12,7 +12,9 @@ use std::{
     future::Future,
 };
 
+mod dependencies;
 pub mod storage;
+pub use dependencies::{GitDependencies, GitSkillUpload};
 
 pub type GitResult<T> = Result<T, GitStoreError>;
 
@@ -41,6 +43,8 @@ pub struct GitManifest {
     pub prune: bool,
     /// Sorted by exact path. Digests cover raw UTF-8 bytes including line endings.
     pub files: Vec<GitManifestFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_digest: Option<String>,
 }
 
 impl GitManifest {
@@ -87,6 +91,7 @@ impl GitManifest {
         Ok(Self {
             prune: request.prune,
             files,
+            dependency_digest: None,
         })
     }
 
@@ -324,6 +329,7 @@ pub struct GitProposalWrite {
     pub base_version_id: Option<VersionId>,
     pub git_base: Option<GitImportAnchor>,
     pub source: String,
+    pub dependencies: Vec<GitProposalDependency>,
     pub summary: String,
 }
 
@@ -525,6 +531,25 @@ pub trait GitSyncStore: AuthoringStore {
     /// Publication writes the entire catalog, outbox and audit in one commit.
     /// A caller-triggered retry must reference the newest attempt at that
     /// position, with the original manifest and a qualifying stale cause.
+    /// Submit native-only candidates, or probe a previous submission with
+    /// the same manifest. Approval uses the ordinary Decide command.
+    fn commit_git_dependencies(
+        &self,
+        _context: GitMutationContext,
+        _replay: RequestReplay,
+        _command: GitProjectCommand,
+        _dependencies: GitDependencies,
+    ) -> impl Future<Output = GitResult<GitCommitResult>> {
+        std::future::ready(Err(GitStoreError::Invalid(
+            "git_sync.dependencies_unsupported",
+        )))
+    }
+    fn git_review_dependencies(
+        &self,
+        _id: &GitBatchId,
+    ) -> impl Future<Output = GitResult<Option<GitDependencies>>> {
+        std::future::ready(Ok(None))
+    }
     fn commit_git(
         &self,
         context: GitMutationContext,

@@ -11,11 +11,11 @@ import { StatusPill } from '../../ui/status/StatusPill';
 import type { AgentToolCall, BudgetOverview, Connection, Share, ToolConnection } from './resources';
 import type { Credential } from './Credentials';
 import { useId, useState } from 'react';
-import { useLocation, useNavigate } from '@tanstack/react-router';
+import { useLocation } from '@tanstack/react-router';
 import type { Agent } from '../agents/AgentConfiguration';
 import type { ActivityData } from '../agents/AgentActivity';
 import { providerKindLabel, sharedWith } from './resources';
-import { selectClasses, textLink } from './runnerForms';
+import { textLink } from './runnerForms';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
 import { Button } from '../../ui/primitives/button';
@@ -41,6 +41,7 @@ import {
 import {
   ALL_RUNNERS,
   proposalShown,
+  rootOnline,
   useProposalGroups,
   useRunnerRoot,
   type ProposalSummary,
@@ -57,7 +58,6 @@ export function Checklist({
   hasTool,
   runId,
   connectionLink,
-  projectControl,
 }: {
   pending?: boolean;
   online: boolean;
@@ -68,7 +68,6 @@ export function Checklist({
   hasTool?: boolean;
   runId?: string;
   connectionLink?: string;
-  projectControl?: React.ReactNode;
 }) {
   const projectUrl = project ? `/p/${project}` : undefined;
   const { href } = useRunnerRoot();
@@ -129,7 +128,6 @@ export function Checklist({
             {items.filter((item) => item.done).length} of {items.length} complete
           </span>
         </div>
-        {projectControl}
         <ul className="grid divide-y divide-border text-sm">
           {[...items]
             .sort((a, b) => Number(b === next) - Number(a === next))
@@ -176,7 +174,6 @@ export function Overview({
   setupConnection?: string;
 }) {
   const client = useQueryClient();
-  const navigate = useNavigate();
   const { root, roots, scoped, href } = useRunnerRoot();
   // Several runners: this runner's own runners, group and spend.
   const runners = scoped && root ? root.runners : status.runners;
@@ -235,9 +232,11 @@ export function Overview({
   const providerTypes = providers.data?.items.map((provider) => provider.type);
   const runnerKind = (kind: string) => runnerDisplayName(kind, providerTypes);
   const allowedProjects = projects.filter(({ id }) =>
-    status.groups.some((group) => group.projects.includes(id)),
+    groupsShown.some((group) => group.all_projects || group.projects.includes(id)),
   );
-  const project = allowedProjects.find(({ id }) => id === setupProject) ?? allowedProjects[0];
+  const project = setupProject
+    ? allowedProjects.find(({ id, slug }) => id === setupProject || slug === setupProject)
+    : allowedProjects[0];
   const agents = useRunnerQuery<Items<Agent>>(
     status,
     `/projects/${project?.id ?? '-'}/agents`,
@@ -279,7 +278,10 @@ export function Overview({
               ))),
       ),
     );
-  const projectAgents = agents.data?.items.filter(({ status }) => status !== 'archived') ?? [];
+  const projectAgents =
+    agents.data?.items.filter(
+      (agent) => agent.status !== 'archived' && (!scoped || agent.group_id === root?.key),
+    ) ?? [];
   const agent = setupAgent
     ? projectAgents.find(({ id }) => id === setupAgent)
     : (projectAgents.find(hasTool) ?? projectAgents[0]);
@@ -410,7 +412,7 @@ export function Overview({
             (query) => query.isEnabled && query.isPending,
           )
         }
-        online={status.status === 'online'}
+        online={root ? rootOnline(status, root) : status.status === 'online'}
         profiles={profiles.data?.items.filter(
           (profile) => !project || sharedWith(profile.sharing, project.id),
         )}
@@ -426,44 +428,23 @@ export function Overview({
               )
             : undefined
         }
-        projectControl={
-          allowedProjects.length > 1 && (
-            <label className="mb-3 grid max-w-xs gap-1 text-sm">
-              Setup project
-              <select
-                className={selectClasses}
-                value={project?.id ?? ''}
-                onChange={(event) => {
-                  void navigate({
-                    to: href('/runner/overview') as '/',
-                    search: { project: event.target.value } as never,
-                  });
-                }}
-              >
-                {allowedProjects.map(({ id, title }) => (
-                  <option key={id} value={id}>
-                    {title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )
-        }
       />
       <section className="grid gap-3">
-        <h2 className="font-semibold">Runners</h2>
+        <h2 className="font-semibold">Instances</h2>
         <Rows
-          label="Runners"
-          stackOnMobile
-          columns={['Runner', 'Kind', 'Group', 'Status', 'Running']}
+          label="Instances"
+          table={{ filterColumns: ['Status'] }}
+          columns={['Name', 'Status', 'Version', 'Running / capacity', 'Last heartbeat']}
           rows={runners.map((runner) => ({
             id: runner.id,
             cells: [
               runner.name,
-              runnerKind(runner.kind),
-              status.groups.find((group) => group.id === runner.group_id)?.name ?? 'Unknown group',
               sentenceCase(runner.status),
+              runner.version || 'Unknown',
               `${runner.running} of ${runner.capacity}`,
+              runner.last_heartbeat_at == null
+                ? 'Unavailable'
+                : new Date(runner.last_heartbeat_at).toLocaleString(),
             ],
           }))}
         />

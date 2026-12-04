@@ -15,6 +15,13 @@ const directory = new URL('../runner-config/', import.meta.url);
 const file = (name) => new URL(name, directory);
 const random = () => randomBytes(32).toString('hex');
 const tokenValue = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
+function functionImageCatalog() {
+  if (process.env.RUNNER_FUNCTION_IMAGES === undefined) return undefined;
+  const catalog = JSON.parse(process.env.RUNNER_FUNCTION_IMAGES);
+  if (!Array.isArray(catalog)) throw new Error('RUNNER_FUNCTION_IMAGES must be a JSON array');
+  return JSON.stringify(catalog);
+}
+
 const apiInternal = 'http://runner-api:8094';
 const identityReminder = 'No vault identity enrollment is recorded by this installer. Check runbook runner status; ' +
   'if no fingerprint is shown, ask an organization owner to enroll the key with runbook runner vault-identity before entering secrets.';
@@ -80,6 +87,8 @@ async function upgrade(core, org, version, sandboxImage) {
     throw new Error('Upgrade with the original core URL and organization');
   }
   api.RUNNER_INTERNAL_LISTEN = '0.0.0.0:8094';
+  const runtimes = functionImageCatalog();
+  if (runtimes !== undefined) api.RUNNER_FUNCTION_IMAGES = runtimes;
   vault.RUNNER_INSTALL_ID = api.RUNNER_INSTALL_ID;
   vault.RUNNER_ALLOWED_RUNNER_IDS = api.RUNNER_ALLOWED_RUNNER_IDS;
   migrate.RUNNER_VERSION = version;
@@ -237,12 +246,14 @@ async function setup() {
     ...identity, RUNNER_ID: runner, RUNNER_VERSION: version, RUNNER_MIGRATE_DATABASE_URL: database('owner'),
     ...Object.fromEntries(roles.slice(1).map((role) => [`RUNNER_DB_${role.toUpperCase()}_PASSWORD`, passwords[role]])),
   };
+  const runtimes = functionImageCatalog();
   environments['api'] = {
     ...shared, ...identity, RUNNER_ROLE: 'api', RUNNER_ORG_ID: org, CORE_DIRECTORY_TOKEN: record.directory_token,
     RUNNER_ALLOWED_RUNNER_IDS: runner, RUNNER_INTERNAL_LISTEN: '0.0.0.0:8094', RUNNER_DATABASE_URL: database('api'),
     RUNNER_SCHEDULER_DATABASE_URL: database('scheduler'), RUNNER_METRICS_TOKEN: random(), VAULT_URL: urls.vault,
     RUNNER_WORKER_API_TOKENS: JSON.stringify({ [runner]: tokens.WORKER_API }),
     RUNNER_WORKER_NOTIFIERS: JSON.stringify({ [runner]: { url: urls.worker, token: tokens.API_WORKER } }),
+    ...(runtimes !== undefined && { RUNNER_FUNCTION_IMAGES: runtimes }),
     ...credentials('API_VAULT', 'GATEWAY_API', 'SANDBOXCTL_API'),
   };
   environments['worker'] = {

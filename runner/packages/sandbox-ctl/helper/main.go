@@ -369,6 +369,20 @@ func main() {
 					return
 				}
 			}
+		case "function-stage":
+			if stageFunction(os.Args[2:]) == nil {
+				return
+			}
+		case "function-idle":
+			if len(os.Args) == 3 {
+				os.Exit(idleFunction(os.Args[2]))
+			}
+		case "function-child":
+			os.Exit(functionChild(os.Args[2:]))
+		case "function":
+			if input, err := packet(); err == nil && len(os.Args) == 3 {
+				os.Exit(runFunction(input, os.Args[2]))
+			}
 		case "version":
 			return
 		case "idle":

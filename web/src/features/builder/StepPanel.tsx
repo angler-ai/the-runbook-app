@@ -1,3 +1,4 @@
+import { FunctionStepFields } from './FunctionStepFields';
 // UI-4: the selected step's form. It shows only the fields the step's kind
 // has, grouped, with what the runbook would do when a field is empty. Every
 // field is optional except the ID, which follows the title for a step made
@@ -288,7 +289,7 @@ function IdentityFields({ pointer, raw, kind }: { pointer: string; raw: Raw; kin
 function KindFields({ pointer, raw, kind }: { pointer: string; raw: Raw; kind: string }) {
   switch (kind) {
     case 'task':
-      return <TaskFields pointer={pointer} raw={raw} />;
+      return <TaskImplementation pointer={pointer} raw={raw} />;
     case 'approval':
       return <ApprovalFields pointer={pointer} raw={raw} />;
     case 'wait':
@@ -312,6 +313,16 @@ function KindFields({ pointer, raw, kind }: { pointer: string; raw: Raw; kind: s
     default:
       return null;
   }
+}
+
+function TaskImplementation({ pointer, raw }: { pointer: string; raw: Raw }) {
+  const api = useBuilder();
+  return (
+    <>
+      {api.functions || raw.run ? <FunctionStepFields pointer={pointer} raw={raw} /> : null}
+      {raw.run ? null : <TaskFields pointer={pointer} raw={raw} />}
+    </>
+  );
 }
 
 const ACTORS = [
@@ -1448,10 +1459,7 @@ function SkillField({
                   <option key={s} value={s} />
                 ))}
             </datalist>
-            <SmallButton
-              disabled={!draft.trim()}
-              onClick={() => addSkill(draft)}
-            >
+            <SmallButton disabled={!draft.trim()} onClick={() => addSkill(draft)}>
               <Plus className="size-3.5" aria-hidden="true" />
               Add
             </SmallButton>

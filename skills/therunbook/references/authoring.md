@@ -153,6 +153,16 @@ groups, `switch`, `wait`, `approval`, `set` and `end`:
         agent: { name: release-reviewer, after: 15m }
 ```
 
+## Function steps
+
+A function step runs one Python or TypeScript file per attempt (PostgreSQL only):
+- Inline: `run: { runtime: python@3.13, inputs: {...}, script: | ... }` with step `outputs`.
+- Library: declare `spec.functions: { name: ./functions/name.py }` and use `run: { function: name }`. Library files open with the `runbook-function:v1` contract header (Python module docstring or TypeScript block comment) declaring `inputs`, `outputs`, `connections`.
+- Runtimes: `python@3.12`, `python@3.13`, `node@24`, `node@26`; defaults Python 3.12, Node 26. Optional step `environment: name` selects a runner Environment with a matching runtime.
+- Protocol: stdin JSON `{"inputs": {...}, "operation": null}`, stdout `{"outputs": {...}}`, exit 0 success, exit 75 with a transient envelope asks for a retry. Retries need `retry.on: [transient]` and a nonzero budget.
+- Network: declare `connections` on the step; empty means no network. Use `runbook_http.request` (Python) or `request` from `/runbook-trusted/function/runbook-http.mjs` (TypeScript). Confirm a write with `record_receipt(exchange_id, provider_ref)`.
+- A step with a write route needs a stable `idempotency_key` (1 to 128 bytes, no attempt number). One mutation per key. An unresolved send pauses for operator resolution as Applied or No effect verified.
+
 ## Skills on a step
 
 A task may declare skills that the agent loads when doing the step:

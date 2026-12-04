@@ -1,3 +1,4 @@
+import { useTablePreference } from '../../ui/lists/DataTable';
 import { useState } from 'react';
 import { useExecutionDocument } from '../../api/hooks';
 import { Gauge } from 'lucide-react';
@@ -10,7 +11,7 @@ import { Rows } from './presentation';
 import { Field } from './presentation';
 import { Problem, selectClasses, textLink } from './runnerForms';
 import type { Budget, BudgetOverview, Project } from './resources';
-import { ALL_RUNNERS, useRunnerRoot } from './roots';
+import { useProjectTableScope, useRunnerRoot } from './roots';
 
 function stepLink(execution: string, step: string) {
   return `/x/${encodeURIComponent(execution)}?view=steps&step=${encodeURIComponent(step)}`;
@@ -41,10 +42,10 @@ function editLink(budget: Budget, projects: Project[]) {
 }
 
 const scopeNames = {
-  org: 'Organization',
+  org: 'Organization-wide (all runners)',
   group: 'Runner group',
   environment: 'Environment',
-  project: 'Project',
+  project: 'Project (all runners)',
   agent: 'Agent',
   run: 'Run',
   step: 'Step',
@@ -174,11 +175,15 @@ export function BudgetTable({
   projects,
   timeZone,
   filtered = false,
+  groupSpend,
+  projectSpend,
 }: {
   items: Budget[];
   projects: Project[];
   timeZone: string;
   filtered?: boolean;
+  groupSpend?: Partial<Record<'day' | 'month', number>>;
+  projectSpend?: Partial<Record<'day' | 'month', Map<string, number>>>;
 }) {
   const { root, scoped, href } = useRunnerRoot();
   // Several runners: this runner's group budget; org and other budgets apply to every runner.
@@ -204,57 +209,76 @@ export function BudgetTable({
         }
       />
     );
+  const runnerOnly = rows.filter(({ scope }) => scope === 'group');
+  const shared = rows.filter(({ scope }) => scope !== 'group');
+  function runnerShare(budget: Budget) {
+    if (!root || (budget.period !== 'day' && budget.period !== 'month')) return undefined;
+    if (budget.scope === 'org') return groupSpend?.[budget.period];
+    if (budget.scope === 'project' && projectSpend?.[budget.period])
+      return projectSpend[budget.period]!.get(budget.id) ?? 0;
+    return undefined;
+  }
+  function table(label: string, items: Budget[]) {
+    return (
+      <Rows
+        label={label}
+        table
+        columns={['Budget', 'Period', 'Used / cap', 'Last 30 days', 'Alert at', 'Blocked now']}
+        rows={items.map((budget) => {
+          const share = runnerShare(budget);
+          return {
+            id: `${budget.scope}:${budget.id}:${budget.period}`,
+            cells: [
+              <>
+                <a className={textLink} href={href(editLink(budget, projects))}>
+                  {budgetName(budget, projects)}
+                </a>
+                <p className="text-xs text-fg-muted ">{scopeNames[budget.scope]}</p>
+              </>,
+              periodNames[budget.period],
+              <div className="min-w-28">
+                <p className="font-mono tabular-nums whitespace-nowrap">
+                  {budget.period === 'concurrency'
+                    ? `${budget.spend} / ${budget.cap}`
+                    : `${dollars(budget.spend)} / ${dollars(budget.cap)}`}
+                </p>
+                {share !== undefined && (
+                  <p className="mt-1 text-xs text-fg-muted">This runner {dollars(share)}</p>
+                )}
+                {budget.percentage !== null && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <progress
+                      aria-label={`${budgetName(budget, projects)} budget used`}
+                      value={Math.min(100, budget.percentage)}
+                      max={100}
+                      className={`h-1.5 w-16 appearance-none overflow-hidden rounded-full bg-surface-raised [&::-webkit-progress-bar]:bg-surface-raised ${budget.percentage >= 100 ? '[&::-webkit-progress-value]:bg-danger [&::-moz-progress-bar]:bg-danger' : '[&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent'}`}
+                    />
+                    <span className="text-xs text-fg-muted">{Math.round(budget.percentage)}%</span>
+                  </div>
+                )}
+              </div>,
+              <BudgetTrend budget={budget} name={budgetName(budget, projects)} />,
+              budget.alert_threshold_percent == null ? '—' : `${budget.alert_threshold_percent}%`,
+              <BlockedBudget budget={budget} />,
+            ],
+          };
+        })}
+      />
+    );
+  }
   return (
     <div className="grid gap-4">
       <p className="text-sm text-fg-muted">Budget periods use {timeZone}</p>
-      <Rows
-        label="Runner budgets"
-        stackOnMobile
-        columns={['Budget', 'Period', 'Used / cap', 'Last 30 days', 'Alert at', 'Blocked now']}
-        rows={rows.map((budget) => ({
-          id: `${budget.scope}:${budget.id}:${budget.period}`,
-          cells: [
-            <>
-              <a className={textLink} href={href(editLink(budget, projects))}>
-                {budgetName(budget, projects)}
-              </a>
-              <p className="text-xs text-fg-muted ">{scopeNames[budget.scope]}</p>
-              {scoped && budget.scope === 'org' && (
-                <p className="text-xs text-fg-muted">{ALL_RUNNERS}</p>
-              )}
-            </>,
-            periodNames[budget.period],
-            <div className="min-w-28">
-              <p className="font-mono tabular-nums whitespace-nowrap">
-                {budget.period === 'concurrency'
-                  ? `${budget.spend} / ${budget.cap}`
-                  : `${dollars(budget.spend)} / ${dollars(budget.cap)}`}
-              </p>
-              {budget.percentage !== null && (
-                <div className="mt-2 flex items-center gap-2">
-                  <progress
-                    aria-label={`${budgetName(budget, projects)} budget used`}
-                    value={Math.min(100, budget.percentage)}
-                    max={100}
-                    className={`h-1.5 w-16 appearance-none overflow-hidden rounded-full bg-surface-raised [&::-webkit-progress-bar]:bg-surface-raised ${budget.percentage >= 100 ? '[&::-webkit-progress-value]:bg-danger [&::-moz-progress-bar]:bg-danger' : '[&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent'}`}
-                  />
-                  <span className="text-xs text-fg-muted">{Math.round(budget.percentage)}%</span>
-                </div>
-              )}
-            </div>,
-            <BudgetTrend budget={budget} name={budgetName(budget, projects)} />,
-            budget.alert_threshold_percent == null ? '—' : `${budget.alert_threshold_percent}%`,
-            <BlockedBudget budget={budget} />,
-          ],
-        }))}
-      />
+      {shared.length > 0 && table('Shared budgets', shared)}
+      {runnerOnly.length > 0 && table('Runner-only budgets', runnerOnly)}
     </div>
   );
 }
 
 export function Budgets({ status, projects }: { status: RunnerStatus; projects: Project[] }) {
-  const [scope, setScope] = useState('all');
-  const [blocked, setBlocked] = useState(false);
+  const [scope, setScope] = useTablePreference<string>('budgets.scope', 'all');
+  const [blocked, setBlocked] = useTablePreference<boolean>('budgets.blocked', false);
+  const { project, filter } = useProjectTableScope();
   const query = new URLSearchParams();
   if (scope !== 'all') query.set('scope', scope);
   if (blocked) query.set('blocked', '1');
@@ -285,8 +309,18 @@ export function Budgets({ status, projects }: { status: RunnerStatus; projects: 
           />
           Blocked now
         </label>
+        {filter}
       </div>
-      <BudgetResults key={search} status={status} projects={projects} search={search} />
+      <p className="text-sm text-fg-muted">
+        Organization-wide budgets cover all projects and runners.
+      </p>
+      <BudgetResults
+        key={search}
+        status={status}
+        projects={projects}
+        search={search}
+        project={project?.id}
+      />
     </div>
   );
 }
@@ -295,11 +329,44 @@ function BudgetResults({
   status,
   projects,
   search,
+  project,
 }: {
   status: RunnerStatus;
   projects: Project[];
   search: string;
+  project?: string;
 }) {
+  const { root } = useRunnerRoot();
+  const reportShare = Boolean(root);
+  type Usage = { items: { resource_id: string; cost_usd: string }[] };
+  const daily = useRunnerQuery<Usage>(status, '/usage?level=group&period=day', reportShare);
+  const monthly = useRunnerQuery<Usage>(status, '/usage?level=group&period=month', reportShare);
+  const groupParam = encodeURIComponent(root?.key ?? '');
+  const projectDaily = useRunnerQuery<Usage>(
+    status,
+    `/usage?level=project&period=day&group_id=${groupParam}`,
+    reportShare,
+  );
+  const projectMonthly = useRunnerQuery<Usage>(
+    status,
+    `/usage?level=project&period=month&group_id=${groupParam}`,
+    reportShare,
+  );
+  const runnerSpend = (data: Usage | undefined) =>
+    data?.items.reduce(
+      (total, item) => (item.resource_id === root?.key ? total + Number(item.cost_usd) : total),
+      0,
+    );
+  const projectBudgetSpend = (data?: Usage) =>
+    data?.items.reduce((totals, item) => {
+      totals.set(item.resource_id, (totals.get(item.resource_id) ?? 0) + Number(item.cost_usd));
+      return totals;
+    }, new Map<string, number>());
+  const groupSpend = { day: runnerSpend(daily.data), month: runnerSpend(monthly.data) };
+  const projectSpend = {
+    day: projectBudgetSpend(projectDaily.data),
+    month: projectBudgetSpend(projectMonthly.data),
+  };
   const path = search ? '/budgets?' + search : '/budgets';
   const query = useRunnerQuery<BudgetOverview>(status, path);
   const [more, setMore] = useState<{ items: Budget[]; cursor: string | null } | null>(null);
@@ -312,7 +379,16 @@ function BudgetResults({
         Loading budgets…
       </p>
     );
-  const items = [...query.data.items, ...(more?.items ?? [])];
+  const filters = new URLSearchParams(search);
+  const items = [...query.data.items, ...(more?.items ?? [])].filter(
+    (item) =>
+      (!project ||
+        (item.scope === 'project'
+          ? item.id === project
+          : !item.project_id || item.project_id === project)) &&
+      (!filters.has('scope') || filters.get('scope') === item.scope) &&
+      (!filters.has('blocked') || (item.blocked_count ?? item.blocked.length) > 0),
+  );
   const cursor = more ? more.cursor : (query.data.next_cursor ?? null);
   const install = status.install_id;
   async function loadMore() {
@@ -339,6 +415,8 @@ function BudgetResults({
         projects={projects}
         timeZone={query.data.time_zone}
         filtered={Boolean(search)}
+        groupSpend={groupSpend}
+        projectSpend={projectSpend}
       />
       {moreError ? <Problem>{runnerError(moreError)}</Problem> : null}
       {cursor ? (

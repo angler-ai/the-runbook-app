@@ -34,6 +34,14 @@ pub(crate) fn from_lowered(value: Value) -> Result<Spec, Vec<Diagnostic>> {
 }
 
 fn parse_document(source: &str) -> Result<Spec, Diagnostic> {
+    let (value, spans) = parse_yaml_value(source)?;
+    source::build(source, value, spans)
+}
+
+/// Shared safe, single-document YAML reader for runbooks and contract headers.
+pub(crate) fn parse_yaml_value(
+    source: &str,
+) -> Result<(Value, BTreeMap<String, SourceSpan>), Diagnostic> {
     // Inspect syntax tokens before resolving aliases or tags. Undefined aliases
     // must receive the same feature diagnostic as references to known anchors.
     let mut scanner = Scanner::new(source.chars());
@@ -73,8 +81,7 @@ fn parse_document(source: &str) -> Result<Spec, Diagnostic> {
     if event != Event::StreamEnd {
         return Err(diagnostic("spec.yaml_document_count", "", mark));
     }
-    let spec = source::build(source, value, reader.spans)?;
-    Ok(spec)
+    Ok((value, reader.spans))
 }
 
 struct Reader<'a> {

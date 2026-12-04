@@ -155,6 +155,11 @@ async fn insert_version(
     )
     .await
     .map_err(db)?;
+    if let Some(pins) =
+        runbook_core::function_store::publication_functions(&prepared.source, &prepared.snapshot)?
+    {
+        crate::functions::write_pins(c, scope, id, &prepared.version_id, pins).await?;
+    }
     Ok(())
 }
 
@@ -193,6 +198,7 @@ impl PostgresExecutionStore {
         commit_sha: Option<String>,
     ) -> Result<VersionView, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
+            crate::functions::check_publication(c, &self.scope, &prepared).await?;
             lock_runbook(c, &self.scope, id).await?;
             if let Some(row) = c
                 .query_opt(
@@ -363,6 +369,7 @@ impl PostgresExecutionStore {
         expected_revision: u64,
         prepared: PreparedPublication,
     ) -> Result<PublishedVersionView, StoreError> {
+        crate::functions::check_publication(c, &self.scope, &prepared).await?;
         let runbook = lock_runbook(c, &self.scope, id).await?;
         if runbook.origin == RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
@@ -378,6 +385,15 @@ impl PostgresExecutionStore {
             )
             .await
             .map_err(db)?;
+        if let Some(review) = &prepared.function_review
+            && latest.as_ref().map(|row| row.get::<_, &str>(0))
+                != review
+                    .previous_version
+                    .as_ref()
+                    .map(runbook_model::VersionId::as_str)
+        {
+            return Err(StoreError::InvalidBatch("function.review_stale"));
+        }
         let mut next = 1u32;
         if let Some(row) = &latest {
             if hash_of(row.get(2))? == prepared.semantic_hash {
@@ -460,6 +476,7 @@ impl PostgresExecutionStore {
         (branch, commit_sha): (Option<String>, Option<String>),
         anchor: Option<(&runbook_model::GitImportAnchor, bool)>,
     ) -> Result<PublishedVersionView, StoreError> {
+        crate::functions::check_publication(c, &self.scope, &prepared).await?;
         let runbook = lock_runbook(c, &self.scope, id).await?;
         let source = if anchor.is_some_and(|(_, refresh)| !refresh) {
             &runbook.draft_source

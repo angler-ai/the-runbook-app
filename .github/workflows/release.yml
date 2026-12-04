@@ -55,6 +55,7 @@ env:
   IMAGE: ghcr.io/angler-ai/runbook
   RUNNER_IMAGE: ghcr.io/angler-ai/runbook-runner
   SANDBOX_IMAGE: ghcr.io/angler-ai/runbook-sandbox
+  FUNCTION_IMAGE: ghcr.io/angler-ai/runbook-function
 
 jobs:
   build:
@@ -71,6 +72,10 @@ jobs:
       digest: ${{ steps.image.outputs.digest }}
       runner_digest: ${{ steps.runner_images.outputs.runner_digest }}
       sandbox_digest: ${{ steps.runner_images.outputs.sandbox_digest }}
+      python312_digest: ${{ steps.function_images.outputs.python312 }}
+      python313_digest: ${{ steps.function_images.outputs.python313 }}
+      node24_digest: ${{ steps.function_images.outputs.node24 }}
+      node26_digest: ${{ steps.function_images.outputs.node26 }}
       extra_tags: ${{ steps.release.outputs.extra_tags }}
     steps:
       # Third-party actions are on major tags: pin each to a verified full
@@ -178,6 +183,21 @@ jobs:
           (cd web && npm ci --ignore-scripts --no-audit --no-fund && node scripts/build-wasm.mjs && npm run build)
           (cd cloudflare && node scripts/build-worker.mjs worker && node scripts/build-worker.mjs auth)
           node scripts/release/release.mjs cloudflare-bundle dist "$DIGEST"
+      - name: Build function runtime OCI archives and digest catalog
+        id: function_images
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          mkdir -p dist
+          for kind in python312 python313 node24 node26; do
+            docker buildx build --platform linux/amd64,linux/arm64 \
+              --file "runner/function-$kind.Dockerfile" --tag "$FUNCTION_IMAGE-$kind:$VERSION" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --sbom=true --provenance=mode=max --output "type=oci,dest=$RUNNER_TEMP/function-$kind.tar" .
+          done
+          node runner/scripts/function-image-catalog.mjs "$VERSION" "$RUNNER_TEMP" "$FUNCTION_IMAGE" dist/function-images.json >> "$GITHUB_OUTPUT"
       - name: Notes, install.sh and the skill zip
         run: |
           mkdir -p notes
@@ -204,6 +224,7 @@ jobs:
             ${{ runner.temp }}/image.tar
             ${{ runner.temp }}/runner.tar
             ${{ runner.temp }}/sandbox.tar
+            ${{ runner.temp }}/function-*.tar
           if-no-files-found: error
           retention-days: 3
 
@@ -340,6 +361,10 @@ jobs:
       DIGEST: ${{ needs.build.outputs.digest }}
       RUNNER_DIGEST: ${{ needs.build.outputs.runner_digest }}
       SANDBOX_DIGEST: ${{ needs.build.outputs.sandbox_digest }}
+      PYTHON312_DIGEST: ${{ needs.build.outputs.python312_digest }}
+      PYTHON313_DIGEST: ${{ needs.build.outputs.python313_digest }}
+      NODE24_DIGEST: ${{ needs.build.outputs.node24_digest }}
+      NODE26_DIGEST: ${{ needs.build.outputs.node26_digest }}
       EXTRA_TAGS: ${{ needs.build.outputs.extra_tags }}
       ACTOR: ${{ github.actor }}
       REPOSITORY: ${{ github.repository }}
@@ -382,6 +407,34 @@ jobs:
           [ "$(cat pushed)" = "$RUNNER_DIGEST" ]
           skopeo copy --all --preserve-digests --digestfile pushed oci-archive:image/sandbox.tar "docker://$SANDBOX_IMAGE@$SANDBOX_DIGEST"
           [ "$(cat pushed)" = "$SANDBOX_DIGEST" ]
+      - name: Push function images by digest
+        run: |
+          for kind in python312 python313 node24 node26; do
+            key="${kind^^}_DIGEST"
+            digest="${!key}"
+            skopeo copy --all --preserve-digests --digestfile pushed "oci-archive:image/function-$kind.tar" "docker://$FUNCTION_IMAGE-$kind@$digest"
+            [ "$(cat pushed)" = "$digest" ]
+          done
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ${{ env.FUNCTION_IMAGE }}-python312
+          subject-digest: ${{ env.PYTHON312_DIGEST }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ${{ env.FUNCTION_IMAGE }}-python313
+          subject-digest: ${{ env.PYTHON313_DIGEST }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ${{ env.FUNCTION_IMAGE }}-node24
+          subject-digest: ${{ env.NODE24_DIGEST }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ${{ env.FUNCTION_IMAGE }}-node26
+          subject-digest: ${{ env.NODE26_DIGEST }}
+          push-to-registry: true
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ env.IMAGE }}

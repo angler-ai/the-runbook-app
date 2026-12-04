@@ -90,14 +90,17 @@ export function AppShell({
   }, [collapsed]);
 
   return (
-    <div data-slot="app-shell" className={cn('flex min-h-dvh bg-canvas text-fg', className)}>
+    <div
+      data-slot="app-shell"
+      className={cn('flex min-h-dvh min-w-0 bg-canvas text-fg', className)}
+    >
       {/* Desktop sidebar (232px, Shelf) */}
       <aside
         id={sidebarId}
         data-slot="app-shell-sidebar"
         className={cn(
-          'sticky top-0 z-20 hidden h-dvh w-(--rb-sidebar-width) shrink-0 flex-col overflow-y-auto border-r border-border bg-sidebar',
-          collapsed ? 'lg:hidden' : 'lg:flex',
+          'sticky top-0 z-20 self-start hidden h-dvh w-(--rb-sidebar-width) shrink-0 flex-col overflow-y-auto border-r border-border bg-sidebar',
+          rail && collapsed ? 'lg:hidden' : 'lg:flex',
         )}
       >
         {sidebar}
@@ -107,7 +110,7 @@ export function AppShell({
         <aside
           data-slot="app-shell-rail"
           aria-label="Navigation"
-          className="sticky top-0 z-20 hidden h-dvh w-14 shrink-0 flex-col overflow-y-auto border-r border-border bg-sidebar lg:flex"
+          className="sticky top-0 z-20 self-start hidden h-dvh w-14 shrink-0 flex-col overflow-y-auto border-r border-border bg-sidebar lg:flex"
         >
           {rail}
         </aside>
@@ -148,21 +151,23 @@ export function AppShell({
             >
               <Menu className="size-4" aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              data-slot="sidebar-collapse-toggle"
-              className="-ml-1.5 hidden size-8 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg lg:inline-flex"
-              onClick={() => setCollapsed((value) => !value)}
-              aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
-              aria-controls={sidebarId}
-              aria-expanded={!collapsed}
-            >
-              {collapsed ? (
-                <PanelLeftOpen className="size-4" aria-hidden="true" />
-              ) : (
-                <PanelLeftClose className="size-4" aria-hidden="true" />
-              )}
-            </button>
+            {rail && (
+              <button
+                type="button"
+                data-slot="sidebar-collapse-toggle"
+                className="-ml-1.5 hidden size-8 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg lg:inline-flex"
+                onClick={() => setCollapsed((value) => !value)}
+                aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+                aria-controls={sidebarId}
+                aria-expanded={!collapsed}
+              >
+                {collapsed ? (
+                  <PanelLeftOpen className="size-4" aria-hidden="true" />
+                ) : (
+                  <PanelLeftClose className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
             <div data-slot="app-shell-breadcrumbs" className="min-w-0 truncate text-xs">
               {breadcrumbs}
             </div>

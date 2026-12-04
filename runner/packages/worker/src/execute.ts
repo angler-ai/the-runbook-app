@@ -1,3 +1,6 @@
+import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { exchangeId, providerRef } from '@runbook/runner-shared/gateway-operation';
+import { executeFunction } from './function.ts';
 import { setLabels } from '@runbook/runner-shared/telemetry';
 import { isDeepStrictEqual } from 'node:util';
 import { geminiThinking } from '@runbook/runner-shared/gemini-settings';
@@ -31,13 +34,16 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
     let wall: ReturnType<typeof deadline> | undefined;
     const started = performance.now();
     try {
+      const claims = await verifier.verifyCapability(ctx.capability());
+      if (claims.sub !== ctx.stepRunId || claims.claim_id !== ctx.claim.id || claims.generation !== ctx.claim.generation ||
+          claims.runner_id !== config.runnerId || claims.group_id !== config.groupId) throw new StepStopped('capability_mismatch');
+      if (claims.function !== undefined || ctx.kind === 'function') {
+        return await executeFunction(ctx, claims, clients, observability.redaction);
+      }
       const record = await clients.step<components['schemas']['ClaimedStepRead'] | components['schemas']['ClaimedDecisionRead']>(ctx.stepRunId, ctx.signal);
       const decision = 'kind' in record ? record.decision : undefined;
       const step = 'kind' in record ? undefined : record;
-      const claims = await verifier.verifyCapability(ctx.capability());
-      if (claims.sub !== ctx.stepRunId || claims.claim_id !== ctx.claim.id || claims.generation !== ctx.claim.generation ||
-          claims.runner_id !== config.runnerId || claims.group_id !== config.groupId ||
-          Boolean(decision) !== (claims.reach === 'read') || Boolean(decision) !== (ctx.kind === 'decision')) {
+      if (Boolean(decision) !== (claims.reach === 'read') || Boolean(decision) !== (ctx.kind === 'decision')) {
         throw new StepStopped('capability_mismatch');
       }
       setLabels({ project: claims.project_id });
@@ -160,6 +166,21 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
           workspaceTools(clients, ctx, id, toolMs, (content) => transcript.sanitize(content, 'tool'))),
         ...runbookTools(clients, ctx),
       ];
+      const operation = gatewayClaim(claims);
+      if (operation.keyed && !operation.readOnly) tools.push({
+        name: 'record_operation_receipt',
+        source: 'Runbook',
+        description: 'After checking that the provider applied the write, record the gateway exchange ID and the provider reference.',
+        schema: { type: 'object', properties: { exchange_id: { type: 'string' }, provider_ref: { type: 'string' } },
+          required: ['exchange_id', 'provider_ref'], additionalProperties: false },
+        async call({ exchange_id, provider_ref }, signal) {
+          if (!exchangeId(exchange_id) || !providerRef(provider_ref)) return { error: 'invalid operation receipt' };
+          await clients.request('gateway', '/internal/claims/record-receipt', {
+            signal, body: { capability: ctx.capability(), exchange_id, provider_ref },
+          });
+          return { ok: true };
+        },
+      });
       if (runner.has_mcp) {
         const builtIns = new Set(['submit_result', 'report_blocked', ...tools.map(({ name }) => name)]);
         mcp = await mcpTools(config.urls.gateway!, config.outboundTokens.gateway!, ctx, signal, workspace && builtIns, false, rejected);

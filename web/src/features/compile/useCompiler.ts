@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createCompilerWorker, type CompilerWorker } from '../../wasm/client';
 import type {
   CompileDirectory,
+  CompileFunctionFacts,
   DescribeResult,
   OutlineResult,
   ValidateResult,
@@ -44,6 +45,7 @@ function defaultBackend(): CompilerBackend {
 export interface UseCompilerOptions {
   /** The directory to validate against (buildCompileContext); without it, validate is skipped. */
   context?: CompileDirectory;
+  functions?: CompileFunctionFacts;
   /** Default 150 ms (A7). */
   debounceMs?: number;
   enabled?: boolean;
@@ -52,7 +54,7 @@ export interface UseCompilerOptions {
 }
 
 export function useCompiler(source: string, options: UseCompilerOptions = {}): CompilerState {
-  const { context, debounceMs = 150, enabled = true, backend } = options;
+  const { context, functions, debounceMs = 150, enabled = true, backend } = options;
   const [state, setState] = useState<CompilerState>(INITIAL);
   const latest = useRef(0);
 
@@ -71,7 +73,9 @@ export function useCompiler(source: string, options: UseCompilerOptions = {}): C
       // outline and describe read only the source; only validate needs the directory.
       const bare = { source };
       Promise.all([
-        context ? compiler.validate({ source, context }) : Promise.resolve(null),
+        context
+          ? compiler.validate({ source, context, ...(functions ? { functions } : {}) })
+          : Promise.resolve(null),
         compiler.outline(bare),
         compiler.describe(bare),
       ])
@@ -85,7 +89,7 @@ export function useCompiler(source: string, options: UseCompilerOptions = {}): C
         });
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [source, context, debounceMs, enabled, backend]);
+  }, [source, context, functions, debounceMs, enabled, backend]);
 
   return state;
 }

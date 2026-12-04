@@ -1,3 +1,4 @@
+import type { FunctionCatalogEntry, FunctionSandboxEnvironment } from '@runbook/runner-shared/contracts/function';
 import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import type { SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
 import type { Config } from '@runbook/runner-shared/config';
@@ -42,6 +43,17 @@ export function computeClient(config: Config) {
       if (!reply.ok) throw unavailable();
       return await reply.json() as SandboxEnvironment;
     },
+    async functionCatalog() {
+      const reply = await post('functions/catalog', {});
+      if (!reply.ok) throw unavailable();
+      return await reply.json() as (FunctionCatalogEntry & FunctionSandboxEnvironment)[];
+    },
+    async functionEnvironment(capability: string) {
+      const reply = await post('functions/environment', { capability });
+      if (reply.status === 403) throw new HttpError(403, 'sandbox.function_environment_retired', 'pinned function Environment is retired');
+      if (!reply.ok) throw unavailable();
+      return await reply.json() as FunctionSandboxEnvironment;
+    },
     async rates(capability: string) {
       const reply = await post('compute/rates', { capability });
       if (!reply.ok) throw unavailable();
@@ -51,10 +63,11 @@ export function computeClient(config: Config) {
       return rates;
     },
     async reserve(capability: string, size: SandboxSize, rates: ComputeRates & { timeout_s: number },
-      resources?: { vcpu: number; gib: number }) {
+      resources?: { vcpu: number; gib: number }, fn = false) {
       const timeoutMs = Math.floor(rates.timeout_s * 1000);
+      const max = meterSandbox(size, rates, timeoutMs + CLEANUP_ALLOWANCE_MS, resources);
       const reservation = await post('ledger/reserve', {
-        capability, amount_usd: meterSandbox(size, rates, timeoutMs + CLEANUP_ALLOWANCE_MS, resources).amount, kind: 'compute',
+        capability, amount_usd: max.amount, kind: 'compute', ...(fn && { function_hold: max.usage }),
       });
       const body = await reservation.json() as { reservation_id?: string; level?: string; budget?: Record<string, unknown> };
       if (reservation.status === 402 && typeof body.level === 'string' && /^[a-z_]{1,30}$/.test(body.level)) {
@@ -65,7 +78,7 @@ export function computeClient(config: Config) {
       return {
         timeoutMs,
         async settle(elapsedMs: number, admitted = resources) {
-          const metered = meterSandbox(size, rates, elapsedMs, admitted);
+          const metered = meterSandbox(size, rates, fn ? Math.min(elapsedMs, timeoutMs + CLEANUP_ALLOWANCE_MS) : elapsedMs, admitted);
           const response = await post('ledger/settle', {
             capability, reservation_id: reservationId, actual_usd: metered.amount, usage: metered.usage,
           });

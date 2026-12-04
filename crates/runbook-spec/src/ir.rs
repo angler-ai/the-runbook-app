@@ -19,6 +19,9 @@ pub struct NormalizedRunbook {
     )]
     pub variables: BTreeMap<String, Value>,
     pub skills: BTreeMap<String, String>,
+    /// Project-relative references, keyed by authored function alias.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<String, String>,
     /// Opaque subscriber data, never interpreted as expressions or dispatch policy.
     #[serde(
         serialize_with = "crate::schema::storage::serialize_optional_object",
@@ -49,6 +52,28 @@ pub struct NormalizedRunbook {
     )]
     pub source_json: Value,
     pub source_yaml: String,
+}
+impl NormalizedRunbook {
+    /// All function and receipt-keyed tasks in source order, including cleanup.
+    pub fn function_feature_tasks(&self) -> impl Iterator<Item = (&Node, &Task)> {
+        self.tasks()
+            .filter(|(_, task)| task.function.is_some() || task.idempotency_key.is_some())
+    }
+
+    /// All tasks in source order, including nested and cleanup tasks.
+    pub fn tasks(&self) -> impl Iterator<Item = (&Node, &Task)> {
+        let mut pending: Vec<_> = self.steps.iter().chain(&self.finally).rev().collect();
+        std::iter::from_fn(move || {
+            while let Some(node) = pending.pop() {
+                if let NodeKind::Task(task) = &node.kind {
+                    return Some((node, task.as_ref()));
+                }
+                let children = crate::calls::children(node);
+                pending.extend(children.into_iter().flatten().rev());
+            }
+            None
+        })
+    }
 }
 /// LANG9b: `spec.triggers`. Only the published version's triggers act.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -152,6 +177,8 @@ pub enum FailureType {
     Timeout,
     Failed,
     CallFailed,
+    /// A function requested a retry using the transient process envelope.
+    Transient,
 }
 impl FailureType {
     pub fn as_str(self) -> &'static str {
@@ -159,6 +186,7 @@ impl FailureType {
             Self::Timeout => "timeout",
             Self::Failed => "failed",
             Self::CallFailed => "call_failed",
+            Self::Transient => "transient",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -166,6 +194,7 @@ impl FailureType {
             "timeout" => Some(Self::Timeout),
             "failed" => Some(Self::Failed),
             "call_failed" => Some(Self::CallFailed),
+            "transient" => Some(Self::Transient),
             _ => None,
         }
     }
@@ -474,6 +503,12 @@ pub struct Task {
     /// resolved at publish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connections: Option<Vec<String>>,
+    /// When present this selects native function work, independently of actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<Box<crate::functions::FunctionStep>>,
+    /// Stable operation-key template, evaluated once in the step's lexical scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// R0-3: who works an agent step.
@@ -542,6 +577,10 @@ struct RawTask {
     pub agent_limits: Option<AgentLimits>,
     #[serde(default)]
     pub connections: Option<Vec<String>>,
+    #[serde(default)]
+    function: Option<Box<crate::functions::FunctionStep>>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Task {
@@ -577,6 +616,8 @@ impl<'de> Deserialize<'de> for Task {
             agent_target: raw.agent_target,
             agent_limits: raw.agent_limits,
             connections: raw.connections,
+            function: raw.function,
+            idempotency_key: raw.idempotency_key,
         })
     }
 }

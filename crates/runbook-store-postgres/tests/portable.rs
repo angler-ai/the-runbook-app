@@ -879,3 +879,57 @@ async fn an_oversized_start_record_imports_natively() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn function_archive_restore_is_fenced() {
+    use runbook_store_conformance::functions::{assert_function_restore, function_backup_fixture};
+    use runbook_store_postgres::{
+        PostgresExecutionStore, export_project_with_receipts, import_project_with_receipts,
+    };
+    for protected in [false, true] {
+        with_factory(async |factory| {
+            let (data, backup, pin) = function_backup_fixture().await;
+            let archive = portable::encode(&data, 200).unwrap();
+            assert!(!contains(&archive, "private-exchange"));
+            let (_, decoded) = portable::decode_native(&archive).unwrap();
+            import_project_with_receipts(
+                &factory.config,
+                &decoded,
+                Default::default(),
+                protected.then_some(&backup),
+            )
+            .await
+            .unwrap();
+            let store = PostgresExecutionStore::new(factory.config.clone(), data.scope.clone());
+            assert_function_restore(&store, &backup, &pin, protected).await;
+            let (exported, receipt_backup) =
+                export_project_with_receipts(&factory.config, &data.scope)
+                    .await
+                    .unwrap();
+            assert_eq!(exported.rows.functions, data.rows.functions);
+            assert_eq!(
+                receipt_backup.secret,
+                protected.then_some(backup.secret).flatten()
+            );
+            if !protected {
+                use runbook_core::function_store::FunctionStore;
+                let prior = store.function_policy().await.unwrap();
+                let actor = data.directory.users[0].id.clone();
+                let reconciled = store
+                    .reconcile_imported_receipts(
+                        prior.revision,
+                        actor,
+                        "Compared provider history with the old installation",
+                    )
+                    .await
+                    .unwrap();
+                assert!(!reconciled.writes_blocked);
+                assert!(!reconciled.enabled);
+                assert_eq!(reconciled.revision, prior.revision + 1);
+            }
+            Ok(())
+        })
+        .await;
+    }
+}

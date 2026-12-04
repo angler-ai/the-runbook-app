@@ -722,6 +722,7 @@ pub fn openapi() -> Value {
         paths.entry(route.path).or_insert_with(|| json!({}))[method] = op;
     }
     authoring::register(&mut paths);
+    authoring::register_functions(&mut paths);
     executions::register(&mut paths);
     actors::register(&mut paths);
     credentials::register(&mut paths);

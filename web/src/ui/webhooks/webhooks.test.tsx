@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expectNoAxeViolations } from '../../test/axe';
 import { DeliveryTable, type DeliveryView } from './DeliveryTable';
@@ -77,12 +77,7 @@ describe('DeliveryTable', () => {
     const onLoadMore = vi.fn();
 
     const { container } = render(
-      <DeliveryTable
-        deliveries={mockDeliveries}
-        now={mockNow}
-        hasMore
-        onLoadMore={onLoadMore}
-      />,
+      <DeliveryTable deliveries={mockDeliveries} now={mockNow} hasMore onLoadMore={onLoadMore} />,
     );
 
     // Event types
@@ -91,9 +86,10 @@ describe('DeliveryTable', () => {
     expect(screen.getByText('approval.escalated')).toBeInTheDocument();
 
     // Statuses
-    expect(screen.getByText('delivered')).toBeInTheDocument();
-    expect(screen.getByText('retrying')).toBeInTheDocument();
-    expect(screen.getByText('secret_unavailable')).toBeInTheDocument();
+    const table = within(screen.getByRole('table', { name: 'Webhook deliveries' }));
+    expect(table.getByText('delivered')).toBeInTheDocument();
+    expect(table.getByText('retrying')).toBeInTheDocument();
+    expect(table.getByText('secret_unavailable')).toBeInTheDocument();
 
     // Attempts and response codes
     expect(screen.getByText('200')).toBeInTheDocument();
@@ -144,9 +140,7 @@ describe('SubscriptionCard', () => {
       disabled_at_ms: mockNow - 3600_000,
     };
 
-    const { container } = render(
-      <SubscriptionCard subscription={disabledSub} now={mockNow} />,
-    );
+    const { container } = render(<SubscriptionCard subscription={disabledSub} now={mockNow} />);
 
     expect(screen.getByText('Disabled')).toBeInTheDocument();
     expect(screen.getByText(/delivery_failing/)).toBeInTheDocument();
@@ -161,9 +155,7 @@ describe('SubscriptionCard', () => {
       url: dangerousUrl,
     };
 
-    const { container } = render(
-      <SubscriptionCard subscription={dangerousSub} now={mockNow} />,
-    );
+    const { container } = render(<SubscriptionCard subscription={dangerousSub} now={mockNow} />);
 
     // The text content should literally match the URL
     const urlSpan = container.querySelector('[data-slot="subscription-url"]');

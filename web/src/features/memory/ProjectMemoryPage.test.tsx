@@ -10,7 +10,10 @@ import { OrgProvider } from '../context/OrgContext';
 import { ProjectMemoryPage } from './ProjectMemoryPage';
 import type { MemoryEntry } from './hooks';
 
-afterEach(() => tokenStore.clear());
+afterEach(() => {
+  tokenStore.clear();
+  localStorage.clear();
+});
 
 const projectEntry: MemoryEntry = {
   id: 'mem_prj_1',
@@ -150,7 +153,7 @@ describe('ProjectMemoryPage', () => {
       await screen.findByRole('heading', { level: 1, name: 'Production memory' }),
     ).toBeInTheDocument();
 
-    const listRegion = await screen.findByRole('list', { name: 'Memory entries' });
+    const listRegion = await screen.findByRole('table', { name: 'Memory entries' });
     expect(within(listRegion).getByText('Global incident escalation playbook')).toBeInTheDocument();
     expect(within(listRegion).getByText('Database replica failover caution')).toBeInTheDocument();
     expect(within(listRegion).getByText('Database Operations')).toBeInTheDocument();
@@ -174,7 +177,7 @@ describe('ProjectMemoryPage', () => {
     renderProjectMemoryPage();
     const user = userEvent.setup();
 
-    const listRegion = await screen.findByRole('list', { name: 'Memory entries' });
+    const listRegion = await screen.findByRole('table', { name: 'Memory entries' });
     expect(within(listRegion).getByText('Global incident escalation playbook')).toBeInTheDocument();
 
     const searchInput = screen.getByLabelText('Search memory entries');
@@ -199,7 +202,7 @@ describe('ProjectMemoryPage', () => {
     renderProjectMemoryPage();
     const user = userEvent.setup();
 
-    const listRegion = await screen.findByRole('list', { name: 'Memory entries' });
+    const listRegion = await screen.findByRole('table', { name: 'Memory entries' });
     expect(
       within(listRegion).getByText('Proposed connection pooling adjustment'),
     ).toBeInTheDocument();
@@ -244,7 +247,7 @@ describe('ProjectMemoryPage', () => {
     renderProjectMemoryPage();
     const user = userEvent.setup();
 
-    const listRegion = await screen.findByRole('list', { name: 'Memory entries' });
+    const listRegion = await screen.findByRole('table', { name: 'Memory entries' });
     expect(within(listRegion).getByText('Global incident escalation playbook')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /new memory/i }));

@@ -37,7 +37,7 @@ export async function main(): Promise<void> {
     }),
     modelRoute(config, verifier, store, redaction),
     modelRoute(config, verifier, store, redaction, true),
-    mcpRoute(config, verifier, store, redaction),
+    mcpRoute(config, verifier, store, redaction, sandboxes.exchanges),
     discoveryRoute(store, redaction),
     ...sandboxes.routes,
     testConnectionRoute(store),

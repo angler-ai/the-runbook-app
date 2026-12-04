@@ -38,6 +38,12 @@ A byte-identical folder can record a Git position without creating a review.
 `runbook sync pull runbooks/app --project app` exports the published catalog.
 CI can submit from any Git host. Outbound proposals currently use GitHub Actions.
 
+On PostgreSQL, a function-bearing batch always needs review by a project function
+publisher. You can stage the batch before a runner is attached. After resolving
+the publication blockers, submit the same commit with
+`runbook sync push <folder> --retry-batch <id>` to review the exact interpreter,
+Environment and connection pins before approval.
+
 ## Propose a change from Runbook
 
 - For a Git-managed runbook, open the editor, choose **Edit proposal draft**,
@@ -55,6 +61,13 @@ target-bearing push establishes the repository, branch and folder for proposal
 delivery. For older Git-managed runbooks, approve a target-bearing push to
 establish the exact Git source before proposing an edit. Review any delivery
 conflicts in Git status and resolve them against the current repository.
+
+On PostgreSQL, the proposal API accepts dependency edits as an optional
+`dependencies` array. Each item supplies the project-relative `path`, a
+`base_digest` with the protected branch file's SHA-256 or `null` for an absent
+file, and `content` with the exact bytes encoded as standard base64. The CLI
+checks all baselines and commits the dependency edits and YAML together.
+Library heads change only when an eligible Git sync batch is published.
 
 ## GitHub Actions workflow
 

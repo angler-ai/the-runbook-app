@@ -289,9 +289,9 @@ describe('the runbook page', () => {
       ...handlers(2),
     );
     const router = renderPage(`/p/prod/runbooks/${RB}?tab=runs`, compiler());
-    const first = await screen.findByRole('button', { name: /customer=Northwind/ });
+    const first = await screen.findByRole('link', { name: /customer=Northwind/ });
     expect(first).toHaveAttribute('aria-current', 'true');
-    expect(first).toHaveTextContent('Webhook new_customer');
+    expect(first.closest('tr')).toHaveTextContent('Webhook new_customer');
     expect(screen.getByTestId('run-view')).toHaveTextContent('Run exe_first');
 
     const user = userEvent.setup();
@@ -300,7 +300,7 @@ describe('the runbook page', () => {
       expect(router.state.location.search).toEqual({ tab: 'runs', run: 'exe_second' }),
     );
     expect(screen.getByTestId('run-view')).toHaveTextContent('Run exe_second');
-    expect(screen.getByRole('button', { name: /customer=Contoso/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /customer=Contoso/ })).toHaveAttribute(
       'aria-current',
       'true',
     );

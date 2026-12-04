@@ -197,7 +197,7 @@ fn has_agent_approval(nodes: &[Node]) -> bool {
     })
 }
 
-fn children(node: &Node) -> Vec<&[Node]> {
+pub(crate) fn children(node: &Node) -> Vec<&[Node]> {
     match &node.kind {
         NodeKind::Group(g) => vec![&g.children, &g.catch, &g.finally],
         NodeKind::Parallel { children, .. } => vec![children],

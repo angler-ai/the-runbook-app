@@ -279,6 +279,53 @@ pub(crate) async fn insert_blob_object(
     Ok(inserted > 0)
 }
 
+impl PostgresExecutionStore {
+    pub(crate) async fn get_blob_in(
+        &self,
+        c: &Client,
+        key: &BlobKey,
+    ) -> Result<Vec<u8>, StoreError> {
+        let key_text = encode(key)?;
+        check_blob(c, &self.scope, key).await?;
+        let row = c.query_opt(
+            "SELECT location, sha256 FROM runbook.blob WHERE org_id=$1 AND project_id=$2 AND key=$3",
+            &[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(), &key_text],
+        ).await.map_err(db)?.ok_or(StoreError::NotFound)?;
+        if row.get::<_, &str>(0) == "postgres" {
+            return read_bytes(c, &self.scope, &key_text)
+                .await?
+                .ok_or(StoreError::NotFound);
+        }
+        let sha256: Option<Vec<u8>> = row.get(1);
+        self.get_object_blob(key, sha256).await
+    }
+
+    async fn get_object_blob(
+        &self,
+        key: &BlobKey,
+        sha256: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, StoreError> {
+        let sha256_vec = sha256.ok_or(StoreError::Backend("object.missing_sha256"))?;
+        let sha256: [u8; 32] = sha256_vec
+            .try_into()
+            .map_err(|_| StoreError::Backend("object.invalid_sha256"))?;
+        let storage = self
+            .objects
+            .as_ref()
+            .ok_or(StoreError::Backend("object.not_configured"))?;
+        let path = storage.path(&self.scope, key, &sha256);
+        let result = storage.store.get(&path).await.map_err(|e| match e {
+            object_store::Error::NotFound { .. } => StoreError::NotFound,
+            _ => StoreError::Backend("object.get_failed"),
+        })?;
+        let bytes = result
+            .bytes()
+            .await
+            .map_err(|_| StoreError::Backend("object.read_failed"))?;
+        Ok(bytes.to_vec())
+    }
+}
+
 impl BlobStore for PostgresExecutionStore {
     async fn put(&self, key: BlobKey, bytes: &[u8]) -> Result<(), StoreError> {
         if matches!(key, BlobKey::Archive { .. }) {
@@ -419,26 +466,7 @@ impl BlobStore for PostgresExecutionStore {
             return Ok(bytes);
         }
 
-        let sha256_vec = row_info
-            .1
-            .ok_or(StoreError::Backend("object.missing_sha256"))?;
-        let sha256: [u8; 32] = sha256_vec
-            .try_into()
-            .map_err(|_| StoreError::Backend("object.invalid_sha256"))?;
-        let storage = self
-            .objects
-            .as_ref()
-            .ok_or(StoreError::Backend("object.not_configured"))?;
-        let path = storage.path(&self.scope, key, &sha256);
-        let result = storage.store.get(&path).await.map_err(|e| match e {
-            object_store::Error::NotFound { .. } => StoreError::NotFound,
-            _ => StoreError::Backend("object.get_failed"),
-        })?;
-        let bytes = result
-            .bytes()
-            .await
-            .map_err(|_| StoreError::Backend("object.read_failed"))?;
-        Ok(bytes.to_vec())
+        self.get_object_blob(key, row_info.1).await
     }
 
     async fn get_range(

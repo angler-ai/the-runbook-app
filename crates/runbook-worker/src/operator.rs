@@ -147,11 +147,30 @@ pub async fn serve(mut req: Request, env: Env) -> Result<Response> {
             };
             let data = match portable::from_zip_within(bytes, MAX_ARCHIVE_BYTES) {
                 Ok(data) => data,
+                Err(PortableError::Archive {
+                    code: "archive.functions_unsupported",
+                    ..
+                }) => {
+                    return to_response(runbook_api::function_edition::unsupported(
+                        &id,
+                        "Portable archives with function versions or operation receipts",
+                    ));
+                }
                 Err(e) => {
                     let (status, code) = failure(&e);
                     return error(status, &code, &id);
                 }
             };
+            if data.rows.functions.is_some()
+                || data.rows.versions.iter().any(|row| {
+                    runbook_core::function_store::is_function_publication(&row.version.source)
+                })
+            {
+                return to_response(runbook_api::function_edition::unsupported(
+                    &id,
+                    "Portable archives with function versions or operation receipts",
+                ));
+            }
             progress();
             let store = backends.execution(data.scope.clone());
             let budget = crate::seams::var(&env, "RUNBOOK_TEST_IMPORT_SUBREQUESTS")

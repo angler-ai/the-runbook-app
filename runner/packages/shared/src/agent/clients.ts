@@ -1,4 +1,5 @@
 import { traceFetch } from '../telemetry.ts';
+import { FUNCTION_PROTOCOL } from '../contracts/function.ts';
 import { DECISION_CONTRACT } from '../contracts/core.ts';
 import type { Config } from '../config.ts';
 import type { AdmissionResponse, CapabilityResponse } from '../contracts/internal.ts';
@@ -25,7 +26,7 @@ export class InternalError extends Error {
   }
 }
 
-export function workerClients(config: Config, fetcher = fetch) {
+export function workerClients(config: Config, fetcher = fetch, functionSupport = false) {
   const core = { baseUrl: config.coreUrl!, token: config.coreToken!, fetch: fetcher };
   const runner = config.runnerId!;
 
@@ -104,11 +105,13 @@ export function workerClients(config: Config, fetcher = fetch) {
   };
   return {
     ...deps,
-    admit: (free_slots: number) => request<AdmissionResponse>('api', '/internal/admission', { body: { free_slots, decision_contract: DECISION_CONTRACT } }),
+    admit: (free_slots: number) => request<AdmissionResponse>('api', '/internal/admission', { body: { free_slots, decision_contract: DECISION_CONTRACT,
+      ...(functionSupport && { function_protocol_version: FUNCTION_PROTOCOL }) } }),
     request,
     logs: agent.logs,
     checklist: agent.checklist,
     context: agent.context,
     step: agent.step,
+    functionArtifact: agent.functionArtifact,
   };
 }

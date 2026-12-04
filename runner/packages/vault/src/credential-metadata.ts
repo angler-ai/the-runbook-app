@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
+import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { bindingHash } from '@runbook/runner-shared/binding';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { CREDENTIAL_TYPES, validateCredentialConfig, type CredentialType } from '@runbook/runner-shared/credential-types';
@@ -151,7 +152,7 @@ export function credentialConfiguration(type: string, raw: unknown, groups: unkn
 export const exposedCredential = `id, name, type, scope, project_id, config, groups, sharing, label, label_initialized, status, delivery, secret_meta, oauth_status,
   storage, provider_id, anthropic_vault_id, anthropic_credential_id, anthropic_secret_name, anthropic_inject_body,
   anthropic_vault_name, anthropic_tools_status, anthropic_tools,
-  (delivery ? 'proxy' AND (type <> 'secret' OR COALESCE(config->'hosts' <> '[]'::jsonb, false))) AS placeholder_eligible,
+  (delivery ? 'proxy' AND type <> 'google-identity' AND (type <> 'secret' OR COALESCE(config->'hosts' <> '[]'::jsonb, false))) AS placeholder_eligible,
   translate(rtrim(encode(binding_hash, 'base64'), '='), '+/', '-_') AS binding_hash`;
 
 export function credentialProjects(sharing: unknown): 'none' | 'all' | string[] {
@@ -195,6 +196,10 @@ export function requireUnrestrictedProjectAdmin(claims: UserAssertionClaims, pro
     throw new HttpError(403, 'credential.anthropic_unrestricted_forbidden',
       'Only a project admin in a Runbook browser session can enable unrestricted Anthropic vault networking.');
   }
+}
+
+export function canAdministerGoogle(claims: UserAssertionClaims, type: unknown, sharing: unknown): boolean {
+  return type === 'google-identity' && isUnrestrictedProjectAdmin(claims, soleProject(sharing));
 }
 
 /**
@@ -254,6 +259,9 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
       change.groups ?? (id ? current?.groups : undefined) ?? 'all', id ? current?.config : undefined);
     const label = change.label ?? (id ? current?.label : undefined) ?? configured.manifest.defaultLabel;
     if (label !== 'read' && label !== 'write' && label !== 'destructive') invalid();
+    if (configured.binding.request_policy &&
+        parseRequestPolicy(configured.binding.request_policy).routes.some(({ effect }) =>
+          effect !== 'read' && (label === 'read' || (effect === 'destructive' && label !== 'destructive')))) invalid();
     const sharing = { projects: credentialProjects(change.sharing ?? (id ? current?.sharing : undefined) ?? { projects: 'none' }) };
     const storage = await anthropicStorage(client, change, type, configured.config, id ? current : undefined);
     const unrestricted = unrestrictedAnthropicSecret({ type, config: configured.config, storage: storage.storage });
@@ -281,7 +289,8 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
             'The Anthropic provider must be shared with the vault’s project.');
         }
       }
-    } else if (!credentialAdmin(claims)) {
+    } else if (!credentialAdmin(claims) &&
+        !(canAdministerGoogle(claims, type, sharing) && (!current || soleProject(current.sharing) === project))) {
       throw new HttpError(403, 'auth.denied', 'credential operation refused');
     }
     if (storage.storage === 'anthropic_vault') {
@@ -334,7 +343,8 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
     const credential = current?.id ?? randomUUID();
     if (!current) {
       // A credential in an Anthropic vault has no Runbook delivery: no step's gateway, proxy or sandbox ever gets it.
-      const deliveries = storage.storage === 'anthropic_vault' ? [] : configured.manifest.deliveries;
+      const deliveries = storage.storage === 'anthropic_vault' ? [] : type === 'google-identity'
+        ? [configured.binding.url ? 'mcp' : 'proxy'] : configured.manifest.deliveries;
       await client.query(
         `INSERT INTO credentials(id, org_id, name, type, config, binding, binding_hash, sharing, groups, delivery, created_by,
           label, label_initialized, storage, provider_id, anthropic_secret_name, anthropic_inject_body, anthropic_vault_name)
@@ -356,9 +366,10 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
         await oauth.changeBinding(client, credential, configured, claims.user_id);
       await client.query(
         `UPDATE credentials SET name = $2, config = $3, binding = $4, binding_hash = $5,
-          sharing = $6, groups = $7, updated_at = now() WHERE id = $1`,
+          sharing = $6, groups = $7, delivery = COALESCE($8, delivery), updated_at = now() WHERE id = $1`,
         [credential, name, JSON.stringify(configured.config), JSON.stringify(configured.binding), configured.hash,
-          JSON.stringify(sharing), JSON.stringify(configured.groups)]);
+          JSON.stringify(sharing), JSON.stringify(configured.groups),
+          type === 'google-identity' ? JSON.stringify([configured.binding.url ? 'mcp' : 'proxy']) : null]);
       if (oldHash && !oldHash.equals(configured.hash)) {
         // Discovery confirms a particular draft binding. Don't show a stale
         // candidate after the administrator edits the draft.
@@ -378,6 +389,10 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
           resource_type: 'credential', resource_id: credential, group_id: null, runner_id: null, detail: { label },
         });
       }
+    }
+    // Binding edits clear the seal state. Attached identities need no seal.
+    if (type === 'google-identity') {
+      await client.query("UPDATE credentials SET status = 'active' WHERE id = $1 AND status = 'needs_secret'", [credential]);
     }
     const approvedProject = unrestricted ? project! : null;
     if ((current?.anthropic_unrestricted_project ?? null) !== approvedProject) {

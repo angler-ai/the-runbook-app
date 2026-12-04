@@ -6,7 +6,7 @@ import type { RetentionConfig } from './config.ts';
 import type { ArchiveStore } from './storage.ts';
 
 const compress = promisify(gzip);
-const leaderLock = 7419004;
+export const retentionLeaderLock = 7419004;
 const dayMs = 86_400_000;
 
 export const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -151,7 +151,7 @@ export async function runRetention(pool: pg.Pool, store: ArchiveStore, org: stri
   let locked = false;
   let discard = false;
   try {
-    const result = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [leaderLock]);
+    const result = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [retentionLeaderLock]);
     locked = result.rows[0]!.locked;
     if (!locked) return 0;
     await removeObsolete(db, store, org);
@@ -196,7 +196,7 @@ export async function runRetention(pool: pg.Pool, store: ArchiveStore, org: stri
     throw error;
   } finally {
     try {
-      if (locked && !discard) await db.query('SELECT pg_advisory_unlock($1)', [leaderLock]);
+      if (locked && !discard) await db.query('SELECT pg_advisory_unlock($1)', [retentionLeaderLock]);
     } catch {
       discard = true;
     } finally {

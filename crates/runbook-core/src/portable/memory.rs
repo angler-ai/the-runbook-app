@@ -27,6 +27,17 @@ pub fn export(
     Ok(data)
 }
 
+pub fn export_with_receipts(
+    store: &MemoryExecutionStore,
+    directory: &MemoryDirectory,
+    webhooks: &MemoryWebhooks,
+) -> Result<(ProjectData, super::ProtectedReceiptBackup), PortableError> {
+    Ok((
+        export(store, directory, webhooks)?,
+        store.portable_receipts(),
+    ))
+}
+
 /// Import into the store's bound project, which must be the archive's and
 /// hold no data. The archive is validated first (it is untrusted).
 pub fn import(
@@ -36,13 +47,27 @@ pub fn import(
     data: &ProjectData,
     options: ImportOptions,
 ) -> Result<(), PortableError> {
+    import_with_receipts(store, directory, webhooks, data, options, None)
+}
+
+pub fn import_with_receipts(
+    store: &MemoryExecutionStore,
+    directory: &MemoryDirectory,
+    webhooks: &MemoryWebhooks,
+    data: &ProjectData,
+    options: ImportOptions,
+    backup: Option<&super::ProtectedReceiptBackup>,
+) -> Result<(), PortableError> {
     if store.portable_scope() != &data.scope {
         return Err(PortableError::Conflict("import.scope_mismatch"));
     }
     validate(data)?;
     let staged_directory =
         directory.portable_stage(&data.directory, data.variables.as_ref(), options)?;
-    let staged_store = store.portable_stage(&data.rows)?;
+    if let Some(backup) = backup {
+        backup.validate(data)?;
+    }
+    let staged_store = store.portable_stage(&data.rows, backup)?;
     let staged_webhooks = webhooks.portable_stage(&data.scope, &data.webhooks)?;
     directory.portable_install(staged_directory);
     store.portable_install(staged_store);

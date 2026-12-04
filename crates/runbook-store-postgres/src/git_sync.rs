@@ -99,7 +99,10 @@ impl Pg<'_> {
         .await
     }
 
-    async fn review_dependencies(&self) -> GitResult<ReviewDependencies> {
+    async fn review_dependencies(
+        &self,
+        candidates: Option<&GitDependencies>,
+    ) -> GitResult<ReviewDependencies> {
         let variables = self
             .query(
                 "SELECT body FROM runbook.project_variables WHERE org_id=? AND project_id=?",
@@ -111,7 +114,7 @@ impl Pg<'_> {
             .transpose()
             .map_err(unavailable)?
             .unwrap_or_default();
-        let skills = self
+        let mut skills: Vec<_> = self
             .query(
                 &format!(
                     "SELECT DISTINCT ON (name) {} FROM runbook.skill_version
@@ -125,20 +128,190 @@ impl Pg<'_> {
             .map(crate::skills::skill_of)
             .collect::<Result<_, _>>()
             .map_err(unavailable)?;
+        if let Some(candidates) = candidates {
+            for candidate in candidates.skills.values() {
+                skills.retain(|skill| skill.name != candidate.version.name);
+                skills.push(candidate.version.clone());
+            }
+        }
         ReviewDependencies::new(variables, skills)
     }
 
-    async fn dependencies_changed(&self, items: &[Item]) -> GitResult<bool> {
-        let dependencies = self.review_dependencies().await?;
-        for item in items
-            .iter()
-            .filter(|item| item.action != GitSyncAction::Archive)
-        {
-            if !dependencies.matches(&self.review_snapshot(item).await?)? {
+    async fn candidates(&self, batch: &GitBatchId) -> GitResult<Option<GitDependencies>> {
+        let mut args = self.args();
+        args.push(Some(batch.to_string()));
+        let Some(metadata) = self
+            .query(
+                "SELECT d.body FROM runbook.git_sync_dependencies d
+            JOIN runbook.git_sync_batch b USING (org_id,project_id,batch_id)
+            WHERE d.org_id=? AND d.project_id=? AND d.batch_id=? AND b.baseline_ref IS NOT NULL",
+                args.clone(),
+            )
+            .await?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        let mut candidates: GitDependencies =
+            crate::rows::decode(metadata.get(0)).map_err(unavailable)?;
+        let blobs: std::collections::BTreeMap<String, Vec<u8>> = self.query(
+            "SELECT digest,source FROM runbook.git_sync_dependency_blob WHERE org_id=? AND project_id=? AND batch_id=?",args
+        ).await?.iter().map(|r| (r.get(0),r.get(1))).collect();
+        for upload in candidates.functions.values_mut() {
+            let digest = &upload.entry.version.digest;
+            let bytes = blobs.get(digest).ok_or(GitStoreError::Unavailable)?;
+            upload.source = runbook_core::function_store::verified_source(bytes.clone(), digest)
+                .map_err(unavailable)?;
+        }
+        for upload in candidates.skills.values_mut() {
+            for file in &upload.version.manifest.entries {
+                let bytes = blobs.get(&file.sha256).ok_or(GitStoreError::Unavailable)?;
+                if git_digest(bytes) != file.sha256 || bytes.len() as u64 != file.size {
+                    return Err(GitStoreError::Unavailable);
+                }
+                upload.files.insert(file.path.clone(), bytes.clone());
+            }
+        }
+        Ok(Some(candidates))
+    }
+
+    async fn stage_candidates(
+        &self,
+        batch: &GitBatchId,
+        mut candidates: GitDependencies,
+    ) -> GitResult<()> {
+        let mut blobs = std::collections::BTreeMap::new();
+        for upload in candidates.functions.values_mut() {
+            let source = std::mem::take(&mut upload.source);
+            blobs.insert(upload.entry.version.digest.clone(), source.into_bytes());
+        }
+        for upload in candidates.skills.values_mut() {
+            for bytes in std::mem::take(&mut upload.files).into_values() {
+                blobs.insert(git_digest(&bytes), bytes);
+            }
+        }
+        let mut args = self.args();
+        args.push(Some(batch.to_string()));
+        args.push(Some(crate::rows::encode(&candidates).map_err(unavailable)?));
+        self.write("INSERT INTO runbook.git_sync_dependencies (org_id,project_id,batch_id,body) VALUES (?,?,?,?)",args).await?;
+        for (digest, bytes) in blobs {
+            self.c.execute("INSERT INTO runbook.git_sync_dependency_blob (org_id,project_id,batch_id,digest,source) VALUES ($1,$2,$3,$4,$5)",
+                &[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&batch.as_str(),&digest,&bytes])
+                .await.map_err(unavailable)?;
+        }
+        Ok(())
+    }
+
+    async fn candidate_heads_changed(&self, candidates: &GitDependencies) -> GitResult<bool> {
+        if let Some(revision) = candidates.function_policy_revision {
+            let live = crate::functions::policy(self.c, self.scope)
+                .await
+                .map_err(unavailable)?;
+            if live.revision != revision {
+                return Ok(true);
+            }
+        }
+        for candidate in candidates.functions.values() {
+            let head = crate::functions::head(self.c, self.scope, &candidate.entry.name)
+                .await
+                .map_err(unavailable)?;
+            if head.map(|v| v.entry.version) != candidate.expected_head {
+                return Ok(true);
+            }
+        }
+        for candidate in candidates.skills.values() {
+            let mut args = self.args();
+            args.push(Some(candidate.version.name.clone()));
+            let head = self.query("SELECT hash FROM runbook.skill_version WHERE org_id=? AND project_id=? AND name=? ORDER BY seq DESC LIMIT 1", args)
+                .await?.pop().map(|r| r.get::<_, Vec<u8>>(0));
+            if head.as_deref() != candidate.expected_head.as_ref().map(|h| h.as_slice()) {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    async fn dependencies_changed(&self, batch: &Batch, items: &[Item]) -> GitResult<bool> {
+        let candidates = self.candidates(&batch.batch_id).await?;
+        if let Some(candidates) = &candidates
+            && self.candidate_heads_changed(candidates).await?
+        {
+            return Ok(true);
+        }
+        let dependencies = self.review_dependencies(candidates.as_ref()).await?;
+        for item in items
+            .iter()
+            .filter(|item| item.action != GitSyncAction::Archive)
+        {
+            let snapshot = self.review_snapshot(item).await?;
+            if !dependencies.matches(&snapshot)? {
+                return Ok(true);
+            }
+            if candidates
+                .as_ref()
+                .is_some_and(|candidates| candidates.runtime_review)
+            {
+                let live = crate::functions::policy(self.c, self.scope)
+                    .await
+                    .map_err(unavailable)?;
+                match crate::functions::check_runtime_snapshot(self.c, self.scope, &live, &snapshot)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(StoreError::InvalidBatch("function.review_stale")) => return Ok(true),
+                    Err(StoreError::InvalidBatch(code)) => {
+                        return Err(GitStoreError::Conflict(code));
+                    }
+                    Err(e) => return Err(unavailable(e)),
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    async fn install_candidates(
+        &self,
+        store: &PostgresExecutionStore,
+        batch: &Batch,
+        candidates: &GitDependencies,
+        now_ms: i64,
+    ) -> GitResult<()> {
+        if self.candidate_heads_changed(candidates).await? {
+            return Err(GitStoreError::Conflict("git_sync.dependency_head_changed"));
+        }
+        for candidate in candidates.functions.values() {
+            let mut candidate = candidate.clone();
+            candidate.origin = runbook_core::function_store::FunctionOrigin::Git {
+                batch_id: batch.batch_id.clone(),
+                commit: batch.commit_sha.clone(),
+            };
+            crate::functions::install(self.c, self.scope, &candidate, now_ms)
+                .await
+                .map_err(unavailable)?;
+        }
+        for candidate in candidates.skills.values() {
+            for bytes in candidate.files.values() {
+                let key = snapshot_key(runbook_core::portable::sha256(bytes));
+                crate::blob::insert_blob(self.c, self.scope, &key, bytes)
+                    .await
+                    .map_err(unavailable)?;
+            }
+            let version = &candidate.version;
+            store
+                .record_skill_in(self.c, version.clone())
+                .await
+                .map_err(unavailable)?;
+            if !store
+                .is_latest_skill_in(self.c, version)
+                .await
+                .map_err(unavailable)?
+            {
+                self.c.execute("UPDATE runbook.skill_version SET seq=DEFAULT WHERE org_id=$1 AND project_id=$2 AND name=$3 AND hash=$4",
+                    &[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&version.name,&version.hash.as_slice()])
+                    .await.map_err(unavailable)?;
+            }
+        }
+        Ok(())
     }
 
     async fn review_snapshot(&self, item: &Item) -> GitResult<Vec<u8>> {
@@ -365,6 +538,16 @@ impl Pg<'_> {
                 .iter()
                 .filter_map(|item| item.source_ref.as_ref().map(String::len)),
         )?;
+        let candidates = self.candidates(&batch.batch_id).await?;
+        if let Some(candidates) = &candidates {
+            self.install_candidates(
+                store,
+                batch,
+                candidates,
+                crate::functions::now(self.c).await.map_err(unavailable)?,
+            )
+            .await?;
+        }
         for item in &mut items {
             let id = &item.planned_runbook_id;
             if item.action == GitSyncAction::Archive {
@@ -374,7 +557,7 @@ impl Pg<'_> {
                     .map_err(unavailable)?;
                 continue;
             }
-            let prepared =
+            let mut prepared =
                 item.prepared(item.source_ref.clone().ok_or(GitStoreError::Unavailable)?)?;
             let bytes = self.review_snapshot(item).await?;
             if runbook_core::portable::sha256(&bytes) != prepared.snapshot_digest
@@ -382,6 +565,9 @@ impl Pg<'_> {
             {
                 return Err(GitStoreError::Unavailable);
             }
+            prepared.snapshot = bytes.clone();
+            prepared.function_policy_revision =
+                candidates.as_ref().and_then(|c| c.function_policy_revision);
             if item.action == GitSyncAction::Create {
                 store
                     .create_runbook_in(
@@ -679,9 +865,15 @@ impl GitSyncStore for PostgresAuthoringCatalog {
                 .ok_or(GitStoreError::NotFound)?
                 .record
                 .slug;
+            let proposal = p.view(&slug);
+            let body = ProposalBody::decode(
+                p.source_ref.ok_or(GitStoreError::BodiesExpired)?,
+                &proposal.source_digest,
+            )?;
             Ok(GitProposalWork {
-                proposal: p.view(&slug),
-                source: p.source_ref.ok_or(GitStoreError::BodiesExpired)?,
+                proposal,
+                source: body.source,
+                dependencies: body.dependencies,
             })
         })
         .await
@@ -704,7 +896,12 @@ impl GitSyncStore for PostgresAuthoringCatalog {
                             .get(&proposal.proposal_id)
                             .and_then(|p| p.source_ref.clone())
                             .ok_or(GitStoreError::BodiesExpired)?;
-                        Ok(GitProposalWork { proposal, source })
+                        let body = ProposalBody::decode(source, &proposal.source_digest)?;
+                        Ok(GitProposalWork {
+                            proposal,
+                            source: body.source,
+                            dependencies: body.dependencies,
+                        })
                     })
                     .collect::<GitResult<_>>()?,
                 next_cursor: page.next_cursor,
@@ -717,6 +914,35 @@ impl GitSyncStore for PostgresAuthoringCatalog {
         context: GitMutationContext,
         replay: RequestReplay,
         command: GitProjectCommand,
+    ) -> GitResult<GitCommitResult> {
+        self.commit_git_in(context, replay, command, None).await
+    }
+    async fn commit_git_dependencies(
+        &self,
+        context: GitMutationContext,
+        mut replay: RequestReplay,
+        mut command: GitProjectCommand,
+        dependencies: GitDependencies,
+    ) -> GitResult<GitCommitResult> {
+        dependencies.bind(&mut command, &mut replay)?;
+        self.commit_git_in(context, replay, command, Some(dependencies))
+            .await
+    }
+    async fn git_review_dependencies(
+        &self,
+        batch: &GitBatchId,
+    ) -> GitResult<Option<GitDependencies>> {
+        self.read_git(async |pg| pg.candidates(batch).await).await
+    }
+}
+
+impl PostgresAuthoringCatalog {
+    async fn commit_git_in(
+        &self,
+        context: GitMutationContext,
+        replay: RequestReplay,
+        command: GitProjectCommand,
+        dependencies: Option<GitDependencies>,
     ) -> GitResult<GitCommitResult> {
         let store = &self.store;
         // Nested result distinguishes a stale review that was committed from
@@ -763,16 +989,27 @@ impl GitSyncStore for PostgresAuthoringCatalog {
                 project.proposals.extend(found.into_iter().map(|p| (p.proposal_id.clone(),p)));
             }
             let dependencies_changed = if let Some(batch) = project.pending_dependency_check(&command) {
-                let items = pg.items(&batch.batch_id).await.map_err(rollback)?;
-                pg.dependencies_changed(&items).await.map_err(rollback)?
+                let unresolved = pg.candidates(&batch.batch_id).await.map_err(rollback)?
+                    .is_some_and(|candidate| !candidate.blockers.is_empty());
+                if unresolved {
+                    matches!(&command, GitProjectCommand::Submit { submission, .. }
+                        if submission.retry_batch_id.as_ref() == Some(&batch.batch_id))
+                } else {
+                    let items = pg.items(&batch.batch_id).await.map_err(rollback)?;
+                    pg.dependencies_changed(batch,&items).await.map_err(rollback)?
+                }
             } else {
                 false
             };
             let mut m = project.plan(&context, command, &store.scope.project_id, dependencies_changed).map_err(rollback)?;
             let mut approval_items = Vec::new();
             if let Effect::Promote(batch) = &m.effect {
+                if pg.candidates(&batch.batch_id).await.map_err(rollback)?
+                    .is_some_and(|candidate| !candidate.blockers.is_empty()) {
+                    return Err(rollback(GitStoreError::Conflict("function.git_review_requires_pins")));
+                }
                 approval_items = pg.items(&batch.batch_id).await.map_err(rollback)?;
-                if pg.dependencies_changed(&approval_items).await.map_err(rollback)? {
+                if pg.dependencies_changed(batch,&approval_items).await.map_err(rollback)? {
                     m = Mutation::stale_decision(&project.batches[&batch.batch_id], GitSupersedeCause::CatalogChanged, context.now_ms);
                 }
             }
@@ -780,11 +1017,24 @@ impl GitSyncStore for PostgresAuthoringCatalog {
             match m.effect {
                 Effect::None => {}
                 Effect::Stage(batch, plan) => {
+                    if let Some(dependencies) = dependencies {
+                        dependencies.validate_plan(&plan).map_err(rollback)?;
+                        if pg.candidate_heads_changed(&dependencies).await.map_err(rollback)? {
+                            return Err(rollback(GitStoreError::Conflict("git_sync.dependency_head_changed")));
+                        }
+                        pg.stage_candidates(&batch.batch_id,dependencies).await.map_err(rollback)?;
+                    } else if batch.manifest_ref.as_ref().is_some_and(|m| m.dependency_digest.is_some())
+                        || plan.items.iter().filter_map(|i| i.publication.as_ref()).any(|p| {
+                            runbook_core::function_store::is_function_publication(&p.source)
+                        }) {
+                        return Err(rollback(GitStoreError::Invalid("git_sync.dependencies_required")));
+                    }
+
                     let mut items = Vec::with_capacity(plan.items.len());
                     for planned in &plan.items {
                         let publication = planned.publication.as_deref();
                         let item = Item::new(&batch, planned, publication.map(|p|p.source.clone()), planned.baseline_source.clone());
-                        if let Some(p) = publication {
+                        if let Some(p) = publication.filter(|p| !p.snapshot.is_empty()) {
                             if runbook_core::portable::sha256(&p.snapshot) != p.snapshot_digest || p.snapshot.len() as u64 != p.snapshot_size {
                                 return Err(rollback(GitStoreError::Unavailable));
                             }
@@ -811,7 +1061,7 @@ impl GitSyncStore for PostgresAuthoringCatalog {
                 }
                 Effect::ProposalSource(id, source) => {
                     let p = m.proposals.iter_mut().find(|p| p.proposal_id == id).ok_or_else(|| rollback(GitStoreError::Unavailable))?;
-                    p.source_ref = Some(source);
+                    p.source_ref = Some(source.encode().map_err(rollback)?);
                 }
             }
             for proposal in m.proposals { pg.upsert(&rows::PROPOSAL,&proposal).await.map_err(rollback)?; }
@@ -840,6 +1090,9 @@ pub(crate) async fn expire_bodies(c: &Client, now_ms: i64, limit: NonZeroU32) ->
                 SELECT org_id,project_id,batch_id FROM runbook.git_sync_batch
                 WHERE bodies_expire_at_ms <= $1 AND baseline_ref IS NOT NULL
                 ORDER BY bodies_expire_at_ms LIMIT $2 FOR UPDATE SKIP LOCKED
+             ), dependencies AS (
+                DELETE FROM runbook.git_sync_dependencies d USING due
+                WHERE (d.org_id,d.project_id,d.batch_id)=(due.org_id,due.project_id,due.batch_id)
              ), snapshots AS (
                 DELETE FROM runbook.blob blob USING runbook.git_sync_item i,due
                 WHERE (i.org_id,i.project_id,i.batch_id)=(due.org_id,due.project_id,due.batch_id)

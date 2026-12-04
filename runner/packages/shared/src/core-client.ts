@@ -42,6 +42,7 @@ export interface CoreFetchOptions {
   token: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  maxResponseBytes?: number;
   signal?: AbortSignal;
   idempotencyKey?: string;
 }
@@ -67,7 +68,25 @@ export async function coreJson<T>(
     redirect: 'error',
     signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
   }, 'core.http.client');
-  const text = await res.text();
+  let text: string;
+  if (options.maxResponseBytes !== undefined && res.body) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > options.maxResponseBytes) throw new CoreError(502, 'core.response_limit');
+        chunks.push(value);
+      }
+      text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  } else text = await res.text();
   if (!res.ok) {
     let code = 'core.error';
     try {

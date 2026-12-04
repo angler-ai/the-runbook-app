@@ -558,6 +558,7 @@ export async function runSession(deps: SessionDeps, ctx: ExecutionContext): Prom
     const source = clientSource(deps, view.provider);
     const live = (sessionId: string): Live => ({
       source, row: row(sessionId), reservation: reservation!, tools, signal, wall: wall!.signal, progress, step,
+      verification: view.profile_verification ? { revision: view.profile_verification, profile: view.step.profile } : undefined,
       model: view.step.model ?? view.agent.config.default_profile.model, limits: { maxTokens, maxTurns },
       servers: step ? view.mcp_vault_servers ?? [] : [],
     });
@@ -846,6 +847,7 @@ interface Live {
   progress(text: string): Promise<void>;
   step: ClaimedStep | undefined;
   model: string;
+  verification?: { revision: string; profile: string };
   limits: { maxTokens: number; maxTurns: number };
   /** The step's vault MCP servers: how a paused call is confirmed. */
   servers: AnthropicStep['mcp_vault_servers'];
@@ -1147,7 +1149,13 @@ async function closeSession(deps: SessionDeps, ctx: ExecutionContext, live: Live
   const cost = { model_usd: usage.list_cost_cents / 100, compute_usd: 0, input_tokens: usage.input_tokens,
     output_tokens: usage.output_tokens, cached_tokens: usage.cache_read_input_tokens };
   if (ending.lost) return { ...ending.outcome, cost };
-  return { ...await reportOutcome(deps, ctx, live, ending), cost };
+  const outcome = await reportOutcome(deps, ctx, live, ending);
+  if (outcome.status === 'succeeded' && live.verification) {
+    const { profile, revision } = live.verification;
+    await deps.api.verifyModel(ctx.stepRunId, ctx.claim.id, ctx.capability(), profile, revision).catch((error: unknown) =>
+      log.warn('session model verification failed', { step_run_id: ctx.stepRunId, ...errorFields(error) }));
+  }
+  return { ...outcome, cost };
 }
 
 function stoppedEnding(error: unknown, ctx: ExecutionContext, live: Live, tools: SessionTools): Ending {

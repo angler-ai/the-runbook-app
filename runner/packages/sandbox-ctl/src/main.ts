@@ -75,6 +75,9 @@ export async function main(): Promise<void> {
   const grantIsLive = liveGrant(config, verifier);
   const stopReaper = startReaper(service.live, async (entry) =>
     (backend instanceof KubernetesSandboxBackend ? await backend.isRunning(entry.sandbox) : true) &&
+    (!entry.function || await compute.functionEnvironment(entry.capability).then(
+      ({ image }) => backend instanceof DockerSandboxBackend ? backend.requireLocalImage(image).then(() => true, () => false) : true,
+      () => false)) &&
     await gatewayListenerAlive(config, entry).catch(() => true) && await grantIsLive(entry),
     service.destroy, () => log.error('sandbox teardown incomplete'));
   const stop = () => {

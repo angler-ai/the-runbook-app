@@ -53,6 +53,8 @@ export type AnthropicEnvironmentConfig = EnvironmentConfig & {
  * step view; `profile` is the step's `runner_limits.model`.
  */
 export interface AnthropicStep {
+  /** Profile/provider revision used to fence success against concurrent edits. */
+  profile_verification?: string;
   step: RunnerStep;
   agent: {
     agent_id: string;
@@ -300,6 +302,7 @@ export interface AnthropicAuditEvent {
 /** The runner-api internal routes the Anthropic runner calls. */
 export interface AnthropicApi {
   step(stepRunId: string, claimId: string, capability: string, profile?: string): Promise<AnthropicStep>;
+  verifyModel(stepRunId: string, claimId: string, capability: string, profile: string, verification: string): Promise<void>;
   recordAgent(versionId: string, body: RecordAgentBody): Promise<void>;
   recordEnvironment(versionId: string, body: RecordEnvironmentBody): Promise<void>;
   /** Self-hosted environments whose queue must be created (or checked) before anyone can paste its key. */

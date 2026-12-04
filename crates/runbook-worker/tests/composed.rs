@@ -1040,6 +1040,7 @@ fn a_commit_during_a_ready_drain_is_indexed_before_ack() {
             outputs: Default::default(),
             summary: None,
             runner: Some(StepRunnerProjection {
+                function: None,
                 agent_id: "agt_1".into(),
                 decision: None,
                 ready_at_ms: 10,

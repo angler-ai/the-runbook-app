@@ -50,6 +50,7 @@ pub struct Fake {
     pub webhooks: MemoryWebhooks,
     pub notify: runbook_core::notify::memory::MemoryNotify,
     pub random: Rc<Cell<u8>>,
+    pub functions_supported: bool,
     /// MCP2: the auth service's connected-app routes: each call
     /// (route, body), and what the next one answers.
     pub apps: Rc<std::cell::RefCell<FakeApps>>,
@@ -99,6 +100,7 @@ impl Fake {
             webhooks: MemoryWebhooks::new(1_000),
             notify: runbook_core::notify::memory::MemoryNotify::new(1_000_000),
             random: Rc::default(),
+            functions_supported: false,
             apps: Rc::default(),
             slack: Rc::default(),
             published: Rc::default(),
@@ -403,6 +405,9 @@ impl Backends for Fake {
     type Runners = runbook_core::runners::Unsupported;
     type Notify = runbook_core::notify::memory::MemoryNotify;
 
+    fn supports_functions(&self) -> bool {
+        self.functions_supported
+    }
     fn directory(&self) -> MemoryDirectory {
         self.directory.clone()
     }

@@ -120,7 +120,8 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
       const admin = claims.org_role === 'owner' || claims.org_role === 'admin';
       const window = usageWindow(url.searchParams.get('level') ?? 'project', url.searchParams.get('period') ?? 'day',
         url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10));
-      return { body: { items: await readUsage(pool, window, admin ? null : Object.keys(claims.project_roles)) } };
+      const projects = admin ? null : Object.keys(claims.project_roles);
+      return { body: { items: await readUsage(pool, window, projects, url.searchParams.get('group_id')) } };
     }
     if (method === 'GET' && url.pathname === '/runner/v1/audit') {
       if (claims.org_role !== 'owner' && claims.org_role !== 'admin') denied();

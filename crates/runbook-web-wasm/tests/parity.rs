@@ -71,6 +71,10 @@ fn sources() -> Vec<(String, String)> {
             )
         })
         .collect();
+    out.push((
+        "inline function".into(),
+        "metadata: {id: inline}\nspec:\n  steps:\n    - id: transform\n      run: {runtime: 'node@26', script: 'const v: number = 1'}\n      outputs: {count: {type: integer, required: true}}\n  outputs: {count: '${{ steps.transform.outputs.count }}'}\n".into(),
+    ));
     // Every line prefix of the flagship: truncated sources produce parse,
     // shape and semantic diagnostics with spans all over the document.
     let flagship = flagship();

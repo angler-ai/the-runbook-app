@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { CoreError, type ClaimResponse, type components } from '../core-client.ts';
-import type { Outcome } from './claim.ts';
+import { FUNCTION_PROTOCOL, type FunctionArtifact } from '../contracts/function.ts';
+import type { Admission, Outcome } from './claim.ts';
 import { StepStopped } from './limits.ts';
 
 type Claim = components['schemas']['ClaimRef'];
 
 export interface CoreRequestOptions {
   signal?: AbortSignal | undefined;
+  maxResponseBytes?: number;
   idempotencyKey?: string | undefined;
 }
 
@@ -19,8 +21,13 @@ const path = (step: string, action = '') => `/v1/step-runs/${encodeURIComponent(
 /** The runner's core-route calls for one claimed step run. `runner` names this runner in the claim session. */
 export function coreClient(request: CoreRequest, runner: string) {
   return {
-    claim: (step: string, signal: AbortSignal) => request<ClaimResponse>({ signal, idempotencyKey: randomUUID() },
-      'POST', path(step, '/claim'), { session_id: `runner:${runner}`, actor: { kind: 'agent', agent_name: runner } }),
+    claim: (step: string, signal: AbortSignal, kind?: Admission['kind']) => request<ClaimResponse>({ signal, idempotencyKey: randomUUID() },
+      'POST', path(step, '/claim'), { session_id: `runner:${runner}`, actor: { kind: 'agent', agent_name: runner },
+        ...(kind === 'function' && { function_protocol_version: FUNCTION_PROTOCOL }) }),
+    functionArtifact: (step: string, claim: Claim, signal: AbortSignal) => {
+      const query = new URLSearchParams({ claim_id: claim.id, generation: String(claim.generation) });
+      return request<FunctionArtifact>({ signal, maxResponseBytes: 1536 * 1024 }, 'GET', path(step, `/function-artifact?${query}`));
+    },
     heartbeat: (step: string, claim: Claim, signal: AbortSignal) => request<void>({ signal, idempotencyKey: randomUUID() },
       'POST', path(step, '/heartbeat'), { claim }),
     report: (step: string, claim: Claim, outcome: Outcome, signal: AbortSignal, idempotencyKey: string) =>

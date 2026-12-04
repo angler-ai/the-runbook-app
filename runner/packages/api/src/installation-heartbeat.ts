@@ -1,4 +1,6 @@
+import { FUNCTION_PROTOCOL, record, validEnvironmentPin, type FunctionRunnerCapability } from '@runbook/runner-shared/contracts/function';
 import type pg from 'pg';
+import { functionBindingsForProject } from './resources/gateway.ts';
 import type { RunnerEntry } from '@runbook/runner-shared/config';
 import { DECISION_CONTRACT, DECISION_CONTRACT_HEADER } from '@runbook/runner-shared/contracts/core';
 import { RUNNER_VERSION } from '@runbook/runner-shared/version';
@@ -38,10 +40,32 @@ interface HeartbeatOptions {
   runners: readonly RunnerEntry[];
   states: RunnerStates;
   pool: pg.Pool;
+  functionDirectory?: { pool: pg.Pool; orgId: string };
   gatewayUrl?: string;
   vaultUrl?: string;
   fetch?: typeof fetch;
   now?: () => number;
+}
+
+async function runnerFunctionBindings(
+  { pool, orgId }: NonNullable<HeartbeatOptions['functionDirectory']>, runnerId: string,
+): Promise<NonNullable<FunctionRunnerCapability['bindings']>> {
+  const { rows: [group] } = await pool.query<{ group_id: string; projects: string[] }>(
+    `SELECT g.group_id, g.projects FROM groups g JOIN runners r ON r.group_id=g.group_id
+     WHERE r.runner_id=$1 AND g.kind='native'`, [runnerId]);
+  const bindings: NonNullable<FunctionRunnerCapability['bindings']> = Object.create(null);
+  if (!group) return bindings;
+  for (let offset = 0; offset < group.projects.length && Object.keys(bindings).length < 100; offset += 8) {
+    const batch = await Promise.allSettled(group.projects.slice(offset, offset + 8).map(async (project) =>
+      [project, await functionBindingsForProject(pool, orgId, group.group_id, project)] as const));
+    for (const result of batch) {
+      if (result.status !== 'fulfilled') continue;
+      const [project, entries] = result.value;
+      const count = Object.keys(entries).length;
+      if (count > 0 && count <= 100 && Object.keys(bindings).length < 100) bindings[project] = entries;
+    }
+  }
+  return bindings;
 }
 
 /**
@@ -75,8 +99,9 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
     }
     // A response from the worker's private HTTP server establishes that it
     // is listening without invoking the privileged wake route.
-    const ready = await fetcher(runner.worker_url!, { signal: AbortSignal.timeout(5000), redirect: 'error' })
-      .then(async (response) => { await response.body?.cancel(); return true; }, () => false);
+    const workerHealth = await fetcher(runner.worker_url!, { signal: AbortSignal.timeout(5000), redirect: 'error' })
+      .then(async (response) => { await response.body?.cancel(); return response.headers; }, () => undefined);
+    const ready = Boolean(workerHealth);
     const supportsDecisions = ready && options.gatewayUrl && options.vaultUrl &&
       (await Promise.all([runner.worker_url!, options.gatewayUrl, options.vaultUrl].map(async (url) => {
         try {
@@ -87,7 +112,23 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
           return false;
         }
       }))).every(Boolean);
+    const functions = workerHealth?.get('runbook-function-protocol') === String(FUNCTION_PROTOCOL) && await fetcher(`${runner.worker_url!}/health/function`, {
+      signal: AbortSignal.timeout(5000), redirect: 'error',
+    }).then(async (response) => {
+      if (!response.ok) { await response.body?.cancel(); return undefined; }
+      const payload: unknown = await response.json();
+      if (!record(payload) || payload.protocol_version !== FUNCTION_PROTOCOL || !Array.isArray(payload.environments) ||
+          !payload.environments.every(validEnvironmentPin) || !Array.isArray(payload.catalog)) return undefined;
+      return payload as unknown as FunctionRunnerCapability;
+    }).catch(() => undefined);
+    if (functions) delete functions.bindings;
+    if (functions && functions.environments.length && options.functionDirectory) {
+      functions.bindings = await runnerFunctionBindings(options.functionDirectory, runner.id).catch(() => ({}));
+      // Keep the complete advertisement inside the core's capability limit.
+      if (Buffer.byteLength(JSON.stringify(functions)) > 256 * 1024) delete functions.bindings;
+    }
     return { id: runner.id, status: ready ? 'ready' : 'offline', capacity: runner.capacity, running, version,
+      ...(functions && { functions }),
       ...(supportsDecisions && { decision_contract: DECISION_CONTRACT }) };
   }));
   const response = await fetcher(`${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}/heartbeat`, {

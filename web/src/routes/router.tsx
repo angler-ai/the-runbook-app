@@ -306,8 +306,10 @@ const organizationSettingsRoute = createRoute({
 const runnerSettingsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/settings/organization/runner',
-  validateSearch: (search: Record<string, unknown>): { tab?: string } =>
-    typeof search.tab === 'string' ? { tab: search.tab } : {},
+  validateSearch: (search: Record<string, unknown>): { tab?: string; project?: string } => ({
+    ...(typeof search.tab === 'string' && { tab: search.tab }),
+    ...(typeof search.project === 'string' && { project: search.project }),
+  }),
   beforeLoad: ({ search, location }) => {
     const oauth =
       /^oauth-result=([A-Za-z0-9_-]{1,128})\.(connected|confirm-account|test-failed|failed)$/.exec(
@@ -324,7 +326,7 @@ const runnerSettingsRoute = createRoute({
         throw redirect({
           to: '/runner/connections/$connection',
           params: { connection },
-          search: { tab: oauth[2] === 'connected' ? 'tools' : 'connect' },
+          search: { tab: oauth[2] === 'connected' ? 'tools' : 'connect', project: search.project },
           hash: location.hash,
           replace: true,
         });
@@ -343,15 +345,29 @@ const runnerSettingsRoute = createRoute({
       (search.tab && Object.hasOwn(pages, search.tab)
         ? pages[search.tab as keyof typeof pages]
         : undefined) ?? (location.hash.startsWith('oauth-') ? 'credentials' : 'overview');
-    throw redirect({ to: `/runner/${page}`, hash: location.hash, replace: true });
+    throw redirect({
+      to: `/runner/${page}`,
+      search: { project: search.project },
+      hash: location.hash,
+      replace: true,
+    });
   },
 });
 
+const runnerSearch = (
+  search: Record<string, unknown>,
+): { project?: string; agent?: string; connection?: string; tab?: string } => ({
+  project: typeof search.project === 'string' ? search.project : undefined,
+  agent: typeof search.agent === 'string' ? search.agent : undefined,
+  connection: typeof search.connection === 'string' ? search.connection : undefined,
+  tab: typeof search.tab === 'string' ? search.tab : undefined,
+});
 // `/runner` and the pre-runner-root addresses (`/runner/{page}…`) open the
 // settings page, which redirects them to the first runner's root.
 const runnerIndexRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/runner',
+  validateSearch: runnerSearch,
   component: lazyRouteComponent(
     () => import('../features/runner/RunnerSettingsPage'),
     'RunnerSettingsPage',
@@ -380,22 +396,10 @@ function runnerRoute<const Path extends string>(path: Path) {
     getParentRoute: () => authenticatedRoute,
     path,
     component: runnerPage,
-    validateSearch: (
-      search: Record<string, unknown>,
-    ): { project?: string; agent?: string; connection?: string } => ({
-      project: typeof search.project === 'string' ? search.project : undefined,
-      agent: typeof search.agent === 'string' ? search.agent : undefined,
-      connection: typeof search.connection === 'string' ? search.connection : undefined,
-    }),
+    validateSearch: runnerSearch,
   });
 }
-const runnerConnectionsDetailRoute = createRoute({
-  getParentRoute: () => authenticatedRoute,
-  path: '/runner/connections/$connection',
-  validateSearch: (search: Record<string, unknown>): { tab?: string } =>
-    typeof search.tab === 'string' ? { tab: search.tab } : {},
-  component: runnerPage,
-});
+const runnerConnectionsDetailRoute = runnerRoute('/runner/connections/$connection');
 const runnerEnvironmentRoute = runnerRoute('/runner/environments/$environment');
 const runnerSectionRoutes = runnerPages.map((page) => runnerRoute(`/runner/${page}` as const));
 
@@ -403,10 +407,13 @@ const runnerSectionRoutes = runnerPages.map((page) => runnerRoute(`/runner/${pag
 const runnerRootRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/runner/$runner',
-  beforeLoad: ({ params }) => {
+  validateSearch: runnerSearch,
+  beforeLoad: ({ params, search, location }) => {
     throw redirect({
       to: '/runner/$runner/overview',
       params: { runner: params.runner },
+      search,
+      hash: location.hash,
       replace: true,
     });
   },
@@ -414,13 +421,7 @@ const runnerRootRoute = createRoute({
 const runnerRootSectionRoutes = runnerPages.map((page) =>
   runnerRoute(`/runner/$runner/${page}` as const),
 );
-const runnerRootConnectionRoute = createRoute({
-  getParentRoute: () => authenticatedRoute,
-  path: '/runner/$runner/connections/$connection',
-  validateSearch: (search: Record<string, unknown>): { tab?: string } =>
-    typeof search.tab === 'string' ? { tab: search.tab } : {},
-  component: runnerPage,
-});
+const runnerRootConnectionRoute = runnerRoute('/runner/$runner/connections/$connection');
 const runnerRootEnvironmentRoute = runnerRoute('/runner/$runner/environments/$environment');
 
 const gitReviewRoute = createRoute({
@@ -435,10 +436,7 @@ const projectSettingsRoute = createRoute({
   component: ProjectSettingsPage,
 });
 
-const agentsSearch = (search: Record<string, unknown>): { tab?: string; connection?: string } => ({
-  ...(typeof search.tab === 'string' && { tab: search.tab }),
-  ...(typeof search.connection === 'string' && { connection: search.connection }),
-});
+const agentsSearch = runnerSearch;
 // Agents live in the Runner section. The project URLs they used to have
 // redirect, so links in older emails, notifications and bookmarks still work.
 const runnerProjectAgentsRoute = createRoute({
@@ -506,22 +504,56 @@ const projectTranscriptRedirectRoute = createRoute({
     });
   },
 });
-const runnerTranscriptRoute = createRoute({
-  getParentRoute: () => authenticatedRoute,
-  path: '/runner/agents/$project/transcripts/$step',
-  validateSearch: (search: Record<string, unknown>) => ({
-    claim_id: typeof search.claim_id === 'string' ? search.claim_id : undefined,
-  }),
-  component: lazyRouteComponent(
-    () => import('../features/agents/TranscriptPage'),
-    'TranscriptPage',
-  ),
-});
+function transcriptRoute<const Path extends string>(path: Path) {
+  return createRoute({
+    getParentRoute: () => authenticatedRoute,
+    path,
+    validateSearch: (search: Record<string, unknown>) => ({
+      claim_id: typeof search.claim_id === 'string' ? search.claim_id : undefined,
+    }),
+    component: lazyRouteComponent(
+      () => import('../features/agents/TranscriptPage'),
+      'TranscriptPage',
+    ),
+  });
+}
+const runnerTranscriptRoute = transcriptRoute('/runner/agents/$project/transcripts/$step');
+const rootedTranscriptRoute = transcriptRoute('/runner/$runner/agents/$project/transcripts/$step');
 
 const projectSkillsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/skills',
   component: SkillsPage,
+});
+
+function functionRoute<const Path extends string>(path: Path) {
+  return createRoute({
+    getParentRoute: () => authenticatedRoute,
+    path,
+    component: lazyRouteComponent(
+      () => import('../features/functions/FunctionsPage'),
+      'FunctionRoute',
+    ),
+  });
+}
+
+const functionRoutes = [
+  functionRoute('/p/$project/functions'),
+  functionRoute('/p/$project/functions/$function'),
+  functionRoute('/p/$project/functions/create/$language'),
+] as const;
+
+const functionReceiptsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/receipts',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { receipt?: string; state?: string; step?: string } => ({
+    receipt: typeof search.receipt === 'string' ? search.receipt : undefined,
+    state: typeof search.state === 'string' ? search.state : undefined,
+    step: typeof search.step === 'string' ? search.step : undefined,
+  }),
+  component: lazyRouteComponent(() => import('../features/functions/ReceiptsPage'), 'ReceiptsPage'),
 });
 
 const projectWebhooksRoute = createRoute({
@@ -582,6 +614,7 @@ const routeTree = rootRoute.addChildren([
     projectAgentsRoute,
     projectAgentRoute,
     runnerTranscriptRoute,
+    rootedTranscriptRoute,
     runnerProjectAgentsRoute,
     runnerProjectAgentRoute,
     runnerRootRoute,
@@ -592,6 +625,8 @@ const routeTree = rootRoute.addChildren([
     runnerRootProjectAgentRoute,
     projectTranscriptRedirectRoute,
     projectSkillsRoute,
+    ...functionRoutes,
+    functionReceiptsRoute,
     projectWebhooksRoute,
     projectMemoryRoute,
   ]),

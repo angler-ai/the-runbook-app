@@ -177,7 +177,12 @@ async fn person<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value), 
     let wall = backends.wall_clock_ms();
     match path {
         "/v1/orgs/{org}/runner" => {
-            let status = store.status(&org, wall).await.map_err(runner_error)?;
+            let mut status = store.status(&org, wall).await.map_err(runner_error)?;
+            for runner in &mut status.runners {
+                if let Some(capability) = &mut runner.functions {
+                    capability.bindings.clear();
+                }
+            }
             Ok((200, serde_json::to_value(status).map_err(storage)?))
         }
         "/v1/orgs/{org}/runner/bootstrap-tokens" => {
@@ -527,6 +532,17 @@ pub(crate) async fn heartbeat<B: Backends>(
     principal: &RunnerPrincipal,
 ) -> Result<(u16, Value), Error> {
     let request: RunnerHeartbeatRequest = decode(r)?;
+    if request.runners.iter().any(|runner| {
+        runner.functions.as_ref().is_some_and(|c| {
+            c.catalog.len() > 128
+                || c.environments.len() > 128
+                || c.bindings.len() > 100
+                || c.bindings.values().any(|list| list.len() > 100)
+                || serde_json::to_vec(c).map_or(true, |body| body.len() > 256 * 1024)
+        })
+    }) {
+        return Err((422, "runner.function_capability_limit"));
+    }
     // The install's and each runner's release replace the recorded ones (upgrades): a release name only.
     let versions = std::iter::once(&request.version)
         .chain(request.runners.iter().map(|runner| &runner.version));

@@ -291,6 +291,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             .iter()
             .map(|row| {
                 Ok(RunnerView {
+                    functions: None,
                     kind: parse(row.text(8)?)?,
                     id: parse(row.text(0)?)?,
                     name: row.text(1)?.into(),
@@ -488,7 +489,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
         project: Option<&ProjectId>,
         after: Option<(i64, &StepRunId)>,
         limit: u64,
-        decision_since: Option<i64>,
+        protocols: runbook_core::runners::ReadyProtocols,
     ) -> Result<Vec<ReadyStepView>, RunnerError> {
         let limit = i64::try_from(limit).map_err(|_| store(D1Error::Range))?;
         self.db.all(prepare(concat!(
@@ -503,11 +504,12 @@ impl<D: D1> RunnerStore for D1Runners<D> {
              AND ", crate::agent_directory::group_allows!("a.group_id", "r.project_id"), "
              ORDER BY r.ready_at_ms, r.step_run_id LIMIT ?6")
         ).bind(install.as_str()).bind(group.as_str()).bind(project.map(ProjectId::as_str))
-            .bind(after.map(|(at, _)| at)).bind(after.map(|(_, id)| id.as_str())).bind(limit).bind(decision_since))
+            .bind(after.map(|(at, _)| at)).bind(after.map(|(_, id)| id.as_str())).bind(limit).bind(protocols.decision_since))
             .await.map_err(store)?.iter().map(|row| {
                 let decision = row.optional_text(6)?.as_deref().map(serde_json::from_str).transpose()
                     .map_err(|_| D1Error::Range)?;
                 Ok(ReadyStepView {
+                    function: None,
                     kind: if decision.is_some() { RunnerWorkKind::Decision } else { RunnerWorkKind::Step },
                     decision,
                     step_run_id: parse(row.text(0)?)?, execution_id: parse(row.text(1)?)?, project_id: parse(row.text(2)?)?,

@@ -106,6 +106,7 @@ pub struct ActorWork<S: SessionStore> {
     /// R0-4: the agent version a runner's claim pins (set by
     /// `grants::runner_claim` only).
     pub(crate) runner_pin: Option<String>,
+    pub(crate) function_claim: bool,
     pub(crate) runner_trace: Option<String>,
 }
 
@@ -186,7 +187,9 @@ async fn actor_inputs(
     Ok((record, compiled))
 }
 
-fn rebuild<S: SessionStore>(
+/// Rebuild actor work from the snapshot and time obtained by an adapter
+/// holding the execution lock in a larger transaction.
+pub fn rebuild<S: SessionStore>(
     store: &S,
     session: S::Session,
     snapshot: StoredExecution,
@@ -216,6 +219,7 @@ fn rebuild<S: SessionStore>(
         record,
         memory: vec![],
         runner_pin: None,
+        function_claim: false,
         runner_trace: None,
     })
 }
@@ -316,9 +320,24 @@ impl<S: SessionStore> ActorWork<S> {
     /// LANG3: the commit this work would make, for another transaction to
     /// apply as a plain CAS commit (fenced by `expected_sequence`). The
     /// session is closed without writing.
-    pub(crate) fn into_commit(mut self) -> ExecutionCommit {
+    pub fn into_commit(mut self) -> ExecutionCommit {
         self.batch(vec![], vec![])
     }
+    pub(crate) fn into_replay_commit<T: serde::Serialize>(
+        mut self,
+        claims: Vec<crate::ClaimWrite>,
+        replay: Option<&Replay>,
+        operation: &str,
+        value: &T,
+    ) -> Result<ExecutionCommit, ActorError> {
+        let records = replay
+            .map(|r| r.record(operation, &self.runtime.state.id, self.at_ms(), value))
+            .transpose()?
+            .into_iter()
+            .collect();
+        Ok(self.batch(claims, records))
+    }
+
     fn batch(
         &mut self,
         claims: Vec<crate::ClaimWrite>,

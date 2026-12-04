@@ -36,7 +36,8 @@ pub(crate) fn handles(r: &Request) -> bool {
         && r.body.get("dry_run").and_then(Value::as_bool) == Some(true)
         && crate::directory::match_path(PUSH, &r.path).is_some()
     {
-        return false;
+        return r.body.get("dependencies").is_some()
+            || crate::function_edition::sync_uses_functions(&r.body);
     }
     recognizes_new(&r.path)
         || [PUSH, DETACH]
@@ -48,6 +49,14 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
     /// Dispatch Git sync using the host's authoritative Git writer.
     pub async fn handle_git(&self, r: &Request) -> Response {
         render(r, self.dispatch_git(r).await)
+    }
+
+    /// Native Git requests may resolve function pins against authenticated
+    /// heartbeat facts. Storage repeats the eligibility checks at promotion.
+    pub fn with_function_registry(mut self, registry: RunnerStatusView) -> Self {
+        self.functions_supported = true;
+        self.function_registry = Some(registry);
+        self
     }
 
     async fn dispatch_git(&self, r: &Request) -> Result<StoredResponse, Error> {
@@ -123,21 +132,71 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             org_id: snapshot.org_id.clone(),
             project_id: project.clone(),
         });
+        let function_planning = if path == PUSH
+            && (crate::function_edition::sync_uses_functions(&r.body)
+                || self.functions_supported && r.body.get("dependencies").is_some())
+        {
+            if !self.functions_supported {
+                return Err(crate::function_edition::unsupported(
+                    &r.request_id,
+                    "Function steps and Git dependency uploads",
+                ));
+            }
+            let b: SyncRequest = parse(r, &r.body)?;
+            git_dependencies::prepare(r, &b, r.body.get("dependencies"), &store, &principal, now)
+                .await?
+        } else {
+            None
+        };
         if dry_run {
+            if let Some(planning) = &function_planning {
+                let b: SyncRequest = parse(r, &r.body)?;
+                let plan = self
+                    .git_push_plan(r, &snapshot, &project, &store, &b, Some(planning))
+                    .await?;
+                planning
+                    .dependencies
+                    .validate_local_skills(&plan)
+                    .map_err(|e| git_error_response(r, e))?;
+                return Ok(response(
+                    200,
+                    json!({
+                        "dry_run":true,"commit_sha":b.commit_sha,"branch":b.branch,
+                        "runbooks":plan.items.iter().map(|item| json!({"path":item.path,
+                            "slug":item.slug,"action":item.action,"runbook_id":item.runbook_id})).collect::<Vec<_>>(),
+                        "dependencies":dependency_view(&planning.dependencies),
+                        "blockers":*planning.blockers.borrow(),
+                    }),
+                ));
+            }
             return match self.sync_plan(r, &snapshot, &project, &store).await? {
                 sync::SyncPlan::Answer(answer) => Ok(answer),
                 sync::SyncPlan::Commit(_) => Err(error(r, 503, git_error::UNAVAILABLE)),
             };
         }
         if r.method == "GET" {
-            return git_read(r, path, params, rb.as_ref(), &store, can_decide).await;
+            let mut answer = git_read(r, path, params, rb.as_ref(), &store, can_decide).await?;
+            if path == REVIEW {
+                let batch: GitBatchId = parse_id(r, &params["batch"])?;
+                if let Some(dependencies) = store
+                    .git_review_dependencies(&batch)
+                    .await
+                    .map_err(|e| git_error_response(r, e))?
+                {
+                    answer.body["dependencies"] = dependency_view(&dependencies);
+                    if !dependencies.blockers.is_empty() {
+                        answer.body["blockers"] = json!(dependencies.blockers);
+                    }
+                }
+            }
+            return Ok(answer);
         }
         let context = GitMutationContext {
             directory_revision: snapshot.revision,
             actor: audit_actor(&principal),
             now_ms: now,
         };
-        let replay = git_replay(r, path, params, &project, principal)?;
+        let replay = git_replay(r, path, params, &project, principal.clone())?;
         let command = match path {
             PUSH => {
                 let b: SyncRequest = parse(r, &r.body)?;
@@ -161,23 +220,32 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                 };
                 // A known key or position can replay a terminal batch without
                 // loading or compiling against today's catalog or secret pins.
-                match store
-                    .commit_git(
-                        context.clone(),
-                        replay.clone(),
-                        GitProjectCommand::Submit {
-                            submission: submission.clone(),
-                            plan: None,
-                        },
-                    )
-                    .await
-                    .map_err(|e| git_error_response(r, e))?
+                let probe = GitProjectCommand::Submit {
+                    submission: submission.clone(),
+                    plan: None,
+                };
+                match commit(
+                    r,
+                    &store,
+                    context.clone(),
+                    replay.clone(),
+                    probe,
+                    function_planning.as_ref(),
+                )
+                .await?
                 {
                     GitCommitResult::Committed(answer) => return Ok(answer),
                     GitCommitResult::PlanRequired => {}
                 }
                 let plan = self
-                    .git_push_plan(r, &snapshot, &project, &store, &b)
+                    .git_push_plan(
+                        r,
+                        &snapshot,
+                        &project,
+                        &store,
+                        &b,
+                        function_planning.as_ref(),
+                    )
                     .await?;
                 GitProjectCommand::Submit {
                     submission,
@@ -191,6 +259,28 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                 decision.reason = validate_review_decision(&decision)
                     .map_err(|e| git_error_response(r, e))?
                     .map(str::to_owned);
+                if decision.decision == GitReviewDecision::Approve
+                    && store
+                        .git_review_dependencies(&batch_id)
+                        .await
+                        .map_err(|e| git_error_response(r, e))?
+                        .is_some_and(|dependencies| dependencies.function_policy_revision.is_some())
+                {
+                    use runbook_core::function_store::FunctionStore;
+                    let policy = store
+                        .functions()
+                        .ok_or_else(|| error(r, 503, "function.storage_unavailable"))?
+                        .function_policy()
+                        .await
+                        .map_err(|e| store_error(r, e))?;
+                    let actor = approver.as_ref().expect("decision gate");
+                    let role = snapshot.project_role(&project, actor);
+                    if role != Some(ProjectRole::Admin)
+                        && !(policy.editors_can_publish && role == Some(ProjectRole::Editor))
+                    {
+                        return Err(error(r, 403, "function.publish_forbidden"));
+                    }
+                }
                 GitProjectCommand::Decide {
                     batch_id,
                     expected_revision,
@@ -224,6 +314,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                         &store,
                         rb.expect("runbook route"),
                         request,
+                        &principal,
+                        now,
                     )
                     .await?;
                 GitProjectCommand::Propose(Box::new(proposal))
@@ -248,16 +340,22 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             }
             _ => return Err(error(r, 404, "resource.not_found")),
         };
-        match store
-            .commit_git(context, replay, command)
-            .await
-            .map_err(|e| git_error_response(r, e))?
+        match commit(
+            r,
+            &store,
+            context,
+            replay,
+            command,
+            function_planning.as_ref(),
+        )
+        .await?
         {
             GitCommitResult::Committed(answer) => Ok(answer),
             GitCommitResult::PlanRequired => Err(error(r, 503, git_error::UNAVAILABLE)),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_proposal(
         &self,
         r: &Request,
@@ -266,6 +364,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
         store: &F::Store,
         rb: RunbookId,
         request: GitProposalRequest,
+        principal: &Principal,
+        now: i64,
     ) -> Result<GitProposalWrite, Error> {
         let supplied = if_match(r)?;
         if request.proposal_id.is_some() && request.supersedes_proposal_id.is_some() {
@@ -345,14 +445,63 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             None
         };
         self.source_limit(r, &source)?;
-        let context = self.compile_context(r, s, project, store, &source).await?;
-        runbook_core::publish::prepare(
-            &record.slug,
-            &source,
-            &context,
-            parse_id(r, &format!("rbv_{}", r.new_id))?,
-        )
-        .map_err(|diagnostics| diagnostics_error(r, diagnostics))?;
+        creation_slug(
+            r,
+            &CreateRunbookRequest {
+                source: source.clone(),
+                slug: Some(record.slug.clone()),
+            },
+        )?;
+        let uses_functions = crate::function_edition::source_uses_functions(&source);
+        if uses_functions || !request.dependencies.is_empty() {
+            if !self.functions_supported {
+                return Err(crate::function_edition::unsupported(
+                    &r.request_id,
+                    "Function steps and Git proposal attachments",
+                ));
+            }
+            let path = git_base
+                .as_ref()
+                .map(|base| base.path.clone())
+                .unwrap_or_else(|| format!("{}.yaml", record.slug));
+            let manifest =
+                git_dependencies::proposal_manifest(r, &source, &path, &request.dependencies)?;
+            let input: SyncRequest = parse(
+                r,
+                &json!({"files":[{"path":path,"source":source}], "dry_run":true}),
+            )?;
+            let planning =
+                git_dependencies::prepare(r, &input, Some(&manifest), store, principal, now)
+                    .await?
+                    .expect("dependency manifest supplied");
+            let plan = self
+                .git_push_plan(r, s, project, store, &input, Some(&planning))
+                .await?;
+            if planning.dependencies.skills.values().any(|upload| {
+                !plan
+                    .items
+                    .iter()
+                    .filter_map(|item| item.publication.as_ref())
+                    .any(|publication| {
+                        publication
+                            .pins
+                            .skills
+                            .values()
+                            .any(|hash| hash == &upload.version.hash)
+                    })
+            }) {
+                return Err(error(r, 422, "git_sync.invalid_dependency"));
+            }
+        } else {
+            let context = self.compile_context(r, s, project, store, &source).await?;
+            runbook_core::publish::prepare(
+                &record.slug,
+                &source,
+                &context,
+                parse_id(r, &format!("rbv_{}", r.new_id))?,
+            )
+            .map_err(|diagnostics| diagnostics_error(r, diagnostics))?;
+        }
         let proposal_id = match request.proposal_id {
             Some(id) => id,
             None => parse_id(r, &format!("gsp_{}", r.new_id))?,
@@ -366,6 +515,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             base_version_id,
             git_base,
             source,
+            dependencies: request.dependencies,
             summary: request.summary,
         })
     }
@@ -428,6 +578,43 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             git_policy_etag(&snapshot.org_id, view.revision),
         ))
     }
+}
+
+async fn commit(
+    r: &Request,
+    store: &impl GitSyncStore,
+    context: GitMutationContext,
+    replay: RequestReplay,
+    command: GitProjectCommand,
+    planning: Option<&git_dependencies::Planning>,
+) -> Result<GitCommitResult, Error> {
+    if let Some(planning) = planning {
+        let mut dependencies = planning.dependencies.clone();
+        dependencies.blockers = planning
+            .blockers
+            .borrow()
+            .iter()
+            .map(|blocker| parse(r, blocker))
+            .collect::<Result<_, _>>()?;
+        store
+            .commit_git_dependencies(context, replay, command, dependencies)
+            .await
+    } else {
+        store.commit_git(context, replay, command).await
+    }
+    .map_err(|e| git_error_response(r, e))
+}
+
+fn dependency_view(dependencies: &GitDependencies) -> Value {
+    json!({
+        "functions":dependencies.functions.iter().map(|(path, candidate)| json!({
+            "path":path,"version":candidate.entry.version,"previous_head":candidate.expected_head,
+            "source":candidate.source,"contract":candidate.entry.contract,
+        })).collect::<Vec<_>>(),
+        "skills":dependencies.skills.iter().map(|(path, candidate)| json!({
+            "path":path,"digest":hex(&candidate.version.hash),"previous_head":candidate.expected_head.as_ref().map(|d| hex(d)),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 async fn git_read(
@@ -611,7 +798,13 @@ pub(super) fn git_error_response(r: &Request, e: GitStoreError) -> Error {
         GitStoreError::BodiesExpired => (410, git_error::BODIES_EXPIRED),
         GitStoreError::Unavailable => (503, git_error::UNAVAILABLE),
     };
-    error(r, status, code)
+    let mut response = error(r, status, code);
+    if code == "function.git_review_requires_pins" {
+        response.body["detail"] = json!(
+            "Resolve the publication blockers and submit the same Git batch with --retry-batch to review the exact function pins."
+        );
+    }
+    response
 }
 
 pub(super) fn version_source_etag(version: &VersionId) -> String {

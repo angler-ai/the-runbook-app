@@ -222,17 +222,23 @@ async function instantiate(wasm: URL): Promise<Redaction> {
 }
 
 /** Redact keys and decoded strings, including values in nested tool results. */
-export function redactValue(value: unknown, redact: (text: string) => string, depth = 0): unknown {
-  if (depth > 64) return '[TRUNCATED]';
+export function redactValue(value: unknown, redact: (text: string) => string, depth = 0, strict = false): unknown {
+  if (depth > 64) {
+    if (strict) throw new Error('redaction depth exceeded');
+    return '[TRUNCATED]';
+  }
   if (typeof value === 'string') return redact(value);
   if (typeof value === 'number' || typeof value === 'boolean') {
+    if (strict && typeof value === 'number' && !Number.isFinite(value)) throw new Error('invalid JSON number');
     const text = String(value);
     const masked = redact(text);
     return masked === text ? value : masked;
   }
-  if (Array.isArray(value)) return value.map((entry) => redactValue(entry, redact, depth + 1));
+  if (Array.isArray(value)) return value.map((entry) => redactValue(entry, redact, depth + 1, strict));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [redact(key), redactValue(entry, redact, depth + 1)]));
+    const entries = Object.entries(value).map(([key, entry]) => [redact(key), redactValue(entry, redact, depth + 1, strict)] as const);
+    if (strict && new Set(entries.map(([key]) => key)).size !== entries.length) throw new Error('redaction key collision');
+    return Object.fromEntries(entries);
   }
   return value;
 }

@@ -1112,3 +1112,99 @@ fn git_review_retries(check_dependencies: bool) {
         Ok(())
     });
 }
+
+#[test]
+fn function_library_replay_and_pin_retention() {
+    run(runbook_store_conformance::functions::library_replay_and_pin_retention(&MemoryFactory));
+}
+
+#[test]
+fn function_fenced_receipt_and_completion() {
+    run(runbook_store_conformance::functions::fenced_receipt_and_completion(&MemoryFactory));
+}
+
+#[test]
+fn function_git_candidates_promote_together() {
+    use runbook_core::{
+        directory::{
+            DirectoryCommit, DirectoryMutation, DirectoryStore, ProjectRecord,
+            memory::MemoryDirectory,
+        },
+        git_sync::{GitMutationContext, GitSyncFactory},
+        store::memory::{MemoryAuthoring, MemoryExecutionStore},
+    };
+    use runbook_store_conformance::{directory::user, functions, scope};
+    run(async {
+        let scope = scope(1);
+        let directory = MemoryDirectory::default();
+        directory
+            .commit(DirectoryCommit {
+                org_id: scope.org_id.clone(),
+                expected_revision: 0,
+                mutations: vec![
+                    DirectoryMutation::CreateOrganization {
+                        title: "Test".into(),
+                    },
+                    DirectoryMutation::CreateProject(ProjectRecord {
+                        id: scope.project_id.clone(),
+                        org_id: scope.org_id.clone(),
+                        slug: "test".into(),
+                        title: "Test".into(),
+                    }),
+                ],
+            })
+            .await
+            .unwrap();
+        let store = MemoryExecutionStore::empty(scope.clone(), 0);
+        let factory = MemoryAuthoring::new(store.clone(), directory);
+        functions::git_candidates_promote_together(
+            &factory.git_scoped(scope),
+            GitMutationContext {
+                directory_revision: 1,
+                actor: runbook_model::GitActor {
+                    kind: "human".into(),
+                    id: user(1).to_string(),
+                },
+                now_ms: 10,
+            },
+            || store.fail_after(runbook_core::WriteStage::Events),
+        )
+        .await;
+        Ok(())
+    });
+}
+
+#[test]
+fn function_archive_restore_is_fenced() {
+    use runbook_core::{
+        directory::memory::MemoryDirectory, portable, store::memory::MemoryExecutionStore,
+        webhooks::memory::MemoryWebhooks,
+    };
+    use runbook_store_conformance::functions::{assert_function_restore, function_backup_fixture};
+    run(async {
+        let (data, backup, pin) = function_backup_fixture().await;
+        let archive = portable::encode(&data, 100).unwrap();
+        assert!(portable::decode(&archive).is_err());
+        let (_, decoded) = portable::decode_native(&archive).unwrap();
+        assert_eq!(decoded, data);
+        for protected in [false, true] {
+            let store = MemoryExecutionStore::empty(data.scope.clone(), 200);
+            portable::memory::import_with_receipts(
+                &store,
+                &MemoryDirectory::default(),
+                &MemoryWebhooks::new(200),
+                &decoded,
+                Default::default(),
+                protected.then_some(&backup),
+            )
+            .unwrap();
+            assert_function_restore(&store, &backup, &pin, protected).await;
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn function_admission_requires_a_native_store() {
+    run(runbook_store_conformance::functions::memory_refuses_native_function_claims());
+}

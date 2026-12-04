@@ -312,6 +312,51 @@ impl PostgresExecutionStore {
 }
 
 impl CatalogStore for PostgresExecutionStore {
+    async fn admit_function_start(
+        &self,
+        runbook: &runbook_spec::CompiledRunbook,
+        preview: bool,
+    ) -> Result<(), StoreError> {
+        use runbook_core::function_store::FunctionStore;
+        if preview {
+            return Err(StoreError::InvalidBatch("function.preview_not_allowed"));
+        }
+        let policy = self.function_policy().await?;
+        if !policy.enabled {
+            return Err(StoreError::InvalidBatch("function.beta_disabled"));
+        }
+        let conn = self.pool.get().await.map_err(connection)?;
+        let c = conn.client();
+        let registry =
+            crate::runners::registry_status(c, &self.scope.org_id, crate::functions::now(c).await?)
+                .await
+                .map_err(|_| StoreError::Backend("runner.unavailable"))?;
+        for (_, task) in runbook.ir().function_feature_tasks() {
+            let pin = task
+                .function
+                .as_ref()
+                .and_then(|step| step.execution.as_ref())
+                .ok_or(StoreError::InvalidBatch("function.admission_unavailable"))?;
+            if policy.group_id.as_deref() != Some(&pin.group_id)
+                || policy.writes_blocked
+                    && pin
+                        .connections
+                        .values()
+                        .any(|binding| binding.permits_mutation)
+            {
+                return Err(StoreError::InvalidBatch("function.policy_changed"));
+            }
+            if runbook_core::function_admission::image_retired(
+                &registry,
+                &pin.group_id,
+                &pin.environment,
+            ) {
+                return Err(StoreError::InvalidBatch("spec.function_image_retired"));
+            }
+        }
+        Ok(())
+    }
+
     async fn read_draft(&self, key: &str) -> Result<Option<DraftRevision>, StoreError> {
         let [org, project] = self.tenant();
         let conn = self.pool.get().await.map_err(connection)?;
@@ -590,6 +635,18 @@ impl CatalogStore for PostgresExecutionStore {
             })
             .collect()
     }
+    async fn archive_function_library(
+        &self,
+        pins: &[runbook_model::function::FunctionVersionPin],
+    ) -> Result<Option<runbook_core::portable::PortableFunctionLibrary>, StoreError> {
+        self.transaction(crate::execution::SNAPSHOT_READ, async |c| {
+            crate::functions::archive_library(c, &self.scope, pins)
+                .await
+                .map(Some)
+        })
+        .await
+    }
+
     async fn version_record(
         &self,
         runbook_id: &runbook_model::RunbookId,

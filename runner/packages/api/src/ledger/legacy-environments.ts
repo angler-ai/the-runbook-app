@@ -14,7 +14,7 @@ export async function attributeLegacySlots(pool: pg.Pool, orgId: string, require
       return;
     }
     const { rows: slots } = await client.query<{ id: string }>(
-      `UPDATE slots SET environment_id=$1 WHERE environment_id IS NULL AND released_at IS NULL RETURNING id`,
+      `UPDATE slots SET environment_id=$1 WHERE environment_id IS NULL AND released_at IS NULL AND agent_id <> 'function' RETURNING id`,
       [environment.id]);
     if (!slots.length) return;
     await client.query(

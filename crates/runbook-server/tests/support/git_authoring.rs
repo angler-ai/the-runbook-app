@@ -303,6 +303,7 @@ impl Store {
         let review_url =
             (state == GitSyncState::Pending).then(|| format!("/reviews/{}", plan.batch_id));
         let mut view = GitReviewView {
+            blockers: Vec::new(),
             can_decide: false,
             review: GitReviewSummary {
                 project_id: self.scope.project_id.clone(),
@@ -667,6 +668,7 @@ impl GitSyncStore for Store {
                     GitProposalWork {
                         proposal: view,
                         source: write.source,
+                        dependencies: write.dependencies,
                     },
                 );
                 (answer, None)

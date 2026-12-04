@@ -120,6 +120,10 @@ pub struct RunnerAgents {
 pub trait AuthoringStore {
     type Catalog: CatalogStore + BlobStore;
     fn catalog(&self) -> &Self::Catalog;
+    fn functions(&self) -> Option<&impl crate::function_store::FunctionStore> {
+        None::<&crate::store::memory::MemoryExecutionStore>
+    }
+
     /// R0-3: the project's agent directory and default agent. Hosts
     /// without a runner registry have none.
     fn runner_agents(&self) -> impl Future<Output = Result<RunnerAgents, StoreError>> {

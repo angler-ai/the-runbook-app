@@ -1,0 +1,61 @@
+// Wire shapes also consumed by the browser.
+export const FUNCTION_PROTOCOL = 1;
+
+export type RuntimeProfile = 'python@3.12' | 'python@3.13' | 'node@24' | 'node@26';
+export interface FunctionRuntime {
+  profile: RuntimeProfile;
+  release: string;
+  interpreter_path: string;
+}
+export interface FunctionEnvironmentPin {
+  environment_id: string;
+  environment_version: number;
+  profile: RuntimeProfile;
+  release: string;
+  image_digest: string;
+}
+export interface FunctionConnectionPin {
+  connection_id: string;
+  fingerprint: string;
+  privilege: 'read' | 'write' | 'destructive';
+  permits_mutation: boolean;
+}
+export interface ReviewedFunctionBinding { pin: FunctionConnectionPin; rules: unknown }
+export interface FunctionExecutionPin {
+  group_id: string;
+  environment_name?: string;
+  environment: FunctionEnvironmentPin;
+  connections: Record<string, FunctionConnectionPin>;
+}
+export interface FunctionClaimCapability {
+  protocol_version: typeof FUNCTION_PROTOCOL;
+  project_id: string;
+  purpose: { kind: 'published'; version_id: string } | { kind: 'draft_test'; draft_digest: string };
+  claim_id: string;
+  generation: number;
+  code_digest: string;
+  execution: FunctionExecutionPin;
+  deadline_ms: number;
+}
+export interface FunctionOperation { reference: string; provider_ref?: string }
+export interface FunctionArtifact {
+  source: string;
+  inputs: Record<string, unknown>;
+  input_schema: object;
+  output_schema: object;
+  operation: FunctionOperation | null;
+}
+export interface FunctionCatalogEntry {
+  pin: FunctionEnvironmentPin;
+  name: string;
+  status: 'available' | 'deprecated' | 'missing' | 'retired';
+  replacement?: string;
+  removal_at?: string;
+  default?: boolean;
+}
+export interface FunctionRunnerCapability {
+  protocol_version: typeof FUNCTION_PROTOCOL;
+  environments: FunctionEnvironmentPin[];
+  catalog?: FunctionCatalogEntry[];
+  bindings?: Record<string, Record<string, ReviewedFunctionBinding>>;
+}

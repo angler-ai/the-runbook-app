@@ -201,3 +201,27 @@ fn step_evidence_and_report_refuse_file_in_credential_store() {
     refused(&o);
     assert!(server.join().unwrap().is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn function_push_refuses_a_disguised_link_to_a_stored_credential() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![]);
+    let pair = install(home.path(), &host);
+    let file = home.path().join("check.py");
+    std::fs::hard_link(pair, &file).unwrap();
+    let o = cli(
+        &host,
+        home.path(),
+        &["function", "push", file.to_str().unwrap()],
+        &[("RUNBOOK_TOKEN", PAT)],
+    );
+    refused(&o);
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| request_line(request).starts_with("GET /.well-known/runbook "))
+    );
+}

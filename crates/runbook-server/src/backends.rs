@@ -18,6 +18,7 @@ use runbook_store_postgres::{
     DatabaseConfig, PostgresAuthoring, PostgresCredentials, PostgresDirectory,
     PostgresExecutionStore, PostgresWebhooks,
 };
+use serde_json::Value;
 use std::sync::Arc;
 
 /// One image through the pipeline at a time per server (UP2 fixes): a
@@ -182,6 +183,94 @@ impl Backends for PostgresBackends {
             objects: self.objects.clone(),
         }
     }
+    fn supports_functions(&self) -> bool {
+        true
+    }
+
+    async fn function_bindings(
+        &self,
+        scope: &TenantScope,
+        group: &str,
+    ) -> Result<
+        std::collections::BTreeMap<String, runbook_core::function_admission::ReviewedBinding>,
+        StoreError,
+    > {
+        use runbook_core::runners::RunnerStore;
+        let now = self.wall_clock_ms();
+        let registry = self
+            .runners()
+            .status(&scope.org_id, now)
+            .await
+            .map_err(|_| StoreError::Backend("runner.unavailable"))?;
+        Ok(runbook_core::function_admission::group_bindings(
+            &registry,
+            &scope.project_id,
+            group,
+            now,
+        ))
+    }
+
+    async fn queue_function_test(
+        &self,
+        scope: &TenantScope,
+        draft: runbook_core::function_admission::DraftFunctionTest,
+    ) -> Result<Value, StoreError> {
+        self.execution(scope.clone())
+            .queue_function_test(draft)
+            .await
+    }
+
+    async fn function_test_result(
+        &self,
+        scope: &TenantScope,
+        actor: &UserId,
+        id: &str,
+    ) -> Result<Value, StoreError> {
+        self.execution(scope.clone())
+            .function_test_result(actor, id)
+            .await
+    }
+
+    async fn load_function_test(
+        &self,
+        org: &OrganizationId,
+        id: &str,
+    ) -> Result<
+        Option<(
+            TenantScope,
+            runbook_core::function_admission::DraftFunctionTest,
+            runbook_core::function_admission::DraftTestState,
+        )>,
+        StoreError,
+    > {
+        runbook_api::backends::org_store(self, org)
+            .load_function_test(id)
+            .await
+    }
+
+    async fn update_function_test(
+        &self,
+        scope: &TenantScope,
+        draft: &runbook_core::function_admission::DraftFunctionTest,
+        update: runbook_core::function_admission::DraftTestUpdate,
+    ) -> Result<Value, StoreError> {
+        self.execution(scope.clone())
+            .update_function_test(draft, update)
+            .await
+    }
+
+    fn receipt_detail_retention_ms(&self, project: &runbook_model::ProjectId) -> i64 {
+        let live_days = self.retention.policy_for(project).live_days.unwrap_or(30);
+        i64::from(live_days.min(30)) * 24 * 3_600_000
+    }
+
+    fn operation_receipts(
+        &self,
+        scope: &TenantScope,
+    ) -> Option<impl runbook_core::operation_receipts::OperationReceiptStore> {
+        Some(self.execution(scope.clone()))
+    }
+
     fn authoring(&self) -> PostgresAuthoring {
         PostgresAuthoring::new(self.config.clone())
     }
@@ -190,16 +279,27 @@ impl Backends for PostgresBackends {
         request: &runbook_api::Request,
         limits: &runbook_api::authoring::AuthoringLimits,
     ) -> Option<runbook_api::problem::Response> {
-        Some(
-            runbook_api::authoring::AuthoringService::new(
-                self.directory(),
-                self.credentials(),
-                self.authoring(),
-                limits.clone(),
-            )
-            .handle_git(request)
-            .await,
-        )
+        let mut authoring = runbook_api::authoring::AuthoringService::new(
+            self.directory(),
+            self.credentials(),
+            self.authoring(),
+            limits.clone(),
+        );
+        if request.path.ends_with("/sync")
+            && (request.body.get("dependencies").is_some()
+                || runbook_api::function_edition::sync_uses_functions(&request.body))
+            && let Ok(credential) = request.credential_record(&self.credentials()).await
+        {
+            use runbook_core::runners::RunnerStore;
+            if let Ok(registry) = self
+                .runners()
+                .status(&credential.org_id, self.wall_clock_ms())
+                .await
+            {
+                authoring = authoring.with_function_registry(registry);
+            }
+        }
+        Some(authoring.handle_git(request).await)
     }
 
     async fn published_versions(
@@ -482,6 +582,47 @@ impl Backends for PostgresBackends {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn receipt_details_follow_project_live_retention_up_to_thirty_days() {
+        let mut server = crate::config::ServerConfig::new(
+            DatabaseConfig::from_values(Some("postgres://unused@localhost/unused".into()), None)
+                .unwrap(),
+            "https://runbooks.example",
+            "127.0.0.1:1",
+        )
+        .unwrap();
+        let shorter: runbook_model::ProjectId = "prj_00000000000000000000000001".parse().unwrap();
+        let unlimited: runbook_model::ProjectId = "prj_00000000000000000000000002".parse().unwrap();
+        let inherited = "prj_00000000000000000000000003".parse().unwrap();
+        server.retention.defaults.live_days = Some(40);
+        server.retention.projects.insert(
+            shorter.clone(),
+            crate::config::PolicyOverride {
+                live_days: Some(Some(7)),
+                ..Default::default()
+            },
+        );
+        server.retention.projects.insert(
+            unlimited.clone(),
+            crate::config::PolicyOverride {
+                live_days: Some(None),
+                ..Default::default()
+            },
+        );
+        let backends =
+            PostgresBackends::new(&server, Arc::new(tokio::sync::Semaphore::new(1)), None);
+        assert_eq!(
+            backends.receipt_detail_retention_ms(&shorter),
+            7 * 86_400_000
+        );
+        for project in [unlimited, inherited] {
+            assert_eq!(
+                backends.receipt_detail_retention_ms(&project),
+                30 * 86_400_000
+            );
+        }
+    }
+
     /// CF0 review 3: the router's future for one request stays small, so a
     /// deep poll chain (an `/mcp` message calling the router) fits the
     /// worker's stack, and wasm's. Each area's future is boxed in

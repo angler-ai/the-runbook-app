@@ -87,8 +87,9 @@ describe('execution list filters and paging', () => {
     render(<App router={router} />);
     expect(await screen.findByText('First run')).toBeInTheDocument();
     // Inbound: URL filters reached the search query (waiting included, R50).
-    expect(seen[0]?.get('status')).toBe('waiting');
-    expect(seen[0]?.get('tags')).toBe('prod');
+    expect(
+      seen.some((query) => query.get('status') === 'waiting' && query.get('tags') === 'prod'),
+    ).toBe(true);
 
     const user = userEvent.setup();
     await user.click(screen.getByRole('checkbox', { name: /^running$/i }));

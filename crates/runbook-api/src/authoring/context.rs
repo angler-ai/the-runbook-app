@@ -121,6 +121,25 @@ pub(super) struct CompileFacts {
 }
 
 impl CompileFacts {
+    pub(super) fn add_git_skills(
+        &mut self,
+        dependencies: &runbook_core::git_sync::GitDependencies,
+    ) {
+        for upload in dependencies.skills.values() {
+            let skill = &upload.version;
+            self.directory.skills.retain(|existing| {
+                existing.name != skill.name && existing.reference != skill.provenance.reference
+            });
+            self.directory
+                .skills
+                .push(runbook_spec::authoring::LatestSkill {
+                    name: skill.name.clone(),
+                    reference: skill.provenance.reference.clone(),
+                    hash: skill.hash,
+                });
+        }
+    }
+
     pub(super) fn context(
         &self,
         r: &Request,

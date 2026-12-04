@@ -54,6 +54,7 @@ enum Kind {
     Set,
     End,
     Call,
+    Run,
 }
 
 const NODE_KEYS: &[&str] = &[
@@ -99,6 +100,9 @@ const NODE_KEYS: &[&str] = &[
     "end",
     "call",
     "retry",
+    "run",
+    "environment",
+    "idempotency_key",
 ];
 
 fn supported(kind: Kind) -> &'static [&'static str] {
@@ -113,6 +117,7 @@ fn supported(kind: Kind) -> &'static [&'static str] {
             "vars",
             "defaults",
             "skills",
+            "functions",
             "agents",
             "steps",
             "finally",
@@ -197,6 +202,7 @@ fn supported(kind: Kind) -> &'static [&'static str] {
         Set => &["vars", "fields"],
         End => &["status", "message"],
         Call => &["runbook", "version", "with", "outputs"],
+        Run => &["script", "function", "runtime", "inputs"],
     }
 }
 
@@ -205,6 +211,20 @@ fn special(kind: Kind) -> &'static [(&'static str, Expect)] {
     use Kind::*;
     match kind {
         Agents => &[("dispatch", Rejected("spec.agents_dispatch_removed"))],
+        Run => &[
+            ("call", Rejected("spec.function_step_conflict")),
+            ("steps", Rejected("spec.function_step_conflict")),
+            ("catch", Rejected("spec.function_step_conflict")),
+            ("finally", Rejected("spec.function_step_conflict")),
+            ("parallel", Rejected("spec.function_step_conflict")),
+            ("foreach", Rejected("spec.function_step_conflict")),
+            ("loop", Rejected("spec.function_step_conflict")),
+            ("switch", Rejected("spec.function_step_conflict")),
+            ("approval", Rejected("spec.function_step_conflict")),
+            ("wait", Rejected("spec.function_step_conflict")),
+            ("set", Rejected("spec.function_step_conflict")),
+            ("end", Rejected("spec.function_step_conflict")),
+        ],
         Agent => &[
             ("tools", Preserved),
             ("commands", Preserved),
@@ -350,6 +370,7 @@ fn universe() -> BTreeSet<&'static str> {
         Set,
         End,
         Call,
+        Run,
     ];
     let mut keys: BTreeSet<&str> = EXTRA_KEYS.iter().copied().collect();
     for kind in kinds {
@@ -441,6 +462,9 @@ fn contexts() -> Vec<(String, Kind)> {
             ("/approval/on_timeout", TimeoutPolicy),
             ("/set", Set),
             ("/end", End),
+            ("/run", Run),
+            ("/run/inputs", Declarations),
+            ("/run/inputs/prop", Declaration { field: false }),
             ("/call", Call),
             ("/call/outputs", Declarations),
             ("/call/outputs/o", Declaration { field: false }),
@@ -824,6 +848,7 @@ fn every_rejected_key_in_every_context_fails_publication_at_its_pointer() {
         codes,
         BTreeSet::from([
             "spec.agents_dispatch_removed",
+            "spec.function_step_conflict",
             "spec.retired_key",
             "spec.unknown_key",
         ])

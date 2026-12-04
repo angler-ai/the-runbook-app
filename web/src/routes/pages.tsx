@@ -20,6 +20,7 @@ import { RunbooksPage } from '../features/runbooks/RunbooksPage';
 import { VersionsPage } from '../features/runbooks/VersionsPage';
 import { useResolvedRunbookId } from '../features/runbooks/hooks';
 import { EmptyState, ErrorState, PageHeader, Skeleton } from '../ui/layout';
+import { useTablePreference } from '../ui/lists/DataTable';
 
 export { TasksPage };
 
@@ -51,20 +52,33 @@ export function ProjectRunbooksPage() {
   return <RunbooksPage projectRef={project} />;
 }
 
-function useExecutionFilters() {
+function useExecutionFilters(table: string) {
   const search = useSearch({ strict: false }) as ExecutionSearch;
   const navigate = useNavigate();
-  const filters = parseExecutionSearch(search);
+  const [saved, save] = useTablePreference<string>(`${table}.filters`, '');
+  const params = new URLSearchParams(saved);
+  const filters = parseExecutionSearch(
+    Object.values(search).some(Boolean)
+      ? search
+      : {
+          status: params.get('status') ?? undefined,
+          runbook: params.get('runbook') ?? undefined,
+          tags: params.get('tags') ?? undefined,
+        },
+  );
   return {
     filters,
-    onFiltersChange: (next: typeof filters) =>
-      void navigate({ to: '.', search: toExecutionSearch(next), replace: true }),
+    onFiltersChange: (next: typeof filters) => {
+      const selection = toExecutionSearch(next);
+      save(new URLSearchParams(Object.entries(selection)).toString());
+      void navigate({ to: '.', search: selection, replace: true });
+    },
   };
 }
 
 export function ProjectExecutionsPage() {
   const { project } = useParams({ strict: false }) as { project: string };
-  const { filters, onFiltersChange } = useExecutionFilters();
+  const { filters, onFiltersChange } = useExecutionFilters('runs');
   return (
     <>
       <PageHeader title="Runs" />
@@ -75,7 +89,7 @@ export function ProjectExecutionsPage() {
 
 export function RunbookRunsPage() {
   const { project, rb } = useParams({ strict: false }) as { project: string; rb: string };
-  const { filters, onFiltersChange } = useExecutionFilters();
+  const { filters, onFiltersChange } = useExecutionFilters('runbook-runs');
   const [run, setRun] = useState<string | undefined>(undefined);
   return (
     <>

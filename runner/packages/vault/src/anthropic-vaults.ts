@@ -13,6 +13,7 @@
 // Console) are named and shared with projects by an org owner, recorded with
 // metadata only, and never edited, archived or deleted at Anthropic.
 import { randomBytes } from 'node:crypto';
+import Anthropic from '@anthropic-ai/sdk';
 import type pg from 'pg';
 import { withTransaction } from '@runbook/runner-shared/db';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
@@ -130,6 +131,27 @@ const status = (error: unknown) => {
   return typeof value === 'number' ? value : undefined;
 };
 
+const networkCodes = new Set([
+  'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+
+function transportFields(error: unknown) {
+  if (!(error instanceof Error)) return { error_class: 'non-error' };
+  if (error instanceof Anthropic.APIConnectionTimeoutError) {
+    return { error_class: 'APIConnectionTimeoutError', reason: 'timeout' };
+  }
+  // The SDK can wrap Node fetch's TypeError, which in turn wraps the network error.
+  const errorClass = error.constructor.name;
+  let cause: unknown = error;
+  for (let depth = 0; depth < 3 && cause instanceof Error; depth += 1) {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === 'string' && networkCodes.has(code)) return { error_class: errorClass, reason: code };
+    cause = cause.cause;
+  }
+  return { error_class: errorClass };
+}
+
 export interface AnthropicVaultServiceOptions {
   pool: pg.Pool;
   secrets: SecretStore;
@@ -178,13 +200,13 @@ export class AnthropicVaultService {
     this.platform = { ...options.platform };
   }
 
-  /** A failed Anthropic call: logged with its status and request ID, never its body; answered with a fixed error. */
+  /** A failed Anthropic call: log its status or transport diagnostics and return a fixed error. */
   private failed(operation: string): (error: unknown) => never {
     return (error) => {
       if (error instanceof VaultError) throw error;
       const code = status(error);
       const requestId = (error as { requestID?: unknown } | null)?.requestID;
-      this.d.log.warn('anthropic vault call failed', { operation, ...(code !== undefined && { status: code }),
+      this.d.log.warn('anthropic vault call failed', { operation, ...(code === undefined ? transportFields(error) : { status: code }),
         ...(typeof requestId === 'string' && { request_id: requestId }) });
       throw unavailable(code !== undefined ? `the Anthropic vault refused the request (${code})` : undefined);
     };

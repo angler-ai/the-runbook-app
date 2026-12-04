@@ -12,7 +12,7 @@
 // info`, and `deploy` / `rollback`, which restart the local stack as N+1 / N.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { root, startStack } from '../scripts/dev-stack.mjs';
@@ -28,14 +28,20 @@ function older(version) {
 }
 const rowsOf = (stdout) => JSON.parse(stdout).flatMap((r) => r.results ?? []);
 
-test('update.mjs takes a local deployment from N to N+1 with an additive D1 migration, and rolls back a failed one', async () => {
+test('update.mjs takes a local deployment from N to N+1 with an additive D1 migration, and rolls back a failed one', async (t) => {
   const target = cargoVersion(await readFile(join(root, '..', 'Cargo.toml'), 'utf8'));
   const n = older(target);
   const state = await mkdtemp(join(tmpdir(), 'runbook-upd1-local-'));
-  let stack = await startStack({ state, auth: false, vars: { RUNBOOK_TEST_RELEASE: n } });
+  t.after(() => rm(state, { recursive: true, force: true }));
+  // Only API and D1 behavior is under test. Give wrangler a local assets
+  // directory even when the frontend has not been built.
+  const assets = join(state, 'web-fixture');
+  await mkdir(assets);
+  await writeFile(join(assets, 'index.html'), '<!doctype html><title>Update test</title>');
+  let stack = await startStack({ state, assets, auth: false, vars: { RUNBOOK_TEST_RELEASE: n } });
   const restart = async (release) => {
     await stack.stop();
-    stack = await startStack({ state, port: stack.port, auth: false, vars: release ? { RUNBOOK_TEST_RELEASE: release } : {} });
+    stack = await startStack({ state, assets, port: stack.port, auth: false, vars: release ? { RUNBOOK_TEST_RELEASE: release } : {} });
   };
   try {
     // Release N with data: the instance bootstrapped (the Worker's runner
@@ -119,6 +125,5 @@ test('update.mjs takes a local deployment from N to N+1 with an additive D1 migr
     assert.equal(await me(), 200);
   } finally {
     await stack.stop();
-    await rm(state, { recursive: true, force: true });
   }
 });

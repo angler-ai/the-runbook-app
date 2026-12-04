@@ -316,6 +316,14 @@ pub async fn context<S: ArchiveStore, D: DirectoryStore>(
             bytes: store.get(&BlobKey::Shared { hash }).await?,
         });
     }
+    let pins: Vec<_> = portable::snapshot_function_pins(&rows)
+        .map_err(|_| StoreError::InvalidBatch("archive.invalid_function_pins"))?
+        .into_iter()
+        .map(|(_, usage)| usage.pin)
+        .collect();
+    if !pins.is_empty() {
+        rows.functions = store.archive_function_library(&pins).await?;
+    }
     let mut pools: BTreeMap<String, u32> = BTreeMap::new();
     for (key, limit) in units.iter().filter_map(admission_key) {
         let entry = pools.entry(key).or_default();

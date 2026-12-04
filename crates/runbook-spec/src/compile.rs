@@ -90,6 +90,17 @@ impl CompiledRunbook {
     /// outputs with or without a `report` (CF13b). A restored version past
     /// them still loads, so its existing runs keep working.
     pub fn admit_new_run(&self) -> Result<(), Vec<Diagnostic>> {
+        if self.ir.function_feature_tasks().next().is_some() || !self.ir.functions.is_empty() {
+            return Err(error("spec.function_admission_required"));
+        }
+        crate::scopes::outputs_limit(&self.ir).map_err(|e| vec![e])
+    }
+    /// Static admission for a function-aware core. The caller remains
+    /// responsible for edition, live runner, policy, claim and receipt gates.
+    pub fn admit_function_run(&self) -> Result<(), Vec<Diagnostic>> {
+        if self.snapshot.is_empty() {
+            return Err(error("spec.function_review_required"));
+        }
         crate::scopes::outputs_limit(&self.ir).map_err(|e| vec![e])
     }
     pub fn ir(&self) -> &NormalizedRunbook {
@@ -156,6 +167,7 @@ fn finish(
     project_variables: DataSchema,
     spans: &BTreeMap<String, crate::SourceSpan>,
     expected: Option<([u8; 32], u64)>,
+    emit_snapshot: bool,
 ) -> Result<CompiledRunbook, Vec<Diagnostic>> {
     let scopes = crate::scopes::check(&ir, spans, &project_variables).map_err(|e| vec![e])?;
     let worst_case_step_runs = crate::estimate_step_runs(&ir).map_err(|e| vec![e])?;
@@ -168,17 +180,21 @@ fn finish(
             return Err(error("spec.snapshot_budget_mismatch"));
         }
     }
-    let snapshot = crate::snapshot::encode(
-        crate::snapshot::SnapshotRef {
-            ir: &ir,
-            bindings: &bindings,
-            project_variables: &project_variables,
-            hash,
-            worst_case_step_runs,
-        },
-        limits(),
-    )
-    .map_err(|_| error("spec.snapshot_limit"))?;
+    let snapshot = if emit_snapshot {
+        crate::snapshot::encode(
+            crate::snapshot::SnapshotRef {
+                ir: &ir,
+                bindings: &bindings,
+                project_variables: &project_variables,
+                hash,
+                worst_case_step_runs,
+            },
+            limits(),
+        )
+        .map_err(|_| error("spec.snapshot_limit"))?
+    } else {
+        Vec::new()
+    };
     Ok(CompiledRunbook {
         ir,
         hash,
@@ -192,10 +208,52 @@ fn finish(
 /// Compile immutable typed semantics. A6 publication policy remains a separate
 /// validation pass; this function performs no lookup I/O or runtime evaluation.
 pub fn compile(spec: &Spec, context: &CompileContext) -> Result<CompiledRunbook, Vec<Diagnostic>> {
+    compile_inner(spec, context, None)
+}
+
+/// Drive the shared language compiler in either draft or reviewed mode.
+/// Drafts with function features have no executable snapshot. Core authorizes
+/// publication separately and fences the reviewed facts before promotion.
+pub fn compile_with_functions(
+    spec: &Spec,
+    context: &CompileContext,
+    options: &crate::functions::FunctionCompileOptions<'_>,
+) -> Result<CompiledRunbook, Vec<Diagnostic>> {
+    compile_inner(spec, context, Some(options))
+}
+
+fn compile_inner(
+    spec: &Spec,
+    context: &CompileContext,
+    options: Option<&crate::functions::FunctionCompileOptions<'_>>,
+) -> Result<CompiledRunbook, Vec<Diagnostic>> {
     if context.expression_profile != runbook_expr::PROFILE {
         return Err(error("spec.unsupported_profile"));
     }
     let mut ir = crate::normalize(spec)?;
+    let feature_path = spec.function_feature_path();
+    if let Some(path) = &feature_path {
+        let Some(options) = options else {
+            let mut errors = error("spec.function_review_required");
+            errors[0].path = path.clone();
+            return Err(vec![crate::scopes::locate(
+                errors.pop().expect("one diagnostic"),
+                &spec.source_spans,
+            )]);
+        };
+        crate::functions::resolve(&mut ir, options).map_err(|errors| {
+            errors
+                .into_iter()
+                .map(|e| {
+                    if e.line == 0 {
+                        crate::scopes::locate(e, &spec.source_spans)
+                    } else {
+                        e
+                    }
+                })
+                .collect::<Vec<_>>()
+        })?;
+    }
     // Publish-time only (CF13b): `restore` keeps admitting a version
     // published before the cap; a new run on one is refused instead
     // (`CompiledRunbook::admit_new_run`).
@@ -229,6 +287,7 @@ pub fn compile(spec: &Spec, context: &CompileContext) -> Result<CompiledRunbook,
         context.project_variables.clone(),
         &spec.source_spans,
         None,
+        feature_path.is_none() || options.is_some_and(|options| options.reviewed.is_some()),
     )
 }
 /// Restore checked semantics using only pinned facts. The stored hash is checked
@@ -281,6 +340,7 @@ pub fn restore(bytes: &[u8]) -> Result<CompiledRunbook, Vec<Diagnostic>> {
         stored.project_variables,
         &BTreeMap::new(),
         Some((stored.hash, stored.worst_case_step_runs)),
+        true,
     )
 }
 

@@ -78,7 +78,7 @@ pub fn target_agent<S: SessionStore>(
     let index = work.step_index(step_run_id)?;
     Ok(match &work.runtime.state.steps[index].runner.target {
         Some(AgentTargetRef::Runner { agent_id }) => Some(agent_id.clone()),
-        Some(AgentTargetRef::External(_)) => None,
+        Some(AgentTargetRef::External(_) | AgentTargetRef::Function { .. }) => None,
         None => match policy_of(work, step_run_id)?.target {
             Some(runbook_spec::ir::AgentTarget::Runner { agent_id, .. }) => Some(agent_id.clone()),
             _ => None,
@@ -425,6 +425,8 @@ pub async fn issue<S: SessionStore>(
         group_id: runner_group.to_string(),
         agent_id: entry.agent_id.clone(),
         agent_version,
+        function: None,
+        operation: None,
         project_id: work.runtime.scope.project_id.to_string(),
         destructive: policy.destructive,
         reach: policy.decision.then_some(runbook_model::RunnerLabel::Read),
@@ -587,4 +589,316 @@ pub async fn waiting<S: SessionStore>(
     detail: Option<&str>,
 ) -> Result<(), ActorError> {
     record_waiting(work, step_run_id, reason, detail).await
+}
+
+/// Live checks for function work, used at claim and again at artifact and
+/// release boundaries. The AST target, authenticated group and pin must agree.
+pub fn function_target<'a, S: SessionStore>(
+    work: &'a ActorWork<S>,
+    step_run_id: &StepRunId,
+) -> Option<(
+    &'a runbook_spec::ir::Node,
+    &'a Task,
+    &'a runbook_spec::functions::FunctionStep,
+)> {
+    let step = work
+        .runtime
+        .state
+        .steps
+        .get(work.step_index(step_run_id).ok()?)?;
+    let node = work.runtime.state.node(&step.step_id)?;
+    let NodeKind::Task(task) = &node.kind else {
+        return None;
+    };
+    Some((node, task, task.function.as_ref()?))
+}
+
+pub fn function_allowed<S: SessionStore>(
+    work: &ActorWork<S>,
+    step_run_id: &StepRunId,
+    policy: &crate::function_store::FunctionPolicy,
+    group_id: &RunnerGroupId,
+) -> Result<(), ActorError> {
+    let (_, task, target) = function_target(work, step_run_id)
+        .ok_or_else(|| ActorError::rejected("claim.wrong_runner"))?;
+    let pin = target
+        .execution
+        .as_ref()
+        .ok_or_else(|| ActorError::rejected("claim.wrong_runner"))?;
+    if !policy.enabled
+        || policy.group_id.as_deref() != Some(group_id.as_str())
+        || pin.group_id != group_id.as_str()
+    {
+        return Err(ActorError::rejected("function.policy_changed"));
+    }
+    if policy.writes_blocked
+        && pin
+            .connections
+            .values()
+            .any(|binding| binding.permits_mutation)
+    {
+        return Err(ActorError::rejected("function.writes_blocked"));
+    }
+    let step = &work.runtime.state.steps[work.step_index(step_run_id)?];
+    if task.destructive && !runbook_engine::person_approved(&work.runtime.state, step) {
+        return Err(ActorError::rejected("claim.approval_missing"));
+    }
+    if step
+        .deadline_at_ms
+        .or(step.function_send_deadline_at_ms)
+        .is_some_and(|deadline| deadline <= work.at_ms())
+        || runbook_engine::authorize_at_deadline(&work.runtime.state, work.at_ms()).is_err()
+    {
+        return Err(ActorError::rejected("step.deadline_exceeded"));
+    }
+    Ok(())
+}
+
+pub enum FunctionClaimResult {
+    Claimed(ClaimRef),
+    SavedOutputs(runbook_model::Data),
+}
+
+fn receipt_owner(claim: &crate::ClaimWrite) -> crate::operation_receipts::ReceiptOwner {
+    crate::operation_receipts::ReceiptOwner {
+        execution_id: claim.execution_id.clone(),
+        step_run_id: claim.step_run_id.clone(),
+        claim_id: claim.claim_id.clone(),
+        generation: claim.generation,
+        actor: claim.owner.clone(),
+    }
+}
+
+pub fn function_reservation<S: SessionStore>(
+    work: &ActorWork<S>,
+    sr: &StepRunId,
+    claim: &crate::ClaimWrite,
+    initial_secret: [u8; 32],
+) -> Result<Option<crate::operation_receipts::OperationReservation>, ActorError> {
+    use sha2::{Digest, Sha256};
+    let (node, task, target) =
+        function_target(work, sr).ok_or_else(|| ActorError::rejected("claim.wrong_runner"))?;
+    let step = &work.runtime.state.steps[work.step_index(sr)?];
+    let (inputs, key) = runbook_engine::function_arguments(&work.runtime.state, step, node, task)?;
+    let Some(key) = key else { return Ok(None) };
+    let source_digest = match &target.source {
+        runbook_spec::functions::FunctionSource::Inline { digest, .. } => digest,
+        runbook_spec::functions::FunctionSource::Library {
+            version: Some(pin), ..
+        } => &pin.digest,
+        _ => return Err(ActorError::rejected("spec.function_review_required")),
+    };
+    // Attempt and claim metadata never enter the operation fingerprint.
+    let executable = serde_json::json!([
+        source_digest,
+        target.execution,
+        target.inputs,
+        task.outputs,
+        inputs
+    ]);
+    Ok(Some(crate::operation_receipts::OperationReservation {
+        runbook_id: work.record.runbook_id.clone(),
+        node_id: node.id.clone(),
+        key,
+        fingerprint: Sha256::digest(executable.to_string()).into(),
+        owner: receipt_owner(claim),
+        initial_secret,
+        detail_retention_ms: crate::operation_receipts::RECEIPT_DETAIL_MS,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn claim_function<S: SessionStore>(
+    mut work: ActorWork<S>,
+    runner: &RunnerPrincipal,
+    principal: &ActorPrincipal,
+    sr: &StepRunId,
+    request: &ClaimRequest,
+    claim: ClaimId,
+    replay: Option<&Replay>,
+    trace_id: Option<String>,
+    receipts: Option<&impl crate::operation_receipts::OperationReceiptStore>,
+    initial_secret: [u8; 32],
+    detail_retention_ms: i64,
+) -> Result<FunctionClaimResult, ActorError> {
+    use crate::operation_receipts::ReservationOutcome;
+    if runner.kind != RunnerKind::Native
+        || runner.purpose != crate::runners::RunnerPurpose::Claim
+        || request.take_over
+        || runner
+            .runner_id
+            .as_ref()
+            .is_none_or(|id| runner_key(id) != principal.principal)
+    {
+        return Err(ActorError::rejected("claim.wrong_runner"));
+    }
+    let (node, task, _) =
+        function_target(&work, sr).ok_or_else(|| ActorError::rejected("claim.wrong_runner"))?;
+    let step = &work.runtime.state.steps[work.step_index(sr)?];
+    let operation = format!("claim_step:{sr}");
+    if let Some(saved) = work
+        .replayed::<ClaimRef>(principal, replay, &operation)
+        .await?
+    {
+        return Ok(FunctionClaimResult::Claimed(saved));
+    }
+    let mut admitted = 0usize;
+    for event in &work.snapshot.events {
+        if matches!(&event.event, Event::StepClaimed { step_run_id, .. } if step_run_id == sr) {
+            admitted += 1;
+        }
+    }
+    let attempt_limit_reached = admitted >= task.retry.max_attempts.max(1) as usize;
+    runbook_engine::function_arguments(&work.runtime.state, step, node, task)?;
+    let keyed = task.idempotency_key.is_some();
+    if step.runner.waiting_reason.as_deref() == Some("receipt.outcome_unknown") {
+        return Err(ActorError::rejected("receipt.outcome_unknown"));
+    }
+    if !keyed && attempt_limit_reached {
+        return Err(ActorError::rejected("function.attempt_limit"));
+    }
+    work.function_claim = true;
+    work.runner_pin = Some("function".into());
+    work.runner_trace = trace_id;
+    // The native transaction commits exactly this proposed claim generation.
+    let (write, binding) =
+        crate::claims::prepare_claim_step(&mut work, principal, sr, request, claim)?;
+    let reservation = if keyed {
+        let mut reservation = function_reservation(&work, sr, &write, initial_secret)?
+            .ok_or_else(|| ActorError::rejected("function.receipt_required"))?;
+        reservation.detail_retention_ms = detail_retention_ms;
+        Some(reservation)
+    } else {
+        None
+    };
+    let batch = work.into_replay_commit(vec![write], replay, &operation, &binding)?;
+    let receipts =
+        receipts.ok_or_else(|| ActorError::rejected("function.admission_unavailable"))?;
+    let Some(reservation) = reservation else {
+        return match receipts.commit_function_claim(batch).await? {
+            crate::CommitResult::Committed(_) => Ok(FunctionClaimResult::Claimed(binding)),
+            crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+        };
+    };
+    let result = receipts
+        .reserve_operation_with_claim(&reservation, batch, attempt_limit_reached)
+        .await?;
+    match result.outcome {
+        ReservationOutcome::Execute(_) | ReservationOutcome::RecoverReadOnly(_)
+            if result.committed_sequence.is_some() =>
+        {
+            Ok(FunctionClaimResult::Claimed(binding))
+        }
+        ReservationOutcome::Replay(record) => Ok(FunctionClaimResult::SavedOutputs(record.outputs)),
+        ReservationOutcome::ResultExpired(_) => Err(ActorError::rejected("receipt.result_expired")),
+        ReservationOutcome::OutcomeUnknown(_) => {
+            Err(ActorError::rejected("receipt.outcome_unknown"))
+        }
+        ReservationOutcome::Waiting(_) => Err(ActorError::rejected("receipt.waiting")),
+        _ => Err(ActorError::rejected("receipt.claim_conflict")),
+    }
+}
+
+/// Apply stored outputs under current admission without acquiring a sandbox.
+pub async fn replay_function_result<S: SessionStore>(
+    mut work: ActorWork<S>,
+    principal: &ActorPrincipal,
+    sr: &StepRunId,
+    claim_id: ClaimId,
+    outputs: runbook_model::Data,
+) -> Result<(), ActorError> {
+    let (_, _, target) =
+        function_target(&work, sr).ok_or_else(|| ActorError::rejected("claim.wrong_runner"))?;
+    if target.execution.is_none() {
+        return Err(ActorError::rejected("claim.wrong_runner"));
+    }
+    let index = work.step_index(sr)?;
+    let step = &work.runtime.state.steps[index];
+    if step.status != StepStatus::Ready || !work.runtime.state.pause_reasons.is_empty() {
+        return Err(ActorError::rejected("claim.conflict"));
+    }
+    let node = work
+        .runtime
+        .state
+        .node(&step.step_id)
+        .ok_or(ActorError::rejected("step.not_found"))?;
+    let request = runbook_model::ReportRequest {
+        step_run_id: sr.clone(),
+        claim: ClaimRef {
+            id: claim_id,
+            generation: 1u64.try_into().expect("nonzero"),
+        },
+        status: runbook_model::ReportStatus::Succeeded,
+        verdict: None,
+        outputs,
+        summary: None,
+        evidence: vec![],
+        logs: vec![],
+        cost: None,
+    };
+    let report = runbook_engine::validate_report(node, &request, step)?;
+    work.append(report.into_event(), principal.actor.clone())?;
+    work.settle()?;
+    match work.commit(vec![]).await? {
+        crate::CommitResult::Committed(_) => Ok(()),
+        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+    }
+}
+
+pub async fn report_function<S: SessionStore>(
+    mut work: ActorWork<S>,
+    principal: &ActorPrincipal,
+    request: &runbook_model::ReportRequest,
+    replay: Option<&Replay>,
+    transient: bool,
+    receipt: Option<(
+        &impl crate::operation_receipts::OperationReceiptStore,
+        crate::operation_receipts::OperationReceipt,
+    )>,
+) -> Result<(), ActorError> {
+    use crate::operation_receipts::ReceiptState;
+    let operation = format!("report_step:{}", request.step_run_id);
+    if work
+        .replayed::<()>(principal, replay, &operation)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    if receipt
+        .as_ref()
+        .is_some_and(|(_, receipt)| receipt.state == ReceiptState::OutcomeUnknown)
+    {
+        // A fallback report must leave the run eligible for operator recovery.
+        return Err(ActorError::rejected("receipt.outcome_unknown"));
+    }
+    let write = crate::claims::prepare_report_step(
+        &mut work,
+        principal,
+        request,
+        vec![],
+        false,
+        transient,
+    )?;
+    let outcome = if let Some((store, receipt)) = receipt {
+        let owner = receipt_owner(&write);
+        let batch = work.into_replay_commit(vec![write], replay, &operation, &())?;
+        store
+            .report_operation(
+                &receipt.id,
+                &owner,
+                receipt.revision,
+                batch,
+                request.status == runbook_model::ReportStatus::Succeeded,
+            )
+            .await?
+            .ok_or_else(|| ActorError::rejected("receipt.outcome_unknown"))?
+    } else {
+        work.commit_replay(vec![write], replay, &operation, &())
+            .await?
+    };
+    match outcome {
+        crate::CommitResult::Committed(_) => Ok(()),
+        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+    }
 }

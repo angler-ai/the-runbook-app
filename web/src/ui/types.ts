@@ -100,6 +100,8 @@ export type OutlineNode = {
   skills?: string[];
   checklist?: string[];
   outputs?: OutlineOutput[];
+  /** Native function task as declared in source. */
+  function?: { runtime: string; alias?: string; environment?: string };
   approval?: OutlineApproval;
   wait?: OutlineWait;
   join?: OutlineJoin;

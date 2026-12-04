@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import type { Config } from '@runbook/runner-shared/config';
 import type { CapabilityVerifier } from '@runbook/runner-shared/capability';
@@ -29,11 +30,13 @@ export async function refreshedGrant(config: Config, verifier: Pick<CapabilityVe
   const next = await verifier.verifyCapability(capability).catch(() => undefined);
   if (next && next.sub === claims.sub && next.runner_id === claims.runner_id && next.claim_id === claims.claim_id &&
     next.generation === claims.generation && next.group_id === claims.group_id &&
-    next.project_id === claims.project_id && next.agent_version === claims.agent_version) return { capability, claims: next };
+    next.project_id === claims.project_id && next.agent_version === claims.agent_version &&
+    isDeepStrictEqual(next.function, claims.function) && isDeepStrictEqual(next.operation, claims.operation)) return { capability, claims: next };
 }
 
 /** A missing listener on a reachable gateway fences the sandbox for good. */
 export async function gatewayListenerAlive(config: Config, entry: RunningSandbox, fetcher = fetch): Promise<boolean> {
+  if (entry.function && !entry.sandbox.listener.proxy_url) return true;
   const response = await fetcher(`${config.urls.gateway}/internal/sandboxes/${entry.sandbox.id}/check`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.outboundTokens.gateway}` },
     body: JSON.stringify({ capability: entry.capability }), redirect: 'error', signal: AbortSignal.timeout(4000),

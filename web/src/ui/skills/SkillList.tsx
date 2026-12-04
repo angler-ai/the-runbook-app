@@ -1,3 +1,5 @@
+import { DataTable } from '../lists/DataTable';
+import { Button } from '../primitives/button';
 import type { components } from '../../api/schema';
 import { EmptyState } from '../layout/EmptyState';
 import { ListPaneItem, ListPaneItems } from '../layout/ListPane';
@@ -20,6 +22,34 @@ export function SkillList({ skills, selectedName, onSelect, className }: SkillLi
         title="No skills found"
         description="No skills have been registered in this project yet."
         className={className}
+      />
+    );
+  }
+
+  if (skills.length > 10) {
+    return (
+      <DataTable
+        label="Skills"
+        className={className}
+        columns={['Skill', 'Runbooks']}
+        rows={skills.map((skill) => ({
+          id: skill.name,
+          values: [`${skill.name} ${skill.description ?? ''}`],
+          cells: [
+            <div className="grid gap-1">
+              <Button
+                variant="link"
+                size="inline"
+                aria-pressed={selectedName === skill.name}
+                onClick={() => onSelect?.(skill)}
+              >
+                {skill.name}
+              </Button>
+              <p className="text-xs text-fg-muted">{skill.description}</p>
+            </div>,
+            new Set(skill.usages.map((usage) => usage.runbook_id)).size,
+          ],
+        }))}
       />
     );
   }

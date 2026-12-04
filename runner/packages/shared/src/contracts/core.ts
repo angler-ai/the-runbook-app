@@ -1,3 +1,4 @@
+import type { FunctionClaimCapability, FunctionExecutionPin, FunctionOperation, FunctionRunnerCapability } from './function-types.ts';
 // Shared contracts: the core server's runner routes and JWT claims
 // (plan "Shared contracts", Core routes). Mirrors the Rust types in
 // runbook-model; changed only by agreement between the core and runner chunks.
@@ -73,6 +74,8 @@ export interface GrantResponse {
 
 /** JWT, typ `rb-grant+jwt`, EdDSA. */
 export interface GrantClaims {
+  function?: FunctionClaimCapability;
+  operation?: FunctionOperation;
   iss: string;
   aud: `runner:${string}`;
   /** The step run ID. */
@@ -202,7 +205,7 @@ export interface HeartbeatRequest {
   /** The install's release; it replaces the version recorded at registration (optional for older cores' clients). */
   version?: string;
   /** Each runner's release replaces the version recorded at join. */
-  runners: { id: string; status: string; running: number; capacity: number; version?: string }[];
+  runners: { id: string; status: string; running: number; capacity: number; version?: string; functions?: FunctionRunnerCapability }[];
 }
 export interface OrgRunnerStatus {
   install_id: string | null;
@@ -238,7 +241,8 @@ export interface RunnerEventRequest {
 }
 
 export interface ReadyItem {
-  kind?: 'step' | 'decision';
+  kind?: 'step' | 'decision' | 'function';
+  function?: FunctionExecutionPin;
   step_run_id: string;
   execution_id: string;
   project_id: string;

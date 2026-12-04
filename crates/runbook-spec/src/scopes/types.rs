@@ -70,7 +70,10 @@ impl Arena {
         self.intern(TypeDef::Record(fields), path)
     }
     pub fn data(&mut self, schema: &DataSchema, path: &str, optional: bool) -> Result<TypeId> {
-        self.data_inner(schema, path, optional, true, 0)
+        self.data_inner(schema, path, optional, true, false, 0)
+    }
+    pub fn function_input(&mut self, schema: &DataSchema, path: &str) -> Result<TypeId> {
+        self.data_inner(schema, path, false, false, true, 0)
     }
     fn data_inner(
         &mut self,
@@ -78,6 +81,7 @@ impl Arena {
         path: &str,
         optional: bool,
         declarations: bool,
+        apply_defaults: bool,
         depth: usize,
     ) -> Result<TypeId> {
         if depth > 16 {
@@ -102,6 +106,7 @@ impl Arena {
                 &pointer(path, "items"),
                 false,
                 false,
+                apply_defaults,
                 depth + 1,
             )?),
             DataType::Object { properties } => {
@@ -122,8 +127,14 @@ impl Arena {
                     fields.insert(
                         name.clone(),
                         field(
-                            self.data_inner(value, &p, optional, false, depth + 1)?,
-                            value.required && !optional,
+                            self.data_inner(value, &p, optional, false, apply_defaults, depth + 1)?,
+                            value.required
+                                && !optional
+                                && (!apply_defaults
+                                    || matches!(
+                                        value.default,
+                                        crate::schema::DefaultValue::Missing
+                                    )),
                         ),
                     );
                 }
@@ -212,7 +223,21 @@ impl Arena {
         Ok(field(self.intern(ty, path)?, true))
     }
     pub fn compatible(&self, actual: &FieldDecl, expected: &FieldDecl) -> bool {
-        fn types(arena: &Arena, a: TypeId, b: TypeId, visited: &mut [u64]) -> bool {
+        self.compatible_data(actual, expected, false)
+    }
+    pub fn compatible_data(
+        &self,
+        actual: &FieldDecl,
+        expected: &FieldDecl,
+        widen_numbers: bool,
+    ) -> bool {
+        fn types(
+            arena: &Arena,
+            a: TypeId,
+            b: TypeId,
+            visited: &mut [u64],
+            widen_numbers: bool,
+        ) -> bool {
             if a == b {
                 return true;
             }
@@ -225,14 +250,17 @@ impl Arena {
             #[cfg(test)]
             tests::compatibility_visit();
             match (&arena.types[a.0 as usize], &arena.types[b.0 as usize]) {
-                (TypeDef::List(a), TypeDef::List(b)) => types(arena, *a, *b, visited),
+                (TypeDef::Int, TypeDef::Double) => widen_numbers,
+                (TypeDef::List(a), TypeDef::List(b)) => {
+                    types(arena, *a, *b, visited, widen_numbers)
+                }
                 (TypeDef::Record(a), TypeDef::Record(b)) => {
                     a.keys().all(|k| b.contains_key(k))
                         && b.iter().all(|(k, b)| match a.get(k) {
                             Some(a) => {
                                 (!a.nullable || b.nullable)
                                     && (!b.required || a.required)
-                                    && types(arena, a.ty, b.ty, visited)
+                                    && types(arena, a.ty, b.ty, visited, widen_numbers)
                             }
                             None => !b.required,
                         })
@@ -249,7 +277,7 @@ impl Arena {
         // At most 1,024² bits (128KiB), allocated on the heap. Acyclic types
         // bound recursion to depth16; each distinct ordered pair is visited once.
         let mut visited = vec![0_u64; (self.types.len() * self.types.len()).div_ceil(64)];
-        types(self, actual.ty, expected.ty, &mut visited)
+        types(self, actual.ty, expected.ty, &mut visited, widen_numbers)
     }
 }
 pub(super) fn uninferable(path: &str) -> Diagnostic {

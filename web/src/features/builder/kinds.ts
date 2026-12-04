@@ -6,6 +6,7 @@
 import {
   CircleCheck,
   CircleStop,
+  Code,
   Clock,
   Folder,
   GitBranch,
@@ -21,9 +22,11 @@ import {
 } from 'lucide-react';
 import type { OutlineNodeKind } from '../../ui/types';
 import { uniqueId } from './ids';
+import { starterContract, template } from '../functions/contract';
 
 export type PaletteKind =
   | 'task'
+  | 'function'
   | 'check'
   | 'approval'
   | 'wait_signal'
@@ -71,6 +74,20 @@ export const PALETTE: readonly PaletteEntry[] = [
     icon: SquareCheck,
     base: 'task',
     create: (ctx) => ({ id: take(ctx, 'task') }),
+  },
+  {
+    kind: 'function',
+    outlineKind: 'task',
+    label: 'Function step',
+    description: 'Run inline Python or TypeScript, or use a project function.',
+    icon: Code,
+    base: 'function',
+    create: (ctx) => ({
+      id: take(ctx, 'function'),
+      run: { runtime: 'python', inputs: starterContract.inputs, script: template('python', true) },
+      with: { name: 'Runbook' },
+      outputs: starterContract.outputs,
+    }),
   },
   {
     kind: 'check',

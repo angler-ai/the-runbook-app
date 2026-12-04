@@ -143,6 +143,10 @@ pub(crate) async fn handle<B: Backends>(
     let key = runner_key(runner.runner_id.as_ref().ok_or(FORBIDDEN)?);
     let (sr, scope, execution) = grants::step_scope(backends, runner, step).await?;
     let (store, work) = grants::work(backends, &scope, &execution).await?;
+    if runbook_core::grants::function_target(&work, &sr).is_some() {
+        return Err(FORBIDDEN);
+    }
+
     let claim_id: ClaimId = request
         .query
         .get("claim_id")

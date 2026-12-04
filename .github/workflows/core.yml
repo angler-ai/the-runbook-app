@@ -25,6 +25,24 @@ jobs:
         with:
           node-version: '26.8.1'
           package-manager-cache: false
+      - name: Install Python 3.12 for function validation
+        id: python312
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Install Python 3.13 for function validation
+        id: python313
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Configure trusted function validators
+        run: |
+          echo "RUNBOOK_FUNCTION_NODE26=$(command -v node)" >> "$GITHUB_ENV"
+          echo "RUNBOOK_FUNCTION_PYTHON312=$PYTHON312" >> "$GITHUB_ENV"
+          echo "RUNBOOK_FUNCTION_PYTHON313=$PYTHON313" >> "$GITHUB_ENV"
+        env:
+          PYTHON312: ${{ steps.python312.outputs.python-path }}
+          PYTHON313: ${{ steps.python313.outputs.python-path }}
       # While the repo is private, jobs run on the default self-hosted runner,
       # which may not have rustup yet; GitHub's images already do.
       - name: Install rustup if the runner lacks it

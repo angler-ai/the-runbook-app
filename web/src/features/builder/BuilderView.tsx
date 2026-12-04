@@ -71,6 +71,11 @@ export interface BuilderViewProps {
   triggerUrl?: (id: string) => string;
   onNavigate?: (href: string) => void;
   viewKey?: string;
+  functionProject?: string;
+  functionDraftKey?: string;
+  publishedVersion?: number;
+  onReviewFunctionUpdate?: () => void;
+  onSaveFunctionStep?: () => void;
 }
 
 /** A card or the canvas itself has focus (not a field, a button in the panel, the toolbar). */
@@ -96,6 +101,11 @@ function isTyping(target: EventTarget | null): boolean {
 
 export function BuilderView(props: BuilderViewProps) {
   const {
+    functionProject,
+    functionDraftKey,
+    publishedVersion,
+    onReviewFunctionUpdate,
+    onSaveFunctionStep,
     source,
     onEdit,
     readOnly,
@@ -337,6 +347,16 @@ export function BuilderView(props: BuilderViewProps) {
       model && yamlDoc
         ? {
             source,
+            functions: functionProject
+              ? {
+                  readOnly: !editable,
+                  project: functionProject,
+                  draftKey: functionDraftKey,
+                  publishedVersion,
+                  reviewUpdate: onReviewFunctionUpdate,
+                  saveStep: onSaveFunctionStep,
+                }
+              : undefined,
             model,
             document: yamlDoc,
             edit,
@@ -360,6 +380,12 @@ export function BuilderView(props: BuilderViewProps) {
           }
         : null,
     [
+      functionProject,
+      functionDraftKey,
+      publishedVersion,
+      onReviewFunctionUpdate,
+      onSaveFunctionStep,
+      editable,
       model,
       yamlDoc,
       source,

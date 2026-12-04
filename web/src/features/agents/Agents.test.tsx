@@ -205,6 +205,7 @@ test('proposal_shows_diff_and_approves_in_one_click', async () => {
   const view = render(<ProposalList items={items} canDecide={false} decide={decide} />);
   expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   view.rerender(<ProposalList items={items} canDecide decide={decide} />);
+  fireEvent.click(screen.getByText('Review create agent'));
   expect(screen.getByText(/\+.*Check the logs/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith('change', 'approve'));

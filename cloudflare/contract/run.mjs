@@ -21,7 +21,7 @@ import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { root } from '../scripts/dev-stack.mjs';
-import { ALLOWED } from './allowlist.mjs';
+import { ALLOWED, FUNCTION_SHARED_PROBES, NATIVE_FUNCTION_ROUTES } from './allowlist.mjs';
 import { normalize } from './normalize.mjs';
 import { gitSyncScenario } from './git-sync.mjs';
 import { scenario } from './scenario.mjs';
@@ -236,6 +236,59 @@ async function runOn(start, name, flow = scenario) {
       await writeFile(join(root, 'contract', '.out', `${name}.partial.json`), JSON.stringify(t.records, null, 2));
       throw new Error(`${name}: the scenario stopped after ${t.records.length} calls (${name}.partial.json): ${error.message}`);
     }
+    if (flow === scenario) {
+      const probes = {
+        p: t.project, rb: 'rb_00000000000000000000000000', sr: 'sr_00000000000000000000000000',
+        name: 'absent', number: '1', test: 'sr_00000000000000000000000000', receipt: 'absent',
+      };
+      for (const [method, template, expected, reason] of NATIVE_FUNCTION_ROUTES) {
+        const label = `native-function ${method} ${template}`;
+        const r = await t.call(label, method, template, probes, {
+          body: method === 'GET' ? undefined : {},
+        });
+        if (name === 'workers') {
+          assert.equal(r.status, 501, label);
+          assert.equal(r.type.split(';')[0], 'application/problem+json', label);
+          assert.equal(r.body.type, 'urn:runbook:problem:edition.unsupported', label);
+          assert.equal(r.body.code, 'edition.unsupported', label);
+        } else {
+          assert.ok(expected.includes(r.status), `${label}: ${r.status} ${JSON.stringify(r.body)} (${reason})`);
+        }
+      }
+    }
+    if (flow === scenario) {
+      const source = `apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: { id: edition-boundary-function, title: Edition boundary }
+spec:
+  steps:
+    - id: verify
+      run: { runtime: node@26, script: 'console.log("{}")' }
+`;
+      const draft = await t.call('edit function draft for edition check', 'POST',
+        '/v1/projects/{p}/runbooks', { p: t.project }, { body: { source } });
+      assert.equal(draft.status, 201);
+      const publish = await t.call(FUNCTION_SHARED_PROBES[0], 'POST',
+        '/v1/runbooks/{rb}/versions', { rb: draft.body.runbook_id },
+        { body: {}, ifMatch: draft.headers.get('etag') });
+      const sync = await t.call(FUNCTION_SHARED_PROBES[1], 'POST',
+        '/v1/projects/{p}/sync', { p: t.project }, { body: { files: [{ path: 'edition.yaml', source }] } });
+      const google = await t.call(FUNCTION_SHARED_PROBES[2], 'POST',
+        '/v1/runners/{ri}/proxy/{*path}', { ri: 'ri_00000000000000000000000000', path: 'runner/v1/credentials' },
+        { body: { type: 'google-identity' } });
+      if (name === 'workers') {
+        for (const r of [publish, sync, google]) {
+          assert.equal(r.status, 501, r.text);
+          assert.equal(r.type.split(';')[0], 'application/problem+json');
+          assert.equal(r.body.type, 'urn:runbook:problem:edition.unsupported');
+          assert.equal(r.body.code, 'edition.unsupported');
+        }
+      } else {
+        assert.equal(publish.body.code, 'function.review_required', publish.text);
+        assert.equal(sync.body.code, 'git_sync.function_manifest_required', sync.text);
+        assert.ok([400, 403, 404].includes(google.status), google.text);
+      }
+    }
     // Cloud-only routes: absent, as any unknown path.
     for (const [method, template] of flow === scenario ? CLOUD_ONLY : []) {
       const path = template.replace(/\{(\w+)\}/g, (_, n) => `${n}_00000000000000000000000000`);
@@ -264,6 +317,16 @@ async function main() {
   if (!databaseUrl) throw new Error('set DATABASE_URL (the native build runs on Postgres)');
   const routes = await manifest();
   const contract = JSON.parse(await readFile(join(repo, 'api', 'openapi.draft.json'), 'utf8'));
+  const postgresFunctions = Object.entries(contract.paths).flatMap(([path, ops]) =>
+    Object.entries(ops)
+      .filter(([, op]) => op.responses?.['501']?.['x-error-codes']?.includes('edition.unsupported') &&
+        op.description === 'PostgreSQL-only function operation.')
+      .map(([method]) => `${method.toUpperCase()} ${path}`));
+  assert.deepEqual(
+    NATIVE_FUNCTION_ROUTES.map(([method, path]) => `${method} ${path}`).sort(),
+    postgresFunctions.sort(),
+    'CF9 must probe every PostgreSQL-only function operation',
+  );
   const out = join(root, 'contract', '.out');
   await mkdir(out, { recursive: true });
   const native = await runOn(() => startNative({ databaseUrl, log }), 'native');
@@ -294,6 +357,9 @@ async function main() {
       failures.push(`call ${i}: ${n.label} vs ${w.label}`);
       break;
     }
+    // These rows were checked against edition-specific exact responses above.
+    if (FUNCTION_SHARED_PROBES.includes(n.label) || NATIVE_FUNCTION_ROUTES.some(([method, path]) =>
+      n.label === `native-function ${method} ${path}` && n.op === `${method} ${path}`)) continue;
     const diffs = differences({ status: n.status, type: n.type, body: n.body }, { status: w.status, type: w.type, body: w.body });
     for (const diff of diffs) {
       const entry = ALLOWED.find(
@@ -318,6 +384,9 @@ async function main() {
   for (const [name, run] of [['native', native], ['workers', workers]]) {
     const meta = run.records.find((r) => r.label === 'meta');
     const discovery = run.records.find((r) => r.label === 'discovery');
+    if (meta?.body?.capabilities?.functions !== (name === 'native')) {
+      failures.push(`${name}: unexpected /v1/meta capabilities.functions`);
+    }
     if (meta?.body?.edition !== 'self_hosted') failures.push(`${name}: /v1/meta edition is ${meta?.body?.edition}`);
     if (discovery?.body?.edition !== 'self_hosted') failures.push(`${name}: discovery edition is ${discovery?.body?.edition}`);
     for (const r of run.records.filter((x) => x.op.startsWith('cloud '))) {

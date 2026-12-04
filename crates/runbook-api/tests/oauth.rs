@@ -514,7 +514,8 @@ fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
         runner_proxy,
     };
     use runbook_core::directory_operations::DirectoryOperations;
-    let r = seeded();
+    let mut r = seeded();
+    r.backends.functions_supported = true;
     let now = run(r.backends.directory().current_time_ms()).unwrap();
     let mut session = token(1, "runbooks:read");
     session.mfa_enrolled = Some(true);

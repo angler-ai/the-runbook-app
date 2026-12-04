@@ -2,7 +2,7 @@ import { fetchExternal } from '@runbook/runner-shared/telemetry';
 import { Agent } from 'undici';
 import { pinnedAddress } from './rules.ts';
 
-export const pinnedFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit, dispatched?: () => void): Promise<Response> => {
+export const pinnedFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit, dispatched?: () => void | Promise<void>): Promise<Response> => {
   const url = new URL(input instanceof Request ? input.url : input);
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) {
     throw new Error('invalid outbound destination');
@@ -24,7 +24,8 @@ export const pinnedFetch = async (input: Parameters<typeof fetch>[0], init?: Req
     // Node's fetch accepts the Undici dispatcher protocol. @types/node
     // describes an older Undici revision with a different FormData type.
     const options: RequestInit = { ...init, dispatcher: dispatcher as unknown as RequestInit['dispatcher'], redirect: 'error' };
-    dispatched?.();
+    await dispatched?.();
+    options.signal?.throwIfAborted();
     const response = await fetchExternal(input, options);
     // This waits for the response body to be consumed before closing sockets.
     void dispatcher.close().catch(() => undefined);

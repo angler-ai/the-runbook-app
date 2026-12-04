@@ -187,6 +187,14 @@ pub type NumberedSelector = (runbook_model::RunbookId, Option<std::num::NonZeroU
 
 /// Handles bind a tenant at construction. Futures need not be Send.
 pub trait CatalogStore {
+    fn admit_function_start(
+        &self,
+        _runbook: &runbook_spec::CompiledRunbook,
+        _preview: bool,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::InvalidBatch("edition.unsupported")))
+    }
+
     fn read_draft(
         &self,
         key: &str,
@@ -316,6 +324,16 @@ pub trait CatalogStore {
             Ok(snapshots)
         }
     }
+    /// Include exact function bodies in native daily archives.
+    fn archive_function_library(
+        &self,
+        _pins: &[runbook_model::function::FunctionVersionPin],
+    ) -> impl Future<Output = Result<Option<crate::portable::PortableFunctionLibrary>, StoreError>>
+    {
+        std::future::ready(Err(StoreError::InvalidBatch(
+            "archive.functions_unsupported",
+        )))
+    }
     fn version_record(
         &self,
         runbook_id: &runbook_model::RunbookId,
@@ -421,3 +439,6 @@ pub trait CatalogStore {
         }
     }
 }
+
+// Native-only catalog extensions are separate from the shared edition port.
+pub use crate::function_store::{FunctionPolicy, FunctionStore, FunctionUsage, FunctionVersion};

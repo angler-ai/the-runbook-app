@@ -47,6 +47,30 @@ describe('Kubernetes sandbox template', () => {
     });
   });
 
+  it.each(['python@3.12', 'node@26'] as const)('stages %s in a trusted init container with bounded read-only mounts', (profile) => {
+    const trusted = 'registry.example/installation@sha256:' + 'a'.repeat(64);
+    const custom = 'registry.example/runtime@sha256:' + 'b'.repeat(64);
+    const runtime = { profile, release: profile.startsWith('python') ? '3.12.16' : '26.8.1',
+      interpreter_path: '/usr/local/bin/interpreter' };
+    const pod = podTemplate('pod', 'rb-test', claims, custom, 'small', 4300, { trustedImage: trusted },
+      { source: 'test source', runtime });
+    expect(pod.metadata.labels).toMatchObject({ 'runbook.dev/function': 'true' });
+    expect(pod.spec).toMatchObject({
+      initContainers: [{ name: 'function-stage', image: trusted, command: ['/runbook-trusted/helper'],
+        args: ['function-stage', 'kube', profile.split('@')[0], Buffer.from('test source').toString('base64')] }],
+      containers: [{ image: custom, command: ['/runbook-trusted/helper', 'function-idle', '7300'],
+        resources: { limits: { cpu: '500m', memory: '512Mi' } },
+        volumeMounts: [
+          { name: 'scratch', mountPath: '/workspace' },
+          { name: 'scratch', mountPath: '/dev/shm' },
+          { name: 'trusted', mountPath: '/runbook-trusted', readOnly: true },
+          { name: 'source', mountPath: '/runbook-source', readOnly: true },
+        ] }],
+    });
+    expect(pod.spec.volumes).toContainEqual({ name: 'scratch', emptyDir: { medium: 'Memory', sizeLimit: '32Mi' } });
+    expect(pod.spec.containers[0]).not.toHaveProperty('env');
+  });
+
 });
 
 const image = 'registry.example/sandbox@sha256:' + 'a'.repeat(64);
@@ -143,6 +167,13 @@ describe('Kubernetes sandbox against the API', () => {
           else if (argv.includes('init')) initialization = payload;
           else if (argv.includes('probe-kube')) code = 0;
           else if (stallExec) return;
+          else if (argv.includes('function')) {
+            const inputs = JSON.parse(payload.stdin) as { inputs: { count: number } };
+            expect(payload.argv).toEqual(['node', '/usr/local/bin/node', '26.8.1']);
+            expect(payload).not.toHaveProperty('env');
+            output = JSON.stringify({ outputs: { count: inputs.inputs.count + 1 } });
+            ws.send(Buffer.concat([Buffer.from([2]), Buffer.from('fixture log')]));
+          }
           else if (payload.argv[3] === 'write') workspace[payload.argv[4]] = payload.stdin;
           else if (payload.argv[3] === 'read') output = workspace[payload.argv[4]] ?? '';
           else if (payload.argv[0] === 'timeout') code = 124;
@@ -176,6 +207,19 @@ describe('Kubernetes sandbox against the API', () => {
     return backend.start(id, await backend.allocateNetwork(id), 'small', async () => listener, 90_000, grant);
   }
   const command = (argv: string[]) => ({ argv, cwd: '/workspace', timeout_s: 1 });
+
+  it('passes typed stdin to the trusted function launcher without agent setup', async () => {
+    const runtime = { profile: 'node@26', release: '26.8.1', interpreter_path: '/usr/local/bin/node' } as const;
+    const network = await backend.allocateNetwork(id);
+    const sandbox = await backend.start(id, network, 'small', async () => listener, 30_000, grant, undefined, undefined,
+      'registry.example/node@sha256:' + 'b'.repeat(64), { source: 'console.log(1 as number)', runtime });
+    const result = await backend.runFunction(sandbox, runtime, '{"inputs":{"count":41},"operation":null}', 2000,
+      AbortSignal.timeout(2000));
+    expect(result).toEqual({ exit_code: 0, stdout: '{"outputs":{"count":42}}', stderr: 'fixture log' });
+    expect(execCommands).toEqual([['/runbook-trusted/helper', 'attest'], ['/runbook-trusted/helper', 'function', 'kube']]);
+    await backend.destroy(id, network);
+    expect(deleteCount).toBe(1);
+  });
 
   it('submits the install-specific pod name, service account and labels', async () => {
     await start();

@@ -1117,6 +1117,9 @@ fn start_error(e: StartError) -> Error {
         StartError::Store(StoreError::InvalidBatch(crate::compose::REPLAYED_ELSEWHERE)) => {
             Error::new(409, crate::compose::REPLAYED_ELSEWHERE)
         }
+        StartError::Store(StoreError::InvalidBatch("edition.unsupported")) => {
+            Error::new(501, "edition.unsupported")
+        }
         StartError::Store(e) => store_error(e),
         StartError::VersionNotFound => Error::new(404, "runbook.version_not_found"),
         StartError::ConcurrencyTooManyHolders => {
@@ -1748,6 +1751,7 @@ fn current_view(
             })
             .transpose()?;
         view.steps.push(StepView {
+            function: None,
             schema_revision: NonZeroU32::MIN,
             id: id.clone(),
             kind: state.node(&step.step_id).map(|node| {

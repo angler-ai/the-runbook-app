@@ -56,6 +56,15 @@ pub struct MetaView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_sample_ratio: Option<String>,
 }
+impl MetaView {
+    /// Whether the deployment offers the PostgreSQL function feature set.
+    pub fn supports_functions(&self) -> bool {
+        self.capabilities
+            .get(crate::function::FUNCTIONS_CAPABILITY)
+            .copied()
+            .unwrap_or(false)
+    }
+}
 /// UI-1: accent colours per theme, from the server's configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ThemeView {

@@ -5,7 +5,7 @@ import type { IngestKeyResponse, SealResponse, TestResponse } from '@runbook/run
 import { CREDENTIAL_TYPES, type CredentialType } from '@runbook/runner-shared/credential-types';
 import { HttpError } from '@runbook/runner-shared/http';
 import { parseSealedBlob } from '@runbook/runner-shared/seal-client';
-import { canRevokeUnrestricted, credentialInput, exposedCredential, requireUnrestrictedProjectAdmin, soleProject,
+import { canAdministerGoogle, canRevokeUnrestricted, credentialInput, exposedCredential, requireUnrestrictedProjectAdmin, soleProject,
   unrestrictedAnthropicSecret, type CredentialDestination } from '@runbook/runner-vault/credential-metadata';
 import { authorize } from '../authorize.ts';
 import { createProposal } from './proposals.ts';
@@ -91,6 +91,9 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         const status = [400, 401, 403, 404, 409, 410, 422].includes(response.status) ? response.status : 502;
         throw new HttpError(status, 'credential.vault_unavailable', 'OAuth operation refused');
       }
+      if (response.status === 429 && path.startsWith('/internal/test/')) {
+        throw new HttpError(429, 'credential.test_rate_limited', 'Connection tests are rate limited.');
+      }
       if (response.status === 403 && (path.startsWith('/internal/seal/') || path.startsWith('/internal/test/'))) {
         const failure = await response.json().catch(() => null) as { error?: { code?: string } } | null;
         if (failure?.error?.code?.startsWith('credential.anthropic_unrestricted_')) {
@@ -155,7 +158,7 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
           throw new HttpError(response.status, code, failure?.error?.message ?? 'Unrestricted Anthropic vault networking refused.');
         }
       }
-      const status = [400, 401, 403, 404, 409, 410].includes(response.status) ? response.status : 502;
+      const status = [400, 401, 403, 404, 409, 410, 422].includes(response.status) ? response.status : 502;
       throw new HttpError(status, 'credential.vault_unavailable', 'credential operation refused');
     }
     return response.status === 204 ? undefined as T : await response.json() as T;
@@ -192,6 +195,15 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         }
       }
     }
+    if (metadata && canAdministerGoogle(claims, change?.type ?? current?.type, change?.sharing ?? current?.sharing) &&
+        (!current || (current.type === 'google-identity' && soleProject(current.sharing) === soleProject(change?.sharing ?? current.sharing)))) {
+      access = 'allow';
+    }
+    if (method === 'POST' && operation === 'test' && access === 'deny' && projectAdmin && identifier) {
+      const { rows: [credential] } = await pool.query<{ type: string; sharing: unknown }>(
+        'SELECT type, sharing FROM credentials WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL', [identifier, claims.org_id]);
+      if (credential && canAdministerGoogle(claims, credential.type, credential.sharing)) access = 'allow';
+    }
     const projectSeal = action === 'secret' && access === 'deny' && projectAdmin && claims.principal === 'human' &&
       Boolean(claims.session_hash) && claims.scopes.includes('runner:admin');
     // A project admin can revoke a credential owned by their project.
@@ -199,6 +211,19 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
     const checkProject = (revoking || (method === 'DELETE' && !operation)) && claims.scopes.includes('runner:admin') &&
       projectAdmin;
     if (access === 'deny' && !checkProject && !projectSeal) throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+    const config = change?.config as Record<string, unknown> | undefined;
+    const currentConfig = current?.config as Record<string, unknown> | undefined;
+    if (metadata && (change?.type === 'google-identity' || current?.type === 'google-identity' ||
+        config?.request_policy !== undefined || currentConfig?.request_policy !== undefined)) {
+      const metadataResponse = await fetchWithTrace(`${dependencies.coreUrl}/v1/meta`, {
+        redirect: 'error', signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined);
+      if (!metadataResponse?.ok) throw new HttpError(503, 'core.unavailable', 'deployment capabilities unavailable');
+      const meta = await metadataResponse.json() as { capabilities?: { functions?: boolean } };
+      if (meta.capabilities?.functions !== true) {
+        throw new HttpError(501, 'edition.unsupported', 'Google identity and HTTPS request policies require the self-hosted PostgreSQL edition.');
+      }
+    }
     if (access === 'proposal') {
       if (!change) {
         throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
@@ -244,7 +269,7 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       const unrestrictedProject = unrestrictedAnthropicSecret(
         { storage: credential.storage, type: credential.type, config: credential.config })
         ? soleProject(credential.sharing) : undefined;
-      const projectRevoke = canRevokeUnrestricted(claims, {
+      const projectRevoke = canAdministerGoogle(claims, credential.type, credential.sharing) || canRevokeUnrestricted(claims, {
         type: credential.type, storage: credential.storage, config: credential.config, sharing: credential.sharing,
       });
       const projectOperate = credential.project_id !== null &&

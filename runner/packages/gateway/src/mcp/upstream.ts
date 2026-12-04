@@ -1,3 +1,4 @@
+import { responseGuard } from '../egress/guard.ts';
 import { pinnedFetch } from '../egress/fetch.ts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -36,6 +37,7 @@ interface UpstreamAuthorization {
   signal?: AbortSignal;
   oauth?: { release_id: string; token_version: number };
   accepted?: () => void;
+  attached?: string;
 }
 
 export async function connectUpstream(url: string, kind: 'streamable-http' | 'sse', authorize: () => Promise<UpstreamAuthorization>, signal?: AbortSignal) {
@@ -44,6 +46,7 @@ export async function connectUpstream(url: string, kind: 'streamable-http' | 'ss
     throw new Error('invalid MCP endpoint');
   }
   let blocked: UpstreamAccessBlocked | undefined;
+  let beforeCall: (() => Promise<void>) | undefined;
   const guardedFetch: typeof fetch = async (input, init) => {
     const destination = new URL(input instanceof Request ? input.url : input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
@@ -55,11 +58,52 @@ export async function connectUpstream(url: string, kind: 'streamable-http' | 'ss
       if (error instanceof UpstreamAccessBlocked) blocked = error;
       throw error;
     });
+    if (access.attached && (kind !== 'streamable-http' || destination.href !== endpoint.href || endpoint.port)) {
+      throw new Error('invalid identity destination');
+    }
     for (const [name, value] of Object.entries(access.headers)) outbound.set(name, value);
     const signals = [signal, init?.signal, access.signal].filter((item) => item != null);
     const abort = AbortSignal.any(signals);
     abort.throwIfAborted();
-    const response = await pinnedFetch(input, { ...init, headers: outbound, redirect: 'error', signal: abort });
+    let fence: (() => Promise<void>) | undefined;
+    if (beforeCall) {
+      // During a keyed tool invocation every upstream POST must be the
+      // classified tool call. Reject alternate protocol requests.
+      const payload = typeof init?.body === 'string' ? JSON.parse(init.body) as { method?: unknown } : undefined;
+      if (method !== 'POST' || payload?.method !== 'tools/call') throw new Error('unclassified MCP dispatch');
+      fence = beforeCall;
+    }
+    const response = await pinnedFetch(input, { ...init, headers: outbound, redirect: 'error', signal: abort }, fence);
+    if (access.attached) {
+      const guard = responseGuard([access.attached]);
+      const reflected = (text: string) => {
+        const bytes = Buffer.from(text);
+        return guard(bytes) !== bytes;
+      };
+      if ([...response.headers].some(([name, value]) => reflected(name) || reflected(value))) {
+        await response.body?.cancel();
+        throw new Error('MCP response unavailable');
+      }
+      // Bound and inspect attached-identity replies before the SDK can
+      // expose protocol errors, tool results, or upstream reflected headers.
+      if (response.body) {
+        const reader = response.body.getReader();
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        try {
+          while (true) {
+            const entry = await reader.read();
+            if (entry.done) break;
+            bytes += entry.value.length;
+            if (bytes > 1024 * 1024) throw new Error('MCP response unavailable');
+            chunks.push(Buffer.from(entry.value));
+          }
+          const body = Buffer.concat(chunks);
+          if (guard(body) !== body) throw new Error('MCP response unavailable');
+          return new Response(body, { status: response.status, headers: response.headers });
+        } finally { await reader.cancel().catch(() => undefined); }
+      }
+    }
     if (access.oauth && (response.status === 401 || response.status === 403)) {
       const challenge = response.headers.get('www-authenticate') ?? '';
       const insufficient = /(?:^|[\s,])error=(?:"insufficient_scope"|insufficient_scope)(?=[\s,]|$)/i.test(challenge);
@@ -106,8 +150,15 @@ export async function connectUpstream(url: string, kind: 'streamable-http' | 'ss
       } while (cursor !== undefined);
       return tools;
     },
-    call: (name: string, args: Record<string, unknown>, idempotencyKey?: string) =>
-      classified(client.callTool({ name, arguments: args, ...(idempotencyKey && { _meta: { 'runbook/idempotency-key': idempotencyKey } }) }, undefined, { timeout: 30_000, ...(signal && { signal }) })),
+    async call(name: string, args: Record<string, unknown>, idempotencyKey?: string, fence?: () => Promise<void>) {
+      beforeCall = fence;
+      try {
+        return await classified(client.callTool({ name, arguments: args, ...(idempotencyKey && { _meta: { 'runbook/idempotency-key': idempotencyKey } }) },
+          undefined, { timeout: 30_000, ...(signal && { signal }) }));
+      } finally {
+        beforeCall = undefined;
+      }
+    },
     close: () => client.close(),
   };
 }

@@ -731,3 +731,38 @@ fn call_nodes_match_the_compiler() {
             "call": {"runbook": "a"}}]})),
     );
 }
+
+#[test]
+fn function_nodes_match_the_compiler() {
+    let validator = validator();
+    let spec = |node| {
+        document(json!({"functions": {"normalize": "./functions/normalize.ts"}, "steps": [node]}))
+    };
+    for node in [
+        json!({"id":"t","run":{"runtime":"python","script":"pass"},"environment":"local",
+            "retry":{"max_attempts":2,"on":["transient"]}}),
+        json!({"id":"t","run":{"function":"normalize"},"idempotency_key":"op-1"}),
+        json!({"id":"t","actor":"agent","idempotency_key":"op-1","retry":{"on":["failed"]}}),
+    ] {
+        let source = spec(node);
+        accepts(&validator, &source);
+        normalizes(&source);
+    }
+    for node in [
+        json!({"id":"t","run":{"script":"pass"}}),
+        json!({"id":"t","run":{"runtime":"python","script":"pass","function":"normalize"}}),
+        json!({"id":"t","run":{"function":"normalize"},"actor":"human"}),
+        json!({"id":"t","run":{"function":"normalize"},"retry":{"max_attempts":2}}),
+        json!({"id":"t","run":{"function":"normalize"},"retry":{"on":["failed"]}}),
+        json!({"id":"t","actor":"agent","retry":{"on":["transient"]}}),
+        json!({"id":"t","actor":"human","idempotency_key":"op-1"}),
+        json!({"id":"t","environment":"local"}),
+    ] {
+        let source = spec(node);
+        rejects(&validator, &source);
+        assert!(
+            normalize(&parse(&source.to_string()).unwrap()).is_err(),
+            "{source}"
+        );
+    }
+}

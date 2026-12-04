@@ -6,6 +6,7 @@ import { timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { once } from 'node:events';
 import { DECISION_CONTRACT, DECISION_CONTRACT_HEADER } from './contracts/core.ts';
+import { FUNCTION_PROTOCOL } from './contracts/function.ts';
 import type { RunnerProcess } from './contracts/internal.ts';
 import { quietRequest, setLabels, tracedServer } from './telemetry.ts';
 import { errorFields, type Logger } from './log.ts';
@@ -51,6 +52,7 @@ export interface ServerOptions {
   log: Logger;
   maxBodyBytes?: number;
   decisionSupport?: boolean;
+  functionCapabilities?: (signal: AbortSignal) => Promise<unknown>;
   /** Map a thrown error to an answer; return undefined for a 500. */
   mapError?(error: unknown): HttpError | undefined;
 }
@@ -115,6 +117,22 @@ export function createJsonHandler(options: ServerOptions): http.RequestListener 
     if (options.decisionSupport && req.method === 'GET' && req.url === '/health/decision') {
       res.writeHead(204, { [DECISION_CONTRACT_HEADER]: String(DECISION_CONTRACT), 'cache-control': 'no-store' });
       res.end();
+      return;
+    }
+    if (options.functionCapabilities && req.method === 'GET' && req.url === '/') {
+      res.writeHead(204, { 'runbook-function-protocol': String(FUNCTION_PROTOCOL), 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (options.functionCapabilities && req.method === 'GET' && req.url === '/health/function') {
+      try {
+        const capability = await options.functionCapabilities(AbortSignal.timeout(4000));
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(capability));
+      } catch {
+        res.writeHead(503, { 'cache-control': 'no-store' });
+        res.end();
+      }
       return;
     }
     const requestAbort = new AbortController();

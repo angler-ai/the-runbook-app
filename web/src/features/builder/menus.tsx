@@ -26,9 +26,10 @@ export const STEP_DRAG_TYPE = 'application/x-runbook-step';
 
 /** The palette's items: one per kind, icon, name and what it does. */
 export function PaletteItems({ onPick }: { onPick(kind: PaletteKind): void }) {
+  const { functions } = useBuilder();
   return (
     <>
-      {PALETTE.map((entry) => {
+      {PALETTE.filter((entry) => entry.kind !== 'function' || functions?.project).map((entry) => {
         const Icon = entry.icon;
         return (
           <DropdownMenuItem

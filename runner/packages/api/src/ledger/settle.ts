@@ -17,6 +17,8 @@ interface Reservation {
   status: 'reserved' | 'settled' | 'released';
   usage_pending: boolean;
   overrun_usd: string;
+  function_vcpu_seconds: number | null;
+  function_gib_seconds: number | null;
 }
 
 function usageCounters(request: SettleRequest): number[] {
@@ -50,6 +52,13 @@ export async function settleInTransaction(client: pg.PoolClient, request: Settle
     if (reservation.actual_usd === dollars(actual)) return [];
     throw new HttpError(409, 'ledger.already_settled', 'reservation already settled');
   }
+  const functionHold = reservation.function_vcpu_seconds === null ? undefined : {
+    vcpu_seconds: reservation.function_vcpu_seconds, gib_seconds: reservation.function_gib_seconds ?? 0,
+  };
+  const usage: Record<string, number> = functionHold && capabilityHash === undefined ? functionHold : request.usage;
+  if (functionHold && (counters.some(Boolean) || Object.entries(functionHold).some(([key, limit]) => (usage[key] ?? 0) > limit))) {
+    throw new HttpError(400, 'ledger.invalid_usage', 'invalid function compute usage');
+  }
   if (reservation.kind === 'admission' && actual !== 0) {
     throw new HttpError(400, 'ledger.invalid_amount', 'invalid admission settlement');
   }
@@ -76,7 +85,7 @@ export async function settleInTransaction(client: pg.PoolClient, request: Settle
   );
   if (reservation.kind !== 'admission') {
     const compute = ['vcpu_seconds', 'gib_seconds'].map((key) => {
-      const seconds = request.usage[key] ?? 0;
+      const seconds = usage[key] ?? 0;
       if (!Number.isFinite(seconds) || seconds < 0 || seconds > 1e9 || (seconds && reservation.kind !== 'compute')) {
         throw new HttpError(400, 'ledger.invalid_usage', 'invalid compute usage');
       }

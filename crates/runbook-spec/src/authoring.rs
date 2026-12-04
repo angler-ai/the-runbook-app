@@ -149,7 +149,19 @@ pub fn compile_context(
 /// The `/v1/validate` response for `source`: compile and publication-policy
 /// diagnostics with 1-based spans, plus the worst-case step budget.
 pub fn validate_source(source: &str, context: &CompileContext) -> ValidateResponse {
-    match crate::parse(source).and_then(|spec| crate::compile(&spec, context)) {
+    validate_source_with_functions(source, context, &Default::default())
+}
+
+/// Shared browser/server draft response. The native caller may supply the
+/// trusted syntax validator. The browser passes catalog contracts only.
+pub fn validate_source_with_functions(
+    source: &str,
+    context: &CompileContext,
+    options: &crate::functions::FunctionCompileOptions<'_>,
+) -> ValidateResponse {
+    match crate::parse(source)
+        .and_then(|spec| crate::compile::compile_with_functions(&spec, context, options))
+    {
         Ok(c) => ValidateResponse {
             diagnostics: wire_diagnostics(crate::validate_policy(&c)),
             step_budget: Some(c.worst_case_step_runs()),

@@ -84,3 +84,17 @@ Export and import with the same release where you can.
 Restore into a scratch database now and then, start a server against it
 with the same secrets, and run `runbook-server doctor`. A backup you've
 never restored is a hope, not a backup.
+
+## Function operation receipts
+
+A native `runbook-server export` directory can include
+`receipts.protected.json`, which contains the deduplication secret and operation
+receipts. Keep the complete directory together on encrypted, access-controlled
+storage. Use `runbook-server import` on that directory to restore deduplication.
+An unconfirmed send restores as **Outcome unknown** and requires operator review.
+
+Without the sidecar, projects with keyed work or missing receipt history start
+with writes blocked. Verify the prior provider operations, then use
+**Reconcile imported receipts** in project settings to record the verification
+and clear the block. Receipt reconciliation requires a project-admin browser
+session.

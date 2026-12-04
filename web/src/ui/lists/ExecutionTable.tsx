@@ -1,13 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import type { components } from '../../api/schema';
-import { cn } from '../primitives/cn';
+import { DataTable } from './DataTable';
 import { EmptyState } from '../layout/EmptyState';
-import { Button } from '../primitives/button';
 import { StatusPill } from '../status/StatusPill';
 import { ActorBadge } from '../status/ActorBadge';
 import { MonoRef } from '../status/MonoRef';
 import { formatRelativeTime, formatDuration } from '../../lib/format';
-import { PlayCircle, Loader2 } from 'lucide-react';
+import { PlayCircle } from 'lucide-react';
 
 export type ExecutionView = components['schemas']['ExecutionView'] & {
   actor?: components['schemas']['ActorRef'] | null;
@@ -17,6 +16,8 @@ export type ExecutionView = components['schemas']['ExecutionView'] & {
 
 export interface ExecutionTableProps {
   executions: ExecutionView[];
+  renderTitle?: (execution: ExecutionView) => ReactNode;
+  filters?: ReactNode;
   onSelectExecution?: (execution: ExecutionView) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
@@ -51,7 +52,12 @@ export function startedBy(
   }
   if (kind === 'agent') {
     const sponsor = nameOf?.(rest) ?? rest;
-    return { kind: 'agent', name: `Agent for ${sponsor}`, principal_id: rest, session_id: 'default' };
+    return {
+      kind: 'agent',
+      name: `Agent for ${sponsor}`,
+      principal_id: rest,
+      session_id: 'default',
+    };
   }
   if (kind === 'service') {
     return { kind: 'agent', name: 'Service token', principal_id: rest, session_id: 'default' };
@@ -64,6 +70,8 @@ export function startedBy(
 
 export function ExecutionTable({
   executions,
+  renderTitle,
+  filters,
   onSelectExecution,
   onLoadMore,
   hasMore = false,
@@ -76,157 +84,78 @@ export function ExecutionTable({
   const [mountedNow] = useState(() => Date.now());
   const now = propNow ?? mountedNow;
 
-  if (executions.length === 0) {
-    if (emptyState) return <>{emptyState}</>;
-    return (
-      <EmptyState
-        icon={PlayCircle}
-        title="No executions found"
-        description="No execution runs match your criteria."
-        className={className}
-      />
-    );
-  }
-
   return (
-    <div data-slot="execution-table-container" className={cn('flex flex-col gap-4', className)}>
-      <div className="overflow-x-auto border border-border rounded-lg bg-surface">
-        <table className="w-full text-left text-xs border-collapse">
-          <thead>
-            <tr className="border-b border-border bg-surface-raised text-fg-muted font-medium">
-              <th scope="col" className="py-2.5 px-4 font-semibold">Run</th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">Status</th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">Runbook</th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">Started</th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">Duration</th>
-              <th scope="col" className="py-2.5 px-4 font-semibold text-right">Initiator</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {executions.map((exe) => {
-              const isClickable = !!onSelectExecution;
-              const runbookRef = exe.runbook_title || exe.runbook_slug || exe.runbook_id || 'runbook';
-              // Only a known version: the runs list does not carry one, and an
-              // unknown version is not a draft.
-              const versionRef = exe.runbook_version != null ? `v${exe.runbook_version}` : null;
-
-              // Duration computation
-              let durationStr = '—';
-              if (exe.started_at_ms) {
-                if (exe.completed_at_ms) {
-                  durationStr = formatDuration(exe.completed_at_ms - exe.started_at_ms);
-                } else if (exe.status === 'running' || exe.status === 'waiting' || exe.status === 'paused') {
-                  durationStr = formatDuration(Math.max(0, now - exe.started_at_ms));
-                }
-              }
-
-              // Who started it: the run's actor, or its `created_by` principal
-              // (`human:<user>`, `agent:<sponsor>`, `service:<token>`, `system`).
-              const actorRef = exe.actor ?? startedBy(exe.created_by, nameOf);
-
-              return (
-                <tr
-                  key={exe.id}
-                  data-slot="execution-row"
-                  onClick={() => onSelectExecution?.(exe)}
-                  className={cn(
-                    'group transition-colors',
-                    isClickable && 'cursor-pointer hover:bg-surface-raised',
-                  )}
+    <DataTable
+      label="Runs"
+      className={className}
+      filters={filters}
+      columns={['Run', 'Status', 'Runbook', 'Started', 'Duration', 'Initiator']}
+      emptyState={
+        emptyState ?? (
+          <EmptyState
+            icon={PlayCircle}
+            title="No executions found"
+            description="Adjust the filters or start a run from a runbook."
+          />
+        )
+      }
+      cursor={onLoadMore ? { hasMore, loading: isLoadingMore, loadMore: onLoadMore } : undefined}
+      rows={executions.map((exe) => {
+        const runbookRef = exe.runbook_title || exe.runbook_slug || exe.runbook_id || 'runbook';
+        const duration = exe.started_at_ms
+          ? exe.completed_at_ms
+            ? exe.completed_at_ms - exe.started_at_ms
+            : ['running', 'waiting', 'paused'].includes(exe.status)
+              ? Math.max(0, now - exe.started_at_ms)
+              : undefined
+          : undefined;
+        const actorRef = exe.actor ?? startedBy(exe.created_by, nameOf);
+        const actorName =
+          actorRef?.kind === 'human' ? nameOf?.(actorRef.user_id) : triggerLabel(exe.created_by);
+        return {
+          id: exe.id,
+          values: [
+            `${exe.title} ${exe.id}`,
+            exe.status,
+            runbookRef,
+            exe.started_at_ms,
+            duration,
+            actorName,
+          ],
+          cells: [
+            <div className="grid min-w-28 gap-0.5">
+              {renderTitle ? (
+                renderTitle(exe)
+              ) : onSelectExecution ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectExecution(exe)}
+                  className="text-left font-semibold text-fg hover:underline"
                 >
-                  {/* Title and ID */}
-                  <td className="py-3 px-4">
-                    <div className="flex flex-col gap-0.5">
-                      {isClickable ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectExecution(exe);
-                          }}
-                          className="text-left font-semibold text-fg group-hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent rounded"
-                        >
-                          {exe.title}
-                        </button>
-                      ) : (
-                        <span className="font-semibold text-fg">{exe.title}</span>
-                      )}
-                      <MonoRef>{exe.id}</MonoRef>
-                    </div>
-                  </td>
-
-                  {/* Status */}
-                  <td className="py-3 px-4">
-                    <StatusPill status={exe.status} />
-                  </td>
-
-                  {/* The runbook and its published version (review C5). */}
-                  <td className="py-3 px-4">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="text-fg">{runbookRef}</span>
-                      {versionRef ? (
-                        <span className="font-mono text-2xs text-fg-muted px-1.5 py-0.5 rounded bg-surface-raised border border-border">
-                          {versionRef}
-                        </span>
-                      ) : null}
-                    </span>
-                  </td>
-
-                  {/* Started relative */}
-                  <td className="py-3 px-4 text-fg-muted">
-                    {exe.started_at_ms ? formatRelativeTime(exe.started_at_ms, now) : '—'}
-                  </td>
-
-                  {/* Duration */}
-                  <td className="py-3 px-4 font-mono text-fg-muted">
-                    {durationStr}
-                  </td>
-
-                  {/* Initiator / Actor */}
-                  <td className="py-3 px-4 text-right">
-                    {actorRef ? (
-                      <div className="inline-flex justify-end">
-                        <ActorBadge
-                          actor={actorRef}
-                          name={
-                            actorRef.kind === 'human'
-                              ? nameOf?.(actorRef.user_id)
-                              : triggerLabel(exe.created_by)
-                          }
-                        />
-                      </div>
-                    ) : (
-                      <span className="text-fg-muted">—</span>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Cursor paging */}
-      {hasMore && onLoadMore && (
-        <div className="flex justify-center pt-2">
-          <Button
-            variant="secondary"
-            size="default"
-            disabled={isLoadingMore}
-            onClick={onLoadMore}
-            className="min-w-[120px]"
-          >
-            {isLoadingMore ? (
-              <>
-                <Loader2 className="size-3.5 animate-spin mr-1.5" aria-hidden="true" />
-                Loading...
-              </>
-            ) : (
-              'Load more'
-            )}
-          </Button>
-        </div>
-      )}
-    </div>
+                  {exe.title}
+                </button>
+              ) : (
+                <span className="font-semibold">{exe.title}</span>
+              )}
+              <MonoRef>{exe.id}</MonoRef>
+            </div>,
+            <StatusPill status={exe.status} />,
+            <span className="inline-flex items-center gap-1.5">
+              {runbookRef}
+              {exe.runbook_version != null && (
+                <span className="rounded border border-border bg-surface-raised px-1.5 font-mono text-2xs text-fg-muted">
+                  v{exe.runbook_version}
+                </span>
+              )}
+            </span>,
+            exe.started_at_ms ? formatRelativeTime(exe.started_at_ms, now) : '—',
+            <span className="whitespace-nowrap font-mono text-fg-muted">
+              {duration === undefined ? '—' : formatDuration(duration)}
+            </span>,
+            actorRef ? <ActorBadge actor={actorRef} name={actorName} /> : '—',
+          ],
+        };
+      })}
+    />
   );
 }

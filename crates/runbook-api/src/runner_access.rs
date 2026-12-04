@@ -107,6 +107,21 @@ pub const ALLOWED: &[(RunnerPurpose, &str, &str)] = &[
         "POST",
         "/v1/runner/decisions/{lease}/abstain",
     ),
+    (
+        RunnerPurpose::Claim,
+        "GET",
+        "/v1/step-runs/{sr}/function-artifact",
+    ),
+    (
+        RunnerPurpose::Release,
+        "POST",
+        "/v1/step-runs/{sr}/function-receipt/send",
+    ),
+    (
+        RunnerPurpose::Release,
+        "POST",
+        "/v1/step-runs/{sr}/function-receipt/confirm",
+    ),
     (RunnerPurpose::Claim, "POST", "/v1/step-runs/{sr}/claim"),
     (RunnerPurpose::Claim, "POST", "/v1/step-runs/{sr}/heartbeat"),
     (RunnerPurpose::Claim, "POST", "/v1/step-runs/{sr}/logs"),
@@ -126,6 +141,12 @@ pub const ALLOWED: &[(RunnerPurpose, &str, &str)] = &[
         "/v1/step-runs/{sr}/grants/revoked",
     ),
 ];
+
+pub(crate) fn is_function_route(path: &str) -> bool {
+    ALLOWED.iter().any(|(_, _, template)| {
+        template.contains("/function-") && crate::directory::match_path(template, path).is_some()
+    })
+}
 
 /// A runner secret (any runner prefix) as the bearer.
 pub fn is_runner(r: &Request) -> bool {
@@ -249,6 +270,13 @@ async fn route<B: Backends>(
         }
         "/v1/step-runs/{sr}" => {
             grants::step_operation(backends, r, principal, params, "step").await
+        }
+        "/v1/step-runs/{sr}/function-artifact" => {
+            crate::function_runner::artifact(backends, r, principal, &params["sr"]).await
+        }
+        "/v1/step-runs/{sr}/function-receipt/send"
+        | "/v1/step-runs/{sr}/function-receipt/confirm" => {
+            crate::function_runner::receipt(backends, r, principal, &params["sr"]).await
         }
         "/v1/step-runs/{sr}/skill-files" => {
             grants::step_operation(backends, r, principal, params, "skill").await

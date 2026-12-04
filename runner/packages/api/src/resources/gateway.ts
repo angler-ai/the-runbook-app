@@ -1,3 +1,7 @@
+import { verifyModelProfile } from './profile-verification.ts';
+import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
+import type { ReviewedConnection } from '@runbook/runner-shared/gateway-claim';
+import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import type pg from 'pg';
 import type { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Delivery, GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
@@ -58,6 +62,8 @@ export async function credentialLabels(pool: pg.Pool | pg.PoolClient, orgId: str
      AND (sharing->>'projects' = 'all' OR (sharing->'projects') ? $3)
      AND delivery ? $4 AND storage = 'runbook' AND NOT EXISTS (SELECT 1 FROM environment_versions ek WHERE ek.config->>'environment_key_credential_id' = credentials.id)
      AND NOT EXISTS (SELECT 1 FROM providers ap WHERE ap.type = 'anthropic-api' AND ap.credential_id = credentials.id)
+     AND (type <> 'google-identity' OR EXISTS (SELECT 1 FROM groups g WHERE g.group_id = $5 AND g.kind = 'native'
+       AND (g.all_projects OR g.projects ? $3)))
      AND (groups ? $5 OR (groups = '"all"'::jsonb
        AND NOT EXISTS (SELECT 1 FROM groups g WHERE g.group_id = $5 AND g.kind = 'anthropic')))`,
     [bound, orgId, claims.project_id, delivery, claims.group_id],
@@ -70,11 +76,50 @@ export function allowsCredential(labels: Record<string, Label>, id: string, dest
   return destructive || labels[id] === 'read' || labels[id] === 'write';
 }
 
+/** Server-side publish/heartbeat projection. Runtime always rechecks live rows. */
+export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string) {
+  const { rows } = await pool.query<{ id: string; name: string; label: Label; fingerprint: string; binding: Record<string, unknown> }>(
+    `SELECT c.id, c.name, c.label, encode(c.binding_hash, 'hex') AS fingerprint, c.binding
+     FROM groups g
+     JOIN credentials c ON c.org_id = $3
+     WHERE g.group_id = $1 AND g.kind = 'native' AND (g.all_projects OR g.projects ? $2)
+       AND c.status = 'active' AND c.storage = 'runbook' AND c.delivery ? 'proxy'
+       AND c.binding ? 'request_policy' AND c.binding_hash IS NOT NULL
+       AND (c.sharing->>'projects' = 'all' OR c.sharing->'projects' ? $2)
+       AND (c.groups = '"all"'::jsonb OR c.groups ? g.group_id)
+       AND NOT EXISTS (SELECT 1 FROM environment_versions ev WHERE ev.config->>'environment_key_credential_id' = c.id)
+       AND NOT EXISTS (SELECT 1 FROM providers ap WHERE ap.type = 'anthropic-api' AND ap.credential_id = c.id)
+     ORDER BY c.name, c.id LIMIT 257`, [groupId, projectId, orgId]);
+  if (rows.length > 256) denied();
+  const bindings = new Map<string, { pin: ReviewedConnection; rules: Record<string, unknown> }>();
+  const seen = new Set<string>();
+  for (const { id, name, label, fingerprint, binding } of rows) {
+    if (seen.has(name)) { bindings.delete(name); continue; }
+    seen.add(name);
+    const { routes } = parseRequestPolicy(binding.request_policy);
+    // Do not publish Secret Manager references or secret metadata.
+    const { hosts, request_policy, type, mode, service_account, audience, scopes, header_name, header_format } = binding;
+    bindings.set(name, {
+      pin: { connection_id: id, fingerprint, privilege: label, permits_mutation: routes.some(({ effect }) => effect !== 'read') },
+      rules: { hosts, request_policy, ...(typeof header_name === 'string' && { header_name, header_format }),
+        ...(type === 'google-identity' && { type, mode, service_account, ...(typeof audience === 'string' && { audience }), ...(Array.isArray(scopes) && { scopes }) }) },
+    });
+  }
+  const result = Object.fromEntries(bindings);
+  if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024) denied();
+  return result;
+}
+
 export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, orgId = ''): Route[] {
-  async function pinned(body: unknown) {
+  async function capabilityClaims(body: unknown) {
     const capability = (body as { capability?: unknown } | null)?.capability;
     if (typeof capability !== 'string') denied();
-    const claims = await verifier.verifyCapability(capability);
+    return verifier.verifyCapability(capability);
+  }
+
+  async function pinned(body: unknown) {
+    const claims = await capabilityClaims(body);
+    if (gatewayClaim(claims).function) denied();
     const { rows: [version] } = await pool.query<{ config: AgentConfig }>(
       `SELECT v.config FROM agent_versions v JOIN agents a ON a.id = v.agent_id
        WHERE v.id = $1 AND a.id = $2 AND a.project_id = $3 AND a.group_id = $4 AND a.status = 'active'`,
@@ -107,7 +152,11 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     if (!requested.length) return [];
     const labelled = allowed ?? await labels(claims, config, 'proxy');
     const types = await credentialTypes(requested.filter((id) => allowsCredential(labelled, id, claims.destructive)));
-    return Object.keys(types).filter((id) => CREDENTIAL_TYPES[types[id]!]?.envValue === true);
+    const eligible = Object.keys(types).filter((id) => CREDENTIAL_TYPES[types[id]!]?.envValue === true);
+    if (!eligible.length) return [];
+    const { rows } = await pool.query<{ id: string }>(
+      `SELECT id FROM credentials WHERE id = ANY($1::text[]) AND NOT (binding ? 'request_policy')`, [eligible]);
+    return rows.map(({ id }) => id);
   }
 
   async function sandboxEnvironment(claims: GrantClaims, config: AgentConfig, groupSize: SandboxEnvironment['size']) {
@@ -209,13 +258,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const { profile, verification } = body as { profile?: unknown; verification?: unknown };
       if (typeof profile !== 'string' || typeof verification !== 'string') denied();
       const selected = await modelProfile(claims, config, profile);
-      const changed = await pool.query(
-        `UPDATE profiles p SET verified_at = now() FROM providers v
-         WHERE p.id = $1 AND v.id = p.provider_id
-           AND concat(p.updated_at::text, '|', v.updated_at::text) = $2`,
-        [selected.id, verification],
-      );
-      if (!changed.rowCount) throw new HttpError(409, 'model.profile_changed', 'model profile changed during verification');
+      await verifyModelProfile(pool, selected.id, verification);
       return { status: 204 };
     },
   }, {
@@ -277,23 +320,69 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       return environment ? { body: environment } : { status: 204 };
     },
   }, {
+    method: 'POST', path: '/internal/function-bindings', callers: ['worker'],
+    async handle({ body, runnerId }) {
+      const project = (body as { project_id?: unknown } | null)?.project_id;
+      if (!runnerId || typeof project !== 'string' || project.length > 128 || !project) denied();
+      const { rows: [runner] } = await pool.query<{ group_id: string }>('SELECT group_id FROM runners WHERE runner_id = $1', [runnerId]);
+      if (!runner) denied();
+      return { body: { bindings: await functionBindingsForProject(pool, orgId, runner.group_id, project) } };
+    },
+  }, {
     method: 'POST', path: '/internal/egress/policy', callers: ['gateway'],
     async handle({ body }) {
-      const { claims, config } = await pinned(body);
+      const claims = await capabilityClaims(body);
+      const context = gatewayClaim(claims);
       const { rows: [policy] } = await pool.query<{ default_egress: NonNullable<AgentConfig['egress']> }>(
         'SELECT default_egress FROM policy',
       );
       if (!policy) denied();
+      if (context.function) {
+        const { rows: [group] } = await pool.query<{ sandbox: { egress?: AgentConfig['egress'] } }>(
+          `SELECT sandbox FROM groups WHERE group_id = $1 AND kind = 'native' AND (all_projects OR projects ? $2)`,
+          [claims.group_id, claims.project_id]);
+        if (!group) denied();
+        const pins = Object.values(context.function.execution.connections);
+        const config = { credentials: pins.map((pin) => ({ credential_id: pin.connection_id, delivery: 'proxy' })) } as AgentConfig;
+        const eligible = await labels({ ...claims, connections: pins.map((pin) => pin.connection_id) }, config, 'proxy');
+        const { rows } = await pool.query<{ id: string; fingerprint: string; binding: { hosts?: string[]; request_policy?: unknown } }>(
+          `SELECT id, encode(binding_hash, 'hex') AS fingerprint, binding FROM credentials WHERE id = ANY($1::text[])`,
+          [Object.keys(eligible)]);
+        const declared: Record<string, 'read' | 'write'> = {};
+        const credentialLabels: Record<string, Label> = {};
+        const bindingHashes: Record<string, string> = {};
+        for (const row of rows) {
+          const pin = pins.find((pin) => pin.connection_id === row.id && pin.fingerprint === row.fingerprint);
+          if (!pin || !row.binding.request_policy || pin.privilege !== eligible[row.id] ||
+              (context.readOnly && pin.privilege !== 'read') || (pin.privilege === 'destructive' && !claims.destructive)) continue;
+          credentialLabels[row.id] = pin.privilege;
+          bindingHashes[row.id] = row.fingerprint;
+          for (const host of row.binding.hosts ?? []) {
+            if (claims.network && !claims.network.includes(host)) continue;
+            declared[host] = !context.readOnly && pin.permits_mutation || declared[host] === 'write' ? 'write' : 'read';
+          }
+        }
+        const rules = (items: AgentConfig['egress']) => Object.fromEntries(validateEgress(items)
+          .filter(({ label }) => label === 'read' || label === 'write').map(({ host, label }) => [host, label])) as EgressPolicy['layers'][number];
+        return { body: { destructive: claims.destructive && !context.readOnly, credentialLabels, bindingHashes,
+          layers: [rules(policy.default_egress), group.sandbox.egress ? rules(group.sandbox.egress) : rules(policy.default_egress), declared] } satisfies EgressPolicy };
+      }
+      const { config } = await pinned(body);
       const hosts = validateEgress(config.egress);
       const narrowing = claims.network?.map((host) => host.toLowerCase());
       const rules = (entries: typeof hosts) => Object.fromEntries(entries
         .filter(({ label }) => claims.reach !== 'read' || label === 'read')
         .map(({ host, label }) => [host, label])) as EgressPolicy['layers'][number];
       const credentialLabels = await labels(claims, config, 'proxy');
-      const real = await envValues(claims, config, credentialLabels);
+      const real = context.keyed ? [] : await envValues(claims, config, credentialLabels);
+      const { rows: bindings } = Object.keys(credentialLabels).length ? await pool.query<{ id: string; hash: string; name: string }>(
+        `SELECT id, encode(binding_hash, 'hex') AS hash, name FROM credentials WHERE id = ANY($1::text[]) AND binding ? 'request_policy'`,
+        [Object.keys(credentialLabels)]) : { rows: [] };
       const reply: EgressPolicy = {
         destructive: claims.destructive,
         credentialLabels,
+        bindingHashes: Object.fromEntries(bindings.map(({ id, hash }) => [id, hash])),
+        connectionNames: Object.fromEntries(bindings.map(({ id, name }) => [id, name])),
         ...(real.length && { envValues: real }),
         layers: [rules(validateEgress(policy.default_egress)), rules(hosts),
           rules(hosts.filter(({ host }) => !narrowing || narrowing.includes(host)))],
@@ -308,16 +397,22 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       // placeholder to a host the credential does not declare. Never values.
       const input = body as { action?: unknown; credential_id?: unknown; detail?: unknown } | null;
       const detail = input?.detail as Record<string, unknown> | undefined;
+      const host = typeof detail?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(detail.host);
       const valid = input?.action === 'credential.env_injected'
         ? typeof detail?.variable === 'string' && /^[A-Z_][A-Z0-9_]{0,127}$/.test(detail.variable) &&
           (Object.keys(detail).length === 1 || (Object.keys(detail).length === 2 && isCredentialFile(detail)))
-        : input?.action === 'credential.placeholder_blocked' &&
-          typeof detail?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(detail.host) && Object.keys(detail).length === 1;
+        : input?.action === 'credential.placeholder_blocked' ? host && Object.keys(detail!).length === 1
+          : input?.action === 'credential.request_admitted' && host && Object.keys(detail!).length === 5 &&
+            typeof detail?.route === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(detail.route) &&
+            typeof detail.method === 'string' && /^[A-Z]{3,7}$/.test(detail.method) &&
+            ['read', 'write', 'destructive'].includes(String(detail.effect)) &&
+            typeof detail.fingerprint === 'string' && /^[0-9a-f]{64}$/.test(detail.fingerprint);
       if (!valid || typeof input?.credential_id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.credential_id)) {
         throw new HttpError(400, 'egress.invalid_audit', 'invalid egress audit record');
       }
-      const { claims, config } = await pinned(body);
+      const claims = await capabilityClaims(body);
       if (input.action === 'credential.env_injected') {
+        const { config } = await pinned(body);
         if (!(await envValues(claims, config)).includes(input.credential_id)) denied();
         if (detail?.file) {
           const environment = await sandboxEnvironment(claims, config, 'small');
@@ -338,10 +433,10 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const { claims, config } = await pinned(body);
       const destructive = claims.destructive;
       const { rows } = await pool.query<{
-        id: string; url: string; transport: string; credential_id: string | null; credential_type: string | null; sharing: unknown;
+        id: string; url: string; transport: string; credential_id: string | null; credential_type: string | null; credential_name: string | null; sharing: unknown;
         tool_labels: Record<string, Label>; never_allowed: string[]; tools: { name: string }[];
       }>(
-        `SELECT m.id, m.url, m.transport, m.credential_id, m.sharing, m.tool_labels, m.never_allowed, s.tools, c.type AS credential_type
+        `SELECT m.id, m.url, m.transport, m.credential_id, m.sharing, m.tool_labels, m.never_allowed, s.tools, c.type AS credential_type, c.name AS credential_name
          FROM mcp_servers m JOIN mcp_tool_snapshots s ON s.server_id = m.id AND s.id = m.pinned_snapshot_id
          LEFT JOIN credentials c ON c.id = m.credential_id
          WHERE m.id = ANY($1::text[]) AND m.storage = 'runbook'`,
@@ -353,12 +448,15 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
             !allowsCredential(credentialLabels, row.credential_id, destructive))) return [];
         const tools = row.tools.flatMap((tool) => {
           const label = Object.hasOwn(row.tool_labels, tool.name) ? row.tool_labels[tool.name] : 'destructive';
-          if ((claims.reach === 'read' && label !== 'read') || (!destructive && label !== 'read' && label !== 'write') || row.never_allowed.includes(tool.name) ||
+          if ((row.credential_id && credentialLabels[row.credential_id] === 'read' && label !== 'read') ||
+              (row.credential_id && label === 'destructive' && credentialLabels[row.credential_id] !== 'destructive') ||
+              (claims.reach === 'read' && label !== 'read') || (!destructive && label !== 'read' && label !== 'write') || row.never_allowed.includes(tool.name) ||
               !config.mcp?.some((entry) => entry.server_id === row.id && entry.tool === tool.name)) return [];
           return [{ tool, label }];
         });
         return tools.length ? [{ id: row.id, url: row.url, transport: row.transport,
           ...(row.credential_id && { credential_id: row.credential_id }),
+          ...(row.credential_name && { credential_name: row.credential_name }),
           ...(row.credential_type === 'mcp-oauth' && { oauth: true }), tools }] : [];
       });
       return { body: { destructive, credentialLabels, servers } };

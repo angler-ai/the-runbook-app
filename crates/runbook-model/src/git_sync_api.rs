@@ -132,8 +132,25 @@ pub struct GitReviewView {
     pub can_decide: bool,
     pub review: GitReviewSummary,
     pub items: Vec<GitReviewItemSummary>,
+    /// Publication blockers recorded when the batch was staged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<GitPublicationBlocker>,
     /// True after body retention cleanup. The summary remains available.
     pub bodies_expired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitPublicationBlocker {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -184,12 +201,27 @@ pub enum GitProposalSource {
 pub struct GitProposalRequest {
     pub source: GitProposalSource,
     pub summary: String,
+    /// Exact dependency edits relative to the project's Git folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<GitProposalDependency>,
     /// For edits, If-Match selects this proposal's row revision. Creation
     /// uses the applicable draft or published source ETag.
     pub proposal_id: Option<GitProposalId>,
     /// Explicitly replace a stale proposal while preserving its history.
     /// If-Match selects the stale proposal's row revision in this case.
     pub supersedes_proposal_id: Option<GitProposalId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitProposalDependency {
+    pub path: String,
+    /// SHA-256 of the protected branch file, or null when the path must be absent.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schemars(required, extend("type" = ["string", "null"]))]
+    pub base_digest: Option<String>,
+    /// Standard base64 of the exact proposed bytes.
+    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -245,6 +277,8 @@ pub struct GitProposalWork {
     pub proposal: GitProposalView,
     /// Exact UTF-8 source the CI client may write at the current revision.
     pub source: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<GitProposalDependency>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

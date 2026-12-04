@@ -377,23 +377,19 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
   };
 
   await page.goto(runnerRoot);
-  await expect(page).toHaveURL(`${runnerRoot}/overview`);
+  await expect(page).toHaveURL(`${runnerRoot}/overview?project=${fixture.project.slug}`);
   await expect(page.getByText('$28.54')).toBeVisible();
   await expect(page.getByText('2 queued')).toBeVisible();
   await shot('overview');
 
-  if (info.project.name.startsWith('phone')) {
-    await page
-      .getByRole('combobox', { name: /^Runner page/ })
-      .selectOption(`${fixture.group}/connections`);
-  } else {
-    await page
-      .getByRole('navigation', { name: 'Runner pages' })
-      .getByRole('link', { name: 'Connections', exact: true })
-      .click();
-  }
-  await expect(page).toHaveURL(`${runnerRoot}/connections`);
-  await expect(page.getByRole('heading', { name: 'Warehouse catalog' })).toBeVisible();
+  if (info.project.name.startsWith('phone'))
+    await page.getByRole('button', { name: 'Open navigation menu' }).click();
+  await page
+    .getByRole('navigation', { name: 'Runner pages' })
+    .getByRole('link', { name: 'Connections', exact: true })
+    .click();
+  await expect(page).toHaveURL(`${runnerRoot}/connections?project=${fixture.project.slug}`);
+  await expect(page.getByRole('link', { name: 'Warehouse catalog' })).toBeVisible();
   await expect(page.getByText('No sign-in needed')).toHaveCount(2);
   await shot('connections');
   await page.goto(`${runnerRoot}/connections/warehouse?tab=tools`);
@@ -525,18 +521,22 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
       'Connections and tools',
     ],
     ['audit', '/audit', 'Audit'],
-    ['proposals', '/proposals', 'Change runner catalog'],
+    ['proposals', '/proposals', 'Proposals'],
     ['credentials', '/credentials', 'Credentials'],
   ];
   for (const [name, path, heading] of pages) {
     await page.goto(`${runnerRoot}${path}`);
-    await expect(
-      page.getByRole('heading', { name: heading!, exact: name !== 'proposals' }),
-    ).toBeVisible();
+    await expect(page.getByRole('heading', { name: heading!, exact: true })).toBeVisible();
     if (name === 'agents') {
       await expect(page.getByRole('link', { name: fixture.agent.name })).toHaveAttribute(
         'href',
-        `${runnerRoot}/agents/${fixture.project.slug}/${fixture.agent.id}`,
+        `${runnerRoot}/agents/${fixture.project.slug}/${fixture.agent.id}?project=${fixture.project.slug}`,
+      );
+    }
+    if (name === 'proposals') {
+      await page.getByRole('button', { name: 'All projects' }).click();
+      await expect(page.getByRole('table', { name: 'Proposals' })).toContainText(
+        'Change runner catalog',
       );
     }
     if (name === 'agent-editor') {

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 const ORG: &str = "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const WHK: &str = "^whk_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
 const WHD: &str = "^whd_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
+const MAX_FUNCTION_SOURCE_BYTES: usize = 128 * 1024;
 const NAME: &str = "^[A-Za-z0-9_-]{1,128}$";
 
 fn org() -> Value {
@@ -238,6 +239,41 @@ pub(super) fn definitions() -> Vec<Value> {
             true,
             json!({"project": project(), "hash": pattern(NAME, "Skill version hash from list_skills")}),
             &["project", "hash"],
+        ),
+        // Functions use the same project-scoped library as the CLI.
+        tool(
+            "list_functions",
+            "List the latest project function versions. Needs runbooks:read.",
+            true,
+            json!({"project": project()}),
+            &["project"],
+        ),
+        tool(
+            "get_function",
+            "Read a function and its source. Omit version to read the current head. Needs runbooks:read.",
+            true,
+            json!({"project": project(), "name": pattern("^[A-Za-z0-9_.-]{1,128}$", "Function name"),
+                   "version": {"type": "integer", "minimum": 1, "maximum": u32::MAX}}),
+            &["project", "name"],
+        ),
+        tool(
+            "list_function_versions",
+            "List immutable function versions, newest first. Pass next_before as before to continue. Needs runbooks:read.",
+            true,
+            json!({"project": project(), "name": pattern("^[A-Za-z0-9_.-]{1,128}$", "Function name"),
+                   "before": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                   "limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
+            &["project", "name"],
+        ),
+        tool(
+            "push_function",
+            "Save Python or TypeScript source as a library version. An update requires the current head ETag from get_function. Needs runbooks:write and the project function beta.",
+            false,
+            json!({"project": project(), "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+                   "name": pattern("^[A-Za-z0-9_.-]{1,128}$", "Optional library name (defaults to the filename stem)"),
+                   "source": {"type": "string", "maxLength": MAX_FUNCTION_SOURCE_BYTES},
+                   "etag": s("Current head ETag when updating a function"), "idempotency_key": idempotency_key()}),
+            &["project", "path", "source"],
         ),
         // Runbook versions.
         tool(
@@ -465,6 +501,7 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
         name,
         "create_project"
             | "create_team"
+            | "push_function"
             | "test_webhook"
             | "redeliver_webhook"
             | "cancel_execution"
@@ -690,6 +727,59 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
                 json!({"name": view["name"], "hash": view["hash"], "latest": view["latest"]}),
             )
             .data(view)
+        }
+        "list_functions" | "get_function" | "list_function_versions" | "push_function" => {
+            let project = segment("project", "project")?;
+            let base = format!("/v1/projects/{project}/functions");
+            match name {
+                "list_functions" => listed(crate::catalog::walk(b, &base).await?),
+                "push_function" => {
+                    let source = a.str("source");
+                    if source.len() > MAX_FUNCTION_SOURCE_BYTES {
+                        return Err(BackendError::Usage(
+                            "function source exceeds the byte limit".into(),
+                        ));
+                    }
+                    let mut request = HttpCall::post(
+                        base,
+                        json!({"path": a.str("path"), "name": a.opt("name"), "source": source, "origin": "mcp"}),
+                        key,
+                    );
+                    if let Some(etag) = a.opt("etag") {
+                        request = request.if_match(etag);
+                    }
+                    let body = b.call(request).await?.body;
+                    Outcome::new(json!({"version": body["entry"]["version"]})).data(body)
+                }
+                "get_function" | "list_function_versions" => {
+                    let function = a.str("name");
+                    if matches!(function, "." | "..") {
+                        return Err(BackendError::Usage("invalid function name".into()));
+                    }
+                    let path = format!("{base}/{function}");
+                    if name == "get_function" {
+                        let path = a.u64("version").map_or_else(
+                            || path.clone(),
+                            |number| format!("{path}/versions/{number}"),
+                        );
+                        let reply = b.call(HttpCall::get(path)).await?;
+                        Outcome::new(
+                            json!({"etag": reply.etag, "version": reply.body["entry"]["version"]}),
+                        )
+                        .data(reply.body)
+                    } else {
+                        let mut request = HttpCall::get(format!("{path}/versions"));
+                        for field in ["before", "limit"] {
+                            if let Some(value) = a.u64(field) {
+                                request = request.query(field, value.to_string());
+                            }
+                        }
+                        let body = b.call(request).await?.body;
+                        Outcome::new(json!({"next_before": body["next_before"]})).data(body)
+                    }
+                }
+                _ => unreachable!(),
+            }
         }
         "list_runbook_versions" => {
             let rb = ops::resolve_runbook(b, a.str("runbook"), a.opt("project")).await?;

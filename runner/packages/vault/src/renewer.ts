@@ -1,3 +1,5 @@
+import type { GoogleIdentity } from './google-identity.ts';
+import { GOOGLE_FIELD, GOOGLE_IDENTITY } from './types/google-identity.ts';
 // Grant renewal (design §7.5): the vault renews each live release's grant
 // at 70% of its lifetime with its own release token. When the core refuses
 // (the claim moved on: taken over, cancelled, lapsed), the secret can no
@@ -58,6 +60,7 @@ export interface RenewerDeps {
   secrets: SecretStore;
   oauth?: OAuthAccessService;
   vertex?: VertexIdentity;
+  google?: GoogleIdentity;
   now: () => Date;
   log: Logger;
 }
@@ -261,6 +264,18 @@ export class Renewer {
         });
         r.materialExpiry = access.expiresAt;
         r.vertexClaims = claims;
+      } else if (r.field === GOOGLE_FIELD) {
+        const credential = await this.d.secrets.credential(r.credentialId);
+        if (credential.type !== GOOGLE_IDENTITY || !this.d.google) throw notAllowed();
+        await checkRunnerPolicy(this.d.pool, claims, credential, r.delivery);
+        const { binding } = this.d.secrets.binding(credential);
+        this.d.google.target(claims, binding, r.delivery);
+        r.gatewayEpoch = await this.d.gateway.push({
+          release_id: r.releaseId, step_run_id: r.stepRunId, claim_id: claims.claim_id, generation: claims.generation,
+          runner_id: claims.runner_id, credential_id: r.credentialId, delivery: r.delivery,
+          credential_type: GOOGLE_IDENTITY, binding, material: { fields: {} },
+          expires_at: new Date(claims.exp * 1000).toISOString(),
+        });
       } else if (r.field === 'access_token') {
         if (!this.d.oauth) throw unavailable();
         await this.d.oauth.ensureAccess(r.credentialId, 'renewal', observedVersion);
@@ -295,6 +310,7 @@ export class Renewer {
             runner_id: claims.runner_id,
             credential_id: r.credentialId,
             delivery: r.delivery,
+            credential_type: opened.credential.type,
             binding: opened.binding,
             material: { fields: { [opened.field]: opened.value.toString('utf8') } },
             expires_at: new Date(claims.exp * 1000).toISOString(),

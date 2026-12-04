@@ -38,7 +38,7 @@ import {
   selectClasses,
 } from './runnerForms';
 import { formDestination, validateSecret } from './credentialForm';
-import type { Project, Share } from './resources';
+import { sharedWith, type Project, type Share } from './resources';
 import { readVaultTarget, VaultStorageSummary, VaultTargetFields } from './VaultTarget';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { saveCredentialSecrets, verifyCredentialReceipt, type CredentialBinding } from './seal';
@@ -49,6 +49,7 @@ import {
   SharedBadge,
   UnusedBadge,
   useRunnerRoot,
+  useProjectTableScope,
 } from './roots';
 import {
   environmentVariableType,
@@ -132,7 +133,10 @@ export function Credentials({
   // Several runners: the credentials this runner's group can use (unused ones under the first).
   const placed = (row: Credential) =>
     placement((item) => credentialReaches(row.groups, item), root, roots);
-  const listed = (data.data?.items ?? []).filter((row) => placed(row).shown);
+  const { project: scopeProject, filter } = useProjectTableScope();
+  const listed = (data.data?.items ?? []).filter(
+    (row) => placed(row).shown && (!scopeProject || sharedWith(row.sharing, scopeProject.id)),
+  );
   const client = useQueryClient();
   const mutation = useRunnerMutation(status);
   const [oauth] = useState(() => (providerKey ? undefined : oauthReturn()));
@@ -273,11 +277,6 @@ export function Credentials({
   }
   return (
     <div className="grid gap-4">
-      {data.error && (
-        <p role="alert" className="text-danger">
-          {runnerError(data.error)}
-        </p>
-      )}
       {(editable || (projectWrite && anthropicRoot)) && !selectedCredential && !providerKey && (
         <div className="flex justify-end">
           <Button disabled={busy} onClick={() => choose('new')}>
@@ -288,10 +287,17 @@ export function Credentials({
       {!selectedCredential && !providerKey && (
         <Rows
           label="Credentials"
-          stackOnMobile
+          table={{
+            filterColumns: ['Type', 'Status'],
+            loading: data.isPending,
+            error: data.error ? runnerError(data.error) : undefined,
+            onRetry: () => void data.refetch(),
+          }}
+          filters={filter}
           columns={['Name', 'Type', 'Destination', 'Delivery', 'Projects', 'Status', 'Fingerprint']}
           rows={listed.map((row) => ({
             id: row.id,
+            values: [row.name],
             cells: [
               <div className="grid justify-items-start gap-1">
                 <Button
@@ -779,7 +785,7 @@ export function Credentials({
                 {bindsToGroup(root, scoped) && root && !credential ? (
                   // Created under a runner: bound to its group, other runners by choice.
                   <fieldset className="grid gap-2 rounded-md border border-border p-3">
-                    <legend className="px-1 text-sm font-medium">Runners</legend>
+                    <legend className="px-1 text-sm font-medium">Runner groups</legend>
                     <input type="hidden" name="groups" value={root.key} />
                     <p className="text-sm text-fg-muted">Used by {root.title}.</p>
                     {/* Only the Anthropic runner reaches a vault credential. */}

@@ -1,3 +1,11 @@
+import {
+  editionMessage,
+  functionApi,
+  useFunctionAccess,
+  useFunctionsAvailable,
+} from '../functions/api';
+import { PublishReview } from '../functions/PublishReview';
+import { toPath } from '../builder/model';
 // The runbook editor (M5; UI-4 the builder). Graph (the builder), YAML and
 // Outline tabs over one draft whose text is the source of truth: the
 // builder edits the YAML (minimal splices, see features/builder), the YAML
@@ -10,7 +18,7 @@
 // UI-4: a new runbook opens here unsaved (`/p/$project/runbooks/new`); its
 // first save creates it as a draft (runbooks:write) and the editor moves to
 // its own URL. Publishing stays a separate action (runbooks:publish).
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRuntime, newActionId, type Schemas } from '../../api/client';
@@ -406,8 +414,33 @@ function EditorSession({
     : !scopeWrite || refused.write || checkingOrigin;
   const canPublish = !isNew && scopePublish && !gitManaged && !refused.publish && !checkingOrigin;
 
+  const functionsAvailable = useFunctionsAvailable();
+  const functionAccess = useFunctionAccess(
+    project?.id ?? '',
+    functionsAvailable && Boolean(project),
+  );
+  const hasFunctions =
+    builderRead.ok &&
+    builderRead.model.steps.some((step) => {
+      const path = toPath(step.pointer);
+      return (
+        builderRead.document.hasIn([...path, 'run']) ||
+        builderRead.document.hasIn([...path, 'idempotency_key'])
+      );
+    });
+  const [reviewingFunctions, setReviewingFunctions] = useState(false);
+  const library = useQuery({
+    queryKey: functionApi.key(project?.id ?? ''),
+    enabled: functionsAvailable && hasFunctions && Boolean(project),
+    queryFn: () => functionApi.list(project!.id),
+  });
+  const functionFacts = useMemo(
+    () => (library.data ? { library: library.data.items.map(({ entry }) => entry) } : undefined),
+    [library.data],
+  );
   const compiled = useCompiler(source, {
     context: context.data?.directory,
+    functions: functionFacts,
     enabled: !context.isLoading,
     backend: compiler,
   });
@@ -489,7 +522,7 @@ function EditorSession({
       history.record(source, next, 'yaml');
       setSource(next);
     },
-    [history, source],
+    [history, source, setSource],
   );
 
   /** The builder changed the text. */
@@ -499,7 +532,7 @@ function EditorSession({
       setSource(next);
       setSyncKey((key) => key + 1);
     },
-    [history, source],
+    [history, source, setSource, setSyncKey],
   );
 
   const builderHistory = useMemo(
@@ -519,7 +552,7 @@ function EditorSession({
         setSyncKey((key) => key + 1);
       },
     }),
-    [history, source],
+    [history, source, setSource, setSyncKey],
   );
 
   function showInYaml(position: { line: number; column: number }) {
@@ -912,7 +945,13 @@ function EditorSession({
       });
     } catch (error) {
       if (isDefinitive(error)) publishAction.current = null;
-      if (error instanceof ApiError && error.status === 412) {
+      if (
+        error instanceof ApiError &&
+        error.code === 'function.review_required' &&
+        functionsAvailable
+      ) {
+        setReviewingFunctions(true);
+      } else if (error instanceof ApiError && error.status === 412) {
         setConflict({ action: 'publish' });
       } else if (error instanceof ApiError && error.status === 422 && error.errors.length > 0) {
         const diagnostics = problemDiagnostics(error);
@@ -934,6 +973,10 @@ function EditorSession({
 
   async function publish() {
     if (!canPublish || busy || dirty) return;
+    if (hasFunctions) {
+      if (functionsAvailable) setReviewingFunctions(true);
+      return;
+    }
     setBusy('publish');
     setNotice(null);
     await publishFrom(base);
@@ -1132,17 +1175,47 @@ function EditorSession({
               ) : null}
               {canPublish ? (
                 <Button
-                  disabled={dirty || busy !== null || !base.etag}
+                  disabled={
+                    dirty || busy !== null || !base.etag || (hasFunctions && !functionsAvailable)
+                  }
                   aria-describedby={dirty ? publishHintId : undefined}
                   onClick={() => void publish()}
                 >
-                  {busy === 'publish' ? 'Publishing…' : 'Publish'}
+                  {busy === 'publish'
+                    ? 'Publishing…'
+                    : hasFunctions && functionsAvailable
+                      ? 'Review and publish'
+                      : 'Publish'}
                 </Button>
               ) : null}
             </>
           )
         }
       />
+
+      {hasFunctions && !functionsAvailable && (
+        <p role="status" className="mb-4 text-sm text-fg-muted">
+          {editionMessage}
+        </p>
+      )}
+      {reviewingFunctions && functionsAvailable && runbookId && base.etag && (
+        <PublishReview
+          runbook={runbookId}
+          etag={base.etag}
+          revision={base.revision}
+          canConfirm={functionAccess.canPublish && !dirty}
+          onClose={() => setReviewingFunctions(false)}
+          onReload={async () => {
+            setReviewingFunctions(false);
+            await reload();
+          }}
+          onPublished={(version) => {
+            setReviewingFunctions(false);
+            setNotice({ tone: 'status', text: `Published v${version.runbook_version}.` });
+            void queryClient.invalidateQueries({ queryKey: ['runbooks', runbookId] });
+          }}
+        />
+      )}
 
       {openProposal ? (
         <p className="mb-3 text-sm">
@@ -1341,6 +1414,13 @@ function EditorSession({
         </TabsContent>
         <TabsContent value="graph">
           <BuilderView
+            functionProject={functionsAvailable ? project?.id : undefined}
+            functionDraftKey={runbookId ?? `new:${projectRef}`}
+            publishedVersion={runbook?.latest_version ?? undefined}
+            onReviewFunctionUpdate={
+              canPublish && !dirty && base.etag ? () => setReviewingFunctions(true) : undefined
+            }
+            onSaveFunctionStep={() => void save()}
             source={source}
             onEdit={onBuilderEdit}
             readOnly={readOnly}

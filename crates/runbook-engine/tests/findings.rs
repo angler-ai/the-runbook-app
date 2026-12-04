@@ -33,6 +33,7 @@ fn successful_check_needs_verdict() {
 }
 fn view(verdict: Option<Verdict>) -> runbook_model::StepView {
     runbook_model::StepView {
+        function: None,
         schema_revision: 1.try_into().unwrap(),
         id: "sr_00000000000000000000000001".parse().unwrap(),
         path: "a".into(),

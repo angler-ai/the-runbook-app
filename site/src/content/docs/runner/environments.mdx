@@ -35,3 +35,39 @@ Use **Environment variables** for non-secret settings. Names use uppercase lette
 Use **Credential placeholders** when a CLI needs a token variable to run. Select a host-bound proxy credential in the environment and give the agent access to it with proxy delivery. The CLI receives a random placeholder. The gateway replaces the credential header at the bound host when the step has access. Configure the host in egress and use a CLI that honors the sandbox proxy. For a `secret` credential, the gateway replaces the placeholder wherever it appears in a request to the secret's hosts and blocks requests that carry it anywhere else. A project admin can put a secret's real value in the variable instead. See [Use a secret in a sandbox](/runner/credentials/#use-a-secret-in-a-sandbox).
 
 Agents can choose a smaller sandbox, a shorter timeout, narrower egress, or lower default step and run budgets. See [Budgets](/runner/budgets/).
+
+## Custom images for function steps
+
+Built-in function images hold the standard library and the bundled SDK
+only. For third-party or internal packages in this release, build a custom
+image in your own CI, push it to your registry, approve its digest, and
+select it through an Environment. Package registries and their credentials
+stay in your CI. The runner consumes only the final image. Lockfile builds
+and `runbook function serve` are planned for 0.2.5.
+
+To make an Environment version eligible for functions, add its function
+runtime metadata: the interpreter release and the absolute executable path.
+Then select it on the step with `environment: name`. See [Runtimes and
+environments](/language/functions/#runtimes-and-environments).
+
+- An organization owner allows the exact registry host. Give the full digest
+  for private images and provision pull access on the installation or Docker
+  host. On GKE, include the full digest in Terraform
+  `runner_sandbox_images` and apply it before you publish. On Docker,
+  preload the exact repository digest locally.
+- The image provides the Runbook sandbox user, UID and GID 10001, the
+  selected interpreter at the declared path, and its preinstalled packages.
+  Install Python packages in the interpreter site-packages. Install Node
+  packages in `/node_modules`. The launcher and SDK come from the trusted
+  installation, mounted read-only. Your image needs no copy of them.
+- The controller checks the image and interpreter against the approved
+  runtime release and SDK protocol before it allows function work. Keep
+  older approved images for retained published pins.
+- Function admission runs no Environment setup script. Bake setup into the
+  image, so each attempt starts with the same pinned packages. Function
+  steps receive no agent credential placeholders and no arbitrary Environment
+  variables. Pass application settings as typed inputs. No package install
+  runs during an attempt.
+
+Publish review pins the Environment version and image digest and labels this
+behavior. Agent setup behavior stays separate.

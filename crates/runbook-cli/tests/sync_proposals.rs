@@ -451,6 +451,93 @@ if [[ "$format" == list ]]; then printf ']'; fi
     }
 
     #[test]
+    fn attachments_commit_exact_paths_and_conflict_if_the_protected_file_changes() {
+        let repo = Repo::new();
+        repo.write("runbooks/app/functions/reply.py", "previous");
+        let base = repo.commit_main("Add shared function");
+        let mut fixture = State::new(None);
+        fixture.work["dependencies"] = json!([
+            {"path":"functions/reply.py","base_digest":git_digest(b"previous"),"content":"cHJvcG9zZWQ="},
+            {"path":"skills/shared/SKILL.md","base_digest":null,"content":"bmV3IHNraWxs"}
+        ]);
+        let (host, state, worker) = server(fixture);
+        delivered(&repo.deliver(&host));
+        let head = repo.head().unwrap();
+        let paths = git(
+            &repo.bare,
+            &["diff-tree", "--name-only", "-r", &base, &head],
+        );
+        assert_eq!(
+            paths,
+            "runbooks/app/alpha.yaml\nrunbooks/app/functions/reply.py\nrunbooks/app/skills/shared/SKILL.md"
+        );
+        assert_eq!(
+            git(
+                &repo.bare,
+                &["show", &format!("{head}:runbooks/app/functions/reply.py")]
+            ),
+            "proposed"
+        );
+        repo.write("runbooks/app/functions/reply.py", "concurrent edit");
+        repo.commit_main("Edit shared function on protected branch");
+        state.lock().unwrap().edit();
+        let failed = repo.deliver(&host);
+        assert_eq!(failed.status.code(), Some(1));
+        assert_eq!(
+            project_result(&failed)["proposals"][0]["error"]["code"],
+            "git_sync.base_changed"
+        );
+        assert_eq!(repo.head().as_deref(), Some(head.as_str()));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn reconciliation_refuses_a_squash_merge_with_different_attachment_bytes() {
+        let repo = Repo::new();
+        let mut fixture = State::new(None);
+        fixture.work["dependencies"] = json!([
+            {"path":"functions/reply.py","base_digest":null,"content":"cHJvcG9zZWQ="}
+        ]);
+        let (host, _, worker) = server(fixture);
+        delivered(&repo.deliver(&host));
+        git(
+            &repo.checkout,
+            &["fetch", repo.bare.to_str().unwrap(), BRANCH],
+        );
+        git(&repo.checkout, &["merge", "--squash", "FETCH_HEAD"]);
+        repo.write("runbooks/app/functions/reply.py", "changed during merge");
+        let merge = repo.commit_main("Squash with different function source");
+        fs::write(repo.temp.path().join("merge-sha"), &merge).unwrap();
+        repo.mode("merged");
+        let response = repo.command(
+            &host,
+            "push",
+            "runbooks/app",
+            &[
+                "--project",
+                "app",
+                "--branch",
+                "main",
+                "--repository-key",
+                KEY,
+                "--reconcile-proposals",
+            ],
+        );
+        assert!(response.status.success(), "{}", err(&response));
+        let requests = worker.join().unwrap();
+        assert!(
+            body_of(requests.last().unwrap())
+                .get("merge_observations")
+                .is_none()
+        );
+        assert!(
+            err(&response).contains("Protected branch"),
+            "{}",
+            err(&response)
+        );
+    }
+
+    #[test]
     fn reconciles_squash_merge_at_merge_sha_after_a_later_file_change() {
         assert_squash_reconciles(false);
     }
@@ -692,6 +779,41 @@ if [[ "$format" == list ]]; then printf ']'; fi
         );
         assert!(out(&response).contains("invalid proposal page size"));
         assert!(repo.head().is_none());
+    }
+
+    #[test]
+    fn target_bearing_sync_reads_yaml_and_dependencies_at_the_submitted_commit() {
+        let repo = Repo::new();
+        let yaml = "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: alpha, title: A}\nspec:\n  functions: {check: ./functions/check.py}\n  steps: [{id: work, title: Work}]\n";
+        repo.write("runbooks/app/alpha.yaml", yaml);
+        repo.write("runbooks/app/functions/check.py", "# reviewed");
+        let commit = repo.commit_main("Reviewed ref");
+        repo.write("runbooks/app/alpha.yaml", "dirty YAML");
+        repo.write("runbooks/app/functions/check.py", "# dirty");
+        let (host, worker) = serve(vec![
+            reply(200, json!({"capabilities":{"functions":true}})),
+            reply(200, json!({"state":"pending"})),
+        ]);
+        let result = repo.command(
+            &host,
+            "push",
+            "runbooks/app",
+            &[
+                "--project",
+                "app",
+                "--branch",
+                "main",
+                "--repository-key",
+                KEY,
+            ],
+        );
+        assert!(result.status.success(), "{}", err(&result));
+        let seen = worker.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        let body = body_of(&seen[1]);
+        assert_eq!(body["commit_sha"], commit);
+        assert_eq!(body["files"][0]["source"], yaml);
+        assert_eq!(body["dependencies"][0]["source"], "# reviewed");
     }
 
     #[test]

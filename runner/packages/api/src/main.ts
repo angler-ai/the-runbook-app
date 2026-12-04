@@ -1,3 +1,4 @@
+import { functionEnvironmentRoutes } from './resources/function-environments.ts';
 import http from 'node:http';
 import { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import { loadConfig, loadInstallId } from '@runbook/runner-shared/config';
@@ -62,6 +63,7 @@ export async function main(): Promise<void> {
     routes: [
       ...schedule.routes,
       ...gatewayResources(db, verifier, orgId),
+      ...functionEnvironmentRoutes(db, orgId, verifier),
       sandboxMeterRoute(ledger),
       ...ledgerRoutes(ledger, verifier, orgId, flushAlerts, true),
       stepCostRoute(ledger, verifier, flushAlerts),
@@ -120,6 +122,7 @@ export async function main(): Promise<void> {
   void sync();
   const stopHeartbeat = heartbeatRunners(runners).length ? startInstallationHeartbeat({
     coreUrl, installId, token, runners, states: runnerStates, pool: ledger,
+    functionDirectory: { pool: db, orgId },
     gatewayUrl: config.decisionGatewayUrl, vaultUrl: config.urls.vault,
   }, () => log.error('runner installation heartbeat failed')) : undefined;
   const close = () => {

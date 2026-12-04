@@ -1,10 +1,9 @@
 import { useState } from 'react';
-import { Input } from '../../ui/primitives/input';
+import { DataTable } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
-import { Field, resourceName } from './presentation';
+import { resourceName } from './presentation';
 import { Button } from '../../ui/primitives/button';
 import { runnerError, useRunnerQuery, type RunnerStatus } from './api';
-import { Rows } from './presentation';
 import { useDirectoryNames } from '../context/names';
 import { useRunnerRoot } from './roots';
 
@@ -19,7 +18,6 @@ interface AuditEntry {
   runner_id?: string | null;
 }
 export function Audit({ status }: { status: RunnerStatus }) {
-  const [filter, setFilter] = useState('');
   const { nameOf } = useDirectoryNames();
   // People show by name; other actors (agents, the runner) by kind or id.
   const actorName = (actor: AuditEntry['actor']) =>
@@ -43,51 +41,30 @@ export function Audit({ status }: { status: RunnerStatus }) {
   };
   const page = query.data?.items ?? [];
   const entries = page.filter((entry) => !otherRunner(entry));
-  const search = filter.trim().toLowerCase();
-  const visible = entries.filter((entry) =>
-    [
-      eventName(entry.action),
-      resourceName(entry.resource_type),
-      entry.resource_type,
-      entry.actor?.kind,
-      entry.actor?.id,
-      actorName(entry.actor),
-    ].some((value) => value?.toLowerCase().includes(search)),
-  );
   return (
     <div className="grid gap-3">
-      {query.error && (
-        <p role="alert" className="text-danger">
-          {runnerError(query.error)}
-        </p>
+      {query.data?.chain?.ok != null && (
+        <StatusPill
+          status={query.data.chain.ok ? 'succeeded' : 'failed'}
+          label={query.data.chain.ok ? 'Audit chain verified' : 'Audit chain failed verification'}
+        />
       )}
-      <div className="grid justify-items-start gap-3 sm:flex sm:items-end sm:justify-between">
-        <div className="w-full sm:max-w-xs">
-          <Field label="Filter audit events">
-            <Input
-              type="search"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              placeholder="Event, actor or resource"
-            />
-          </Field>
-        </div>
-        {query.data?.chain?.ok != null && (
-          <StatusPill
-            status={query.data.chain.ok ? 'succeeded' : 'failed'}
-            label={query.data.chain.ok ? 'Audit chain verified' : 'Audit chain failed verification'}
-          />
-        )}
-      </div>
-      {filter && !visible.length && (
-        <p className="text-sm text-fg-muted">No events match this filter on this page.</p>
-      )}
-      <Rows
+      <DataTable
         label="Runner audit"
-        stackOnMobile
+        filterColumns={['Resource']}
+        searchLabel="Filter audit events"
+        loading={query.isPending}
+        error={query.error ? runnerError(query.error) : undefined}
+        onRetry={() => void query.refetch()}
+        cursor={{
+          hasMore: page.length === 1000,
+          loadMore: () => setAfter(page.at(-1)!.seq),
+          label: 'Next page',
+        }}
         columns={['Time', 'Actor', 'Action', 'Resource']}
-        rows={visible.map((entry) => ({
+        rows={entries.map((entry) => ({
           id: entry.seq,
+          values: [Date.parse(entry.at)],
           cells: [
             new Date(entry.at).toLocaleString(),
             actorName(entry.actor),
@@ -100,11 +77,6 @@ export function Audit({ status }: { status: RunnerStatus }) {
         {after !== '0' && (
           <Button variant="secondary" onClick={() => setAfter('0')}>
             First page
-          </Button>
-        )}
-        {page.length === 1000 && (
-          <Button variant="secondary" onClick={() => setAfter(page.at(-1)!.seq)}>
-            Next page
           </Button>
         )}
       </div>

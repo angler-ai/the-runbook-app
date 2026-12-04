@@ -599,6 +599,26 @@ fn current_view(
             })
             .transpose()?;
         view.steps.push(StepView {
+            function: state.node(&step.step_id).and_then(|node| {
+                use runbook_spec::{functions::FunctionSource, ir::NodeKind};
+                let NodeKind::Task(task) = &node.kind else {
+                    return None;
+                };
+                let function = task.function.as_ref()?;
+                let execution = function.execution.as_ref()?;
+                let (version, source_digest) = match &function.source {
+                    FunctionSource::Inline { digest, .. } => (None, digest.clone()),
+                    FunctionSource::Library { version, .. } => {
+                        (version.clone(), version.as_ref()?.digest.clone())
+                    }
+                };
+                Some(runbook_model::StepFunctionView {
+                    environment: execution.environment.clone(),
+                    environment_name: execution.environment_name.clone(),
+                    version,
+                    source_digest,
+                })
+            }),
             schema_revision: NonZeroU32::MIN,
             id: id.clone(),
             kind: state.node(&step.step_id).map(|node| {

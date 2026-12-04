@@ -13,6 +13,7 @@ pub(crate) struct RunbookState {
 }
 #[derive(Clone, Default)]
 pub(crate) struct CatalogData {
+    pub(crate) functions: BTreeMap<TenantScope, crate::store::memory::MemoryFunctions>,
     drafts: BTreeMap<(TenantScope, String), DraftRevision>,
     runbooks: BTreeMap<runbook_model::RunbookId, RunbookState>,
     skills: Vec<(TenantScope, SkillVersion)>,
@@ -160,6 +161,14 @@ impl CatalogData {
         expected: u64,
         prepared: crate::publish::PreparedPublication,
     ) -> Result<runbook_model::PublishedVersionView, StoreError> {
+        let pins =
+            crate::function_store::publication_functions(&prepared.source, &prepared.snapshot)?;
+        if let Some(pins) = &pins {
+            self.functions
+                .entry(scope.clone())
+                .or_default()
+                .check_publication(prepared.function_policy_revision, pins)?;
+        }
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
         if runbook.record.origin == RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
@@ -194,6 +203,14 @@ impl CatalogData {
         runbook
             .versions
             .push(Self::stored_version(prepared, Some(number), None, None));
+        if let Some(pins) = pins {
+            self.functions.entry(scope.clone()).or_default().pin(
+                id,
+                &view.runbook_version_id,
+                pins,
+                true,
+            );
+        }
         Ok(view)
     }
     pub(crate) fn catalog_records(
@@ -225,6 +242,14 @@ impl CatalogData {
         (branch, commit_sha): (Option<String>, Option<String>),
         refresh: bool,
     ) -> Result<runbook_model::PublishedVersionView, StoreError> {
+        let pins =
+            crate::function_store::publication_functions(&prepared.source, &prepared.snapshot)?;
+        if let Some(pins) = &pins {
+            self.functions
+                .entry(scope.clone())
+                .or_default()
+                .check_publication(prepared.function_policy_revision, pins)?;
+        }
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
         runbook.record.origin = RunbookOrigin::Git;
         runbook.record.archived = false;
@@ -265,6 +290,14 @@ impl CatalogData {
             branch,
             commit_sha,
         ));
+        if let Some(pins) = pins {
+            self.functions.entry(scope.clone()).or_default().pin(
+                id,
+                &view.runbook_version_id,
+                pins,
+                true,
+            );
+        }
         Ok(view)
     }
     pub(crate) fn archive_git(
@@ -299,6 +332,14 @@ impl CatalogData {
         branch: Option<String>,
         commit_sha: Option<String>,
     ) -> Result<runbook_model::VersionView, StoreError> {
+        let pins =
+            crate::function_store::publication_functions(&prepared.source, &prepared.snapshot)?;
+        if let Some(pins) = &pins {
+            self.functions
+                .entry(scope.clone())
+                .or_default()
+                .check_publication(prepared.function_policy_revision, pins)?;
+        }
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
         if let Some(existing) = runbook
             .versions
@@ -310,6 +351,14 @@ impl CatalogData {
         let record = Self::stored_version(prepared, None, branch, commit_sha);
         let view = record.view(id);
         runbook.versions.push(record);
+        if let Some(pins) = pins {
+            self.functions.entry(scope.clone()).or_default().pin(
+                id,
+                &view.runbook_version_id,
+                pins,
+                false,
+            );
+        }
         Ok(view)
     }
     pub(crate) fn resolve_version(
@@ -410,6 +459,18 @@ impl CatalogData {
             .find(|(owner, v)| owner == scope && &v.hash == hash)
             .map(|(_, v)| v.clone())
     }
+    pub(crate) fn promote_skill(&mut self, scope: &TenantScope, version: SkillVersion) {
+        let existing = self.skills.iter().position(|(tenant, skill)| {
+            tenant == scope && skill.name == version.name && skill.hash == version.hash
+        });
+        if let Some(existing) = existing {
+            let row = self.skills.remove(existing);
+            self.skills.push(row);
+        } else {
+            self.skills.push((scope.clone(), version));
+        }
+    }
+
     pub(crate) fn latest_skills(&self, scope: &TenantScope) -> Vec<SkillVersion> {
         let mut latest: Vec<SkillVersion> = Vec::new();
         for (owner, version) in &self.skills {
@@ -1223,6 +1284,8 @@ mod tests {
     fn publication_numbers_dedupe_and_previews_match_postgres_semantics() {
         fn prepared(n: u8, hash: u8, source: &str) -> crate::publish::PreparedPublication {
             crate::publish::PreparedPublication {
+                function_policy_revision: None,
+                function_review: None,
                 version_id: format!("rbv_{n:026}").parse().unwrap(),
                 semantic_hash: [hash; 32],
                 snapshot_digest: [hash.wrapping_add(100); 32],

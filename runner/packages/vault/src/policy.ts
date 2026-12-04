@@ -10,6 +10,10 @@
 // unwrap.)
 import type pg from 'pg';
 import type { Delivery, GrantClaims } from '@runbook/runner-shared/contracts/core';
+import { allowsLabel, gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { bindingHash } from '@runbook/runner-shared/binding';
+import { credentialBinding } from './types/index.ts';
+import { GOOGLE_IDENTITY } from './types/google-identity.ts';
 import { VaultError } from './errors.ts';
 import type { CredentialRow } from './secrets.ts';
 import { canonicalGroups, groupAllowed, typeImpl } from './types/index.ts';
@@ -38,9 +42,12 @@ interface AgentVersionRow {
   config: { profiles?: string[]; credentials?: { credential_id?: unknown; delivery?: unknown }[] };
 }
 
+type PolicyClaims = Parameters<typeof gatewayClaim>[0] &
+  Pick<GrantClaims, 'agent_id' | 'agent_version' | 'connections' | 'destructive' | 'model_profile'>;
+
 export async function checkRunnerPolicy(
   pool: pg.Pool | pg.PoolClient,
-  capability: Pick<GrantClaims, 'project_id' | 'group_id' | 'agent_id' | 'agent_version' | 'connections' | 'destructive' | 'reach' | 'model_profile'>,
+  capability: PolicyClaims,
   credential: CredentialRow,
   delivery: Delivery,
 ): Promise<void> {
@@ -48,12 +55,45 @@ export async function checkRunnerPolicy(
   if (credential.storage === 'anthropic_vault') {
     throw new VaultError(403, 'release.anthropic_vault', 'the credential is stored in an Anthropic vault');
   }
-  if ((capability.reach === 'read' && (credential.label !== 'read' || !capability.connections?.includes(credential.id))) ||
-      (delivery !== 'model' && capability.connections !== null && !capability.connections.includes(credential.id)) ||
-      (!capability.destructive && credential.label !== 'read' && credential.label !== 'write')) throw notAllowed();
+  const context = gatewayClaim(capability);
+  if (!allowsLabel(credential.label, capability.destructive, context.readOnly) ||
+      (capability.reach === 'read' && !capability.connections?.includes(credential.id)) ||
+      (!context.function && delivery !== 'model' && capability.connections !== null && !capability.connections.includes(credential.id))) throw notAllowed();
   if (delivery === 'token') {
     throw new VaultError(403, 'release.token_delivery_disabled', 'token delivery is unavailable until the vault supports it');
   }
+  if (context.function || credential.type === GOOGLE_IDENTITY) {
+    const { rows: [group] } = await pool.query<{ kind: string }>(
+      `SELECT kind FROM groups WHERE group_id = $1 AND (all_projects OR projects ? $2)`,
+      [capability.group_id, capability.project_id]);
+    if (group?.kind !== 'native' || credential.status !== 'active') throw notAllowed();
+    const binding = credentialBinding(credential.type, credential.config, canonicalGroups(credential.groups));
+    if (credential.type === GOOGLE_IDENTITY && delivery !== (binding.url ? 'mcp' : 'proxy')) throw notAllowed();
+    if (context.function) {
+      const fingerprint = bindingHash(credential.type, binding).toString('hex');
+      if (delivery !== 'proxy' || !binding.request_policy ||
+          !Object.values(context.function.execution.connections).some((pin) =>
+            pin.connection_id === credential.id && pin.privilege === credential.label && pin.fingerprint === fingerprint)) throw notAllowed();
+    }
+  }
+  if (!context.function) await checkAgentPolicy(pool, capability, credential, delivery);
+  if (credential.status === 'revoked') throw new VaultError(403, 'release.not_allowed', 'the credential is revoked');
+  const { rowCount: anthropicKey } = await pool.query(
+    `SELECT 1 FROM environment_versions WHERE config->>'environment_key_credential_id' = $1
+     UNION ALL SELECT 1 FROM providers WHERE type = 'anthropic-api' AND credential_id = $1 LIMIT 1`, [credential.id]);
+  if (anthropicKey || !sharedWith(credential.sharing, capability.project_id) ||
+      !typeImpl(credential.type).deliveries.includes(delivery)) throw notAllowed();
+  let groups;
+  try { groups = canonicalGroups(credential.groups); } catch { throw notAllowed(); }
+  if (!groupAllowed(groups, capability.group_id)) throw notAllowed();
+  if (groups === 'all' && !context.function && credential.type !== GOOGLE_IDENTITY) {
+    const { rows: [group] } = await pool.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1',
+      [capability.group_id]);
+    if (group?.kind === 'anthropic') throw notAllowed();
+  }
+}
+
+async function checkAgentPolicy(pool: pg.Pool | pg.PoolClient, capability: PolicyClaims, credential: CredentialRow, delivery: Delivery) {
   const { rows } = await pool.query<AgentVersionRow>(
     `SELECT v.agent_id, a.project_id, a.group_id, a.status, v.config
      FROM agent_versions v JOIN agents a ON a.id = v.agent_id
@@ -78,28 +118,4 @@ export async function checkRunnerPolicy(
   } else if (!(version.config.credentials ?? []).some(
     (c) => c.credential_id === credential.id && c.delivery === delivery,
   )) throw notAllowed();
-  if (credential.status === 'revoked') throw new VaultError(403, 'release.not_allowed', 'the credential is revoked');
-  // An environment key (design §6.3) goes only to the sandbox worker, and a Claude API provider's key (§6.4)
-  // only to the coordinator, each through its own route: never to a step.
-  const { rowCount: anthropicKey } = await pool.query(
-    `SELECT 1 FROM environment_versions WHERE config->>'environment_key_credential_id' = $1
-     UNION ALL SELECT 1 FROM providers WHERE type = 'anthropic-api' AND credential_id = $1 LIMIT 1`, [credential.id]);
-  if (anthropicKey) throw notAllowed();
-  if (!sharedWith(credential.sharing, capability.project_id)) throw notAllowed();
-  if (!typeImpl(credential.type).deliveries.includes(delivery)) throw notAllowed();
-  let groups;
-  try {
-    groups = canonicalGroups(credential.groups);
-  } catch {
-    throw notAllowed();
-  }
-  if (!groupAllowed(groups, capability.group_id)) throw notAllowed();
-  // "All groups" doesn't reach the Anthropic runner's group (design §5.3): the
-  // credential would leave for a different execution path. Only an explicit
-  // group list naming the group counts there.
-  if (groups === 'all') {
-    const { rows: [group] } = await pool.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1',
-      [capability.group_id]);
-    if (group?.kind === 'anthropic') throw notAllowed();
-  }
 }

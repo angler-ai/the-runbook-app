@@ -64,7 +64,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         validate_position(r, &b)?;
         git_sync::validate_observations(r, &b)?;
         let CompiledFolder { ops, archive, .. } =
-            self.compile_folder(r, s, project, store, &b).await?;
+            self.compile_folder(r, s, project, store, &b, None).await?;
         if b.dry_run {
             let selectors = ops
                 .iter()
@@ -152,16 +152,20 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         project: &ProjectId,
         store: &F::Store,
         b: &SyncRequest,
+        planning: Option<&git_dependencies::Planning>,
     ) -> Result<CompiledFolder, Error> {
         let records = store
             .catalog_runbooks()
             .await
             .map_err(|e| store_error(r, e))?;
-        let facts = if b.files.is_empty() {
+        let mut facts = if b.files.is_empty() {
             None
         } else {
             Some(self.compile_facts(r, s, project, store).await?)
         };
+        if let (Some(facts), Some(planning)) = (&mut facts, planning) {
+            facts.add_git_skills(&planning.dependencies);
+        }
         let references: Vec<_> = b
             .files
             .iter()
@@ -233,17 +237,33 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 })
                 .collect();
             let version_id = parse_id(r, &nth_id("rbv_", &r.new_id, index))?;
-            let prepared =
-                match runbook_core::publish::prepare(&slug, &file.source, &context, version_id) {
-                    Ok(prepared) => prepared,
-                    Err(errors) => {
-                        failures.push(SyncFileErrors {
-                            path: file.path.clone(),
-                            errors,
-                        });
-                        continue;
-                    }
-                };
+            let compiled = if let Some(planning) = planning
+                && crate::function_edition::source_uses_functions(&file.source)
+            {
+                planning
+                    .compile(
+                        r,
+                        file,
+                        &slug,
+                        context,
+                        version_id,
+                        self.function_registry.as_ref(),
+                        project,
+                    )
+                    .await?
+            } else {
+                runbook_core::publish::prepare(&slug, &file.source, &context, version_id)
+            };
+            let prepared = match compiled {
+                Ok(prepared) => prepared,
+                Err(errors) => {
+                    failures.push(SyncFileErrors {
+                        path: file.path.clone(),
+                        errors,
+                    });
+                    continue;
+                }
+            };
             let (runbook_id, create, adopt) = match existing.get(&slug) {
                 Some(record) => (
                     record.runbook_id.clone(),
@@ -320,6 +340,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
         project: &ProjectId,
         store: &F::Store,
         b: &SyncRequest,
+        planning: Option<&git_dependencies::Planning>,
     ) -> Result<GitPushPlan, Error> {
         let policy = self
             .factory
@@ -330,7 +351,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             existing,
             ops,
             archive,
-        } = self.compile_folder(r, s, project, store, b).await?;
+        } = self
+            .compile_folder(r, s, project, store, b, planning)
+            .await?;
         validate_intake_size(
             ops.len(),
             archive.len(),

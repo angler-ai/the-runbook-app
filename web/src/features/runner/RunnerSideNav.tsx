@@ -1,7 +1,7 @@
 // The side nav's runners: one entry per configured runner (a runner group
 // with a runner joined), with its status and what needs a look.
-import { Link } from '@tanstack/react-router';
-import { ExternalLink, Server } from 'lucide-react';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { ChevronDown, ExternalLink, Server } from 'lucide-react';
 import { cn } from '../../ui/primitives/cn';
 import { navRowClasses, SidebarSectionLabel } from '../../ui/layout';
 import { useRunnerQuery, type Items, type RunnerStatus } from './api';
@@ -12,7 +12,10 @@ import {
   runnerRoots,
   useProposalGroups,
   type ProposalSummary,
+  type RunnerRoot,
 } from './roots';
+
+import { runnerPageLabels, sectionsFor } from './navigation';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 const badgeClasses =
@@ -22,10 +25,12 @@ export function RunnerSideNav({
   status,
   pathname,
   compact = false,
+  project,
 }: {
   status: RunnerStatus | undefined;
   pathname: string;
   compact?: boolean;
+  project?: string;
 }) {
   const providers = useRunnerQuery<Items<{ type: string }>>(status, '/providers');
   const proposals = useRunnerQuery<Items<ProposalSummary>>(status, '/proposals');
@@ -87,6 +92,7 @@ export function RunnerSideNav({
               key={root.key}
               to="/runner/$runner/overview"
               params={{ runner: root.key }}
+              search={{ project }}
               title={compact ? root.title : undefined}
               aria-current={active ? 'page' : undefined}
               className={cn(
@@ -110,7 +116,7 @@ export function RunnerSideNav({
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex items-center gap-2">
                     {dot}
-                    <span className="truncate">{root.title}</span>
+                    <span className="min-w-0 break-words">{root.title}</span>
                   </span>
                   {(running > 0 || pending > 0) && (
                     <span className="ml-4 flex flex-wrap gap-1">
@@ -130,5 +136,101 @@ export function RunnerSideNav({
         })}
       </nav>
     </>
+  );
+}
+
+export function RunnerModeNav({
+  status,
+  roots,
+  root,
+  project,
+  back,
+}: {
+  status: RunnerStatus;
+  roots: RunnerRoot[];
+  root: RunnerRoot;
+  project?: string;
+  back: string;
+}) {
+  const navigate = useNavigate();
+  const online = rootOnline(status, root);
+  return (
+    <div role="group" aria-label={root.title} className="grid gap-2 py-3">
+      <Link
+        to={back as '/'}
+        className="rounded-md px-2 py-1.5 text-sm text-fg-muted hover:bg-hover hover:text-fg"
+      >
+        ← Back to workspace
+      </Link>
+      <div className="relative flex items-center gap-2 rounded-md border border-border bg-surface p-2 text-sm font-medium focus-within:outline-2 focus-within:outline-focus">
+        <span
+          role="img"
+          aria-label={online ? 'Online' : 'Offline'}
+          className={cn(
+            'size-2 shrink-0 rounded-full',
+            online ? 'bg-status-succeeded-fg' : 'border border-fg-muted',
+          )}
+        />
+        <span className="min-w-0 flex-1 break-words" aria-hidden="true">
+          {root.title}
+        </span>
+        <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+        <select
+          aria-label="Switch runner"
+          className="absolute inset-0 w-full cursor-pointer opacity-0"
+          value={root.key}
+          onChange={(event) =>
+            void navigate({
+              to: '/runner/$runner/overview',
+              params: { runner: event.target.value },
+              search: { project },
+            })
+          }
+        >
+          {roots.map((item) => (
+            <option key={item.key} value={item.key}>
+              {item.title}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  );
+}
+
+export function RunnerPageLinks({
+  root,
+  page,
+  project,
+}: {
+  root: RunnerRoot;
+  page: string;
+  project?: string;
+}) {
+  return (
+    <nav aria-label="Runner pages" className="mb-3 grid gap-2">
+      {sectionsFor(root.kind).map(([section, ids]) => (
+        <div role="group" aria-label={section} key={section} className="grid gap-0.5">
+          <SidebarSectionLabel>{section}</SidebarSectionLabel>
+          {ids.map((id) => (
+            <Link
+              key={id}
+              to={`/runner/$runner/${id}`}
+              params={{ runner: root.key }}
+              search={{ project }}
+              aria-current={id === page ? 'page' : undefined}
+              className={cn(
+                navRowClasses,
+                id === page
+                  ? 'bg-accent-subtle font-medium text-accent'
+                  : 'text-fg-muted hover:bg-sidebar-hover hover:text-fg',
+              )}
+            >
+              {runnerPageLabels[id]}
+            </Link>
+          ))}
+        </div>
+      ))}
+    </nav>
   );
 }

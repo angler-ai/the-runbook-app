@@ -1,3 +1,5 @@
+import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
+
 import { expect, it, vi } from 'vitest';
 import type pg from 'pg';
 import type { RunnerEntry } from '@runbook/runner-shared/config';
@@ -95,5 +97,51 @@ it.each([undefined, 'worker', 'gateway', 'vault'])('advertises native decisions 
   ]);
   for (const service of ['worker', 'gateway', 'vault']) {
     expect(fetcher).toHaveBeenCalledWith(`http://${service}/health/decision`, expect.objectContaining({ redirect: 'error' }));
+  }
+});
+
+it.skipIf(!hasTestDatabase)('advertises live function bindings for each allowed project', async () => {
+  const db = await createTestDatabase();
+  const pool = db.pool('api');
+  const environment = {
+    environment_id: 'builtin:node@26',
+    environment_version: 1,
+    profile: 'node@26',
+    release: '26.8.1',
+    image_digest: 'sha256:' + 'b'.repeat(64),
+  };
+  try {
+    await db.admin().query("INSERT INTO groups(group_id, name, projects) VALUES ('rg_native','Native','[\"p\",\"q\"]')");
+    await db.admin().query("INSERT INTO runners(runner_id,group_id,name,capacity) VALUES ('runner_test','rg_native','Native',2)");
+    const binding = {
+      hosts: ['provider.example'],
+      request_policy: { version: 1, max_requests: 8, routes: [{ id: 'lookup', method: 'GET', path: '/lookup', effect: 'read' }] },
+    };
+    await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,binding,binding_hash,label,sharing,delivery,status)
+      VALUES ('credential','org','lookup','secret',$1,decode(repeat('a',64),'hex'),'read',
+        '{"projects":["p"]}','["proxy"]','active')`, [binding]);
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/health/function') {
+        return Response.json({ protocol_version: 1, environments: [environment], catalog: [] });
+      }
+      return new Response(null, { status: 204, headers: { 'runbook-function-protocol': '1' } });
+    });
+    const beat = async () => {
+      await sendInstallationHeartbeat({
+        coreUrl: 'http://core', installId: 'ri_test', token: 'test-token',
+        runners: [NATIVE], states: new RunnerStates(), pool, fetch: fetcher,
+        functionDirectory: { pool, orgId: 'org' },
+      });
+      return JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0].functions.bindings;
+    };
+    expect(await beat()).toEqual({ p: { lookup: {
+      pin: { connection_id: 'credential', fingerprint: 'a'.repeat(64), privilege: 'read', permits_mutation: false },
+      rules: binding,
+    } } });
+    await db.admin().query("UPDATE credentials SET status='revoked' WHERE id='credential'");
+    expect(await beat()).toEqual({});
+  } finally {
+    await db.drop();
   }
 });

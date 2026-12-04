@@ -1,0 +1,427 @@
+//! Runtime and binding checks shared by review, draft testing and runner grants.
+use runbook_model::{
+    ProjectId, RunnerId, RunnerKind, RunnerStatusView, RunnerView,
+    function::{
+        FunctionConnectionPrivilege, FunctionEnvironmentPin, FunctionEnvironmentRelease,
+        FunctionExecutionPin, FunctionImageStatus, RuntimeProfile,
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub use runbook_model::function::ReviewedFunctionBinding as ReviewedBinding;
+
+pub const KEYED_AGENT_UNAVAILABLE: &str = "The runner cannot verify that every mutation from this agent uses the receipt gate. Use a keyed function for the write.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    AttachGroup,
+    ReconnectGroup,
+    UpgradeRunner,
+    InstallImage,
+    RetiredImage,
+}
+impl Unavailable {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::RetiredImage => "spec.function_image_retired",
+            _ => "spec.function_runner_unavailable",
+        }
+    }
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::AttachGroup => "attach_native_runner",
+            Self::ReconnectGroup => "reconnect_native_runner",
+            Self::UpgradeRunner => "upgrade_native_runner",
+            Self::InstallImage => "install_or_approve_image",
+            Self::RetiredImage => "choose_supported_image",
+        }
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::AttachGroup => "Attach a native runner group authorized for this project.",
+            Self::ReconnectGroup => "Reconnect the native runner group.",
+            Self::UpgradeRunner => "Upgrade the native runner group to function protocol v1.",
+            Self::InstallImage => "Install and approve the selected runtime and Environment image.",
+            Self::RetiredImage => "The selected runtime or Environment image has been retired.",
+        }
+    }
+}
+
+pub fn group_allows(registry: &RunnerStatusView, project: &ProjectId, group: &str) -> bool {
+    registry.groups.iter().any(|g| {
+        g.kind == RunnerKind::Native
+            && g.id.as_str() == group
+            && (g.all_projects || g.projects.contains(project))
+    })
+}
+
+fn native_workers<'a>(
+    registry: &'a RunnerStatusView,
+    group: &'a str,
+    now: i64,
+) -> impl Iterator<Item = &'a RunnerView> {
+    registry.runners.iter().filter(move |worker| {
+        worker.group_id.as_str() == group
+            && worker.kind == RunnerKind::Native
+            && worker
+                .last_heartbeat_at
+                .is_some_and(|at| at > now.saturating_sub(crate::runners::HEARTBEAT_STALE_MS))
+    })
+}
+
+pub fn runtime_defaults() -> runbook_spec::functions::RuntimeDefaults {
+    use runbook_model::function::RuntimeFamily;
+    use runbook_spec::functions::{RuntimeDefaults, RuntimeSelector};
+    let read_profile = |name, family| {
+        let selected = std::env::var(name).ok()?;
+        let RuntimeSelector::Profile(profile) = RuntimeSelector::parse(&selected)? else {
+            return None;
+        };
+        (profile.family() == family).then_some(profile)
+    };
+    let baseline = RuntimeDefaults::default();
+    RuntimeDefaults {
+        python: read_profile("RUNBOOK_FUNCTION_DEFAULT_PYTHON", RuntimeFamily::Python)
+            .unwrap_or(baseline.python),
+        node: read_profile("RUNBOOK_FUNCTION_DEFAULT_NODE", RuntimeFamily::Node)
+            .unwrap_or(baseline.node),
+    }
+}
+
+pub fn image_retired(
+    registry: &RunnerStatusView,
+    group: &str,
+    pin: &FunctionEnvironmentPin,
+) -> bool {
+    registry
+        .runners
+        .iter()
+        .filter(|worker| worker.kind == RunnerKind::Native && worker.group_id.as_str() == group)
+        .filter_map(|worker| worker.functions.as_ref())
+        .filter(|capability| capability.protocol_version == 1)
+        .any(|capability| {
+            capability.catalog.iter().any(|release| {
+                &release.pin == pin && release.status == FunctionImageStatus::Retired
+            })
+        })
+}
+
+pub fn resolve_environment(
+    registry: &RunnerStatusView,
+    project: &ProjectId,
+    group: Option<&str>,
+    profile: RuntimeProfile,
+    name: Option<&str>,
+    now: i64,
+) -> Result<FunctionEnvironmentRelease, Unavailable> {
+    let group = group
+        .filter(|group| group_allows(registry, project, group))
+        .ok_or(Unavailable::AttachGroup)?;
+    let workers: Vec<_> = native_workers(registry, group, now).collect();
+    if workers.is_empty() {
+        return Err(Unavailable::ReconnectGroup);
+    }
+    let capabilities: Vec<_> = workers
+        .iter()
+        .filter_map(|worker| worker.functions.as_ref())
+        .filter(|capability| capability.protocol_version == 1)
+        .collect();
+    if capabilities.is_empty() {
+        return Err(Unavailable::UpgradeRunner);
+    }
+    let name = name.unwrap_or(profile.as_str());
+    let mut candidates: Vec<_> = capabilities
+        .iter()
+        .flat_map(|cap| &cap.catalog)
+        .filter(|entry| entry.name == name)
+        .collect();
+    candidates.sort_by_key(|entry| entry.pin.environment_version);
+    let latest = candidates
+        .last()
+        .copied()
+        .ok_or(Unavailable::InstallImage)?;
+    let highest_version = latest.pin.environment_version;
+    let at_head = candidates
+        .into_iter()
+        .rev()
+        .take_while(|entry| entry.pin.environment_version == highest_version)
+        .collect::<Vec<_>>();
+    if at_head
+        .iter()
+        .any(|entry| entry.status == FunctionImageStatus::Retired)
+    {
+        return Err(Unavailable::RetiredImage);
+    }
+    if latest.pin.profile != profile
+        || at_head.iter().any(|entry| entry.pin != latest.pin)
+        || !workers.iter().any(|worker| serves(worker, &latest.pin))
+    {
+        return Err(Unavailable::InstallImage);
+    }
+    Ok((*latest).clone())
+}
+
+fn serves(worker: &RunnerView, pin: &FunctionEnvironmentPin) -> bool {
+    worker.status == "ready"
+        && worker.capacity > 0
+        && worker
+            .functions
+            .as_ref()
+            .is_some_and(|cap| cap.protocol_version == 1 && cap.environments.contains(pin))
+}
+
+pub fn check_worker(
+    registry: &RunnerStatusView,
+    project: &ProjectId,
+    runner: &RunnerId,
+    pin: &FunctionExecutionPin,
+    now: i64,
+) -> Result<(), Unavailable> {
+    if !group_allows(registry, project, &pin.group_id) {
+        return Err(Unavailable::AttachGroup);
+    }
+    if image_retired(registry, &pin.group_id, &pin.environment) {
+        return Err(Unavailable::RetiredImage);
+    }
+    native_workers(registry, &pin.group_id, now)
+        .find(|worker| &worker.id == runner)
+        .filter(|worker| serves(worker, &pin.environment))
+        .map(|_| ())
+        .ok_or(Unavailable::InstallImage)
+}
+
+/// Compare authorized heartbeat projections. A disagreement fails closed
+/// until the workers in this group converge on one binding catalog.
+pub fn group_bindings(
+    registry: &RunnerStatusView,
+    project: &ProjectId,
+    group: &str,
+    now: i64,
+) -> BTreeMap<String, ReviewedBinding> {
+    if !group_allows(registry, project, group) {
+        return BTreeMap::new();
+    }
+    let mut facts = native_workers(registry, group, now)
+        .filter_map(|worker| worker.functions.as_ref())
+        .filter(|cap| cap.protocol_version == 1)
+        .filter_map(|cap| cap.bindings.get(project));
+    let Some(first) = facts.next() else {
+        return BTreeMap::new();
+    };
+    if facts.any(|other| other != first) {
+        return BTreeMap::new();
+    }
+    first
+        .iter()
+        .filter(|(_, binding)| binding_consistent(binding))
+        .map(|(name, binding)| (name.clone(), binding.clone()))
+        .collect()
+}
+
+fn binding_consistent(binding: &ReviewedBinding) -> bool {
+    let Some(routes) = binding.rules["request_policy"]["routes"].as_array() else {
+        return false;
+    };
+    if routes.is_empty() {
+        return false;
+    }
+    let mut mutation = false;
+    for route in routes {
+        match route["effect"].as_str() {
+            Some("read") => {}
+            Some("write") if binding.pin.privilege != FunctionConnectionPrivilege::Read => {
+                mutation = true
+            }
+            Some("destructive")
+                if binding.pin.privilege == FunctionConnectionPrivilege::Destructive =>
+            {
+                mutation = true
+            }
+            _ => return false,
+        }
+    }
+    mutation == binding.pin.permits_mutation
+}
+
+pub fn check_bindings(
+    execution: &FunctionExecutionPin,
+    current: &BTreeMap<String, ReviewedBinding>,
+) -> bool {
+    execution
+        .connections
+        .iter()
+        .all(|(name, wanted)| current.get(name).is_some_and(|live| &live.pin == wanted))
+}
+
+pub fn test_binding(binding: &ReviewedBinding) -> bool {
+    binding.pin.privilege == FunctionConnectionPrivilege::Read && !binding.pin.permits_mutation
+}
+
+/// Private draft lease payload. API result reads never serialize this record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DraftFunctionTest {
+    pub id: String,
+    pub actor: runbook_model::UserId,
+    /// Opaque auth session primary key, never the browser cookie or token.
+    pub session_id: String,
+    pub auth_user_id: String,
+    pub request_fingerprint: String,
+    pub source: String,
+    pub code_digest: String,
+    pub draft_digest: String,
+    pub inputs: serde_json::Value,
+    pub contract: runbook_spec::functions::FunctionContract,
+    pub execution: FunctionExecutionPin,
+    pub policy_revision: u64,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub allocation_ms: i64,
+    pub excluded_connections: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DraftTestState {
+    pub request_fingerprint: String,
+    pub code_digest: String,
+    pub excluded_connections: Vec<String>,
+    pub claim: Option<DraftTestClaim>,
+    pub outcome: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftTestClaim {
+    pub worker: RunnerId,
+    pub binding: runbook_model::ClaimRef,
+    pub deadline_ms: i64,
+}
+
+pub enum DraftTestUpdate {
+    Claim(DraftTestClaim),
+    Finish(DraftTestClaim, serde_json::Value),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runbook_model::{RunnerGroupView, RunnerInstallStatus, function::FunctionRunnerCapability};
+
+    fn fixture() -> (RunnerStatusView, ProjectId, FunctionEnvironmentRelease) {
+        let project: ProjectId = format!("prj_{:026}", 1).parse().unwrap();
+        let group: runbook_model::RunnerGroupId = format!("rg_{:026}", 1).parse().unwrap();
+        let release = FunctionEnvironmentRelease {
+            pin: FunctionEnvironmentPin {
+                environment_id: "builtin-node26".into(),
+                environment_version: 1,
+                profile: RuntimeProfile::Node26,
+                release: "26.0.0".into(),
+                image_digest: format!("sha256:{}", "a".repeat(64)),
+            },
+            name: "node@26".into(),
+            status: FunctionImageStatus::Available,
+            replacement: None,
+            removal_at: None,
+            is_default: true,
+        };
+        let registry = RunnerStatusView {
+            status: RunnerInstallStatus::Online,
+            groups: vec![RunnerGroupView {
+                kind: RunnerKind::Native,
+                id: group.clone(),
+                name: "default".into(),
+                all_projects: false,
+                projects: vec![project.clone()],
+            }],
+            runners: vec![RunnerView {
+                id: format!("rn_{:026}", 1).parse().unwrap(),
+                kind: RunnerKind::Native,
+                name: "native worker".into(),
+                group_id: group,
+                version: "0.2.4".into(),
+                status: "ready".into(),
+                running: 0,
+                capacity: 1,
+                decision_contract: None,
+                last_heartbeat_at: Some(100_000),
+                functions: Some(FunctionRunnerCapability {
+                    protocol_version: 1,
+                    environments: vec![release.pin.clone()],
+                    catalog: vec![release.clone()],
+                    bindings: Default::default(),
+                }),
+            }],
+            ..crate::runners::no_install()
+        };
+        (registry, project, release)
+    }
+
+    #[test]
+    fn distinguish_absent_offline_incompatible_missing_and_retired() {
+        let (mut registry, project, release) = fixture();
+        let group = registry.groups[0].id.to_string();
+        let resolve = |registry: &RunnerStatusView, group: Option<&str>, now| {
+            resolve_environment(registry, &project, group, RuntimeProfile::Node26, None, now)
+        };
+        assert_eq!(
+            resolve(&registry, None, 100_001),
+            Err(Unavailable::AttachGroup)
+        );
+        assert_eq!(
+            resolve(&registry, Some(&group), 190_001),
+            Err(Unavailable::ReconnectGroup)
+        );
+        assert_eq!(resolve(&registry, Some(&group), 100_001), Ok(release));
+        registry.runners[0]
+            .functions
+            .as_mut()
+            .unwrap()
+            .protocol_version = 2;
+        assert_eq!(
+            resolve(&registry, Some(&group), 100_001),
+            Err(Unavailable::UpgradeRunner)
+        );
+        let cap = registry.runners[0].functions.as_mut().unwrap();
+        cap.protocol_version = 1;
+        cap.environments.clear();
+        assert_eq!(
+            resolve(&registry, Some(&group), 100_001),
+            Err(Unavailable::InstallImage)
+        );
+        registry.runners[0].functions.as_mut().unwrap().catalog[0].status =
+            FunctionImageStatus::Retired;
+        assert_eq!(
+            resolve(&registry, Some(&group), 100_001),
+            Err(Unavailable::RetiredImage)
+        );
+    }
+
+    #[test]
+    fn newer_environment_head_never_falls_back_to_old_runtime() {
+        let (mut registry, project, mut release) = fixture();
+        let group = registry.groups[0].id.to_string();
+        let cap = registry.runners[0].functions.as_mut().unwrap();
+        cap.catalog[0].name = "tools".into();
+        release.name = "tools".into();
+        release.pin.environment_version += 1;
+        release.pin.release = "26.1.0".into();
+        cap.catalog.push(release.clone());
+        let resolve = |registry: &RunnerStatusView| {
+            resolve_environment(
+                registry,
+                &project,
+                Some(&group),
+                RuntimeProfile::Node26,
+                Some("tools"),
+                100_001,
+            )
+        };
+        assert_eq!(resolve(&registry), Err(Unavailable::InstallImage));
+        registry.runners[0]
+            .functions
+            .as_mut()
+            .unwrap()
+            .environments
+            .push(release.pin.clone());
+        assert_eq!(resolve(&registry), Ok(release));
+    }
+}

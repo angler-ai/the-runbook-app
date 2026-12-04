@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { type GrantClaims, JWT_SKEW_SECONDS, JWT_TYP_GRANT, LEASE_SECONDS } from './contracts/core.ts';
+import { FUNCTION_SENTINEL, validFunctionClaim, validProcessInput } from './contracts/function.ts';
 import { HttpError } from './http.ts';
 import { JwksCache, verifyJwt } from './jwt.ts';
 
@@ -16,6 +17,15 @@ export function hasGrantPolicy(grant: GrantClaims): boolean {
     value.every((entry: unknown) => typeof entry === 'string' && entry.length > 0);
   const limit = (value: unknown) => value === null ||
     (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+  if (grant.function !== undefined && (!validFunctionClaim(grant.function) ||
+      grant.function.claim_id !== grant.claim_id || grant.function.generation !== grant.generation ||
+      grant.function.project_id !== grant.project_id || grant.function.execution.group_id !== grant.group_id ||
+      grant.function.deadline_ms !== grant.step_deadline_ms || grant.model_profile !== null ||
+      grant.max_tokens !== null || grant.model_id !== undefined || grant.reach !== undefined || grant.agent_id !== FUNCTION_SENTINEL ||
+      grant.agent_version !== FUNCTION_SENTINEL ||
+      (grant.function.purpose.kind === 'draft_test' && (grant.destructive || grant.operation !== undefined)) ||
+      (grant.operation !== undefined && !validProcessInput({ inputs: {}, operation: grant.operation })))) return false;
+  if (grant.function === undefined && grant.agent_id === FUNCTION_SENTINEL) return false;
   return typeof grant.destructive === 'boolean' &&
     (grant.reach === undefined || (grant.reach === 'read' && !grant.destructive && ids(grant.network) && ids(grant.connections))) &&
     (grant.network === null || ids(grant.network)) &&

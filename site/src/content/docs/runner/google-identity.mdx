@@ -1,0 +1,106 @@
+---
+title: Google identity
+description: Mint Google access tokens and ID tokens from Workload Identity at request time, with no stored keys.
+sidebar:
+  order: 12
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A Google identity connection lets a function or native agent step call
+Google APIs and Google-hosted services without a stored service account key.
+The runner vault mints a short-lived token from Workload Identity at request
+time. The gateway adds it at the final upstream hop. Your code never receives
+the token.
+
+Google identity is available only on the self-hosted PostgreSQL edition. On
+the Cloudflare edition, a Google identity connection change returns HTTP 501
+with code `edition.unsupported`. Native GKE with attached Workload Identity
+is the supported path in this release. See [Set up a runner](/runner/setup/).
+
+## Create the connection
+
+Open **Runners, then Connections, then New connection, then Google
+identity**. A project admin sets:
+
+1. **Mode.** Choose **ID token** or **Access token**.
+2. **Service identity.** Pick an operator-configured service account. The
+   vault accepts only an account on the operator allowlist for your project
+   and runner group.
+3. **Destination.** Set the exact destination below. Bindings are reviewed
+   before use.
+
+The credential stores no token and no secret field. Never upload a service
+account key. Never let run input choose the audience, identity, scopes, or
+destination. The vault never mints on a value run input picks.
+
+| Mode | You configure | The gateway mints |
+| --- | --- | --- |
+| ID token | A fixed audience, plus an exact remote MCP URL for MCP, or an exact HTTPS host and route policy for functions | An ID token for that audience, with email when the server expects a verified service principal |
+| Access token | An allowlisted exact scope set, plus an exact HTTPS host and routes for functions and native agent sandboxes | An access token for those scopes, with a requested lifetime of at most ten minutes |
+
+An audience can differ from the destination URL. Review both. A step can use
+separate bindings with narrower scope sets for different API hosts. Select
+each binding on the step. The native gateway must support it.
+
+For example, one access-token binding can carry scope
+`https://www.googleapis.com/auth/bigquery.readonly` to exact host
+`bigquery.googleapis.com`, while a second carries
+`https://www.googleapis.com/auth/devstorage.read_only` to exact host
+`storage.googleapis.com`. Each scope stays at its own destination.
+
+Use **Test** on the connection to run the configured check. Test is
+admin-initiated, rate-limited, and audited. It uses only a configured read
+probe or MCP initialization.
+
+## How minting works
+
+The vault uses a dedicated Workload Identity principal and the Google IAM
+Credentials API:
+
+- For an ID token it calls `generateIdToken` with your fixed audience.
+  Google sets the token expiry. Local use lasts for the shorter of provider
+  expiry and claim or release expiry.
+- For an access token it calls `generateAccessToken` with your approved
+  scopes and a lifetime of at most ten minutes.
+
+The operator allowlist is keyed by project and runner group. It holds the
+service account plus the exact permitted audiences, hosts, and scope sets.
+Grant the target account only the matching IAM mint permission. Use narrow
+target accounts. The vault caches material in trusted memory only, under
+project, connection and binding revision, delivery, and active claim. It
+destroys cached material on revocation, deadline, or lease loss. It never
+logs upstream auth errors and never returns raw token material.
+
+An IAM refusal is terminal for that configuration. A transient mint failure
+before dispatch can retry within policy. Missing attached identity or an
+unsupported delivery fails closed.
+
+## What the gateway enforces
+
+The gateway adds the bearer header at the final upstream hop, after
+destination and capability checks. For ID-token MCP, it uses the approved
+MCP server path. For HTTPS it uses the sandbox listener path. Authenticated
+MCP discovery and tool calls use only the approved server and bound identity.
+
+- Scopes and exact hosts constrain delegation. Google IAM controls which
+  resources the principal can touch. Treat an identity that can do broader
+  work at a destination as an administrative grant.
+- The same [request policy](/runner/request-policy/) applies to attached
+  Google HTTPS identity, including on unkeyed agent steps. The gateway
+  checks the policy before it mints or forwards.
+- If a binding cannot enforce its declared policy, the server refuses it for
+  any step that relies on that policy. Raw egress and alternate paths around
+  an attached identity binding stay blocked for keyed work.
+- Reject Google connections on Anthropic agent paths that cannot enforce
+  the binding. This release uses the native gateway path for Google HTTPS
+  and MCP delivery.
+
+## Next
+
+- [Request policy](/runner/request-policy/) covers method and path rules,
+  typed parameters, templates, and ceilings.
+- [Credentials](/runner/credentials/) covers the other connection and
+  credential types.
+- [Function steps](/language/functions/) covers declaring connections on a
+  step.

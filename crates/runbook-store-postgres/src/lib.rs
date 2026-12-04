@@ -9,6 +9,10 @@ mod credentials;
 pub use credentials::{IssueOutcome, PostgresCredentials, TokenIssue};
 mod catalog;
 mod claims;
+mod function_tests;
+mod functions;
+mod operation_receipts;
+
 mod config;
 mod directory;
 mod execution;
@@ -21,7 +25,10 @@ pub use notify::PostgresNotify;
 mod migrate;
 mod pool;
 mod portable;
-pub use portable::{export_project, import_project, resolve_project};
+pub use portable::{
+    export_project, export_project_with_receipts, import_project, import_project_with_receipts,
+    resolve_project,
+};
 mod project_outbox;
 mod rate_limits;
 pub use rate_limits::{RateLimitError, purge_rate_windows, rate_limit_hit};

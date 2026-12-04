@@ -88,6 +88,7 @@ it('self_hosted_session_creates_and_destroys_sandbox', async () => {
     turns: [{ builtinToolUse: { name: 'bash', input: { command: 'ls' } } }, SUBMIT(['call 1']), { end: 'end_turn' }],
   });
   stops.push(() => h.fake.stop());
+  h.view.profile_verification = 'profile-revision';
   h.view.step.credentials = [{ credential_id: 'cr_proxy', delivery: 'proxy' }, { credential_id: 'cr_mcp', delivery: 'mcp' }];
   h.clients.queue.push({ step_run_id: 'sr_1', slot_id: 'slot_1' });
   const coordinator = createCoordinator(h.deps);
@@ -133,6 +134,9 @@ it('self_hosted_session_creates_and_destroys_sandbox', async () => {
 
   await waitFor(() => h.clients.reports.length === 1, 'the report');
   expect(h.clients.reports[0]!.outcome).toMatchObject({ status: 'succeeded', summary: 'Logs are clean.' });
+  expect(h.api.verifiedModels).toEqual([{ stepRunId: 'sr_1', claimId: 'cl_sr_1',
+    capability: capabilityFor('sr_1', { id: 'cl_sr_1', generation: 1 }), profile: h.view.step.profile,
+    verification: 'profile-revision' }]);
   // The claim loop renewed nothing it didn't own and destroyed the sandbox at the end.
   await waitFor(() => h.clients.destroyed.length === 1, 'the sandbox teardown');
   expect(h.clients.destroyed).toEqual([sandbox]);

@@ -204,6 +204,17 @@ fn task(value: &Task) -> Value {
     // R0-3: runner targeting and limits, projected only when present so
     // every earlier runbook keeps its hash.
     if let Value::Object(map) = &mut projected {
+        if let Some(step) = &value.function {
+            let mut projection =
+                serde_json::to_value(step).expect("typed function target serializes");
+            if let Some(inputs) = &step.inputs {
+                projection["inputs"] = schema(inputs);
+            }
+            map.insert("function".into(), projection);
+        }
+        if let Some(key) = &value.idempotency_key {
+            map.insert("idempotency_key".into(), string(key));
+        }
         if let Some(target) = &value.agent_target {
             map.insert(
                 "agent_target".into(),
@@ -533,7 +544,7 @@ pub(crate) fn projection(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Val
     projected
 }
 fn projection_base(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Value {
-    object([
+    let mut projection = object([
         (
             "metadata",
             object([
@@ -603,7 +614,13 @@ fn projection_base(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Value {
                 ("project_variables", schema(pins.project_variables)),
             ]),
         ),
-    ])
+    ]);
+    if !ir.functions.is_empty() {
+        projection["functions"] = map(&ir.functions, |path| {
+            string(crate::functions::function_path(path).map_or(path.as_str(), |(path, _, _)| path))
+        });
+    }
+    projection
 }
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;

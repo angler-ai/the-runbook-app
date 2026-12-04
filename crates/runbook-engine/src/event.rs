@@ -246,6 +246,25 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claim_id: Option<runbook_model::ClaimId>,
     },
+    /// A receipt authorized recovery independently of the automatic retry budget.
+    FunctionRecoveryClaimed {
+        step_run_id: StepRunId,
+        agent_version_id: Option<String>,
+        claim_id: runbook_model::ClaimId,
+    },
+    /// A dispatch suspends the step clock until the receipt settles.
+    FunctionSendStarted {
+        step_run_id: StepRunId,
+    },
+    FunctionSendConfirmed {
+        step_run_id: StepRunId,
+    },
+    FunctionOutcomeUnknown {
+        step_run_id: StepRunId,
+    },
+    FunctionReceiptResolved {
+        step_run_id: StepRunId,
+    },
     /// R0-4: the agent a ready task targets, as its version resolved it.
     AgentTargetResolved {
         step_id: String,
@@ -341,6 +360,11 @@ pub enum Event {
         step_run_id: StepRunId,
         report: crate::WorkReport,
     },
+    /// Native function protocol exit 75 with an explicitly transient result.
+    FunctionTransientReported {
+        step_run_id: StepRunId,
+        report: crate::WorkReport,
+    },
     StepReady {
         step_id: String,
         step_run_id: StepRunId,
@@ -410,6 +434,11 @@ impl Event {
             Self::MemoryEdited { .. } => "MemoryEdited",
             Self::ExecutionCompleted { .. } => "ExecutionCompleted",
             Self::StepClaimed { .. } => "StepClaimed",
+            Self::FunctionRecoveryClaimed { .. } => "FunctionRecoveryClaimed",
+            Self::FunctionSendStarted { .. } => "FunctionSendStarted",
+            Self::FunctionSendConfirmed { .. } => "FunctionSendConfirmed",
+            Self::FunctionOutcomeUnknown { .. } => "FunctionOutcomeUnknown",
+            Self::FunctionReceiptResolved { .. } => "FunctionReceiptResolved",
             Self::StepClaimReleased { .. } => "StepClaimReleased",
             Self::DecisionLeaseClaimed { .. } => "DecisionLeaseClaimed",
             Self::DecisionLeaseEnded { .. } => "DecisionLeaseEnded",
@@ -421,6 +450,7 @@ impl Event {
             Self::ExecutionCredentialsRevoked { .. } => "ExecutionCredentialsRevoked",
             Self::StepOverridden { .. } => "StepOverridden",
             Self::StepReported { .. } => "StepReported",
+            Self::FunctionTransientReported { .. } => "FunctionTransientReported",
             Self::StepReady { .. } => "StepReady",
             Self::StepSkipped { .. } => "StepSkipped",
             Self::AgentTargetResolved { .. } => "AgentTargetResolved",

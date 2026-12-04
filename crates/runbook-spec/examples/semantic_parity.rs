@@ -1,8 +1,8 @@
 // Compile the private module into a conformance executable without adding a
 // public compiler/hash API solely for testing.
 pub use runbook_spec::{
-    DataSchema, DataType, DefaultValue, Diagnostic, estimate_step_runs, ir, normalize, parse,
-    parse_declarations,
+    DataSchema, DataType, DefaultValue, Diagnostic, estimate_step_runs, functions, ir, normalize,
+    parse, parse_declarations,
 };
 #[path = "../src/bindings.rs"]
 mod bindings;

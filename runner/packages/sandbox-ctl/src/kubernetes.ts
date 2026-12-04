@@ -1,3 +1,5 @@
+import type { FunctionRuntime } from '@runbook/runner-shared/contracts/function';
+import { functionOutput, functionPacket, type FunctionSandboxTemplate } from './function.ts';
 import type { CredentialFile } from '@runbook/runner-shared/credential-source';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -71,12 +73,12 @@ export class KubernetesSandboxBackend {
 
   async start(id: string, network: SandboxNetwork, size: SandboxSize, provision: () => Promise<SandboxListenerResponse>,
     timeoutMs: number, claims: GrantClaims, signal?: AbortSignal,
-    onRunning?: (resources: NonNullable<DockerSandbox['resources']>, startedAt: number) => void, image = this.image): Promise<DockerSandbox> {
+    onRunning?: (resources: NonNullable<DockerSandbox['resources']>, startedAt: number) => void, image = this.image, fn?: FunctionSandboxTemplate): Promise<DockerSandbox> {
     const deadline = AbortSignal.timeout(this.createMs);
     const waiting = signal ? AbortSignal.any([deadline, signal]) : deadline;
     const name = `${this.options.namePrefix ?? ''}rb-${randomUUID()}`;
     const customImage = image !== this.image;
-    const template = podTemplate(name, id, claims, image, size, timeoutMs, { ...this.options, trustedImage: this.image });
+    const template = podTemplate(name, id, claims, image, size, timeoutMs, { ...this.options, trustedImage: this.image }, fn);
     try {
       const created = await this.api.json<KubernetesPod>('POST', '', template, undefined, waiting);
       if (created.metadata.name !== name || !created.metadata.uid) throw unavailable();
@@ -95,14 +97,14 @@ export class KubernetesSandboxBackend {
         }
         if (running) {
           const resources = admittedResources(pod);
-          const attestation = await this.api.exec(name, SANDBOX_CONTAINER, customImage ? [TRUSTED_HELPER, 'attest'] : KUBERNETES_RUNTIME_PROBE,
+          const attestation = await this.api.exec(name, SANDBOX_CONTAINER, customImage || fn ? [TRUSTED_HELPER, 'attest'] : KUBERNETES_RUNTIME_PROBE,
             {}, () => {}, AbortSignal.any([waiting, AbortSignal.timeout(6000)])).catch(() => 1);
           if (attestation !== 0) {
             throw new HttpError(503, 'sandbox.runtime_attestation_failed', 'sandbox runtime attestation did not complete');
           }
           const listener = await provision();
           await this.checked(identity, waiting);
-          await this.api.exec(name, SANDBOX_CONTAINER, customImage ? [TRUSTED_HELPER, 'init'] : [...KUBE_HELPER, 'init'], { ca_pem: listener.ca_pem }, () => {}, waiting)
+          if (!fn) await this.api.exec(name, SANDBOX_CONTAINER, customImage ? [TRUSTED_HELPER, 'init'] : [...KUBE_HELPER, 'init'], { ca_pem: listener.ca_pem }, () => {}, waiting)
             .then((code) => { if (code !== 0) throw unavailable(); });
           return { id, containerId: identity.uid, listener, network, resources, startedAt, customImage };
         }
@@ -195,6 +197,18 @@ export class KubernetesSandboxBackend {
       token = metadata?.continue ?? '';
     } while (token);
     return [...ids];
+  }
+
+  async runFunction(sandbox: DockerSandbox, runtime: FunctionRuntime, stdin: string, timeoutMs: number,
+    signal: AbortSignal): Promise<ExecResponse> {
+    const identity = this.identities.get(sandbox.network);
+    if (!identity || identity.uid !== sandbox.containerId) throw gone();
+    await this.checked(identity, signal);
+    const output = functionOutput();
+    const packet = functionPacket(runtime, stdin, timeoutMs, sandbox.listener.proxy_url ? sandbox.listener : undefined);
+    const exit = await this.api.exec(identity.name, SANDBOX_CONTAINER, [TRUSTED_HELPER, 'function', 'kube'], packet,
+      (channel, bytes) => output.push(channel, bytes), signal);
+    return output.finish(exit);
   }
 
   async customProbe(sandbox: DockerSandbox, signal?: AbortSignal): Promise<ExecResponse> {

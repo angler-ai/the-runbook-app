@@ -81,6 +81,7 @@ const NEEDS_SERVER = new Set([
   'spec.unresolved_user',
   'spec.unresolved_skill',
   'spec.call_unresolved',
+  'spec.function_unresolved',
 ]);
 
 const bin = process.env.RUNBOOK_BIN ? resolve(process.env.RUNBOOK_BIN) : null;

@@ -39,7 +39,11 @@ pub mod credentials;
 pub mod directory_operations;
 
 pub mod authoring;
+pub mod function_store;
+pub mod operation_receipts;
+
 pub mod git_sync;
+
 pub mod listing;
 
 pub mod redact;
@@ -74,4 +78,5 @@ pub mod runners;
 // R0-3: the agent directory.
 pub mod agent_directory;
 // R0-4: runner claims and release grants.
+pub mod function_admission;
 pub mod grants;

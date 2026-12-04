@@ -15,7 +15,7 @@
 #      needs a `-- contract(unused-since X.Y.Z): ...` annotation naming an
 #      older release; see CONTRIBUTING.md), and its tests and the release
 #      scripts' (scripts/tests/);
-#   Sandbox helper: Go vet and tests on Linux (native or Docker).
+#   Sandbox helper: Go vet for both release architectures and tests on Linux.
 #   2. cargo fmt --all -- --check;
 #   3. cargo clippy --workspace --all-targets --locked -- -D warnings;
 #   4. cargo test --workspace --locked (Postgres tests are #[ignore]d);
@@ -85,11 +85,14 @@ fi
 
 step "Sandbox helper (Go vet and tests)"
 helper="$PWD/runner/packages/sandbox-ctl/helper"
+helper_checks='GOOS=linux GOARCH=amd64 go vet ./... &&
+               GOOS=linux GOARCH=arm64 go vet ./... &&
+               go test ./...'
 if [ "$(uname -s)" = Linux ] && command -v go >/dev/null 2>&1; then
-  (cd "$helper" && go vet ./... && go test ./...)
+  (cd "$helper" && sh -ec "$helper_checks")
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker run --rm -v "$helper:/src:ro" -w /src golang:1.23-bookworm \
-    sh -ec 'go vet ./... && go test ./...'
+    sh -ec "$helper_checks"
 else
   echo "    Sandbox helper checks skipped: need Go on Linux or a running Docker engine"
 fi
@@ -105,6 +108,8 @@ step "Clippy (strict)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
 step "Workspace tests"
+# shellcheck source=scripts/function-test-env.sh
+source scripts/function-test-env.sh
 cargo test --workspace --locked
 
 if [ -n "${DATABASE_URL:-}" ]; then

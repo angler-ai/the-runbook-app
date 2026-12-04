@@ -78,6 +78,23 @@ test('reports a server fault with the request ID and leaves validation errors sp
   ).resolves.toBe('setup_timeout_s must be between 1 and 600');
 });
 
+test('explains an Anthropic vault upstream failure and keeps its request ID', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        { error: { code: 'anthropic.vault_unavailable', message: 'Upstream diagnostic details' } },
+        { status: 502, headers: { 'X-Request-ID': 'request-fixture' } },
+      ),
+    ),
+  );
+  await expect(
+    runnerRequest('ri_1', '/anthropic/vaults?provider_id=prov').catch(runnerError),
+  ).resolves.toBe(
+    'The runner could not reach Anthropic’s vault service. Check the runner’s network and Anthropic provider credentials. Request ID: request-fixture.',
+  );
+});
+
 test('vault guard conflicts explain what stays fixed and what to do', async () => {
   const conflict = (code: string) =>
     vi.fn(async () => Response.json({ error: { code, message: 'terse' } }, { status: 409 }));

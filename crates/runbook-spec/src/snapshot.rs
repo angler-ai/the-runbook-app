@@ -1,4 +1,6 @@
 //! Private storage representation. Decoding does NOT certify executable IR.
+//! Function fields are additive in format 1 and omitted on legacy documents.
+//! Function-aware admission rechecks typed pins without reinterpreting source.
 #![allow(dead_code)]
 use crate::{
     DataSchema,

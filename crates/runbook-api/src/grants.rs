@@ -137,6 +137,10 @@ pub(crate) async fn step_operation<B: Backends>(
     params: &BTreeMap<String, String>,
     op: &'static str,
 ) -> Result<(u16, Value), Error> {
+    if backends.supports_functions() && crate::function_runner::is_draft_step(&params["sr"]) {
+        return crate::function_runner::draft_operation(backends, r, runner, &params["sr"], op)
+            .await;
+    }
     let runner_id = runner.runner_id.clone().ok_or((403, "auth.forbidden"))?;
     let (sr, scope, execution) = step_scope(backends, runner, &params["sr"]).await?;
     let (store, work) = work(backends, &scope, &execution).await?;
@@ -147,6 +151,9 @@ pub(crate) async fn step_operation<B: Backends>(
         credential_ref: runner_key(&runner_id),
     };
     if matches!(op, "step" | "skill") {
+        if runbook_core::grants::function_target(&work, &sr).is_some() {
+            return Err((403, "auth.forbidden"));
+        }
         let claim = work
             .snapshot
             .claims
@@ -199,6 +206,10 @@ pub(crate) async fn step_operation<B: Backends>(
     {
         return Ok((200, saved));
     }
+    let target_function = runbook_core::grants::function_target(&work, &sr).is_some();
+    if target_function {
+        crate::function_runner::admission(backends, runner, &runner_id, &work, &sr).await?;
+    }
     let request = decode(op, sr.as_str(), r.body.clone(), &[]).map_err(api)?;
     match request {
         ActorRequest::Claim(claim) => {
@@ -221,6 +232,51 @@ pub(crate) async fn step_operation<B: Backends>(
             let id: ClaimId = format!("clm_{}", r.new_id)
                 .parse()
                 .map_err(|_| (422, "request.invalid"))?;
+            if target_function {
+                if r.body["function_protocol_version"].as_u64() != Some(1) {
+                    return Err((403, "claim.function_protocol_required"));
+                }
+                let receipts = backends.operation_receipts(&target.scope);
+                let mut dedup_secret = [0; 32];
+                backends
+                    .fill_random(&mut dedup_secret)
+                    .map_err(|_| (503, "server.entropy"))?;
+                let claimed = runbook_core::grants::claim_function(
+                    work,
+                    runner,
+                    &actor,
+                    &sr,
+                    &claim,
+                    id.clone(),
+                    Some(&replay),
+                    backends.trace_id(),
+                    receipts.as_ref(),
+                    dedup_secret,
+                    backends.receipt_detail_retention_ms(&target.scope.project_id),
+                )
+                .await
+                .map_err(crate::function_runner::function_actor_error)?;
+                match claimed {
+                    runbook_core::grants::FunctionClaimResult::Claimed(binding) => {
+                        return Ok((
+                            200,
+                            serde_json::to_value(binding).map_err(crate::runners::storage)?,
+                        ));
+                    }
+                    runbook_core::grants::FunctionClaimResult::SavedOutputs(outputs) => {
+                        let (_, work) =
+                            self::work(backends, &target.scope, &target.execution_id).await?;
+                        crate::function_runner::admission(backends, runner, &runner_id, &work, &sr)
+                            .await?;
+                        runbook_core::grants::replay_function_result(
+                            work, &actor, &sr, id, outputs,
+                        )
+                        .await
+                        .map_err(|e| api(actor_error(e)))?;
+                        return Err((409, "receipt.replayed"));
+                    }
+                }
+            }
             let decision_supported = backends
                 .runners()
                 .runner_supports_decisions(
@@ -249,6 +305,13 @@ pub(crate) async fn step_operation<B: Backends>(
                 serde_json::to_value(claimed).map_err(crate::runners::storage)?,
             ))
         }
+        ActorRequest::Report(report) if target_function => {
+            let actor = crate::actor_store::claim_principal(&work, &identity, &sr).map_err(api)?;
+            crate::function_runner::report(
+                backends, r, work, &sr, &runner_id, &actor, report, &replay,
+            )
+            .await
+        }
         request => {
             let value = crate::actor_store::execute_ready::<B>(
                 &store,
@@ -274,6 +337,11 @@ pub(crate) async fn issue<B: Backends>(
     params: &BTreeMap<String, String>,
 ) -> Result<(u16, Value), Error> {
     let request: GrantRequest = crate::runners::decode(r)?;
+    if backends.supports_functions() && crate::function_runner::is_draft_step(&params["sr"]) {
+        return crate::function_runner::draft_grant(backends, runner, &params["sr"], &request)
+            .await;
+    }
+
     let (sr, scope, execution) = step_scope(backends, runner, &params["sr"]).await?;
     let store = backends.runners();
     let runner_assignment = store
@@ -297,6 +365,19 @@ pub(crate) async fn issue<B: Backends>(
         .fill_random(&mut jti)
         .map_err(|_| (503, "server.entropy"))?;
     let issuer = backends.origin();
+    if runbook_core::grants::function_target(&work, &sr).is_some() {
+        return crate::function_runner::grant(
+            backends,
+            r,
+            runner,
+            &work,
+            &sr,
+            &request,
+            &keys,
+            jti.iter().map(|b| format!("{b:02x}")).collect(),
+        )
+        .await;
+    }
     let signed = runbook_core::grants::issue(
         work,
         GrantContext {
@@ -702,10 +783,17 @@ pub(crate) async fn ready<B: Backends>(
             project.as_ref(),
             cursor.as_ref().map(|(at, id)| (*at, id)),
             limit + 1,
-            (r.query.get("decision_contract").is_some_and(|version| {
-                version.parse::<u32>().ok() == Some(RUNNER_DECISION_CONTRACT)
-            }))
-            .then(|| backends.wall_clock_ms() - HEARTBEAT_STALE_MS),
+            runbook_core::runners::ReadyProtocols {
+                decision_since: (r.query.get("decision_contract").is_some_and(|version| {
+                    version.parse::<u32>().ok() == Some(RUNNER_DECISION_CONTRACT)
+                }))
+                .then(|| backends.wall_clock_ms() - HEARTBEAT_STALE_MS),
+                function_since: (backends.supports_functions()
+                    && r.query
+                        .get("function_protocol_version")
+                        .is_some_and(|v| v == "1"))
+                .then(|| backends.wall_clock_ms() - HEARTBEAT_STALE_MS),
+            },
         )
         .await
         .map_err(runner_error)?;

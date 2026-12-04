@@ -1,3 +1,4 @@
+import type { FunctionRuntime } from './function-types.ts';
 import type { CredentialFile, EnvironmentCredential } from '../credential-source.ts';
 import type { AgentCeiling } from './core.ts';
 import type { SandboxSize } from './internal.ts';
@@ -21,6 +22,7 @@ export interface EnvironmentConfig {
   timeout_s: number;
   egress: AgentCeiling['hosts'] | null;
   budgets: EnvironmentBudgets;
+  function_runtime?: FunctionRuntime;
   /**
    * Where the Anthropic runner's built-in tools run: Anthropic's cloud
    * sandbox (the default) or our sandboxes (`self_hosted`). The native runner
