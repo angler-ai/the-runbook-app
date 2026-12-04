@@ -185,6 +185,23 @@ impl Backends for PostgresBackends {
     fn authoring(&self) -> PostgresAuthoring {
         PostgresAuthoring::new(self.config.clone())
     }
+    async fn git_authoring(
+        &self,
+        request: &runbook_api::Request,
+        limits: &runbook_api::authoring::AuthoringLimits,
+    ) -> Option<runbook_api::problem::Response> {
+        Some(
+            runbook_api::authoring::AuthoringService::new(
+                self.directory(),
+                self.credentials(),
+                self.authoring(),
+                limits.clone(),
+            )
+            .handle_git(request)
+            .await,
+        )
+    }
+
     async fn published_versions(
         &self,
     ) -> Result<Vec<runbook_core::triggers::PublishedVersion>, runbook_core::StoreError> {

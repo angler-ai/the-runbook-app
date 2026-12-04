@@ -94,3 +94,20 @@ fn oauth_connect_steps_up_and_callback_forward_is_core_only() {
         "/v1/runner/oauth/callback/cred_1"
     ));
 }
+
+#[test]
+fn mfa_proposal_endpoint_is_core_only_and_sensitive_exclusions_stay_excluded() {
+    let propose = route_for("POST", "/runner/v1/proposal-requests").unwrap();
+    assert!(propose.core_only && !propose.sensitive && !propose.mfa_proposal);
+    for path in [
+        "/runner/v1/credentials/cred_1/secrets/token",
+        "/runner/v1/credentials/cred_1/connect",
+        "/runner/v1/proposals/proposal_1/approve",
+    ] {
+        let route = route_for("POST", path).unwrap();
+        assert!(route.sensitive && !route.mfa_proposal, "{route:?}");
+    }
+    for route in routes().routes.iter().filter(|route| route.mfa_proposal) {
+        assert!(route.sensitive && !route.core_only, "{route:?}");
+    }
+}

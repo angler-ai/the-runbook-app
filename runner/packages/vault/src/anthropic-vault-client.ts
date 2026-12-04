@@ -47,7 +47,7 @@ export type VaultCredentialAuth =
     refresh?: { refresh_token: string; client_id: string; token_endpoint: string; scope?: string; resource?: string;
       token_endpoint_auth: { type: 'none' } | { type: 'client_secret_basic' | 'client_secret_post'; client_secret: string } } }
   | { type: 'environment_variable'; secret_name: string; secret_value: string;
-    networking: { type: 'limited'; allowed_hosts: string[] }; injection_location: { header: boolean; body: boolean } };
+    networking: { type: 'limited'; allowed_hosts: string[] } | { type: 'unrestricted' }; injection_location: { header: boolean; body: boolean } };
 
 /** The `auth` block of a vault credential update: the new secret only (keys are immutable). */
 export type VaultCredentialUpdate =

@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 license = "AGPL-3.0-only"
 [dependencies]
-runbook-core = { path = "../runbook-core" }
+runbook-core = { path = "../runbook-core", features = ["docs"] }
 runbook-model = { path = "../runbook-model" }
 runbook-spec = { path = "../runbook-spec" }
 # CF0: actor errors name engine errors (moved routes).

@@ -52,6 +52,7 @@ export interface CredentialRow {
   anthropic_secret_name?: string | null;
   anthropic_inject_body?: boolean;
   anthropic_vault_name?: string | null;
+  anthropic_unrestricted_project?: string | null;
   secret_meta?: Record<string, { version?: number } | undefined>;
 }
 
@@ -97,7 +98,7 @@ export class SecretStore {
     const { rows } = await db.query<CredentialRow>(
       `SELECT id, org_id, name, type, scope, project_id, created_by, config, groups, sharing, label, label_initialized, status, oauth_status,
         storage, provider_id, anthropic_vault_id, anthropic_credential_id, anthropic_secret_name, anthropic_inject_body, anthropic_vault_name,
-        secret_meta FROM credentials WHERE id = $1${lock ? ' FOR UPDATE' : ''}`,
+        anthropic_unrestricted_project, secret_meta FROM credentials WHERE id = $1${lock ? ' FOR UPDATE' : ''}`,
       [id],
     );
     const row = rows[0];

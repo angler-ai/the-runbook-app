@@ -28,6 +28,8 @@
   /* --- Text --- */
   --rb-color-text: #1A1A2E;            /* Near-black */
   --rb-color-text-muted: #566479;      /* Derived slate (AA on every light tint) */
+  /* Native <select> chevron (lucide chevron-down in text-muted), see index.css. */
+  --rb-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23566479' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 
   /* --- Lines --- */
   --rb-color-border: #E2E8F0;          /* Slate 200: hairlines */
@@ -183,6 +185,7 @@
 
     --rb-color-text: #F1F5F9;
     --rb-color-text-muted: #94A3B8;
+    --rb-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 
     --rb-color-border: #262833;
     --rb-color-border-strong: #343746;
@@ -266,6 +269,7 @@
 
     --rb-color-text: #F1F5F9;
     --rb-color-text-muted: #94A3B8;
+    --rb-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 
     --rb-color-border: #262833;
     --rb-color-border-strong: #343746;

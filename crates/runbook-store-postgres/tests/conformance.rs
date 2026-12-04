@@ -714,3 +714,421 @@ async fn foreign_creation_race_reports_not_found() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_review_atomic_promotion_and_replay() {
+    use runbook_core::{
+        directory::DirectoryStore, directory_operations::RequestReplay, git_sync::*, portable,
+    };
+    use runbook_model::*;
+    use runbook_store_conformance::{
+        directory::{org, project, user},
+        git_sync as fixture,
+    };
+    use runbook_store_postgres::{PostgresAuthoring, export_project, import_project};
+
+    with_factory(async |f| {
+        let directory = f.fresh_directory();
+        seed_directory(&directory).await;
+        let factory = PostgresAuthoring::new(f.config.clone());
+        let scope = runbook_core::catalog::TenantScope {
+            org_id: org(1),
+            project_id: project(1),
+        };
+        let store = factory.git_scoped(scope.clone());
+        let empty = export_project(&f.config, &scope).await.unwrap();
+        let context = GitMutationContext {
+            directory_revision: directory.snapshot(&org(1)).await.unwrap().revision,
+            actor: GitActor {
+                kind: "user".into(),
+                id: user(1).to_string(),
+            },
+            now_ms: 1_000,
+        };
+        let replay = |operation: &str| RequestReplay {
+            principal: user(1).to_string(),
+            operation: operation.into(),
+            key: "test-key".into(),
+            payload: serde_json::json!({"operation": operation}),
+        };
+        let push = GitProjectCommand::Submit {
+            submission: fixture::submission(&fixture::request()),
+            plan: Some(Box::new(fixture::create_plan(0))),
+        };
+        store
+            .commit_git(context.clone(), replay("push"), push)
+            .await
+            .unwrap();
+        fixture::assert_staged_create(&store).await;
+        assert_eq!(
+            export_project(&f.config, &scope).await.unwrap(),
+            empty,
+            "pending review data changed the portable project"
+        );
+
+        let decision = GitProjectCommand::Decide {
+            batch_id: fixture::BATCH.parse().unwrap(),
+            expected_revision: 1,
+            approver: user(1),
+            decision: GitReviewDecisionRequest {
+                decision: GitReviewDecision::Approve,
+                reason: None,
+            },
+        };
+        factory.fail_before_replay();
+        assert_eq!(
+            store
+                .commit_git(context.clone(), replay("decide"), decision.clone())
+                .await,
+            Err(GitStoreError::Unavailable)
+        );
+        fixture::assert_staged_create(&store).await;
+        let count = |table: &str| format!("SELECT count(*) FROM runbook.{table}");
+        for table in ["runbook_version", "project_event_outbox"] {
+            let row = f
+                .admin
+                .client()
+                .query_one(&count(table), &[])
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, i64>(0), 0);
+        }
+        let approved =
+            "SELECT count(*) FROM runbook.git_audit WHERE action IN ('approved', 'published')";
+        assert_eq!(
+            f.admin
+                .client()
+                .query_one(approved, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        let result = store
+            .commit_git(context.clone(), replay("decide"), decision.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .commit_git(context.clone(), replay("decide"), decision)
+                .await
+                .unwrap(),
+            result
+        );
+        fixture::assert_published_create(&store).await;
+        assert_eq!(
+            f.admin
+                .client()
+                .query_one(approved, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            2
+        );
+        assert_eq!(
+            f.admin
+                .client()
+                .query_one(&count("project_event_outbox"), &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            1
+        );
+        factory
+            .set_git_policy(&scope.org_id, context, 0, GitPublishMode::Off)
+            .await
+            .unwrap();
+        let published = export_project(&f.config, &scope).await.unwrap();
+        assert_eq!(published.rows.blobs.len(), 1, "only the published snapshot");
+        let version = &published.rows.versions[0].version;
+        assert_eq!(version.commit_sha, fixture::request().commit_sha);
+        assert_eq!(version.branch.as_deref(), Some("main"));
+        assert_eq!(version.source, fixture::SOURCE);
+        let archive = portable::encode(&published, 0).unwrap();
+        let (_, decoded) = portable::decode(&archive).unwrap();
+        with_factory(async |target| {
+            import_project(&target.config, &decoded, Default::default())
+                .await
+                .unwrap();
+            let restored = export_project(&target.config, &scope).await.unwrap();
+            assert_eq!(portable::encode(&restored, 0).unwrap(), archive);
+            let factory = PostgresAuthoring::new(target.config.clone());
+            let store = factory.git_scoped(scope.clone());
+            let status = store.git_status(&Default::default()).await.unwrap();
+            assert!(status.last_accepted.is_none());
+            assert!(status.last_published.is_none());
+            assert_eq!(status.target, None);
+            let policy = factory.git_policy(&scope.org_id).await.unwrap();
+            assert_eq!(policy.mode, GitPublishMode::Required);
+            assert_eq!(policy.revision, 0);
+            Ok(())
+        })
+        .await;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_publication_races_preserve_the_first_valid_transition() {
+    use runbook_core::{
+        directory::DirectoryStore, directory_operations::RequestReplay, git_sync::*,
+    };
+    use runbook_model::*;
+    use runbook_store_conformance::{
+        directory::{org, project, user},
+        git_sync as fixture,
+    };
+    use runbook_store_postgres::PostgresAuthoring;
+
+    with_factory(async |f| {
+        let directory = f.fresh_directory();
+        seed_directory(&directory).await;
+        let factory = PostgresAuthoring::new(f.config.clone());
+        let scope = runbook_core::catalog::TenantScope {
+            org_id: org(1),
+            project_id: project(1),
+        };
+        let store = factory.git_scoped(scope.clone());
+        let other = PostgresAuthoring::new(f.config.clone()).git_scoped(scope.clone());
+        let context = GitMutationContext {
+            directory_revision: directory.snapshot(&scope.org_id).await.unwrap().revision,
+            actor: GitActor {
+                kind: "human".into(),
+                id: user(1).to_string(),
+            },
+            now_ms: 700,
+        };
+        let replay = |key: &str| RequestReplay {
+            principal: user(1).to_string(),
+            operation: "git".into(),
+            key: key.into(),
+            payload: serde_json::json!({"key": key}),
+        };
+        let decide = |id: GitBatchId| GitProjectCommand::Decide {
+            batch_id: id,
+            expected_revision: 1,
+            approver: user(1),
+            decision: GitReviewDecisionRequest {
+                decision: GitReviewDecision::Approve,
+                reason: None,
+            },
+        };
+        let stage = |position: u8, policy: u64, facts: Option<GitCatalogFacts>| {
+            let mut req = fixture::request();
+            req.commit_sha = Some(format!("{position:02x}").repeat(20));
+            let mut plan = fixture::create_plan(policy);
+            plan.batch_id = format!("gsb_01JABCDEFGHJKMNPQRSTVWXYZ{position}")
+                .parse()
+                .unwrap();
+            if let Some(facts) = facts {
+                req.files[0].source =
+                    fixture::SOURCE.replace("title: Check", &format!("title: Check {position}"));
+                let item = &mut plan.items[0];
+                item.action = GitSyncAction::Update;
+                item.baseline_source = Some(fixture::SOURCE.into());
+                item.publication = Some(Box::new(
+                    runbook_core::publish::prepare(
+                        "check",
+                        &req.files[0].source,
+                        &Default::default(),
+                        format!("rbv_01JABCDEFGHJKMNPQRSTVWXYZ{position}")
+                            .parse()
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                ));
+                plan.baseline.slugs.insert("check".into(), Some(facts));
+            }
+            (
+                plan.batch_id.clone(),
+                GitProjectCommand::Submit {
+                    submission: fixture::submission(&req),
+                    plan: Some(Box::new(plan)),
+                },
+            )
+        };
+        let (first, push) = stage(0, 0, None);
+        store
+            .commit_git(context.clone(), replay("first"), push)
+            .await
+            .unwrap();
+        let (second, replacement) = stage(1, 0, None);
+        let (approval, new_submission) = tokio::join!(
+            store.commit_git(
+                context.clone(),
+                replay("approve-first"),
+                decide(first.clone())
+            ),
+            other.commit_git(context.clone(), replay("replacement"), replacement),
+        );
+        match (approval, new_submission) {
+            (Ok(_), Err(GitStoreError::Conflict(git_error::BASE_CHANGED))) => {}
+            (Err(GitStoreError::PreconditionFailed), Ok(_)) => {
+                assert_eq!(
+                    store.git_review(&first).await.unwrap().review.state,
+                    GitSyncState::Superseded
+                );
+                store
+                    .commit_git(context.clone(), replay("approve-second"), decide(second))
+                    .await
+                    .unwrap();
+            }
+            outcomes => panic!("unexpected race results: {outcomes:?}"),
+        }
+        let id = fixture::RUNBOOK.parse().unwrap();
+        let facts = store.git_catalog_facts(&id).await.unwrap();
+        let (third, push) = stage(2, 0, Some(facts));
+        store
+            .commit_git(context.clone(), replay("third"), push)
+            .await
+            .unwrap();
+        let (approval, policy) = tokio::join!(
+            other.commit_git(
+                context.clone(),
+                replay("approve-third"),
+                decide(third.clone())
+            ),
+            factory.set_git_policy(&scope.org_id, context.clone(), 0, GitPublishMode::Required),
+        );
+        assert_eq!(policy.unwrap().revision, 1);
+        let third_state = store.git_review(&third).await.unwrap().review;
+        match approval {
+            Ok(_) => assert_eq!(third_state.state, GitSyncState::Published),
+            Err(GitStoreError::Conflict(git_error::POLICY_CHANGED)) => assert_eq!(
+                third_state.supersede_cause,
+                Some(GitSupersedeCause::PolicyChanged)
+            ),
+            other => panic!("unexpected policy race: {other:?}"),
+        }
+        let facts = store.git_catalog_facts(&id).await.unwrap();
+        let (fourth, push) = stage(3, 1, Some(facts));
+        store
+            .commit_git(context.clone(), replay("fourth"), push)
+            .await
+            .unwrap();
+        let (approval, detached) = tokio::join!(
+            store.commit_git(
+                context.clone(),
+                replay("approve-fourth"),
+                decide(fourth.clone())
+            ),
+            other.commit_git(
+                context.clone(),
+                replay("detach"),
+                GitProjectCommand::Detach {
+                    runbook_id: id.clone()
+                }
+            ),
+        );
+        detached.unwrap();
+        let fourth_state = store.git_review(&fourth).await.unwrap().review;
+        match approval {
+            Ok(_) => assert_eq!(fourth_state.state, GitSyncState::Published),
+            Err(GitStoreError::Conflict(git_error::BASE_CHANGED)) => assert_eq!(
+                fourth_state.supersede_cause,
+                Some(GitSupersedeCause::CatalogChanged)
+            ),
+            other => panic!("unexpected detach race: {other:?}"),
+        }
+        let facts = store.git_catalog_facts(&id).await.unwrap();
+        assert_eq!(facts.origin, runbook_core::catalog::RunbookOrigin::Ui);
+        let anchor = facts.last_import.unwrap();
+        let source = store.git_import_source(&anchor).await.unwrap();
+        let expires = context.now_ms + GIT_TERMINAL_BODY_RETENTION_MS;
+        assert_eq!(
+            factory
+                .expire_git_bodies(expires - 1, std::num::NonZeroU32::new(10).unwrap())
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            factory
+                .expire_git_bodies(expires, std::num::NonZeroU32::new(10).unwrap())
+                .await
+                .unwrap()
+                >= 3
+        );
+        assert_eq!(store.git_import_source(&anchor).await.unwrap(), source);
+        assert_eq!(
+            store.git_review_item(&fourth, "check").await,
+            Err(GitStoreError::BodiesExpired)
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_identical_push_replans_stale_pending_reviews() {
+    use runbook_core::{directory::DirectoryStore, git_sync::*};
+    use runbook_store_conformance::directory::{org, project, user};
+
+    with_factory(async |f| {
+        let directory = f.fresh_directory();
+        seed_directory(&directory).await;
+        let org = org(1);
+        let factory = runbook_store_postgres::PostgresAuthoring::new(f.config.clone());
+        let store = factory.git_scoped(runbook_core::catalog::TenantScope {
+            org_id: org.clone(),
+            project_id: project(1),
+        });
+        let context = GitMutationContext {
+            directory_revision: directory.snapshot(&org).await.unwrap().revision,
+            actor: runbook_model::GitActor {
+                kind: "human".into(),
+                id: user(1).to_string(),
+            },
+            now_ms: 700,
+        };
+        runbook_store_conformance::git_sync::assert_stale_push_resubmits(
+            &factory, &store, &org, &context,
+        )
+        .await;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_approval_revalidates_dependencies() {
+    use runbook_core::{directory::DirectoryStore, git_sync::*};
+    use runbook_store_conformance::directory::{org, project, user};
+
+    with_factory(async |f| {
+        let directory = f.fresh_directory();
+        seed_directory(&directory).await;
+        let org = org(1);
+        let factory = runbook_store_postgres::PostgresAuthoring::new(f.config.clone());
+        let store = factory.git_scoped(runbook_core::catalog::TenantScope {
+            org_id: org.clone(),
+            project_id: project(1),
+        });
+        let context = GitMutationContext {
+            directory_revision: directory.snapshot(&org).await.unwrap().revision,
+            actor: runbook_model::GitActor {
+                kind: "human".into(),
+                id: user(1).to_string(),
+            },
+            now_ms: 700,
+        };
+        runbook_store_conformance::git_sync::assert_approval_revalidates_dependencies(
+            &store,
+            &directory,
+            &runbook_core::catalog::TenantScope {
+                org_id: org,
+                project_id: project(1),
+            },
+            context,
+            &user(1),
+        )
+        .await;
+        Ok(())
+    })
+    .await;
+}

@@ -16,6 +16,17 @@ pub trait SourceBlobs {
     /// Store `bytes` under `digest` (SHA-256 of the bytes); idempotent.
     fn put(&self, digest: [u8; 32], bytes: Vec<u8>) -> SourceFuture<'_, ()>;
     fn get(&self, digest: [u8; 32]) -> SourceFuture<'_, Option<Vec<u8>>>;
+    // Git review bodies have their own namespace and lifetime. A key
+    // includes the owning item or proposal revision and a content digest.
+    fn put_git(&self, _name: &str, _bytes: Vec<u8>) -> SourceFuture<'_, ()> {
+        Box::pin(async { Err(StoreError::Backend("git_sync.body_store_missing")) })
+    }
+    fn get_git(&self, _name: &str) -> SourceFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async { Err(StoreError::Backend("git_sync.body_store_missing")) })
+    }
+    fn delete_git(&self, _name: &str) -> SourceFuture<'_, ()> {
+        Box::pin(async { Err(StoreError::Backend("git_sync.body_store_missing")) })
+    }
 }
 
 /// A source as one D1 row stores it.
@@ -92,6 +103,16 @@ pub struct MemorySources(
 impl SourceBlobs for MemorySources {
     fn put(&self, digest: [u8; 32], bytes: Vec<u8>) -> SourceFuture<'_, ()> {
         self.0.borrow_mut().insert(digest, bytes);
+        Box::pin(async { Ok(()) })
+    }
+    fn put_git(&self, name: &str, bytes: Vec<u8>) -> SourceFuture<'_, ()> {
+        self.put(digest(name), bytes)
+    }
+    fn get_git(&self, name: &str) -> SourceFuture<'_, Option<Vec<u8>>> {
+        self.get(digest(name))
+    }
+    fn delete_git(&self, name: &str) -> SourceFuture<'_, ()> {
+        self.0.borrow_mut().remove(&digest(name));
         Box::pin(async { Ok(()) })
     }
     fn get(&self, digest: [u8; 32]) -> SourceFuture<'_, Option<Vec<u8>>> {

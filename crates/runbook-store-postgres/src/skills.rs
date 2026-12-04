@@ -174,6 +174,8 @@ impl PostgresExecutionStore {
         c: &tokio_postgres::Client,
         version: SkillVersion,
     ) -> Result<SkillVersion, StoreError> {
+        // Serialize changes to skill resolution with Git review approval.
+        crate::publish::lock_project_catalog(c, &self.scope).await?;
         let inserted = c
             .execute(
                 &format!(

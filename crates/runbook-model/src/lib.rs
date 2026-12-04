@@ -1108,6 +1108,8 @@ pub mod directory_api;
 pub use directory_api::*;
 
 pub mod authoring_api;
+pub mod git_sync_api;
+pub use git_sync_api::*;
 pub mod me_api;
 pub mod mfa_api;
 pub use authoring_api::*;

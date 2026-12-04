@@ -138,6 +138,36 @@ describe('sandbox credential variables', () => {
     return listener;
   }
 
+  it('never issues a placeholder for a hostless secret', async () => {
+    const store = new MaterialStore();
+    store.put({ ...release, binding: { ...release.binding, hosts: [] } });
+    const audit = vi.fn<EgressAudit>(async () => undefined);
+    expect((await open(store, policy(['cred_secret']), false, audit)).env).toEqual({});
+    expect((await open(store, policy(), true, audit)).env).toEqual({});
+    expect(audit).not.toHaveBeenCalled();
+    expect((await open(store, policy(['cred_secret']), true, audit)).env.DATABASE_PASSWORD).toBe(VALUE);
+  });
+
+  it('audits a file delivery with its path and never falls back to a placeholder', async () => {
+    const store = new MaterialStore();
+    store.put(release);
+    const audit = vi.fn<EgressAudit>(async () => undefined);
+    const file = { file: '/run/secrets/password', mode: '0400' as const };
+    const create = async (current: EgressPolicy) => {
+      const listener = await sandboxListener({
+        claims, store, layers: [], policy: async () => current, listenHost: '127.0.0.1', publicHost: '127.0.0.1',
+        variables: [{ name: 'FILE', credential_id: 'cred_secret', value: true, substitute: true, placeholder: false, file }],
+        audit,
+      });
+      listeners.push(listener);
+      return listener.env;
+    };
+    expect(await create(policy())).toEqual({});
+    expect(audit).not.toHaveBeenCalled();
+    expect(await create(policy(['cred_secret']))).toEqual({ FILE: VALUE });
+    expect(audit).toHaveBeenCalledWith('credential.env_injected', 'cred_secret', { variable: 'FILE', file: file.file });
+  });
+
   it('gives the sandbox a placeholder by default', async () => {
     const store = new MaterialStore();
     store.put(release);

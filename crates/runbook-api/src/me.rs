@@ -128,7 +128,7 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
 
 /// Any live personal or service credential may read its own identity;
 /// scopes are reported, not required, here.
-async fn authenticate<B: Backends>(
+pub(crate) async fn authenticate<B: Backends>(
     credentials: &B::Credentials,
     directory: &B::Directory,
     r: &Request,

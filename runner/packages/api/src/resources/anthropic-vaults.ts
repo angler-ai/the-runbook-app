@@ -16,6 +16,8 @@ import type { Config } from '@runbook/runner-shared/config';
 import type { GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
 import { HttpError } from '@runbook/runner-shared/http';
 import { authorize } from '../authorize.ts';
+import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
+import { createProposal } from './proposals.ts';
 import type { PublicRequest } from '../server.ts';
 import { sharedWith, type AgentConfig } from './agents.ts';
 
@@ -230,12 +232,26 @@ export function anthropicVaultResources(pool: pg.Pool, dependencies: Config, syn
           claims.org_role !== 'owner' && claims.org_role !== 'admin') throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
       return { body: await vaultConflicts(pool, projectId, names) };
     }
-    requireOrgAdmin(request);
     if (method === 'GET' && segments.length === 5) {
       const provider = url.searchParams.get('provider_id');
       if (!provider || !ID.test(provider)) throw new HttpError(400, 'anthropic.invalid', 'provider_id is required');
+      const projectId = url.searchParams.get('project_id');
+      if (projectId !== null) {
+        if (!ID.test(projectId)) throw new HttpError(400, 'anthropic.invalid', 'invalid project_id');
+        if (authorize(claims, 'operate', { kind: 'agent', projectId }) !== 'allow' || claims.principal !== 'human') {
+          throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+        }
+        // Credential setup only needs the project's writable vaults.
+        const { rows } = await pool.query(
+          `SELECT v.id, v.name, v.kind, v.project_id, v.credential_count FROM anthropic_vaults v JOIN providers p ON v.provider_id = p.id
+            WHERE v.provider_id = $1 AND v.project_id = $2 AND v.kind = 'owned' AND v.archived_at_ms IS NULL
+            AND (p.sharing->>'projects' = 'all' OR p.sharing->'projects' ? $2) ORDER BY v.name`, [provider, projectId]);
+        return { body: { items: rows } };
+      }
+      requireOrgAdmin(request);
       return { body: await vault(`/internal/anthropic/vaults?provider_id=${encodeURIComponent(provider)}`, 'GET') };
     }
+    requireOrgAdmin(request);
     if (!assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');
     // Each change re-syncs the agent directory: Anthropic agents' ceilings carry their project's vaults and keys.
     if (method === 'POST' && segments.length === 5) {
@@ -257,5 +273,36 @@ export function anthropicVaultResources(pool: pg.Pool, dependencies: Config, syn
     throw new HttpError(404, 'route.not_found', 'no such route');
   }
 
-  return { vaults };
+  async function propose(request: PublicRequest, segments: string[]) {
+    const { claims, method } = request;
+    if (authorize(claims, 'widen', { kind: 'org' }) === 'deny') throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+    const operation = method === 'POST' && segments[5] === 'link' ? 'link' : undefined;
+    const id = method === 'POST' ? null : segments[5] ?? '';
+    if (operation && claims.org_role !== 'owner') throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+    if (id !== null) {
+      const { rows: [current] } = await pool.query<{ kind: string }>(
+        'SELECT kind FROM anthropic_vaults WHERE id = $1 AND archived_at_ms IS NULL', [id]);
+      if (!current) throw new HttpError(404, 'anthropic.vault_not_found', 'no such vault');
+      if (current.kind === 'linked' && claims.org_role !== 'owner') throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+    }
+    const change = method === 'DELETE' ? {} : request.body as Record<string, unknown>;
+    const fields = method === 'PATCH' ? ['name', 'projects']
+      : operation ? ['name', 'provider_id', 'vault_id', 'projects'] : ['name', 'provider_id', 'project_id'];
+    if (!change || typeof change !== 'object' || Array.isArray(change) ||
+        Object.keys(change).some((key) => !fields.includes(key)) || findSecretShapedValues(change).length) {
+      throw new HttpError(422, 'anthropic.invalid', 'invalid vault change');
+    }
+    return { status: 202, body: await createProposal(pool, claims, {
+      kind: 'catalog.change', targetType: 'anthropic-vaults', targetId: id,
+      diff: { resource: 'anthropic-vaults', method, operation, change },
+    }) };
+  }
+
+  async function apply(request: PublicRequest, proposalId: string) {
+    requireOrgAdmin(request);
+    if (!request.assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');
+    await vault(`/internal/anthropic/vault-proposals/${proposalId}/apply`, 'POST', request.assertion);
+  }
+
+  return { vaults, propose, apply };
 }

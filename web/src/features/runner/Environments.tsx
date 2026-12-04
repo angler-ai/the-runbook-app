@@ -42,6 +42,11 @@ import {
   selectClasses,
   textLink,
 } from './runnerForms';
+import {
+  environmentCredentialId,
+  isCredentialFile,
+  type EnvironmentCredential,
+} from '../../../../runner/packages/shared/src/credential-source';
 import type { Environment, EnvironmentInput, ManagedAgentsEnvironmentState } from './resources';
 
 const registryPattern =
@@ -52,7 +57,16 @@ const variableName = new RegExp(CREDENTIAL_ENV.name_pattern);
 const reservedNames = new Set<string>(CREDENTIAL_ENV.reserved_names);
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 
+export function readVariables(data: FormData, prefix: string): Record<string, string>;
+export function readVariables(
+  data: FormData,
+  prefix: string,
+  available: Set<string>,
+): Record<string, EnvironmentCredential>;
 export function readVariables(data: FormData, prefix: string, available?: Set<string>) {
+  const paths = available ? data.getAll(prefix + ':file') : [];
+  const modes = available ? data.getAll(prefix + ':mode') : [];
+  const files = new Set<string>();
   const values = data.getAll(prefix + ':value').map(String);
   if (values.length > 64)
     throw new FieldError(prefix + ':name', 'Each variable list supports up to 64 entries.');
@@ -92,7 +106,17 @@ export function readVariables(data: FormData, prefix: string, available?: Set<st
         `Value for ${name} looks like a secret. Use a credential placeholder.`,
         index,
       );
-    return [name, value] as const;
+    const file = String(paths[index] ?? '').trim();
+    if (!file) return [name, value] as const;
+    const target = { credential_id: value, file, mode: modes[index] ?? '0400' };
+    if (!isCredentialFile(target) || files.has(file))
+      throw new FieldError(
+        prefix + ':file',
+        'Use a unique path directly under /run/secrets/.',
+        index,
+      );
+    files.add(file);
+    return [name, target] as const;
   });
   if (new Set(entries.map(([name]) => name)).size !== entries.length)
     throw new FieldError(prefix + ':name', 'Variable names must be unique.');
@@ -107,12 +131,17 @@ function VariableFields({
   name,
   credentials,
 }: {
-  initial?: Record<string, string>;
+  initial?: Record<string, EnvironmentCredential>;
   name: string;
   credentials?: Credential[];
 }) {
   const [rows, setRows] = useState(() =>
-    Object.entries(initial).map(([key, value], index) => ({ id: String(index), key, value })),
+    Object.entries(initial).map(([key, entry], index) => ({
+      id: String(index),
+      key,
+      value: environmentCredentialId(entry),
+      file: typeof entry === 'string' ? undefined : entry,
+    })),
   );
   return (
     <div className="grid gap-2">
@@ -144,6 +173,27 @@ function VariableFields({
               </Field>
             )}
           </div>
+          {credentials && (
+            <>
+              <Field label={`Secret file path ${index + 1} (optional)`}>
+                <Input
+                  name={name + ':file'}
+                  defaultValue={row.file?.file}
+                  placeholder="/run/secrets/deploy_key"
+                />
+              </Field>
+              <Field label={`Secret file mode ${index + 1}`}>
+                <select
+                  className={selectClasses}
+                  name={name + ':mode'}
+                  defaultValue={row.file?.mode ?? '0400'}
+                >
+                  <option value="0400">0400 (read-only)</option>
+                  <option value="0600">0600 (read/write)</option>
+                </select>
+              </Field>
+            </>
+          )}
           <Button
             variant="secondary"
             type="button"
@@ -159,7 +209,9 @@ function VariableFields({
         variant="secondary"
         size="sm"
         className="w-fit"
-        onClick={() => setRows([...rows, { id: crypto.randomUUID(), key: '', value: '' }])}
+        onClick={() =>
+          setRows([...rows, { id: crypto.randomUUID(), key: '', value: '', file: undefined }])
+        }
       >
         <Plus aria-hidden /> {credentials ? 'Add placeholder' : 'Add variable'}
       </Button>
@@ -975,8 +1027,8 @@ function EnvironmentForm({
         </FormSection>
         <FormSection
           id="environment-credentials"
-          title="Credential placeholders"
-          description="The CLI receives a placeholder. The proxy supplies the real credential only for its bound hosts."
+          title="Sandbox credentials"
+          description="Map credentials to sandbox variables or secret files. A secret file requires a project admin to enable real-value delivery on the agent."
         >
           <p className="text-xs text-fg-muted">
             For example, map <code>GH_TOKEN</code> to a GitHub credential bound to{' '}

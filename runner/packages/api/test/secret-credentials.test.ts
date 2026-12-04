@@ -7,7 +7,7 @@ import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core'
 import type { Environment } from '@runbook/runner-shared/contracts/environments';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 import { checkEnvValues } from '../src/resources/agent-routes.ts';
-import { seedEnvironment } from '../src/resources/environments.ts';
+import { environmentConfig, seedEnvironment } from '../src/resources/environments.ts';
 import { gatewayResources } from '../src/resources/gateway.ts';
 import { publicResources } from '../src/resources/public.ts';
 
@@ -40,6 +40,17 @@ it('only a person who is a project admin can turn on a real value', async () => 
   await expect(checkEnvValues(apiKey, owner, 'p', undefined, config)).rejects.toMatchObject({
     status: 422, code: 'agent.env_value_unsupported',
   });
+});
+
+it('validates secret file paths and modes before saving an environment', () => {
+  const target = { credential_id: 'sec', file: '/run/secrets/key.pem', mode: '0400' };
+  const config = (entry: unknown) => environmentConfig({ credential_env: { KEY: entry } });
+  expect(config(target).credential_env.KEY).toEqual(target);
+  for (const file of ['relative', '/run/secrets/../key', '/run/secrets2/key', '/run/secrets/']) {
+    expect(() => config({ ...target, file })).toThrow(/requires a file directly under/);
+  }
+  expect(() => config({ ...target, mode: '0644' })).toThrow(/0400 or 0600/);
+  expect(() => environmentConfig({ credential_env: { KEY: target, DUPLICATE: target } })).toThrow(/unique secret file paths/);
 });
 
 it.skipIf(!hasTestDatabase)('tells sandbox-ctl and the gateway which secrets get placeholders and which get real values', async () => {
@@ -114,11 +125,41 @@ it.skipIf(!hasTestDatabase)('tells sandbox-ctl and the gateway which secrets get
       { name: 'API_TOKEN', credential_id: 'http', value: false },
     ] });
 
+    // A hostless secret cannot bind as a placeholder. File delivery uses the same admin opt-in and injection audit.
+    await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,config,delivery,status,sharing,label)
+      VALUES ('key','org','Private key','secret','{}','["proxy"]','active','{"projects":"all"}','read')`);
+    const key = { credential_id: 'key', delivery: 'proxy' };
+    await expect(call('POST', '/projects/p/agents', { ...agent, name: 'hostless', credentials: [key] }))
+      .rejects.toMatchObject({ code: 'agent.hostless_secret_requires_value' });
+    const file = '/run/secrets/deploy_key';
+    const fileEnvironment = (await call('POST', '/environments', { name: 'File',
+      credential_env: { KEY: { credential_id: 'key', file }, HTTP: 'http' } })).body as Environment;
+    const fileAgent = { ...agent, name: 'file', environment_id: fileEnvironment.id, credentials: [
+      { ...key, env_value: true }, { credential_id: 'http', delivery: 'proxy' },
+    ] };
+    const fileVersion = (await call('POST', '/projects/p/agents', fileAgent)).body as { id: string; version_id: string };
+    Object.assign(grant, { agent_id: fileVersion.id, agent_version: fileVersion.version_id });
+    expect((await invoke('/internal/environment/sandbox')).body).toMatchObject({
+      credential_names: ['HTTP'],
+      credential_variables: expect.arrayContaining([{ name: 'KEY', credential_id: 'key', value: true,
+        placeholder: false, substitute: true, file: { file, mode: undefined } }]),
+    });
+    const fileAudit = { ...injected, credential_id: 'key', detail: { variable: 'KEY', file } };
+    await expect(invoke('/internal/egress/audit', { ...fileAudit, detail: { variable: 'KEY', file: '/run/secrets/other' } }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(await invoke('/internal/egress/audit', fileAudit)).toEqual({ status: 204 });
+    grant.reach = 'read';
+    grant.connections = ['key'];
+    expect((await invoke('/internal/environment/sandbox')).body).toMatchObject({ credential_variables: [] });
+    await expect(invoke('/internal/egress/audit', fileAudit)).rejects.toMatchObject({ status: 403 });
+
     const { rows } = await pool.query(`SELECT action, resource_id, actor, detail FROM audit_log
       WHERE resource_type = 'credential' ORDER BY seq`);
     expect(rows.map(({ action }) => action)).toEqual([
       'credential.env_value_enabled', 'credential.env_injected', 'credential.placeholder_blocked',
+      'credential.env_value_enabled', 'credential.env_injected',
     ]);
+    expect(rows[4]).toMatchObject({ resource_id: 'key', detail: { variable: 'KEY', file } });
     expect(rows[1]).toMatchObject({ resource_id: 'sec', actor: { kind: 'process', id: 'gateway' },
       detail: { variable: 'DB_PASSWORD', step_run_id: 'step', agent_id: plain.id } });
   } finally {

@@ -16,12 +16,12 @@ export function projectAllowed(status: RunnerStatus | undefined, projectId?: str
 }
 
 /**
- * A runner's name, the same everywhere (Task 16c): the Runbook runner, or
+ * A runner's name, the same everywhere (Task 16c): the Runbook Runner, or
  * the Anthropic runner with its platform once its providers say which
  * (`anthropic-api` or `anthropic-google-cloud`), and "Anthropic" until then.
  */
 export function runnerDisplayName(kind: string | undefined, providerTypes?: readonly string[]) {
-  if (kind !== 'anthropic') return 'Runbook runner';
+  if (kind !== 'anthropic') return 'Runbook Runner';
   const api = providerTypes?.includes('anthropic-api');
   const cloud = providerTypes?.includes('anthropic-google-cloud');
   if (api && !cloud) return 'Anthropic (Claude API)';

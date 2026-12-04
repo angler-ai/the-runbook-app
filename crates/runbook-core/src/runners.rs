@@ -16,6 +16,7 @@ use crate::{
         ActorKind, AuthError, CredentialPrincipal, CredentialRecord, Scope, SecretHash, secret_hash,
     },
     directory::{DirectorySnapshot, OrgRole},
+    signing::GroupProjectsApproval,
     webhooks::{TargetPolicy, parse_target},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -28,6 +29,8 @@ pub const HEARTBEAT_STALE_MS: i64 = 90_000;
 pub const BOOTSTRAP_TTL_MS: i64 = 24 * 3600 * 1000;
 /// Issued join tokens expire one hour after issuance.
 pub const JOIN_TOKEN_TTL_MS: i64 = 3_600_000;
+/// Match the runner's seven-day approval window.
+pub const GROUP_PROJECTS_PROPOSAL_TTL_MS: i64 = 7 * 24 * 3_600_000;
 
 /// Encode the digest for storage in the issued-token registry.
 pub fn join_token_hash_text(hash: &SecretHash) -> String {
@@ -263,7 +266,27 @@ pub trait RunnerStore {
         projects: &GroupProjects,
         actor: &str,
         now_ms: i64,
+        proposal_id: Option<&str>,
     ) -> impl Future<Output = Result<(), RunnerError>>;
+    /// Bind the runner's proposal ID to the validated change the core sent.
+    /// A runner cannot replace an existing binding by returning its ID again.
+    fn record_group_projects_proposal(
+        &self,
+        _install: &RunnerInstallId,
+        _proposal: &str,
+        _change: &GroupProjectsApproval,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<(), RunnerError>> {
+        async { Err(RunnerError::Unsupported) }
+    }
+    fn group_projects_proposal(
+        &self,
+        _install: &RunnerInstallId,
+        _proposal: &str,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<Option<GroupProjectsApproval>, RunnerError>> {
+        async { Err(RunnerError::Unsupported) }
+    }
     /// The install of an org, if any.
     fn install_of(
         &self,
@@ -386,6 +409,7 @@ impl RunnerStore for Unsupported {
         _: &GroupProjects,
         _: &str,
         _: i64,
+        _: Option<&str>,
     ) -> Result<(), RunnerError> {
         Err(RunnerError::Unsupported)
     }

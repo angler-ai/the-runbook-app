@@ -13,10 +13,14 @@ export function VaultTargetFields({
   status,
   projects,
   disabled = false,
+  projectScoped = false,
+  canListProject = false,
 }: {
   status: RunnerStatus;
   projects: Project[];
   disabled?: boolean;
+  projectScoped?: boolean;
+  canListProject?: boolean;
 }) {
   const providers = useRunnerQuery<Items<{ id: string; name: string; type: string }>>(
     status,
@@ -28,8 +32,8 @@ export function VaultTargetFields({
   const provider = chosen ?? claude[0]?.id;
   const vaults = useRunnerQuery<Items<ListedVault>>(
     status,
-    `/anthropic/vaults?provider_id=${encodeURIComponent(provider ?? '-')}`,
-    Boolean(provider),
+    `/anthropic/vaults?provider_id=${encodeURIComponent(provider ?? '-')}${projectScoped ? `&project_id=${encodeURIComponent(project)}` : ''}`,
+    Boolean(provider) && (!projectScoped || (Boolean(project) && canListProject)),
   );
   const named = (vaults.data?.items ?? []).filter(
     (vault) =>

@@ -18,6 +18,7 @@ export interface PublicRoute {
   mfa_reason: string;
   /** The response may be `text/event-stream` (only the transcript route). */
   sse?: true;
+  mfa_proposal?: true;
   core_only?: true;
 }
 
@@ -153,7 +154,34 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
   route('DELETE', '/anthropic/vaults/{vault_id}', freshMfa('Archives an empty Anthropic vault or unlinks a linked one')),
   // Install-defined connection presets (RUNNER_CONNECTION_PRESETS).
   route('GET', '/presets', READ),
+  { ...route('POST', '/proposal-requests', PROPOSAL_EDIT), core_only: true },
 ];
+
+// Core sends MFA-blocked agent writes here with a request-bound assertion.
+export const PROPOSAL_REQUEST = PUBLIC_PREFIX + '/proposal-requests';
+
+/** Configuration changes with a reviewable diff and an approval handler. */
+export function canProposeMfa(route: PublicRoute): boolean {
+  const [, , , resource, , item, , operation] = route.path.split('/');
+  switch (resource) {
+    case 'groups':
+    case 'providers':
+    case 'profiles':
+    case 'mcp-servers':
+      return route.sensitive && !item && (route.method === 'POST' || route.method === 'PATCH');
+    case 'credentials':
+      return route.sensitive && (item === 'revoke' || (!item && (route.method === 'POST' || route.method === 'PATCH')));
+    case 'policy':
+    case 'environments':
+    case 'environment-registries':
+    case 'anthropic':
+      return route.sensitive;
+    case 'projects':
+      return item === 'agents' && route.sensitive && (!operation || operation === 'pause');
+    default:
+      return false;
+  }
+}
 
 /** The JSON document the core embeds (`crates/runbook-api/src/runner_routes.json`). */
 export interface PublicRoutesDocument {
@@ -166,7 +194,10 @@ export function publicRoutesDocument(): PublicRoutesDocument {
   return {
     version: 1,
     prefix: PUBLIC_PREFIX,
-    routes: PUBLIC_ROUTES.map((r) => ({ ...r, path: PUBLIC_PREFIX + r.path })),
+    routes: PUBLIC_ROUTES.map((r) => {
+      const full = { ...r, path: PUBLIC_PREFIX + r.path };
+      return canProposeMfa(full) ? { ...full, mfa_proposal: true } : full;
+    }),
   };
 }
 

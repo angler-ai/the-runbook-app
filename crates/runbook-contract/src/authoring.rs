@@ -34,10 +34,16 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         } else {
             "runbooks:write"
         };
-        op["x-required-scopes"] = json!([scope]);
+        let detach = route.path == "/v1/runbooks/{rb}/detach";
+        if detach {
+            op["description"] = json!(
+                "Detach a Git-managed runbook for local editing. Requires runbooks:publish. Idempotency-Key is optional. Supply it to replay the response to a successful detach."
+            );
+        }
+        op["x-required-scopes"] = json!([if detach { "runbooks:publish" } else { scope }]);
         let mut parameters:Vec<Value>=route.path.split('/').filter_map(|p|p.strip_prefix('{').and_then(|p|p.strip_suffix('}')).map(|name|json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}))).collect();
         if route.method == "POST" && route.path != "/v1/validate" {
-            parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}));
+            parameters.push(json!({"name":"Idempotency-Key","in":"header","required":!detach,"schema":{"type":"string","minLength":1,"maxLength":256}}));
         }
         if route.method == "PATCH" || route.method == "POST" && route.path.ends_with("/versions") {
             parameters.push(json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string","pattern":"^\"[^\",]+\"$"},"description":"Exact strong ETag selecting the expected draft revision. Missing 428; wildcard/weak/mismatched/stale 412. A prior successful POST replays before this precondition."}));

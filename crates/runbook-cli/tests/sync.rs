@@ -184,3 +184,78 @@ fn pull_writes_each_published_runbook() {
         err(&o)
     );
 }
+
+#[test]
+fn review_receipts_report_pending_and_terminal_states() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = folder(&[("alpha.yaml", ALPHA)]);
+    let link = "/projects/ops/git/reviews/gsb_01JABCDEFGHJKMNPQRSTVWXYZ4";
+    let (host, server) = serve(
+        [
+            "pending",
+            "unchanged",
+            "published",
+            "rejected",
+            "superseded",
+            "pending",
+        ]
+        .map(|state| {
+            reply(
+                200,
+                json!({"state": state, "review_url": link, "runbooks": []}),
+            )
+        })
+        .to_vec(),
+    );
+    for (label, code) in [
+        ("Accepted for review", 0),
+        ("Unchanged", 0),
+        ("Published", 0),
+        ("Rejected", 1),
+        ("Superseded", 1),
+    ] {
+        let result = cli(
+            &host,
+            home.path(),
+            &[
+                "sync",
+                "push",
+                dir.path().to_str().unwrap(),
+                "--project",
+                "ops",
+            ],
+            &[("RUNBOOK_TOKEN", PAT)],
+        );
+        assert_eq!(result.status.code(), Some(code), "{}", err(&result));
+        assert!(out(&result).contains(label), "{}", out(&result));
+        assert!(out(&result).contains(link));
+    }
+    let result = cli(
+        &host,
+        home.path(),
+        &[
+            "sync",
+            "push",
+            dir.path().to_str().unwrap(),
+            "--project",
+            "ops",
+            "--json",
+            "--retry-batch",
+            "gsb_01JABCDEFGHJKMNPQRSTVWXYZ4",
+        ],
+        &[("RUNBOOK_TOKEN", PAT)],
+    );
+    assert_eq!(result.status.code(), Some(0), "{}", err(&result));
+    let result: serde_json::Value = serde_json::from_str(&out(&result)).unwrap();
+    assert_eq!(result["projects"][0]["body"]["state"], "pending");
+    assert_eq!(result["projects"][0]["body"]["review_url"], link);
+    let seen = server.join().unwrap();
+    assert_eq!(
+        body_of(&seen[5])["retry_batch_id"],
+        "gsb_01JABCDEFGHJKMNPQRSTVWXYZ4"
+    );
+    assert_ne!(
+        header(&seen[0], "Idempotency-Key"),
+        header(&seen[5], "Idempotency-Key")
+    );
+}

@@ -24,6 +24,27 @@ export function anthropicVaultRoutes(vault: Vault,
   });
   return [
     {
+      method: 'POST', path: '/internal/anthropic/vault-proposals/{proposal_id}/apply', callers: ['api'], maxBodyBytes: 8192,
+      async handle(ctx) {
+        const id = ctx.params.proposal_id!;
+        const claims = await operator(ctx, `/runner/v1/proposals/${id}/approve`);
+        if (!claims.session_hash) return { status: 403 };
+        const { rows: [proposal] } = await vault.pool.query<{
+          target_id: string | null; diff: { resource: string; method: string; operation?: string; change: unknown };
+        }>(`SELECT target_id, diff FROM proposals WHERE id = $1 AND kind = 'catalog.change'
+             AND status = 'open' AND expires_at > now() AND diff->>'resource' = 'anthropic-vaults'`, [id]);
+        if (!proposal) return { status: 404 };
+        const { method, operation, change } = proposal.diff;
+        const vaults = vault.anthropicVaults;
+        if (method === 'POST' && operation === 'link') await vaults.link(change, claims);
+        else if (method === 'POST' && !operation) await vaults.createNamed(change, claims);
+        else if (method === 'PATCH' && proposal.target_id) await vaults.updateVault(proposal.target_id, change, claims);
+        else if (method === 'DELETE' && proposal.target_id) await vaults.removeVault(proposal.target_id, claims);
+        else return { status: 422 };
+        return { status: 204 };
+      },
+    },
+    {
       method: 'GET', path: '/internal/anthropic/vaults', callers: ['api'],
       handle: async ({ query }) => ({ body: await vault.anthropicVaults.list(query?.provider_id) }),
     },

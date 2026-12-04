@@ -24,6 +24,8 @@ pub const THERUNBOOK_SKILL_MD: &str = include_str!("../../../skills/therunbook/S
 pub const THERUNBOOK_CLI_MD: &str = include_str!("../../../skills/therunbook/references/cli.md");
 pub const THERUNBOOK_AUTHORING_MD: &str =
     include_str!("../../../skills/therunbook/references/authoring.md");
+const THERUNBOOK_RUNNER_SETUP_MD: &str =
+    include_str!("../../../skills/therunbook/references/runner-setup.md");
 
 pub type SkillFileData = (String, Vec<u8>);
 pub type SkillWithFiles = (Value, Vec<SkillFileData>);
@@ -787,6 +789,10 @@ fn therunbook_files() -> Vec<SkillFileData> {
         (
             "references/authoring.md".to_string(),
             THERUNBOOK_AUTHORING_MD.as_bytes().to_vec(),
+        ),
+        (
+            "references/runner-setup.md".to_string(),
+            THERUNBOOK_RUNNER_SETUP_MD.as_bytes().to_vec(),
         ),
     ]
 }

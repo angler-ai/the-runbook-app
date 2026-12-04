@@ -24,6 +24,7 @@ export interface Proposal {
   status: string;
   diff: Row;
   target_id?: string | null;
+  project_id?: string | null;
   proposed_by?: { kind?: string; id?: string } | string;
   reason?: string;
   sponsor_id?: string;
@@ -42,7 +43,7 @@ function proposalResource(item: Proposal) {
     if (resource === 'policy') return '/policy';
     if (
       !item.target_id ||
-      !['groups', 'providers', 'profiles', 'mcp-servers'].includes(String(resource))
+      !['groups', 'providers', 'profiles', 'mcp-servers', 'environments'].includes(String(resource))
     )
       return undefined;
     return `/${String(resource)}/${item.target_id}`;
@@ -57,17 +58,20 @@ function proposalResource(item: Proposal) {
 export function ProposalList({
   items,
   canDecide,
+  canReviewProjectCredentials = false,
   decide,
   before,
   nameOf,
 }: {
   items: Proposal[];
   canDecide: boolean;
-  decide: (id: string, action: 'approve' | 'reject') => Promise<void>;
+  canReviewProjectCredentials?: boolean;
+  decide: (id: string, action: 'approve' | 'reject', unrestrictedAck?: true) => Promise<void>;
   before?: (item: Proposal) => Row | undefined;
   /** A person's display name for a user ID. */
   nameOf?: (id: string) => string;
 }) {
+  const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<string>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
   // People show by name; an agent or other proposer by its id.
@@ -82,73 +86,114 @@ export function ProposalList({
     );
   return (
     <div className="grid gap-3">
-      {items.map((item) => (
-        <section key={item.id} className={panel}>
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="font-semibold">
-                {item.kind === 'agent.change'
-                  ? item.target_id
-                    ? 'Change agent'
-                    : 'Create agent'
-                  : item.kind === 'credential.change'
-                    ? 'Change credential'
-                    : 'Change runner catalog'}
-              </h3>
-              {item.kind === 'catalog.change' && typeof item.diff.resource === 'string' && (
-                <p className="mt-1 text-xs text-fg-muted">{resourceName(item.diff.resource)}</p>
-              )}
+      {items.map((item) => {
+        const projectCredential = item.kind === 'credential.change' && Boolean(item.project_id);
+        const unrestricted = projectCredential && item.diff.operation !== 'revoke';
+        const canReview = projectCredential ? canReviewProjectCredentials : canDecide;
+        return (
+          <section key={item.id} className={panel}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="font-semibold">
+                  {item.kind === 'group.projects'
+                    ? 'Change group project access'
+                    : item.kind === 'agent.change'
+                      ? item.diff.method === 'DELETE'
+                        ? 'Archive agent'
+                        : item.diff.method === 'POST'
+                          ? 'Pause agent'
+                          : item.target_id
+                            ? 'Change agent'
+                            : 'Create agent'
+                      : item.kind === 'credential.change'
+                        ? item.diff.operation === 'revoke'
+                          ? 'Revoke credential'
+                          : 'Change credential'
+                        : item.diff.method === 'DELETE'
+                          ? 'Delete runner catalog entry'
+                          : 'Change runner catalog'}
+                </h3>
+                {(item.kind === 'group.projects' ||
+                  item.diff.method === 'DELETE' ||
+                  item.diff.method === 'POST' ||
+                  item.diff.operation === 'revoke') &&
+                  item.target_id && <p className="mt-1 text-xs text-fg-muted">{item.target_id}</p>}
+                {item.kind === 'catalog.change' && typeof item.diff.resource === 'string' && (
+                  <p className="mt-1 text-xs text-fg-muted">{resourceName(item.diff.resource)}</p>
+                )}
+              </div>
+              <StatusPill
+                status={
+                  item.status === 'open'
+                    ? 'waiting'
+                    : item.status === 'approved'
+                      ? 'succeeded'
+                      : 'cancelled'
+                }
+                label={sentenceCase(item.status)}
+              />
             </div>
-            <StatusPill
-              status={
-                item.status === 'open'
-                  ? 'waiting'
-                  : item.status === 'approved'
-                    ? 'succeeded'
-                    : 'cancelled'
-              }
-              label={sentenceCase(item.status)}
-            />
-          </div>
-          <p className="my-2 text-sm text-fg-muted">
-            Proposed by{' '}
-            {who(typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id) ??
-              'unknown'}
-            {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
-            {item.expires_at && ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
-          </p>
-          {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
-          <Diff before={before?.(item)} after={proposalChange(item)} />
-          {canDecide && item.status === 'open' && (
-            <div className="mt-3 flex gap-2">
-              {(['approve', 'reject'] as const).map((action) => (
-                <Button
-                  key={action}
-                  variant={action === 'approve' ? 'primary' : 'secondary'}
-                  disabled={Boolean(pending)}
-                  onClick={async () => {
-                    setPending(item.id);
-                    setFeedback(undefined);
-                    try {
-                      await decide(item.id, action);
-                      setFeedback({
-                        error: false,
-                        text: action === 'approve' ? 'Proposal approved.' : 'Proposal rejected.',
-                      });
-                    } catch (error) {
-                      setFeedback({ error: true, text: runnerError(error) });
-                    } finally {
-                      setPending(undefined);
+            <p className="my-2 text-sm text-fg-muted">
+              Proposed by{' '}
+              {who(
+                typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id,
+              ) ?? 'unknown'}
+              {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
+              {item.expires_at && ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
+            </p>
+            {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
+            <Diff before={before?.(item)} after={proposalChange(item)} />
+            {unrestricted && (
+              <p className="mt-2 text-sm text-warn">
+                This exposes the real secret value to the agent. It can send the value anywhere the
+                sandbox can reach.
+              </p>
+            )}
+            {unrestricted && canReview && item.status === 'open' && (
+              <label className="mt-2 flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(acks[item.id])}
+                  onChange={(event) => setAcks({ ...acks, [item.id]: event.target.checked })}
+                />
+                I acknowledge unrestricted networking for this credential.
+              </label>
+            )}
+            {canReview && item.status === 'open' && (
+              <div className="mt-3 flex gap-2">
+                {(['approve', 'reject'] as const).map((action) => (
+                  <Button
+                    key={action}
+                    variant={action === 'approve' ? 'primary' : 'secondary'}
+                    disabled={
+                      Boolean(pending) || (action === 'approve' && unrestricted && !acks[item.id])
                     }
-                  }}
-                >
-                  {action === 'approve' ? 'Approve' : 'Reject'}
-                </Button>
-              ))}
-            </div>
-          )}
-        </section>
-      ))}
+                    onClick={async () => {
+                      setPending(item.id);
+                      setFeedback(undefined);
+                      try {
+                        if (action === 'approve' && unrestricted)
+                          await decide(item.id, action, true);
+                        else await decide(item.id, action);
+                        setFeedback({
+                          error: false,
+                          text: action === 'approve' ? 'Proposal approved.' : 'Proposal rejected.',
+                        });
+                      } catch (error) {
+                        setFeedback({ error: true, text: runnerError(error) });
+                      } finally {
+                        setPending(undefined);
+                      }
+                    }}
+                  >
+                    {action === 'approve' ? 'Approve' : 'Reject'}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
       {feedback && (
         <p
           role={feedback.error ? 'alert' : 'status'}
@@ -164,11 +209,13 @@ export function ProposalList({
 export function Proposals({
   status,
   canDecide,
+  canReviewProjectCredentials = false,
   project,
   before,
 }: {
   status: RunnerStatus;
   canDecide: boolean;
+  canReviewProjectCredentials?: boolean;
   project?: string;
   before?: (item: Proposal) => Row | undefined;
 }) {
@@ -209,6 +256,11 @@ export function Proposals({
       before={
         before ??
         ((item) => {
+          if (item.kind === 'group.projects') {
+            const group = status.groups.find(({ id }) => id === item.target_id);
+            if (!group) return undefined;
+            return group.all_projects ? { all: true } : { project_ids: group.projects };
+          }
           const current = baseline[paths.indexOf(proposalResource(item) ?? '')]?.data;
           if (!current) return undefined;
           const previous =
@@ -221,8 +273,13 @@ export function Proposals({
         })
       }
       canDecide={canDecide && status.status === 'online'}
-      decide={async (id, action) => {
-        await mutation.mutateAsync({ path: `/proposals/${id}/${action}`, method: 'POST' });
+      canReviewProjectCredentials={canReviewProjectCredentials && status.status === 'online'}
+      decide={async (id, action, unrestrictedAck) => {
+        await mutation.mutateAsync({
+          path: `/proposals/${id}/${action}`,
+          method: 'POST',
+          ...(unrestrictedAck && { body: { unrestricted_ack: true } }),
+        });
       }}
     />
   );

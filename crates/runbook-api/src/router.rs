@@ -106,7 +106,15 @@ impl<B: Backends> Router<B> {
         {
             return Box::pin(crate::runner_oauth::callback(&self.backends, &request, id)).await;
         }
-        if let Some(response) = Box::pin(crate::mfa::gate(&self.backends, &mut request)).await {
+        let denied = Box::pin(crate::mfa::gate(&self.backends, &mut request)).await;
+        if let Some(response) = Box::pin(crate::mfa::runner_proposal(
+            &self.backends,
+            &request,
+            denied.as_ref(),
+        ))
+        .await
+        .or(denied)
+        {
             return response;
         }
         let mut response = self.dispatch(request).await;
@@ -149,6 +157,7 @@ impl<B: Backends> Router<B> {
             },
             Area::Invitations => Box::pin(crate::invitations::handle(b, r)),
             Area::Runners => Box::pin(crate::runners::handle(b, r)),
+            Area::Docs => Box::pin(crate::docs::handle(b, r)),
             Area::Memory => Box::pin(crate::memory::handle(b, r)),
             Area::Archives => Box::pin(async move {
                 crate::archives::ArchiveService {
@@ -210,6 +219,18 @@ impl<B: Backends> Router<B> {
                 .await
             }),
             Area::Authoring => Box::pin(async move {
+                if crate::authoring::handles_git(&r) {
+                    return b
+                        .git_authoring(&r, &self.config.authoring)
+                        .await
+                        .unwrap_or_else(|| {
+                            Response::error(
+                                503,
+                                runbook_model::git_error::UNAVAILABLE,
+                                &r.request_id,
+                            )
+                        });
+                }
                 AuthoringService::new(
                     b.directory(),
                     b.credentials(),
@@ -274,6 +295,7 @@ pub enum Area {
     Runners,
     Invitations,
     Memory,
+    Docs,
     Archives,
     Evidence,
     ExecutionCredentials,
@@ -320,6 +342,8 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::ExecutionCredentials
     } else if execution_bearer {
         Area::ExecutionAccess
+    } else if crate::docs::recognizes(method, path) {
+        Area::Docs
     } else if crate::tokens::recognizes(path) {
         Area::Tokens
     } else if crate::universal::recognizes(path) {

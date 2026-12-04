@@ -1,4 +1,7 @@
 //! Authoring only: directory revision -> runbook row. No execution/admission locks.
+#[path = "git_sync.rs"]
+pub(crate) mod git_sync;
+
 use crate::{
     DatabaseConfig, PostgresExecutionStore,
     execution::READ_COMMITTED,
@@ -272,12 +275,24 @@ impl AuthoringStore for PostgresAuthoringCatalog {
    if let Some(r)=&replay {match crate::directory::operations::lookup(c,org,r,now).await.map_err(|_|StoreError::Backend("authoring.replay"))? {
     ReplayResult::Applied(response)=>return Ok(response),ReplayResult::KeyReused=>return Err(StoreError::InvalidBatch("request.idempotency_key_reused")),ReplayResult::Missing=>{},ReplayResult::Conflict=>return Err(StoreError::InvalidBatch("directory.concurrent_change")),
    }}
+   crate::publish::lock_project_catalog(c,&s.scope).await?;
    let response=match command {
     AuthoringCommand::Create{record,source,diagnostics}=>draft_response(s.create_runbook_in(c,record,source).await?,diagnostics,201),
     AuthoringCommand::Save{runbook_id,revision,source,diagnostics}=>{
      match s.save_draft_in(c,&runbook_id,revision,source.clone()).await? {CommitResult::Conflict=>return Err(StoreError::InvalidBatch("catalog.draft_conflict")),CommitResult::Committed(next)=>draft_response(crate::publish::draft_view(&runbook_id,source,int(next)?)?,diagnostics,200)}
     },
-    AuthoringCommand::Publish{runbook_id,revision,prepared}=>StoredResponse{status:201,body:serde_json::json!(s.publish_in(c,&runbook_id,revision,*prepared).await?),etag:None},
+    AuthoringCommand::Publish{runbook_id,revision,prepared}=>{
+     let fresh=prepared.version_id.clone();
+     let published=s.publish_in(c,&runbook_id,revision,*prepared).await?;
+     if published.runbook_version_id==fresh && let Some(r)=&replay {
+      let (kind,actor)=r.principal.split_once(':').unwrap_or(("principal",&r.principal));
+      c.execute("INSERT INTO runbook.git_audit(org_id,project_id,actor_kind,actor_id,action,runbook_id,occurred_at_ms)
+        SELECT org_id,project_id,$4,$5,'detached_published',runbook_id,$6 FROM runbook.runbook
+        WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND git_detached",
+        &[&org,&s.scope.project_id.as_str(),&runbook_id.as_str(),&kind,&actor,&now]).await.map_err(db)?;
+     }
+     StoredResponse{status:201,body:serde_json::json!(published),etag:None}
+    },
     AuthoringCommand::Sync{ops,archive,branch,commit_sha}=>{
      let mut published=Vec::with_capacity(ops.len());
      for op in &ops {

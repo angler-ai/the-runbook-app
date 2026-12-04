@@ -86,7 +86,8 @@ describe('credential types', () => {
     expect(() => typeImpl('secret').testRequest(binding, { ...config, test: { method: 'GET', path: '/' } })).toThrow();
     expect(() => credentialBinding('secret', { ...config, test: { path: '/{}/{}' } }, 'all')).toThrow(/test.path/);
     expect(() => credentialBinding('secret', { hosts: ['https://db.example/x'] }, 'all')).toThrow(/hosts/);
-    expect(() => credentialBinding('secret', { hosts: [] }, 'all')).toThrow(/hosts/);
+    expect(credentialBinding('secret', { hosts: [] }, 'all').hosts).toEqual([]);
+    expect(credentialBinding('secret', {}, 'all').hosts).toEqual([]);
   });
 
   it('model_provider_binding_is_endpoint', () => {

@@ -174,11 +174,26 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
     ...releaseRoutes,
     ...oauthRoutes,
     {
+      method: 'POST', path: '/internal/credential-proposals/{proposal_id}/revoke', callers: ['api'],
+      async handle(ctx) {
+        if (!releases) return { status: 503 };
+        const id = ctx.params.proposal_id!;
+        const claims = await asserted(ctx, `/runner/v1/proposals/${id}/approve`);
+        if (claims.principal !== 'human' || !claims.session_hash) return { status: 403 };
+        const { rows: [proposal] } = await vault.pool.query<{ target_id: string }>(
+          `SELECT target_id FROM proposals WHERE id = $1 AND kind = 'credential.change' AND diff->>'operation' = 'revoke'
+            AND status = 'open' AND expires_at > now()`, [id]);
+        if (!proposal) return { status: 404 };
+        await releases.revoke(proposal.target_id, false, claims);
+        return { status: 204 };
+      },
+    },
+    {
       method: 'POST', path: '/internal/credential-proposals/{proposal_id}/approve', callers: ['api'],
       async handle(ctx) {
         const id = ctx.params.proposal_id!;
         const claims = await asserted(ctx, `/runner/v1/proposals/${id}/approve`);
-        return { status: await approveCredentialProposal(vault.pool, claims, id, vault.oauth) };
+        return { status: await approveCredentialProposal(vault.pool, claims, id, ctx.body, vault.oauth) };
       },
     },
     {
@@ -219,8 +234,8 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
       async handle(ctx) {
         const credentialId = ctx.params.credential_id!;
         const field = ctx.params.field!;
-        const actor = await credentialOperator(ctx, `/runner/v1/credentials/${credentialId}/secrets/${field}`);
-        return { body: await handleSeal(vault, ctx.body as never, actor, { credentialId, field }) };
+        const claims = await asserted(ctx, `/runner/v1/credentials/${credentialId}/secrets/${field}`);
+        return { body: await handleSeal(vault, ctx.body as never, claims, { credentialId, field }) };
       },
     },
   ];

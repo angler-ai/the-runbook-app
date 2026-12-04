@@ -56,7 +56,7 @@ describe('the shell breadcrumbs', () => {
 
   it('name the runner and link to its root', () => {
     const runners = [
-      { key: 'rg_native', title: 'Runbook runner' },
+      { key: 'rg_native', title: 'Runbook Runner' },
       { key: 'rg_claude', title: 'Anthropic (Google Cloud)' },
     ];
     expect(
@@ -74,7 +74,7 @@ describe('the shell breadcrumbs', () => {
         runners,
       ),
     ).toEqual([
-      { label: 'Runbook runner', href: '/runner/rg_native/overview' },
+      { label: 'Runbook Runner', href: '/runner/rg_native/overview' },
       { label: 'Agents' },
     ]);
     // Before the status loads, and for older addresses.

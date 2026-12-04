@@ -29,6 +29,7 @@ These work with every command.
 - [`user`](#runbook-user): Pilot administration: users
 - [`invitation`](#runbook-invitation): Invite people to the organization by email
 - [`search`](#runbook-search): Search the runbooks, runs, open steps, memory and skills you can read
+- [`docs`](#runbook-docs): Read the connected server release’s documentation
 - [`project`](#runbook-project): Pilot administration: projects and project roles
 - [`team`](#runbook-team): Pilot administration: teams and team members
 - [`login`](#runbook-login): Store a personal access token for the current host
@@ -1017,6 +1018,52 @@ runbook search <QUERY> [OPTIONS]
 - `--org <ORG>`: Organization ID (default: the only one visible)
 - `--json`: Output response as JSON
 
+## `runbook docs`
+
+Read the connected server release’s documentation
+
+```text
+runbook docs <COMMAND>
+```
+
+**Commands**
+
+- [`search`](#runbook-docs-search): Search the connected server's documentation
+- [`read`](#runbook-docs-read): Read a documentation page or section as Markdown
+
+### `runbook docs search`
+
+Search the connected server's documentation
+
+```text
+runbook docs search <QUERY> [OPTIONS]
+```
+
+**Arguments**
+
+- `QUERY`: Search terms Required.
+
+**Options**
+
+- `--json`: Output response as JSON
+
+### `runbook docs read`
+
+Read a documentation page or section as Markdown
+
+```text
+runbook docs read <PATH> [OPTIONS]
+```
+
+**Arguments**
+
+- `PATH`: Page path from search, such as reference/cli Required.
+
+**Options**
+
+- `--section <SECTION>`: Heading text, case-insensitive
+- `--json`: Output response as JSON
+
 ## `runbook project`
 
 Pilot administration: projects and project roles
@@ -1458,6 +1505,7 @@ runbook login [HOST] [OPTIONS]
 - `--no-browser`: Do not attempt to open a browser
 - `--scope <SCOPE>`: Ask for exactly this scope (repeatable) instead of the default set Repeatable.
 - `--admin`: Also ask for the admin scopes (tokens:manage, project:admin, webhooks:manage, executions:admin)
+- `--runner`: Also ask for the runner scopes (runner:read, runner:admin)
 - `--json`: Output as JSON
 
 ## `runbook logout`
@@ -1780,6 +1828,8 @@ runbook runner [OPTIONS] <COMMAND>
 
 **Commands**
 
+- [`doctor`](#runbook-runner-doctor): Check runner setup using the API and report who can fix each finding
+- [`secrets`](#runbook-runner-secrets): Plan and generate local process secret files
 - [`bootstrap`](#runbook-runner-bootstrap): Issue a one-time runner bootstrap token
 - [`join-token`](#runbook-runner-join-token): Issue a single-use runner join token
 - [`status`](#runbook-runner-status): Show the organization's runner installation status
@@ -1797,6 +1847,57 @@ runbook runner [OPTIONS] <COMMAND>
 - [`usage`](#runbook-runner-usage): Show model and compute usage for a day or month
 - [`audit`](#runbook-runner-audit): Export the runner audit log, every page (org owners and admins)
 - [`agent-profiles`](#runbook-runner-agent-profiles): Replace the profiles an agent is allowed to use
+
+### `runbook runner doctor`
+
+Check runner setup using the API and report who can fix each finding
+
+```text
+runbook runner doctor
+```
+
+### `runbook runner secrets`
+
+Plan and generate local process secret files
+
+```text
+runbook runner secrets <COMMAND>
+```
+
+**Commands**
+
+- [`plan`](#runbook-runner-secrets-plan): List process secret key names and matching peers, without values
+- [`generate`](#runbook-runner-secrets-generate): Generate process secret JSON files for a new installation
+
+#### `runbook runner secrets plan`
+
+List process secret key names and matching peers, without values
+
+```text
+runbook runner secrets plan [OPTIONS]
+```
+
+**Options**
+
+- `--anthropic`: Include the Anthropic coordinator and sandbox worker keys
+- `--self-hosted`: Show the Anthropic sandbox as deployed. Cloud-only installs still need its token pairs
+
+#### `runbook runner secrets generate`
+
+Generate process secret JSON files for a new installation
+
+Generate process secret JSON files for a new installation. Files are created with mode 0600 on Unix. Replace marked placeholders before deployment. To add Anthropic to an existing installation, merge the new keys by hand or with your secret manager.
+
+```text
+runbook runner secrets generate [OPTIONS]
+```
+
+**Options**
+
+- `--out-dir <OUT_DIR>`: Required.
+- `--anthropic`: Include Anthropic process secrets
+- `--runner-id <RUNNER_ID>`: Native runner ID. Repeat for multiple workers (one worker file per ID) Repeatable.
+- `--worker-url <ID=URL>`: Private native worker wake URL as ID=URL. Repeat for multiple workers Repeatable.
 
 ### `runbook runner bootstrap`
 
@@ -1850,7 +1951,7 @@ runbook runner credential <COMMAND>
 
 - [`list`](#runbook-runner-credential-list): List the runner credentials you can see (metadata only)
 - [`create`](#runbook-runner-credential-create): Create runner credential metadata from JSON
-- [`set`](#runbook-runner-credential-set): Seal a secret from stdin or a hidden prompt and store it in the vault
+- [`set`](#runbook-runner-credential-set): Seal a secret from a file, stdin or a hidden prompt and store it in the vault
 - [`revoke`](#runbook-runner-credential-revoke): Revoke a runner credential
 - [`status`](#runbook-runner-credential-status): Show a credential, including OAuth connection status
 - [`discover`](#runbook-runner-credential-discover): Discover the issuer and endpoints for an OAuth credential
@@ -1895,7 +1996,7 @@ runbook runner credential create [OPTIONS]
 
 #### `runbook runner credential set`
 
-Seal a secret from stdin or a hidden prompt and store it in the vault
+Seal a secret from a file, stdin or a hidden prompt and store it in the vault
 
 ```text
 runbook runner credential set <CREDENTIAL> <FIELD> [OPTIONS]
@@ -1908,6 +2009,7 @@ runbook runner credential set <CREDENTIAL> <FIELD> [OPTIONS]
 
 **Options**
 
+- `--file <FILE>`: Read the UTF-8 secret from this file, preserving final newlines
 - `--pin <PIN>`: Expected SHA-256 hex fingerprint of the vault ingest key
 - `--binding-pin <BINDING_PIN>`: Expected base64url SHA-256 hash of the credential destination binding
 - `--expected-config <EXPECTED_CONFIG>`: Local JSON file with the expected type, config and groups
@@ -3431,12 +3533,13 @@ runbook sync <COMMAND>
 
 **Commands**
 
-- [`push`](#runbook-sync-push): Publish a folder of runbook sources to its project as one batch (from CI); any invalid file refuses the batch
+- [`push`](#runbook-sync-push): Submit a folder of runbook sources as one batch from CI
 - [`pull`](#runbook-sync-pull): Write each runbook's latest published source to a folder (to start a repository from the app)
+- [`proposals`](#runbook-sync-proposals): Deliver Runbook proposals to pull requests on GitHub from CI
 
 ### `runbook sync push`
 
-Publish a folder of runbook sources to its project as one batch (from CI); any invalid file refuses the batch
+Submit a folder of runbook sources as one batch from CI
 
 ```text
 runbook sync push <DIR> [OPTIONS]
@@ -3455,6 +3558,9 @@ runbook sync push <DIR> [OPTIONS]
 - `--commit <COMMIT>`: Commit recorded on new versions (default: $GITHUB_SHA, else `git rev-parse HEAD`)
 - `--branch <BRANCH>`: Branch recorded on new versions (default: $GITHUB_HEAD_REF or $GITHUB_REF_NAME, else the checked-out branch)
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key (one per project is derived from it)
+- `--repository-key <REPOSITORY_KEY>`: Register a GitHub publishing target (github.com/OWNER/REPO)
+- `--reconcile-proposals`: Attach verified GitHub pull request merges to this push
+- `--retry-batch <RETRY_BATCH>`: Retry a stale review with the same manifest and a fresh idempotency key
 - `--json`: Output the result as JSON
 
 ### `runbook sync pull`
@@ -3474,6 +3580,26 @@ runbook sync pull <DIR> [OPTIONS]
 - `--project <PROJECT>`: Project ID or slug (default: the context's project, else `default`) Environment: `RUNBOOK_PROJECT`.
 - `--each-project`: Every project you can read, each into DIR/&#60;project-slug&#62;/ (--project is ignored)
 - `--json`: Output what was written as JSON
+
+### `runbook sync proposals`
+
+Deliver Runbook proposals to pull requests on GitHub from CI
+
+```text
+runbook sync proposals <DIR> [OPTIONS]
+```
+
+**Arguments**
+
+- `DIR`: Folder of runbooks (or of project folders, with --each-project) Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Environment: `RUNBOOK_PROJECT`.
+- `--each-project`: Deliver for every project subfolder, using per-project tokens
+- `--branch <BRANCH>`: Publishing branch (defaults to the CI or checked-out branch)
+- `--repository-key <REPOSITORY_KEY>`: Repository key (defaults to the GitHub origin)
+- `--json`: Output proposal results as JSON
 
 ## `runbook version`
 

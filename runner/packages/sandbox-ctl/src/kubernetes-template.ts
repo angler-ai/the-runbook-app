@@ -69,11 +69,13 @@ export function podTemplate(name: string, id: string, claims: Parameters<typeof 
         securityContext,
         resources: { requests, limits: requests },
         volumeMounts: [
+          { name: 'secrets', mountPath: '/run/secrets' },
           ...volumes.map(({ name, path }) => ({ name, mountPath: path })),
           ...(custom ? [{ name: 'trusted', mountPath: '/runbook-trusted', readOnly: true }] : []),
         ],
       }],
       volumes: [
+        { name: 'secrets', emptyDir: { medium: 'Memory', sizeLimit: '2Mi' } },
         ...volumes.map(({ name, size }) => ({ name, emptyDir: { sizeLimit: size } })),
         ...(custom ? [trusted] : []),
       ],

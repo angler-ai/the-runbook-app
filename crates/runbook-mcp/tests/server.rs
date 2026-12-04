@@ -1123,3 +1123,28 @@ fn a_run_budget_refusal_is_not_retried() {
     assert!(text(&r).contains("4 KiB"), "{}", text(&r));
     assert_eq!(b.calls.len(), 1);
 }
+
+#[test]
+fn docs_tools_use_the_connected_servers_bundle() {
+    let mut b = Fake::new(vec![
+        ok(json!({"items": [{"path": "reference/cli", "title": "CLI", "snippet": "Commands"}]})),
+        ok(json!({"markdown": "## Global options\nHelp.\n"})),
+    ]);
+    let hits = call_tool(&mut b, "search_docs", &json!({"query": "CLI"}));
+    assert_eq!(control(&hits)["items"][0]["path"], "reference/cli");
+    let page = call_tool(
+        &mut b,
+        "read_doc",
+        &json!({"path": "reference/cli", "section": "Global options"}),
+    );
+    assert_eq!(control(&page)["markdown"], "## Global options\nHelp.\n");
+    assert_eq!(
+        b.calls,
+        [
+            HttpCall::get("/v1/docs/search").query("q", "CLI"),
+            HttpCall::get("/v1/docs/read")
+                .query("path", "reference/cli")
+                .query("section", "Global options")
+        ]
+    );
+}

@@ -1,0 +1,151 @@
+---
+title: Runner setup guide
+description: The whole runner setup in order, with who does each step.
+sidebar:
+  order: 2
+---
+
+This page is the whole path in order. It links to the detail pages instead of repeating them. Do the Runbook Runner first, on Docker Compose or on GKE. Then add the Anthropic Runner on the same platform if you want it. Do not start the Anthropic Runner until a first step runs on the first runner.
+
+Each step says who does it:
+
+- **Agent**: an agent with MCP or CLI access and the `runner:admin` scope can do it.
+- **Person**: a person does it. A person enters secret values, completes fresh multi-factor checks, approves proposals, and creates agents directly in the browser.
+- **Admin**: an infrastructure admin does it. Terraform, Secret Manager, and Compose files are in this group.
+
+## Before you start
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Sign in with `runbook login --runner` to add `runner:read` and `runner:admin` to the default scopes. Approve the sign-in in a browser as an organization owner or admin. Add `--admin` if you also need the project and other admin scopes. | Person | [Set up a runner](/runner/setup/#register-and-start-compose) |
+| Pick the platform: Docker Compose for development and single-tenant installs, GKE for production. | Admin | [Set up a runner](/runner/setup/) and [Run the runner on GKE](/runner/gke/) |
+
+## Runbook Runner on Docker Compose
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Turn on the confined Docker seccomp profile, then check `docker version` and `docker info`. | Admin | [Configure Docker seccomp](/runner/setup/#configure-docker-seccomp) |
+| Build the runner and sandbox images, then register with `runbook runner bootstrap --org "$ORG_ID" --url "$RUNNER_HTTPS_URL"` piped to `node deploy/runner-install/setup.mjs`. Start the `runner` Compose profile. | Admin, with a person signed in for the bootstrap token | [Register and start Compose](/runner/setup/#register-and-start-compose) |
+| Check `runbook runner status --org "$ORG_ID" --json` shows an online runner. Compare the vault fingerprint before anyone enters a credential. | Agent or person | [Verify the vault identity](/runner/setup/#verify-the-vault-identity) |
+| Set group project access, policy, and a small first-step budget. | Agent, with browser approval when filed as a proposal | [Configure the runner](/runner/setup/#configure-the-runner) and [Choose which projects can use each runner](/runner/setup/#choose-which-projects-can-use-each-runner) |
+| Create a model credential, provider, and profile. A person enters the secret value with `runbook runner credential set`; an agent creates the public metadata only. | Person for the value, agent for the metadata (with browser approval for proposals) | [Enter a secret with the CLI](/runner/credentials/#enter-a-secret-with-the-cli) |
+| Create a first agent and run a first cheap step. See the shared steps below. | Person creates the agent, agent runs the step | [First agent and first step](#first-agent-and-first-step) |
+
+## Runbook Runner on GKE
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Register the runner: bootstrap, register the install, then join the first runner and save the `runner_id` and `claim_token`. | Person (org owner), with the join POST done from a trusted host | [Register the runner](/runner/gke/#register-the-runner) |
+| Create the five process secrets in Secret Manager. Use `runbook runner secrets plan` to list the keys and their peers, and `runbook runner secrets generate` to create matching token pairs. | Admin | [Set Terraform inputs](/runner/gke/#set-terraform-inputs) |
+| Set `runner_enabled`, the image digests, `runner_install`, and `runner_secret_versions` in Terraform, then apply the infrastructure with `runner_database_bootstrap_ready = false`. | Admin | [Set Terraform inputs](/runner/gke/#set-terraform-inputs) |
+| Prepare Cloud SQL once: read `terraform output -json runner_database_logins`, run the one-time SQL, apply `terraform output -raw runner_database_connection_sql`, then set `runner_database_bootstrap_ready = true` and apply again. | Admin | [Prepare Cloud SQL once](/runner/gke/#prepare-cloud-sql-once) |
+| Enroll the vault identity from the vault pod and compare its fingerprint. | Person (org owner) | [Enroll the vault identity](/runner/gke/#enroll-the-vault-identity) |
+| Set group project access, policy, provider, and profile, as on Docker. | Agent, with browser approval when filed as a proposal | [Configure the runner](/runner/setup/#configure-the-runner) |
+
+### Process secret keys on GKE
+
+Each process reads one JSON secret at start. The Docker Compose files (`api.env`, `worker.env`, `sandbox-ctl.env`, `vault.env`, and `gateway.env` in `deploy/runner-config/`) hold the same key names, one per line. The Compose installer creates its initial configuration.
+
+For a new installation, generate the process secret JSON files in a private directory. Supply the native runner ID and its private wake URL when you know them.
+
+```sh
+runbook runner secrets plan
+runbook runner secrets generate --out-dir ./runner-secrets \
+  --runner-id "$RUNNER_ID" --worker-url "$RUNNER_ID=$WORKER_URL"
+```
+
+Replace the `<REPLACE: …>` placeholders with the issued core tokens and any missing worker URLs. If you omit the runner ID, replace the `<RUNNER_ID>` map keys too. Remove the optional webhook key if you do not configure the core webhook. Load the completed files into Secret Manager, then remove the local copies. For multiple native workers, repeat `--runner-id` and `--worker-url`. The generator writes a separate worker file per ID and uses worker token maps in the vault and gateway secrets.
+
+| Secret | Keys |
+| --- | --- |
+| `api` | `CORE_DIRECTORY_TOKEN`, `RUNNER_METRICS_TOKEN`, optional `RUNNER_CORE_WEBHOOK_SECRET`, `RUNNER_WORKER_API_TOKENS`, `RUNNER_WORKER_NOTIFIERS`, `RUNNER_TOKEN_API_VAULT`, `RUNNER_TOKEN_GATEWAY_API`, `RUNNER_TOKEN_SANDBOXCTL_API` |
+| `worker` | `CORE_CLAIM_TOKEN`, `RUNNER_TOKEN_API_WORKER`, `RUNNER_TOKEN_WORKER_API`, `RUNNER_TOKEN_WORKER_VAULT`, `RUNNER_TOKEN_WORKER_GATEWAY`, `RUNNER_TOKEN_WORKER_SANDBOXCTL` |
+| `sandbox-ctl` | `RUNNER_TOKEN_WORKER_SANDBOXCTL`, `RUNNER_TOKEN_SANDBOXCTL_GATEWAY`, `RUNNER_TOKEN_SANDBOXCTL_API`, `RUNNER_TOKEN_SANDBOXCTL_VAULT` |
+| `vault` | `CORE_RELEASE_TOKEN`, `RUNNER_TOKEN_API_VAULT`, `RUNNER_TOKEN_WORKER_VAULT`, `RUNNER_TOKEN_SANDBOXCTL_VAULT`, `RUNNER_TOKEN_VAULT_GATEWAY` |
+| `gateway` | `RUNNER_TOKEN_VAULT_GATEWAY`, `RUNNER_TOKEN_WORKER_GATEWAY`, `RUNNER_TOKEN_SANDBOXCTL_GATEWAY`, `RUNNER_TOKEN_GATEWAY_API` |
+
+`RUNNER_WORKER_API_TOKENS` is a JSON string that maps the runner ID to that runner's `RUNNER_TOKEN_WORKER_API` value. `RUNNER_WORKER_NOTIFIERS` is a JSON string that maps the same ID to the worker URL and its `RUNNER_TOKEN_API_WORKER` value. See [Set Terraform inputs](/runner/gke/#set-terraform-inputs).
+
+## First agent and first step
+
+Do this on either platform before adding the Anthropic Runner. Run `runbook runner doctor` after creating the provider, profile, and agent. Each finding names a fix and who owns it. Use `--json` for automation. The command exits 1 on a failed check and 0 when findings are all passes or warnings.
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Create the agent in the web app on the runner's **Agents** page. Creating an agent needs a signed-in browser session. An agent credential can only file it as a proposal for a person to approve. Set a small `max_cost_usd` in `limits`, for example `0.5`, with `max_tokens` and `timeout_s`. | Person | [Create an agent](/runner/agents/#create-an-agent) |
+| Share the credential, provider, and profile with the agent's project. | Agent, with browser approval when filed as a proposal | [Configure the runner](/runner/setup/#configure-the-runner) |
+| Publish a small test runbook and run it: `runbook push first-step.yaml --project "$PROJECT_ID" --draft`, then `runbook publish`, then start the run from the app or the CLI. Check the step result, transcript, and cost on the run page. Keep the first step cheap: one short instruction, no MCP tools, no sandbox egress. | Agent | [Configure the runner](/runner/setup/#configure-the-runner) |
+
+## Anthropic Runner on Docker Compose
+
+The Anthropic Runner joins the install above as a second runner in its own group. Follow [Anthropic Runner](/runner/anthropic/) for what it does.
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Issue a join token as an organization owner: `runbook runner join-token --org "$ORG_ID"`. The token is single use and expires after one hour. It needs the `runner:admin` scope above, and a fresh multi-factor check if your organization asks for one. | Person | [Add the Anthropic Runner](/runner/setup/#add-the-anthropic-runner) |
+| Join the runner with `kind` set to `anthropic` and a new group ID (`rg_` plus a 26-character ULID). Save the new `runner_id` and `claim_token`. | Person | [Set up the Claude API platform](/runner/anthropic/#set-up-the-claude-api-platform) |
+| Copy `anthropic.env.example` to `anthropic.env` and `anthropic-sandbox.env.example` to `anthropic-sandbox.env`. Put the claim token in `anthropic.env` as `CORE_CLAIM_TOKEN`. Use `runbook runner secrets plan --anthropic` for the key names and matching peers. | Admin | [Add the Anthropic Runner](/runner/setup/#add-the-anthropic-runner) |
+| In `api.env`, `gateway.env`, `sandbox-ctl.env`, and `vault.env`, set `RUNNER_RUNNERS` to a JSON list of both runners. Give the native entry a `worker_url`. Start both profiles: `docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile runner --profile anthropic up -d`. | Admin | [Add the Anthropic Runner](/runner/setup/#add-the-anthropic-runner) |
+| Limit the new group to the projects it should serve, or leave it open to all projects. | Agent, with browser approval when filed as a proposal | [Choose which projects can use each runner](/runner/setup/#choose-which-projects-can-use-each-runner) |
+| Add the provider, profile, and agent for your platform. See the shared Anthropic steps below. | Person for secret values (and when a fresh multi-factor check is required), agent for metadata | [Set up the Claude API platform](/runner/anthropic/#set-up-the-claude-api-platform) |
+
+## Anthropic Runner on GKE
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Prepare egress: for the Claude API, turn on GKE FQDN network policy in a separate cluster apply; for Claude on Google Cloud, turn on Private Google Access to the private VIP. | Admin | [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke) |
+| Issue a join token and join the runner with `kind` set to `anthropic`, a new group ID, and the returned `claim_token`. | Person | [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke) |
+| Add the `anthropic` and `anthropic-sandbox` process secrets, and add the matching peer keys to the existing five secrets. Pin all seven versions in `runner_secret_versions`. Use `runbook runner secrets plan --anthropic` for the key names and matching peers. | Admin | [Optional Anthropic Runner](https://github.com/angler-ai/the-runbook-app/blob/main/deploy/terraform/gcp-gke/README.md#optional-anthropic-runner) |
+| Set `runner_anthropic` (`enabled`, `platform`, `self_hosted`, `runner_id`, `group_id`, `capacity`) and apply. For `platform = "google-cloud"` also set `project` and `workspace_id`: the module's validation requires a valid `project` and a non-empty `workspace_id` for an enabled google-cloud runner. | Admin | [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke) |
+| Limit the new group to the projects it should serve. | Agent, with browser approval when filed as a proposal | [Choose which projects can use each runner](/runner/setup/#choose-which-projects-can-use-each-runner) |
+| Add the provider, profile, and agent for your platform. See the shared Anthropic steps below. | Person for secret values (and when a fresh multi-factor check is required), agent for metadata | [Set up the Claude API platform](/runner/anthropic/#set-up-the-claude-api-platform) |
+
+### Anthropic process secret keys
+
+These keys go in the two new secrets, on GKE and in the two Compose files. Add the matching end of each pair to the process at the other end: for example, `RUNNER_TOKEN_ANTHROPIC_API` also goes in the `api` secret, and `RUNNER_TOKEN_ANTHROPIC_SANDBOX_VAULT` also goes in the `vault` secret. `RUNNER_TOKEN_API_ANTHROPIC` goes in the coordinator secret only. Current installs need both worker pairs even with `self_hosted = false`. Pass `--self-hosted` to the plan when deploying the sandbox worker. To stage matching token pairs, use `runbook runner secrets generate --anthropic --out-dir <private-dir>` and merge the Anthropic keys into your existing secrets by hand or with your secret manager. Preserve the existing native process tokens.
+
+| Secret | Keys |
+| --- | --- |
+| `anthropic` (coordinator) | `CORE_CLAIM_TOKEN`, `RUNNER_TOKEN_ANTHROPIC_API`, `RUNNER_TOKEN_ANTHROPIC_VAULT`, `RUNNER_TOKEN_ANTHROPIC_GATEWAY`, `RUNNER_TOKEN_ANTHROPIC_SANDBOXCTL`, `RUNNER_TOKEN_API_ANTHROPIC`, `RUNNER_TOKEN_ANTHROPIC_SANDBOX_ANTHROPIC` |
+| `anthropic-sandbox` (self-hosted worker) | `RUNNER_TOKEN_ANTHROPIC_SANDBOX_API`, `RUNNER_TOKEN_ANTHROPIC_SANDBOX_ANTHROPIC`, `RUNNER_TOKEN_ANTHROPIC_SANDBOX_VAULT` |
+
+Add these keys to the existing secrets so both ends match:
+
+| Secret | Added keys |
+| --- | --- |
+| `api` | `RUNNER_TOKEN_ANTHROPIC_API`, `RUNNER_TOKEN_ANTHROPIC_SANDBOX_API` |
+| `vault` | `RUNNER_TOKEN_ANTHROPIC_VAULT`, `RUNNER_TOKEN_ANTHROPIC_SANDBOX_VAULT` |
+| `gateway` | `RUNNER_TOKEN_ANTHROPIC_GATEWAY` |
+| `sandbox-ctl` | `RUNNER_TOKEN_ANTHROPIC_SANDBOXCTL` |
+
+## Shared Anthropic steps: provider, profile, agent, first step
+
+Pick one platform. An install uses one of them.
+
+For the Claude API:
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Create an `api-key` credential for the Claude API key. Name the Anthropic group in `groups` and share it with no project. A person enters the key with `runbook runner credential set CREDENTIAL_ID key`. | Person for the value, agent for the metadata (with browser approval for proposals) | [Set up the Claude API platform](/runner/anthropic/#set-up-the-claude-api-platform) |
+| Create the `anthropic-api` provider with that credential ID and the dedicated workspace ID (`wrkspc_`), then a profile for one Claude model. Share both with the project. | Agent, with browser approval when filed as a proposal | [Claude for the Anthropic Runner](/runner/models/#claude-for-the-anthropic-runner) |
+| Pick a sandbox. The default cloud sandbox needs no key. A self-hosted sandbox needs a person to paste an environment key in the environment panel. There is no API for that key. | Person for the environment key | [Self-hosted environments](/runner/anthropic/#self-hosted-environments) |
+
+For Claude on Google Cloud (GKE only):
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Subscribe to Claude in Google Cloud Marketplace for one dedicated project, turn on `claude.googleapis.com`, and copy the workspace ID (`wrkspc_`) from the Claude Console. | Person or admin | [Set up Claude on Google Cloud](/runner/anthropic/#set-up-claude-on-google-cloud) |
+| Create the `anthropic-google-cloud` provider with `auth` set to `attached`, the project ID, the workspace ID, and `region` set to `global`. There is no credential. Then create a profile and share both with the project. | Agent, with browser approval when filed as a proposal | [Set up Claude on Google Cloud](/runner/anthropic/#set-up-claude-on-google-cloud) |
+
+Then, on either platform:
+
+| Step | Who | Detail |
+| --- | --- | --- |
+| Create an agent in the Anthropic group with a profile from the new provider. Set `max_cost_usd` in its `limits`: a step with no cost cap fails with `max_cost_unset`. Creating the agent needs a browser session, as above, or an agent credential files its creation as a proposal for a person to approve. | Person | [Create an agent](/runner/agents/#create-an-agent) |
+| Run `runbook runner doctor` again, then run a first cheap step with one short instruction, the cloud sandbox, and no MCP tools. Check the transcript and the settled cost on the run page. The run page marks the step as Anthropic. | Agent | [Cost and limits](/runner/anthropic/#cost-and-limits) |
+
+## What an agent can and cannot do
+
+An agent with `runner:read` and `runner:admin` can read status and submit the configuration changes its organization or project role permits. An agent credential files widening changes to the catalog, credential metadata, and agents as proposals. If a fresh multi-factor check blocks an eligible write, the agent can also file group project access, credential revocation, agent edits or pause/archive, environment and registry configuration, and Anthropic vault configuration for approval. The MCP and CLI results give the proposal ID. Open the runner's **Proposals** page and approve it in the browser, completing the fresh multi-factor check when prompted.
+
+A person's CLI login still follows the usual multi-factor requirements. A person enters secret values, issues bootstrap and join tokens, sets vault identity, and approves proposals. An infrastructure admin owns Terraform, Secret Manager, and the Compose files. Keep secret values out of chat, tool calls, and files. See [Manage from the CLI and Runbook MCP](/runner/setup/#manage-from-the-cli-and-runbook-mcp).

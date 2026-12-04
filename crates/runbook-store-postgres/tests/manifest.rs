@@ -172,3 +172,85 @@ async fn export_postgres_manifest() {
 
     db.finish(result).await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_sync_upgrades_populated_0050() {
+    use sha2::{Digest, Sha256};
+
+    let mut db = TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let mut store = PostgresStore::connect(db.config()).await.unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut paths: Vec<_> = dir
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+            .collect();
+        paths.sort();
+        for (index, path) in paths.iter().take(50).enumerate() {
+            let sql = std::fs::read_to_string(path).unwrap();
+            store.client().batch_execute(&sql).await.unwrap();
+            let checksum = format!("{:x}", Sha256::digest(sql.as_bytes()));
+            store
+                .client()
+                .execute(
+                    "INSERT INTO runbook.schema_migration (version, checksum) VALUES ($1, $2)",
+                    &[&(index as i32 + 1), &checksum],
+                )
+                .await
+                .unwrap();
+        }
+        store.client().batch_execute(
+            "INSERT INTO runbook.organization (org_id, title) VALUES ('legacy', 'Legacy');
+             INSERT INTO runbook.runbook
+                 (org_id, project_id, runbook_id, slug, origin, archived, draft_source, draft_revision)
+             VALUES ('legacy', 'project', 'old', 'old', 'ui', false, 'draft', 1),
+                    ('legacy', 'project', 'app', 'app', 'ui', false, 'draft', 1);
+             INSERT INTO runbook.runbook_version
+                 (org_id, project_id, runbook_id, version_id, number, commit_sha, semantic_hash,
+                  snapshot_digest, snapshot_size, source, pins)
+             VALUES ('legacy', 'project', 'old', 'version', 1, 'old-sha',
+                     decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 1, 'original', '{}'),
+                    ('legacy', 'project', 'app', 'preview', NULL, 'preview-sha',
+                     decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 1, 'preview', '{}');"
+        ).await.unwrap();
+
+        let latest = runbook_store_postgres::SCHEMA_VERSION;
+        assert_eq!(store.migrate().await.unwrap(), latest);
+        assert_eq!(store.migrate().await.unwrap(), latest);
+        let row = store.client().query_one(
+            "SELECT v.number, v.source, v.commit_sha, r.git_detached, r.git_import_anchor
+             FROM runbook.runbook_version v JOIN runbook.runbook r USING (runbook_id)
+             WHERE v.version_id = 'version'", &[],
+        ).await.unwrap();
+        assert_eq!(row.get::<_, i32>(0), 1);
+        assert_eq!(row.get::<_, String>(1), "original");
+        assert_eq!(row.get::<_, String>(2), "old-sha");
+        assert!(row.get::<_, bool>(3));
+        assert_eq!(row.get::<_, Option<String>>(4), None);
+        let app = store.client().query_one(
+            "SELECT git_detached FROM runbook.runbook WHERE runbook_id = 'app'", &[],
+        ).await.unwrap();
+        assert!(!app.get::<_, bool>(0), "preview provenance does not imply detachment");
+
+        store.client().execute(
+            "INSERT INTO runbook.organization (org_id, title) VALUES ('new', 'New')", &[],
+        ).await.unwrap();
+        let policies = store.client().query(
+            "SELECT org.org_id, policy.mode, policy.revision
+             FROM runbook.organization org
+             LEFT JOIN runbook.git_publish_policy policy USING (org_id)
+             ORDER BY org.org_id", &[],
+        ).await.unwrap();
+        assert_eq!(policies.len(), 2);
+        assert_eq!(policies[0].get::<_, String>(0), "legacy");
+        assert_eq!(policies[0].get::<_, String>(1), "required");
+        assert_eq!(policies[0].get::<_, i64>(2), 0);
+        assert_eq!(policies[1].get::<_, String>(0), "new");
+        assert_eq!(policies[1].get::<_, Option<String>>(1), None);
+        assert_eq!(runbook_model::GitPublishPolicyView::default().mode, runbook_model::GitPublishMode::Required);
+    }).catch_unwind().await;
+    db.finish(result).await;
+}

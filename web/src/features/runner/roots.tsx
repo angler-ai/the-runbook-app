@@ -162,7 +162,7 @@ export function placement(
   };
 }
 
-/** Whether a proposal shows under a runner: agent proposals follow their agent's group. */
+/** Whether a proposal shows under a runner based on its group. */
 export function proposalShown(
   group: string | null | undefined,
   root: RunnerRoot | undefined,
@@ -231,6 +231,7 @@ export function useProposalGroups(
   // undefined: not an agent proposal (org-wide). null: an agent proposal whose
   // group isn't known (still loading, or the agent is gone).
   return (item: ProposalSummary): string | null | undefined => {
+    if (item.kind === 'group.projects') return item.target_id ?? null;
     if (item.kind !== 'agent.change') return undefined;
     if (typeof item.diff.group_id === 'string') return item.diff.group_id;
     return (item.target_id && groups.get(item.target_id)) || null;

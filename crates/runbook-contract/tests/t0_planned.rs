@@ -109,6 +109,8 @@ fn cookie_scheme_sits_beside_bearer_on_human_routes() {
                 "/v1/device/approve"
                     | "/v1/device/lookup"
                     | "/v1/me/security"
+                    | "/v1/orgs/{org}/git-publish-policy"
+                    | "/v1/projects/{p}/git/reviews/{batch}/decision"
                     | "/v1/orgs/{org}/users/{user}/mfa/reset"
             ) || (path == "/v1/orgs/{org}/security" && method == "put");
             if cookie && !session_only {
@@ -116,6 +118,10 @@ fn cookie_scheme_sits_beside_bearer_on_human_routes() {
             }
             let refused = path.starts_with("/v1/executions/{exe}/tokens")
                 || path.starts_with("/v1/executions/{exe}/credentials")
+                || matches!(
+                    path.as_str(),
+                    "/v1/projects/{p}/git/proposals" | "/v1/projects/{p}/git/proposals/{id}/report"
+                )
                 || (path == "/v1/me/token" && method == "delete");
             if bearer && path.starts_with("/v1/") {
                 assert_eq!(cookie, !refused, "{method} {path}");

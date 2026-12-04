@@ -208,3 +208,49 @@ async fn sto1_drain_sweeper_runs() {
     .await;
     db.finish(result).await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn scheduled_sweep_expires_git_bodies_without_object_storage() {
+    let mut db = database::TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let config = seed(&db).await;
+        let store = PostgresStore::connect(db.config()).await.unwrap();
+        let scope = scope();
+        store
+            .client()
+            .execute(
+                "INSERT INTO runbook.git_sync_batch
+                 (org_id,project_id,batch_id,state,revision,policy_revision,acceptance_order,
+                  manifest_digest,manifest_ref,baseline_ref,item_count,submitted_by_kind,submitted_by,
+                  accepted_at_ms,terminal_at_ms,bodies_expire_at_ms)
+                 VALUES ($1,$2,'expired','rejected',2,0,1,'digest','manifest','baseline',
+                         0,'service','test',1,2,3),
+                        ($1,$2,'pending','pending',1,0,2,'digest','manifest','baseline',
+                         0,'service','test',4,NULL,NULL)",
+                &[&scope.org_id.as_str(), &scope.project_id.as_str()],
+            )
+            .await
+            .unwrap();
+        let mut drainer = Drainer::new(config, DrainSettings::default());
+        assert!(drainer.sweep_if_due().await.unwrap().is_some());
+        let rows = store
+            .client()
+            .query(
+                "SELECT state, manifest_ref, baseline_ref
+                 FROM runbook.git_sync_batch ORDER BY acceptance_order",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get::<_, String>(0), "rejected");
+        assert_eq!(rows[0].get::<_, Option<String>>(1), None);
+        assert_eq!(rows[0].get::<_, Option<String>>(2), None);
+        assert_eq!(rows[1].get::<_, String>(2), "baseline");
+        assert!(drainer.sweep_if_due().await.unwrap().is_none());
+    })
+    .catch_unwind()
+    .await;
+    db.finish(result).await;
+}

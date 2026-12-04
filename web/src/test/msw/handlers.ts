@@ -11,6 +11,12 @@ export const problem = (body: { status: number }) =>
   });
 
 export const handlers = [
+  http.get('*/v1/projects/:p/git/status', () =>
+    HttpResponse.json({
+      active_proposals: { items: [], next_cursor: null },
+      detached_runbooks: { items: [], next_cursor: null },
+    }),
+  ),
   http.get('*/v1/me/tasks', () => HttpResponse.json(fixtures.myTasks)),
   http.get('*/v1/executions/:exe/report', () => HttpResponse.json(fixtures.executionDocument)),
   http.get('*/v1/executions/:exe/next', () => HttpResponse.json(fixtures.resumeBrief)),
@@ -37,4 +43,3 @@ export const handlers = [
     }),
   ),
 ];
-

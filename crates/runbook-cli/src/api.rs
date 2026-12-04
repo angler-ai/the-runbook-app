@@ -105,6 +105,7 @@ pub enum ApiError {
         status: u16,
         code: String,
         message: String,
+        missing_scope: Option<String>,
         /// The response's `Retry-After` in seconds, when it gave one.
         retry_after: Option<u64>,
     },
@@ -135,8 +136,38 @@ pub fn mfa_hint(code: &str) -> Option<&'static str> {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ApiError::Problem { code, message, .. } => {
+            ApiError::Problem {
+                code,
+                message,
+                missing_scope,
+                ..
+            } => {
                 write!(f, "{code}: {message}")?;
+                if code == "auth.scope_missing" {
+                    let Some(scope) = missing_scope else {
+                        return write!(
+                            f,
+                            "\nhint: check the scopes granted to this credential and sign in again with the required scope"
+                        );
+                    };
+                    let flag = if runbook_core::credentials::Scope::RUNNER
+                        .into_iter()
+                        .any(|s| crate::auth::scope_name(s) == *scope)
+                    {
+                        "--runner".to_owned()
+                    } else if crate::auth::ADMIN_LOGIN_SCOPES
+                        .into_iter()
+                        .any(|s| crate::auth::scope_name(s) == *scope)
+                    {
+                        "--admin".to_owned()
+                    } else {
+                        format!("--scope {scope}")
+                    };
+                    return write!(
+                        f,
+                        "\nhint: missing scope {scope}; sign in with `runbook login {flag}`"
+                    );
+                }
                 match mfa_hint(code) {
                     Some(hint) => write!(f, "\nhint: {hint}"),
                     None => Ok(()),
@@ -192,7 +223,49 @@ impl fmt::Display for ArchiveDownloadError {
 
 impl std::error::Error for ArchiveDownloadError {}
 
+fn missing_scope(code: &str, body: &serde_json::Value, message: &str) -> Option<String> {
+    if code != "auth.scope_missing" {
+        return None;
+    }
+    ["required_scope", "missing_scope", "scope"]
+        .into_iter()
+        .filter_map(|k| body[k].as_str().or_else(|| body["error"][k].as_str()))
+        .find(|scope| {
+            scope.split_once(':').is_some_and(|(resource, action)| {
+                [resource, action].iter().all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+            })
+        })
+        .or_else(|| {
+            message
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, ':' | '-' | '_'))
+                .find(|word| {
+                    serde_json::from_value::<runbook_core::credentials::Scope>((*word).into())
+                        .is_ok()
+                })
+        })
+        .map(str::to_owned)
+}
+
 impl ApiError {
+    pub(crate) fn with_scope(mut self, scope: &str) -> Self {
+        if let Self::Problem {
+            code,
+            missing_scope,
+            ..
+        } = &mut self
+            && code == "auth.scope_missing"
+            && missing_scope.is_none()
+        {
+            *missing_scope = Some(scope.to_owned());
+        }
+        self
+    }
+
     /// Stable CLI exit code (PRD §10): 4 when a limit or quota was reached
     /// (429, `limit.*`, `quota.*`, `*.limit_reached`), otherwise 1.
     pub fn exit_code(&self) -> i32 {
@@ -221,6 +294,7 @@ fn redirect_refused(status: u16) -> ApiError {
         status,
         code: "request.redirect_refused".into(),
         message: "the server answered with a redirect; the CLI never follows redirects, so credentials stay on the configured host (check the host URL)".into(),
+        missing_scope: None,
         retry_after: None,
     }
 }
@@ -351,6 +425,7 @@ impl ApiClient {
                         status,
                         code,
                         message,
+                        missing_scope: None,
                         retry_after: None,
                     }))
                 }
@@ -448,6 +523,7 @@ impl ApiClient {
                     status,
                     code,
                     message,
+                    missing_scope: None,
                     retry_after: None,
                 });
             }
@@ -623,6 +699,7 @@ impl ApiClient {
             .unwrap_or("")
             .to_string();
         ApiError::Problem {
+            missing_scope: missing_scope(&code, &body, &message),
             status,
             code,
             message,
@@ -745,6 +822,7 @@ pub fn problem_from_body(status: u16, body: &serde_json::Value) -> ApiError {
             code,
             message,
         } => ApiError::Problem {
+            missing_scope: missing_scope(&code, body, &message),
             status,
             code,
             message,
@@ -781,6 +859,33 @@ mod problem_mapping_tests {
             panic!("not a problem");
         };
         assert_eq!((code.as_str(), message.as_str()), ("error", ""));
+    }
+
+    #[test]
+    fn scope_problems_suggest_the_flag_that_grants_the_scope() {
+        for (body, scope, flag) in [
+            (
+                json!({"required_scope":"runner:read"}),
+                "runner:read",
+                "--runner",
+            ),
+            (
+                json!({"detail":"requires tokens:manage."}),
+                "tokens:manage",
+                "--admin",
+            ),
+            (
+                json!({"scope":"skills:write"}),
+                "skills:write",
+                "--scope skills:write",
+            ),
+        ] {
+            let mut body = body;
+            body["code"] = json!("auth.scope_missing");
+            let message = problem_from_body(403, &body).to_string();
+            assert!(message.contains(&format!("missing scope {scope}")));
+            assert!(message.contains(&format!("runbook login {flag}")));
+        }
     }
 
     /// Release gate 2026-11-21: the core proxy relays the runner's own error

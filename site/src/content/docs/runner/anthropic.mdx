@@ -7,7 +7,7 @@ sidebar:
 
 The Anthropic Runner is a second runner. It doesn't run the agent loop itself. [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview) is Anthropic's hosted service that runs the loop, manages context and provides sandboxes. The Anthropic Runner starts a Managed Agents **session** for each step and keeps Runbook in charge of everything around it: who can claim the step, approvals, credentials, budgets, the transcript and the audit log.
 
-The side nav's **Runners** section lists two runners: **Runbook runner**, which is the runner described in the rest of this section, and **Anthropic (Claude API)** or **Anthropic (Google Cloud)** (just **Anthropic** until the runner reports its provider). Each has its own settings pages, and the Anthropic runner's **Overview** links to the Claude Console (Claude API) or to your project in the Google Cloud console (Claude on Google Cloud, where only `roles/claude.admin` can open the Claude Console). They fail independently. An Anthropic outage doesn't affect agents on the first runner.
+The side nav's **Runners** section lists two runners: **Runbook Runner**, which is the runner described in the rest of this section, and **Anthropic (Claude API)** or **Anthropic (Google Cloud)** (just **Anthropic** until the runner reports its provider). Each has its own settings pages, and the Anthropic runner's **Overview** links to the Claude Console (Claude API) or to your project in the Google Cloud console (Claude on Google Cloud, where only `roles/claude.admin` can open the Claude Console). They fail independently. An Anthropic outage doesn't affect agents on the first runner.
 
 An agent is still defined in Runbook, with the same editor, CLI and MCP tools. It runs on the Anthropic Runner when its **runner group** is the Anthropic group. Runbook copies the agent to Managed Agents for you. The Claude Console is for watching sessions, not for editing agents. If someone edits a synced agent in the Console, Runbook overwrites the edit before the next session and records it in the audit log.
 
@@ -172,7 +172,18 @@ Choose it with **Storage › Anthropic vault** when you add a credential or conn
 - one of the project's vaults (`default` if you don't choose);
 - for `secret` and `api-key`, the environment variable name the sandbox sees, such as `RATES_KEY`.
 
-You enter the secret as for any credential. The browser or CLI seals it to Runbook's vault process, which writes it to the Anthropic vault with the provider's key or Google identity and forgets it. For an MCP credential, the vault process first lists the server's tools with the secret, and keeps only the list. If it can't, the credential is saved with **Tools unknown**: rotate the token, or reconnect an OAuth connection, to list them again.
+List **Hosts** so Anthropic substitutes the secret only for those destinations.
+Leaving **Hosts** empty on an Anthropic-vault `secret` enables unrestricted
+credential networking. This exposes the real value to the agent. Even though
+the sandbox starts with a placeholder, the agent can send the real value to
+any destination the sandbox can reach. Only an admin of the vault’s project
+can enable this in a first-party Runbook browser session, with explicit
+acknowledgment. Changes requested by an agent require that admin’s approval
+and acknowledgment. Runbook audits who enables it and for which credential
+and project.
+See [Authenticate with vaults](https://platform.claude.com/docs/en/managed-agents/vaults).
+
+Seal an unrestricted secret from the browser as an admin of the vault’s project. For other vault credentials, enter the secret as usual. The browser or CLI seals it to Runbook's vault process, which writes it to the Anthropic vault with the provider's key or Google identity and forgets it. For an MCP credential, the vault process first lists the server's tools with the secret, and keeps only the list. If it can't, the credential is saved with **Tools unknown**: rotate the token, or reconnect an OAuth connection, to list them again.
 
 A saved credential shows **Stored in Anthropic vault** with the vault's name and the Anthropic credential ID. **Rotate** replaces the secret in the same Anthropic credential. **Revoke** archives it at Anthropic. Once the secret is written, its project, URL, environment variable name and hosts are fixed: revoke and re-create the credential to change them.
 
@@ -265,7 +276,7 @@ Routine approvals can opt in to decisions by an Anthropic Runner agent. The revi
 
 Set a cost cap on the approval or its agent, or the review abstains with `max_cost_unset`.
 Failed reviews leave an abstention reason such as `timeout` or `budget_reached`.
-Anthropic Runner reviews have no MCP tools, including the read-only tools available to the Runbook runner, so reviews that need evidence from an outside system abstain.
+Anthropic Runner reviews have no MCP tools, including the read-only tools available to the Runbook Runner, so reviews that need evidence from an outside system abstain.
 
 ## What Anthropic agents can't do
 

@@ -200,3 +200,15 @@
     word-break: break-all;
   }
 }
+
+/* Native single selects: our own chevron, inset like the Select primitive's
+   (12px from the edge) instead of the browser's arrow at the very edge.
+   Unlayered on purpose, so it wins over a utility's px-3 on the same select. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  background-image: var(--rb-select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 1rem 1rem;
+  padding-inline-end: 2.25rem;
+}

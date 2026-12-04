@@ -2,13 +2,23 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
+import { fileURLToPath } from 'node:url';
+import { loadPages, publishPages } from './scripts/agent-docs.mjs';
+
+const site = 'https://docs.therunbook.app';
 
 // The open-source documentation for The Runbook (DOCS1). Hosting at
 // docs.therunbook.app waits on the DNS record; until then `site` is only
 // used for canonical URLs and the sitemap.
 export default defineConfig({
-  site: 'https://docs.therunbook.app',
+  site,
   integrations: [
+    {
+      name: 'agent-docs',
+      hooks: {
+        'astro:build:done': ({ dir }) => publishPages(loadPages(), fileURLToPath(dir), site),
+      },
+    },
     starlight({
       title: 'The Runbook',
       description:
@@ -52,7 +62,7 @@ export default defineConfig({
       plugins: [
         // Every internal link and anchor must resolve. /api/ is a page of
         // its own (Scalar), outside the docs collection.
-        starlightLinksValidator({ exclude: ['/api/', '/api/openapi.json'], errorOnInvalidHashes: true }),
+        starlightLinksValidator({ exclude: ['/api/', '/api/openapi.json', '/llms.txt', '/llms-full.txt', '/agents.md'], errorOnInvalidHashes: true }),
       ],
       sidebar: [
         { label: 'Getting started', items: [{ autogenerate: { directory: 'getting-started' } }] },

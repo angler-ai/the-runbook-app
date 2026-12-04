@@ -67,13 +67,16 @@ function RunnerNav({ roots, current, page }: { roots: RunnerRoot[]; current: str
               {root.title}
             </Link>
           ) : (
-            <div role="group" aria-label={root.title} key={root.key} className="grid gap-2">
+            <div role="group" aria-label={root.title} key={root.key} className="grid gap-4">
               <p aria-hidden="true" className="px-2 text-sm font-semibold text-fg">
                 {root.title}
               </p>
               {sectionsFor(root.kind).map(([section, ids]) => (
                 <div role="group" aria-label={section} key={section} className="grid gap-0.5">
-                  <p aria-hidden="true" className="px-2 text-xs text-fg-muted">
+                  <p
+                    aria-hidden="true"
+                    className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted"
+                  >
                     {section}
                   </p>
                   {ids.map((id) => {
@@ -84,7 +87,7 @@ function RunnerNav({ roots, current, page }: { roots: RunnerRoot[]; current: str
                         to={`/runner/$runner/${id}`}
                         params={{ runner: root.key }}
                         aria-current={active ? 'page' : undefined}
-                        className={`rounded-md px-2 py-1.5 text-sm font-medium ${active ? 'bg-accent-subtle text-accent' : 'text-fg-muted hover:bg-surface-raised hover:text-fg'}`}
+                        className={`rounded-md px-2 py-1.5 text-sm font-medium ${active ? 'bg-accent-subtle text-accent' : 'text-fg hover:bg-surface-raised'}`}
                       >
                         {labelFor(id)}
                       </Link>
@@ -143,6 +146,11 @@ export function RunnerSettingsPage() {
   const readable = me.data?.credential.scopes?.includes('runner:read');
   const editable = Boolean(
     admin && me.data?.credential.scopes?.includes('runner:admin') && status?.status === 'online',
+  );
+  const projectWrite = Boolean(
+    me.data?.credential.actor_kind === 'human' &&
+    me.data.credential.scopes?.includes('runner:admin') &&
+    status?.status === 'online',
   );
   if (me.isPending || (readable && query.isPending)) return <p role="status">Loading runner…</p>;
   if (!readable || !org) return <Problem>You do not have access to the runner.</Problem>;
@@ -212,7 +220,15 @@ export function RunnerSettingsPage() {
           <Connections status={status} org={org} editable={editable} projects={projects} />
         );
       case 'credentials':
-        return <Credentials status={status} org={org} editable={editable} projects={projects} />;
+        return (
+          <Credentials
+            status={status}
+            org={org}
+            editable={editable}
+            projectWrite={projectWrite}
+            projects={projects}
+          />
+        );
       case 'environments':
         return environment ? (
           <EnvironmentPage id={environment} status={status} editable={editable} org={org} />
@@ -239,6 +255,7 @@ export function RunnerSettingsPage() {
           <Proposals
             status={status}
             canDecide={editable && me.data?.credential.actor_kind === 'human'}
+            canReviewProjectCredentials={projectWrite}
           />
         );
       case 'vaults':
@@ -321,15 +338,20 @@ export function RunnerSettingsPage() {
                 </RunnerLink>
               </p>
             )}
-            {/* Agents pages check project roles themselves: a project admin edits its agents. */}
-            {status.status === 'online' && !editable && page !== 'agents' && (
-              <p
-                className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
-                role="status"
-              >
-                View only. A runner administrator can change access.
-              </p>
-            )}
+            {status.status === 'online' &&
+              !editable &&
+              page !== 'agents' &&
+              !(
+                projectWrite &&
+                (page === 'proposals' || (page === 'credentials' && root.kind === 'anthropic'))
+              ) && (
+                <p
+                  className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
+                  role="status"
+                >
+                  View only. A runner administrator can change access.
+                </p>
+              )}
             {content()}
           </div>
         </div>

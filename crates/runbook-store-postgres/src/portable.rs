@@ -256,7 +256,12 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
     }
     for row in c
         .query(
-            "SELECT key FROM runbook.blob WHERE org_id = $1 AND project_id = $2",
+            "SELECT key FROM runbook.blob b WHERE b.org_id = $1 AND b.project_id = $2
+             AND NOT EXISTS (
+                SELECT 1 FROM runbook.git_sync_item i
+                WHERE i.org_id=b.org_id AND i.project_id=b.project_id
+                  AND b.hash=sha256(convert_to('git-review-snapshot-v1/'||i.batch_id||'/'||i.item_id||'/'||i.snapshot_digest,'UTF8'))
+             )",
             &tenant,
         )
         .await

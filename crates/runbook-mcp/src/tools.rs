@@ -101,6 +101,20 @@ fn research_tool(
 pub fn definitions() -> Vec<Value> {
     let mut definitions = vec![
         tool(
+            "search_docs",
+            "Search this server release's documentation for up to ten ranked results (path, title, snippet). Use search_docs and read_doc before guessing about setup, runners, credentials, the YAML language, or the CLI.",
+            true,
+            json!({"query": s("Terms to search for")}),
+            &["query"],
+        ),
+        tool(
+            "read_doc",
+            "Read Markdown from this server release by path, optionally limited to a heading and its subsections. Use search_docs and read_doc before guessing about setup, runners, credentials, the YAML language, or the CLI.",
+            true,
+            json!({"path": s("Page path from search_docs, e.g. reference/cli"), "section": s("Heading text, case-insensitive")}),
+            &["path"],
+        ),
+        tool(
             "list_projects",
             "List the projects you can see (prj_ ID, slug, title, archived, org_id), across every page. Use a project's ID or slug wherever a tool takes `project`. CLI: runbook project list --json.",
             true,
@@ -408,7 +422,7 @@ fn runner_definitions() -> Vec<Value> {
     vec![
         tool(
             "runner_status",
-            "Show the runner installation. Requires runner:read.",
+            "Show the runner installation and each runner's advertised decision contract. Requires runner:read.",
             true,
             json!({"org_id": s("Organization ID, defaults to the only visible organization")}),
             &[],
@@ -611,6 +625,14 @@ pub async fn call<B: AsyncBackend + ?Sized>(
         "set_runner_group_projects" => runner_config::set_group_projects(b, &a).await,
         name if admin::handles(name) => admin::call(b, name, &a, &mut keys).await,
         name if runner_config::paged(name) => runner_config::paged_read(b, name, &a).await,
+        "search_docs" => b
+            .call(ops::search_docs_call(a.str("query")))
+            .await
+            .map(|reply| Outcome::new(reply.body)),
+        "read_doc" => b
+            .call(ops::read_doc_call(a.str("path"), a.opt("section")))
+            .await
+            .map(|reply| Outcome::new(reply.body)),
         "list_projects" => list_projects(b, &a).await,
         "list_runbooks" => list_runbooks(b, &a).await,
         "get_runbook" => get_runbook(b, &a).await,
@@ -1849,34 +1871,12 @@ async fn runner_proxy<B: AsyncBackend + ?Sized>(
         HttpCall::write(method, path, body, b.random_token()?)
     };
     let reply = b.call(call).await?.body;
-    let proposal = reply["expires_at"].is_string()
-        && [
-            "create_runner_agent",
-            "update_runner_agent",
-            "create_runner_credential",
-            "set_runner_agent_profiles",
-            "share_runner_credential",
-            "update_runner_policy",
-            "update_runner_group",
-            "create_runner_provider",
-            "update_runner_provider",
-            "create_runner_profile",
-            "update_runner_profile",
-            "create_runner_mcp_server",
-            "update_runner_mcp_server",
-            "label_runner_mcp_tools",
-        ]
-        .contains(&name);
+    let proposal = method != "GET" && reply["expires_at"].is_string() && reply["id"].is_string();
     if name == "create_runner_credential" {
         return credential_handoff(b, install, a.str("type"), proposal, reply);
     }
     if proposal {
-        return Ok(Outcome::new(json!({"proposal_id": reply["id"]}))
-            .data(reply)
-            .next(
-                json!("request_human"),
-                "Ask a person to review the proposal in the runner settings.",
-            ));
+        return Ok(proposal_outcome(reply));
     }
     let control = if reply.is_null() {
         json!({"ok": true})
@@ -1884,6 +1884,14 @@ async fn runner_proxy<B: AsyncBackend + ?Sized>(
         json!({})
     };
     Ok(Outcome::new(control).data(reply))
+}
+
+fn proposal_outcome(reply: Value) -> Outcome {
+    let id = reply["id"].as_str().unwrap_or_default();
+    let message = format!("Filed as proposal {id}. A person must approve it in the browser.");
+    Outcome::new(json!({"proposal_id": id}))
+        .data(reply)
+        .next(json!("request_human"), message)
 }
 
 fn credential_handoff<B: AsyncBackend + ?Sized>(
@@ -1899,6 +1907,7 @@ fn credential_handoff<B: AsyncBackend + ?Sized>(
         "model-provider" => "api_key",
         "mcp-bearer" => "token",
         "secret" => "value",
+        "mcp-oauth" if proposal => return Ok(proposal_outcome(reply)),
         "mcp-oauth" => return Ok(Outcome::new(json!({"credential_id": id}))
             .data(reply).next(json!("connect_oauth_in_browser"), "Discover and confirm the OAuth endpoints in Runner settings, then connect in a browser.")),
         _ => return Err(BackendError::Usage("unsupported credential type".into())),
@@ -1909,14 +1918,16 @@ fn credential_handoff<B: AsyncBackend + ?Sized>(
             "proposals",
             "CREDENTIAL_ID",
             "proposal_id",
-            "Ask a person to approve the proposal and use the resulting credential ID in the CLI command.",
+            format!(
+                "Filed as proposal {id}. A person must approve it in the browser and use the resulting credential ID in the CLI command."
+            ),
         )
     } else {
         (
             "credentials",
             id,
             "credential_id",
-            "Hand the URL and CLI command to a person for secret entry.",
+            "Hand the URL and CLI command to a person for secret entry.".to_owned(),
         )
     };
     let control = json!({

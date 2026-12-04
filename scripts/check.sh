@@ -15,6 +15,7 @@
 #      needs a `-- contract(unused-since X.Y.Z): ...` annotation naming an
 #      older release; see CONTRIBUTING.md), and its tests and the release
 #      scripts' (scripts/tests/);
+#   Sandbox helper: Go vet and tests on Linux (native or Docker).
 #   2. cargo fmt --all -- --check;
 #   3. cargo clippy --workspace --all-targets --locked -- -D warnings;
 #   4. cargo test --workspace --locked (Postgres tests are #[ignore]d);
@@ -80,6 +81,17 @@ if command -v shellcheck >/dev/null 2>&1; then
   echo "    shellcheck: deploy/update.sh deploy/smoke/update.sh scripts/release/binaries.sh"
 else
   echo "    shellcheck not installed: skipped"
+fi
+
+step "Sandbox helper (Go vet and tests)"
+helper="$PWD/runner/packages/sandbox-ctl/helper"
+if [ "$(uname -s)" = Linux ] && command -v go >/dev/null 2>&1; then
+  (cd "$helper" && go vet ./... && go test ./...)
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  docker run --rm -v "$helper:/src:ro" -w /src golang:1.23-bookworm \
+    sh -ec 'go vet ./... && go test ./...'
+else
+  echo "    Sandbox helper checks skipped: need Go on Linux or a running Docker engine"
 fi
 
 step "Migration safety (expand/contract, UPD1)"

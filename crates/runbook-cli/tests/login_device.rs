@@ -490,6 +490,19 @@ fn device_login_asks_for_narrow_scopes_unless_told_otherwise() {
         ask(&["--scope", "runbooks:read", "--scope", "executions:read"]),
         ["executions:read", "runbooks:read"]
     );
+    let runner = ask(&["--runner"]);
+    assert_eq!(runner.len(), default.len() + 2);
+    assert!(default.iter().all(|scope| runner.contains(scope)));
+    assert!(runner.iter().any(|scope| scope == "runner:read"));
+    assert!(runner.iter().any(|scope| scope == "runner:admin"));
+    let combined = ask(&["--runner", "--admin"]);
+    assert_eq!(combined.len(), admin.len() + 2);
+    assert!(
+        runner
+            .iter()
+            .chain(&admin)
+            .all(|scope| combined.contains(scope))
+    );
     // The runner scopes are asked for by name; they are not in --admin.
     assert_eq!(
         ask(&["--scope", "runner:read", "--scope", "runner:admin"]),

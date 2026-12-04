@@ -13,7 +13,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ApiError, apiRuntime, newActionId } from '../../api/client';
+import { ApiError, apiRuntime, newActionId, type Schemas } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
 import { useMe, useMeta } from '../../api/hooks';
 import { useOrgContext } from '../context/OrgContext';
@@ -27,6 +27,7 @@ import { EmptyState, ErrorState, PageHeader, Skeleton } from '../../ui/layout';
 import { RunbookOutline } from '../../ui/outline';
 import { Button } from '../../ui/primitives/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/primitives/tabs';
+import { ProposalDelivery } from '../git/GitStatusSection';
 import { BuilderView } from '../builder/BuilderView';
 import { webhookTriggerUrl } from '../runbook/triggers';
 import type { BuilderDirectory, CallTarget, EditOptions } from '../builder/context';
@@ -48,6 +49,10 @@ import {
   problemDiagnostics,
   runbookQueryOptions,
   detachFromGit,
+  useEditorGitStatus,
+  proposalSource,
+  publishedSource,
+  submitGitProposal,
   useCreateRunbook,
   useDraft,
   usePublish,
@@ -320,7 +325,7 @@ function EditorSession({
           : `Created as a draft (revision ${note.revision}). The server found ${count} ${count === 1 ? 'problem' : 'problems'}; fix ${count === 1 ? 'it' : 'them'} before publishing.`,
     };
   });
-  const [busy, setBusy] = useState<'save' | 'publish' | 'reload' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'publish' | 'reload' | 'proposal' | null>(null);
   // UI-2: Graph first, unless the person last chose another tab here.
   const [tab, setTab] = useState<string>(lastEditorTab);
   /** Bumped when the text is replaced from outside the editor (a reload). */
@@ -379,7 +384,26 @@ function EditorSession({
   // The server is the authority: a 403 (project role) or git_managed answer
   // turns the matching action off even when the token's scopes allow it.
   const [refused, setRefused] = useState({ write: false, publish: false });
-  const readOnly = !scopeWrite || gitManaged || refused.write || checkingOrigin;
+  const git = useEditorGitStatus(
+    project?.id ?? '',
+    runbookId ?? '',
+    Boolean(project && runbookId && runbook && !runbook.archived && scopePublish),
+  );
+  const repository = git.data?.target;
+  const openProposal = git.data?.proposal;
+  const detached = git.data?.detachment;
+  const [working, setWorking] = useState<{ etag: string | null; proposalId?: string } | null>(null);
+  const [proposalRefused, setProposalRefused] = useState(false);
+  const [proposalStale, setProposalStale] = useState(false);
+  const pendingProposal = useRef<{
+    etag: string;
+    body: Schemas['GitProposalRequest'];
+    key: string;
+  } | null>(null);
+  const canPropose = Boolean(repository && scopePublish && !proposalRefused && !runbook?.archived);
+  const readOnly = gitManaged
+    ? !working || !canPropose
+    : !scopeWrite || refused.write || checkingOrigin;
   const canPublish = !isNew && scopePublish && !gitManaged && !refused.publish && !checkingOrigin;
 
   const compiled = useCompiler(source, {
@@ -584,6 +608,146 @@ function EditorSession({
       return null;
     }
   }
+
+  async function beginProposal(preserveText = false) {
+    if (!runbookId || runbook?.latest_version == null || busy) return;
+    setBusy('proposal');
+    try {
+      const loaded = openProposal
+        ? await proposalSource(runbookId, openProposal.proposal_id)
+        : await publishedSource(runbookId, runbook.latest_version);
+      if (
+        openProposal &&
+        'proposal' in loaded &&
+        !['open', 'pr_opened'].includes(loaded.proposal.state)
+      ) {
+        await git.refetch();
+        setNotice({
+          tone: 'alert',
+          text: 'The proposal has closed. Try opening a new working draft.',
+        });
+        return;
+      }
+      setWorking({ etag: loaded.etag, proposalId: openProposal?.proposal_id });
+      setBase((previous) => ({ ...previous, source: loaded.source }));
+      if (!preserveText) {
+        setSource(loaded.source);
+        setResetKey((key) => key + 1);
+        history.reset();
+      }
+      setProposalStale(false);
+      setNotice(null);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) setProposalRefused(true);
+      setNotice({ tone: 'alert', text: 'The Git working draft could not be loaded.' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function propose() {
+    if (!runbookId || !runbook || !canPropose || busy) return;
+    setBusy('proposal');
+    let text = source;
+    try {
+      let input: Schemas['GitProposalSource'];
+      let etag = base.etag;
+      let proposalId = openProposal?.proposal_id;
+      if (gitManaged) {
+        if (!working || proposalStale) return;
+        input = { kind: 'managed', source: text };
+        etag = working.etag;
+        proposalId = working.proposalId;
+      } else if (detached) {
+        if (runbook.latest_version == null) return;
+        const version = await publishedSource(runbookId, runbook.latest_version);
+        input = { kind: 'version', version_id: version.versionId };
+        etag = version.etag;
+        text = version.source;
+      } else {
+        if (dirty) return;
+        input = { kind: 'draft' };
+      }
+      if (!gitManaged && openProposal) {
+        const current = await proposalSource(runbookId, openProposal.proposal_id);
+        if (current.proposal.row_revision !== openProposal.row_revision) {
+          await git.refetch();
+          setNotice({
+            tone: 'alert',
+            text: 'The proposal changed. Check its refreshed status before trying again.',
+          });
+          return;
+        }
+        etag = current.etag;
+      }
+      if (!etag) {
+        setNotice({
+          tone: 'alert',
+          text: 'The source has no revision tag. Reload it before proposing.',
+        });
+        return;
+      }
+      const body = {
+        source: input,
+        summary: proposalLabel + ' for ' + runbook.slug,
+        proposal_id: proposalId,
+      };
+      const last = pendingProposal.current;
+      const key =
+        last?.etag === etag && JSON.stringify(last.body) === JSON.stringify(body)
+          ? last.key
+          : newActionId();
+      pendingProposal.current = { etag, body, key };
+      const saved = await submitGitProposal(runbookId, etag, body, key);
+      pendingProposal.current = null;
+      if (gitManaged) {
+        setWorking({ etag: saved.etag, proposalId: saved.proposal.proposal_id });
+        setBase((previous) => ({ ...previous, source: text }));
+      }
+      setNotice({ tone: 'status', text: `Proposal revision ${saved.proposal.revision} saved.` });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.gitStatus(project?.id ?? '') });
+    } catch (error) {
+      if (isDefinitive(error)) pendingProposal.current = null;
+      if (error instanceof ApiError) {
+        if (error.status === 403) setProposalRefused(true);
+        if (error.status === 422) {
+          setServer({
+            source: text,
+            revision: base.revision,
+            diagnostics: problemDiagnostics(error),
+          });
+          setNotice({ tone: 'alert', text: 'Fix the reported problems before proposing.' });
+          return;
+        }
+        if ([409, 412].includes(error.status)) {
+          if (gitManaged) setProposalStale(true);
+          if (!gitManaged && !detached && !openProposal && error.status === 412)
+            setConflict({ action: 'save' });
+          await Promise.all([
+            git.refetch(),
+            queryClient.invalidateQueries({ queryKey: queryKeys.runbook(runbookId), exact: true }),
+          ]);
+          setNotice({
+            tone: 'alert',
+            text:
+              error.code === 'git_sync.base_changed'
+                ? 'The Git base changed or is missing. Import the current repository folder before trying again. Your text is still here.'
+                : 'The proposal or its source changed. Check the latest revision before trying again. Your text is still here.',
+          });
+          return;
+        }
+      }
+      setNotice({ tone: 'alert', text: 'The proposal could not be saved. Try again.' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const proposalLabel = gitManaged
+    ? 'Propose change'
+    : detached
+      ? 'Propose this version'
+      : 'Add to repository';
 
   function savedNotice(saved: Base, count: number): Notice {
     return {
@@ -939,9 +1103,9 @@ function EditorSession({
           </span>
         }
         actions={
-          readOnly && !canPublish ? undefined : (
+          readOnly && !canPublish && !canPropose ? undefined : (
             <>
-              {readOnly ? null : (
+              {readOnly || gitManaged ? null : (
                 <Button
                   variant={isNew ? 'primary' : 'secondary'}
                   disabled={!canSave || busy !== null}
@@ -950,6 +1114,22 @@ function EditorSession({
                   {busy === 'save' ? 'Saving…' : 'Save draft'}
                 </Button>
               )}
+              {canPropose ? (
+                <Button
+                  variant={gitManaged ? 'primary' : 'secondary'}
+                  disabled={
+                    busy !== null ||
+                    (gitManaged
+                      ? working !== null && (!dirty || proposalStale)
+                      : detached
+                        ? runbook?.latest_version == null
+                        : dirty)
+                  }
+                  onClick={() => void (gitManaged && !working ? beginProposal() : propose())}
+                >
+                  {gitManaged && !working ? 'Edit proposal draft' : proposalLabel}
+                </Button>
+              ) : null}
               {canPublish ? (
                 <Button
                   disabled={dirty || busy !== null || !base.etag}
@@ -963,6 +1143,27 @@ function EditorSession({
           )
         }
       />
+
+      {openProposal ? (
+        <p className="mb-3 text-sm">
+          <ProposalDelivery proposal={openProposal} />
+        </p>
+      ) : null}
+      {gitManaged && working && proposalStale ? (
+        <div className="mb-3 grid gap-2 text-sm">
+          <p>
+            Compare your edits with the current Git version or proposal before submitting again.
+          </p>
+          <Button
+            className="w-fit"
+            variant="secondary"
+            disabled={busy !== null}
+            onClick={() => void beginProposal(true)}
+          >
+            Keep my text and use the current revision
+          </Button>
+        </div>
+      ) : null}
 
       {readOnly ? (
         <p className="mb-4 rounded-md border border-border p-3 text-sm" data-testid="read-only">
@@ -984,9 +1185,20 @@ function EditorSession({
                         )
                       )
                         return;
-                      void detachFromGit(runbookId).then(() =>
-                        queryClient.invalidateQueries({ queryKey: queryKeys.runbook(runbookId) }),
-                      );
+                      void detachFromGit(runbookId)
+                        .then(() =>
+                          Promise.all([
+                            queryClient.invalidateQueries({
+                              queryKey: queryKeys.runbook(runbookId),
+                            }),
+                            queryClient.invalidateQueries({
+                              queryKey: queryKeys.gitStatus(project?.id ?? ''),
+                            }),
+                          ]),
+                        )
+                        .catch(() =>
+                          setNotice({ tone: 'alert', text: 'This runbook could not be detached.' }),
+                        );
                     }}
                   >
                     Edit here instead
@@ -1008,7 +1220,9 @@ function EditorSession({
             ? 'Not saved yet. Saving creates the runbook as a draft; publishing is separate.'
             : dirty
               ? 'Unsaved changes.'
-              : `Saved, revision ${base.revision}.`}
+              : gitManaged && working
+                ? 'Working draft for Git.'
+                : `Saved, revision ${base.revision}.`}
           {dirty && canPublish ? <span id={publishHintId}> Save before publishing.</span> : null}
         </p>
         <p data-testid="step-budget">

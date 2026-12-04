@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { root } from '../scripts/dev-stack.mjs';
 import { ALLOWED } from './allowlist.mjs';
 import { normalize } from './normalize.mjs';
+import { gitSyncScenario } from './git-sync.mjs';
 import { scenario } from './scenario.mjs';
 import { startNative, startWorkers } from './targets.mjs';
 
@@ -81,7 +82,11 @@ function client(target, receiver) {
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
     const headers = {};
     const token = opts.token === undefined ? target.pat : opts.token;
-    if (token) headers.authorization = `Bearer ${token}`;
+    if (opts.session) {
+      headers.cookie = opts.session;
+      headers.origin = target.origin;
+      headers['x-runbook-csrf'] = '1';
+    } else if (token) headers.authorization = `Bearer ${token}`;
     if (opts.ifMatch) headers['if-match'] = opts.ifMatch;
     if (method !== 'GET' && method !== 'HEAD') {
       const key = opts.key ?? opts.label;
@@ -89,7 +94,7 @@ function client(target, receiver) {
       headers['idempotency-key'] = keys.get(key) ?? key.replace(/[^a-z0-9]+/gi, '-');
     }
     if (opts.body !== undefined) headers['content-type'] = 'application/json';
-    const response = await fetch(url, {
+    const response = await (target.fetch ?? fetch)(url, {
       method,
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
@@ -136,6 +141,7 @@ function client(target, receiver) {
     });
   }
   return {
+    browserSession: target.browserSession,
     org: target.org,
     service: target.service,
     project: target.project,
@@ -204,7 +210,7 @@ function differences(a, b, path = '') {
   return [...keys].flatMap((k) => differences(a[k], b[k], path ? `${path}.${k}` : k));
 }
 
-async function runOn(start, name) {
+async function runOn(start, name, flow = scenario) {
   const received = [];
   const server = createServer((req, res) => {
     req.resume();
@@ -221,7 +227,7 @@ async function runOn(start, name) {
   try {
     const t = client(target, receiver);
     try {
-      await scenario(t);
+      await flow(t);
       if (/synthetic-core-oauth-code|synthetic_CORE_OAUTH_STATE/.test(target.logs())) {
         throw new Error('runner OAuth callback query leaked to the server log');
       }
@@ -231,7 +237,7 @@ async function runOn(start, name) {
       throw new Error(`${name}: the scenario stopped after ${t.records.length} calls (${name}.partial.json): ${error.message}`);
     }
     // Cloud-only routes: absent, as any unknown path.
-    for (const [method, template] of CLOUD_ONLY) {
+    for (const [method, template] of flow === scenario ? CLOUD_ONLY : []) {
       const path = template.replace(/\{(\w+)\}/g, (_, n) => `${n}_00000000000000000000000000`);
       const r = await fetch(new URL(path, target.origin), {
         method,
@@ -261,9 +267,13 @@ async function main() {
   const out = join(root, 'contract', '.out');
   await mkdir(out, { recursive: true });
   const native = await runOn(() => startNative({ databaseUrl, log }), 'native');
+  const workers = await runOn(() => startWorkers({ log }), 'workers');
+  const nativeGit = await runOn(() => startNative({ databaseUrl, log, browser: true }), 'native-git', gitSyncScenario);
+  const workersGit = await runOn(() => startWorkers({ log, browser: true }), 'workers-git', gitSyncScenario);
+  native.records.push(...nativeGit.records);
+  workers.records.push(...workersGit.records);
   await writeFile(join(out, 'native.json'), JSON.stringify(native.records, null, 2));
   await writeFile(join(out, 'native.log'), native.logs);
-  const workers = await runOn(() => startWorkers({ log }), 'workers');
   await writeFile(join(out, 'workers.json'), JSON.stringify(workers.records, null, 2));
   await writeFile(join(out, 'workers.log'), workers.logs);
 

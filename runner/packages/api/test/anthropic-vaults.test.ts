@@ -240,6 +240,19 @@ describe.skipIf(!hasTestDatabase)('Anthropic vault storage in runner-api', () =>
       .rejects.toMatchObject({ status: 422, code: 'catalog.invalid' });
   });
 
+  it('lists only the project’s owned vaults for a project credential admin', async () => {
+    const target = '/anthropic/vaults?provider_id=prov&project_id=p';
+    const member = { ...admin, org_role: 'member' } as const;
+    expect(await call('GET', target, undefined, member)).toEqual({ body: { items: [
+      { id: 'vlt_p', kind: 'owned', name: 'default', project_id: 'p', credential_count: 20 },
+      { id: 'vlt_p2', kind: 'owned', name: 'marketing', project_id: 'p', credential_count: 1 },
+    ] } });
+    await expect(call('GET', target, undefined, { ...member, project_roles: { p: 'editor' } }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(call('GET', target, undefined, { ...member, project_roles: { q: 'admin' } }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
   it('vault_routes_relay_to_the_vault_process_and_unlink_never_deletes', async () => {
     // runner-api relays these to the vault process (which holds the key) with the administrator's assertion; the
     // vault process does the Anthropic side (tested there) and never touches a linked vault on unlink.

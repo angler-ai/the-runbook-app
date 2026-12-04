@@ -29,6 +29,11 @@ pub const ALLOWED: &[(RunnerPurpose, &str, &str)] = &[
     ),
     (
         RunnerPurpose::Directory,
+        "POST",
+        runbook_model::APPLY_GROUP_PROJECTS,
+    ),
+    (
+        RunnerPurpose::Directory,
         "PUT",
         "/v1/runner-installs/{ri}/agents/{agent_id}",
     ),
@@ -214,6 +219,9 @@ async fn route<B: Backends>(
 
         template if template.starts_with("/v1/step-runs/{sr}/context/") => {
             crate::runner_context::handle(backends, r, principal, &params["sr"]).await
+        }
+        runbook_model::APPLY_GROUP_PROJECTS => {
+            crate::runners::apply_group_projects(backends, r, principal, &params["proposal"]).await
         }
         "/v1/runner-installs/{ri}/waiting" => grants::waiting(backends, r, principal).await,
         "/v1/runner-installs/{ri}/events" => grants::events(backends, r, principal).await,

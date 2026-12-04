@@ -29,6 +29,7 @@ struct Database {
     tombstones: BTreeMap<ExecutionId, crate::retention::Tombstone>,
     owners: BTreeMap<ExecutionId, TenantScope>,
     catalog: CatalogData,
+    git: memory_git::GitData,
     work_leases: BTreeMap<(TenantScope, WorkId), LeaseRecord>,
     starts: BTreeMap<ExecutionId, crate::start::StartRecord>,
     credential_families:
@@ -1024,3 +1025,874 @@ mod quota {
         }
     }
 }
+
+mod memory_git {
+    use super::*;
+    use crate::{
+        authoring::{
+            AuthoringCommand, AuthoringFactory, AuthoringStore, draft_response, skill_view,
+            sync_response,
+        },
+        catalog::{RunbookOrigin, RunbookRecord, SkillVersion, VersionRecord},
+        directory::{DirectoryError, DirectoryStore, memory::MemoryDirectory},
+        directory_operations::{RequestReplay, StoredResponse},
+        git_sync::{storage::*, *},
+    };
+    use runbook_model::*;
+
+    type ReplayKey = (String, String, String);
+
+    #[derive(Clone, Default)]
+    struct GitProject {
+        batches: BTreeMap<GitBatchId, Batch>,
+        items: BTreeMap<GitBatchId, Vec<Item>>,
+        snapshots: BTreeMap<(GitBatchId, GitItemId), Vec<u8>>,
+        proposals: BTreeMap<GitProposalId, Proposal>,
+        intents: IntentMap,
+        replay: BTreeMap<ReplayKey, (String, Receipt)>,
+        anchors: BTreeMap<RunbookId, (GitImportAnchor, String)>,
+        detached: std::collections::BTreeSet<RunbookId>,
+        authoring_replay: BTreeMap<ReplayKey, (String, StoredResponse)>,
+    }
+
+    #[derive(Clone, Default)]
+    pub(super) struct GitData {
+        projects: BTreeMap<TenantScope, GitProject>,
+        policies: BTreeMap<OrganizationId, GitPublishPolicyView>,
+        audit: Vec<(OrganizationId, Option<ProjectId>, GitMutationContext, Audit)>,
+    }
+
+    /// The memory authoring adapter shares the execution catalog and the
+    /// directory used for authorization. No await separates mutation from
+    /// the revision fence in these Rc-backed adapters.
+    #[derive(Clone)]
+    pub struct MemoryAuthoring {
+        store: MemoryExecutionStore,
+        directory: MemoryDirectory,
+    }
+
+    pub struct MemoryAuthoringCatalog {
+        store: MemoryExecutionStore,
+        directory: MemoryDirectory,
+    }
+
+    impl MemoryAuthoring {
+        pub fn new(store: MemoryExecutionStore, directory: MemoryDirectory) -> Self {
+            Self { store, directory }
+        }
+    }
+
+    async fn fence(
+        directory: &MemoryDirectory,
+        org: &OrganizationId,
+        revision: u64,
+    ) -> GitResult<crate::directory::DirectorySnapshot> {
+        let snapshot = directory.snapshot(org).await.map_err(|error| match error {
+            DirectoryError::NotFound => GitStoreError::NotFound,
+            _ => GitStoreError::Unavailable,
+        })?;
+        if snapshot.revision != revision {
+            return Err(GitStoreError::DirectoryChanged);
+        }
+        Ok(snapshot)
+    }
+
+    async fn fence_project(
+        directory: &MemoryDirectory,
+        scope: &TenantScope,
+        revision: u64,
+    ) -> GitResult<()> {
+        let snapshot = fence(directory, &scope.org_id, revision).await?;
+        if !snapshot.projects.contains_key(&scope.project_id) {
+            return Err(GitStoreError::NotFound);
+        }
+        if snapshot.archived_projects.contains(&scope.project_id) {
+            return Err(GitStoreError::Conflict("project.archived"));
+        }
+        Ok(())
+    }
+
+    impl AuthoringFactory for MemoryAuthoring {
+        type Store = MemoryAuthoringCatalog;
+        fn scoped(&self, scope: TenantScope) -> Self::Store {
+            MemoryAuthoringCatalog {
+                store: self.store.scoped(scope),
+                directory: self.directory.clone(),
+            }
+        }
+        async fn project_for_runbook(
+            &self,
+            org: &OrganizationId,
+            id: &RunbookId,
+        ) -> Result<Option<ProjectId>, StoreError> {
+            let snapshot = self
+                .directory
+                .snapshot(org)
+                .await
+                .map_err(|_| StoreError::NotFound)?;
+            let db = self.store.database.borrow();
+            Ok(snapshot
+                .projects
+                .keys()
+                .find(|project| {
+                    db.catalog
+                        .read_runbook(
+                            &TenantScope {
+                                org_id: org.clone(),
+                                project_id: (*project).clone(),
+                            },
+                            id,
+                        )
+                        .is_some()
+                })
+                .cloned())
+        }
+    }
+
+    fn key(replay: &RequestReplay) -> ReplayKey {
+        (
+            replay.principal.clone(),
+            replay.operation.clone(),
+            replay.key.clone(),
+        )
+    }
+
+    impl AuthoringStore for MemoryAuthoringCatalog {
+        type Catalog = MemoryExecutionStore;
+        fn catalog(&self) -> &Self::Catalog {
+            &self.store
+        }
+
+        async fn catalog_runbooks(&self) -> Result<Vec<RunbookRecord>, StoreError> {
+            Ok(self
+                .store
+                .database
+                .borrow()
+                .catalog
+                .catalog_records(&self.store.scope)
+                .cloned()
+                .collect())
+        }
+
+        async fn version_data(
+            &self,
+            id: &RunbookId,
+            selector: Option<VersionSelector>,
+        ) -> Result<VersionRecord, StoreError> {
+            let view = self.store.resolve_version(id, selector).await?;
+            self.store
+                .version_record(id, &view.runbook_version_id)
+                .await?
+                .ok_or(StoreError::NotFound)
+        }
+
+        async fn skill_versions(&self) -> Result<Vec<SkillVersion>, StoreError> {
+            Ok(self
+                .store
+                .database
+                .borrow()
+                .catalog
+                .portable_rows(&self.store.scope)
+                .skills)
+        }
+
+        async fn commit_authoring(
+            &self,
+            revision: u64,
+            replay: Option<RequestReplay>,
+            command: AuthoringCommand,
+        ) -> Result<StoredResponse, StoreError> {
+            let scope = &self.store.scope;
+            fence_project(&self.directory, scope, revision)
+                .await
+                .map_err(|error| match error {
+                    GitStoreError::NotFound => StoreError::NotFound,
+                    _ => StoreError::InvalidBatch("directory.concurrent_change"),
+                })?;
+            self.store.transaction(|db| {
+                let mut git = db.git.projects.remove(scope).unwrap_or_default();
+                if let Some(r) = &replay
+                    && let Some((digest, response)) = git.authoring_replay.get(&key(r))
+                {
+                    if digest != &payload_digest(r) {
+                        return Err(StoreError::InvalidBatch("request.idempotency_key_reused"));
+                    }
+                    // The cloned transaction must retain the existing Git state.
+                    let response = response.clone();
+                    db.git.projects.insert(scope.clone(), git);
+                    return Ok(response);
+                }
+                let now = self.store.clock.get();
+                let result = match command {
+                    AuthoringCommand::Create {
+                        record,
+                        source,
+                        diagnostics,
+                    } => draft_response(
+                        db.catalog.create_runbook(scope, record, source)?,
+                        diagnostics,
+                        201,
+                    ),
+                    AuthoringCommand::Save {
+                        runbook_id,
+                        revision,
+                        source,
+                        diagnostics,
+                    } => {
+                        let result =
+                            db.catalog
+                                .save_draft(scope, &runbook_id, revision, source.clone())?;
+                        match result {
+                            CommitResult::Conflict => {
+                                return Err(StoreError::InvalidBatch("catalog.draft_conflict"));
+                            }
+                            CommitResult::Committed(next) => draft_response(
+                                crate::publish::draft_view(runbook_id, source, next),
+                                diagnostics,
+                                200,
+                            ),
+                        }
+                    }
+                    AuthoringCommand::Publish {
+                        runbook_id,
+                        revision,
+                        prepared,
+                    } => {
+                        let fresh = prepared.version_id.clone();
+                        let view =
+                            db.catalog
+                                .publish_revision(scope, &runbook_id, revision, *prepared)?;
+                        if view.runbook_version_id == fresh {
+                            outbox(db, scope, &runbook_id, &view, now)?;
+                            let detached = git.detached.contains(&runbook_id)
+                                || historically_detached(db, scope, &runbook_id);
+                            if detached {
+                                let actor = replay
+                                    .as_ref()
+                                    .map_or_else(|| "local".into(), |r| r.principal.clone());
+                                db.git.audit.push((
+                                    scope.org_id.clone(),
+                                    Some(scope.project_id.clone()),
+                                    GitMutationContext {
+                                        directory_revision: revision,
+                                        actor: GitActor {
+                                            kind: "principal".into(),
+                                            id: actor,
+                                        },
+                                        now_ms: now,
+                                    },
+                                    Audit {
+                                        runbook_id: Some(runbook_id),
+                                        ..Audit::new("detached_published")
+                                    },
+                                ));
+                            }
+                        }
+                        response(201, view, None)
+                    }
+                    AuthoringCommand::Skill { version } => {
+                        let name = version.name.clone();
+                        let version = db.catalog.record_skill_version(scope, version);
+                        let latest = db
+                            .catalog
+                            .latest_skills(scope)
+                            .iter()
+                            .find(|s| s.name == name)
+                            .is_some_and(|s| s.hash == version.hash);
+                        response(201, skill_view(version, latest), None)
+                    }
+                    AuthoringCommand::Sync {
+                        ops,
+                        archive,
+                        branch,
+                        commit_sha,
+                    } => {
+                        let mut published = Vec::new();
+                        for op in &ops {
+                            if let Some(record) = &op.create {
+                                db.catalog.create_runbook(
+                                    scope,
+                                    record.clone(),
+                                    op.prepared.source.clone(),
+                                )?;
+                            }
+                            let view = db.catalog.publish_git(
+                                scope,
+                                &op.runbook_id,
+                                (*op.prepared).clone(),
+                                branch.clone(),
+                                commit_sha.clone(),
+                            )?;
+                            if view.runbook_version_id == op.prepared.version_id {
+                                outbox(db, scope, &op.runbook_id, &view, now)?;
+                            }
+                            published.push(view);
+                        }
+                        for (_, id) in &archive {
+                            db.catalog.archive_git(scope, id)?;
+                        }
+                        sync_response(&ops, &published, &archive, branch, commit_sha)
+                    }
+                };
+                if let Some(r) = replay {
+                    git.authoring_replay
+                        .insert(key(&r), (payload_digest(&r), result.clone()));
+                }
+                db.git.projects.insert(scope.clone(), git);
+                Ok(result)
+            })
+        }
+    }
+
+    fn historically_detached(db: &Database, scope: &TenantScope, id: &RunbookId) -> bool {
+        db.catalog
+            .list_versions(scope, id)
+            .unwrap_or_default()
+            .iter()
+            .any(|view| {
+                db.catalog
+                    .version_record(scope, id, &view.runbook_version_id)
+                    .is_some_and(|version| version.branch.is_some() || version.commit_sha.is_some())
+            })
+    }
+
+    fn outbox(
+        db: &mut Database,
+        scope: &TenantScope,
+        id: &RunbookId,
+        view: &PublishedVersionView,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let record = db
+            .catalog
+            .read_runbook(scope, id)
+            .ok_or(StoreError::NotFound)?;
+        let event = crate::webhooks::published_event(id, &record.slug, view, now);
+        db.project_outbox
+            .insert((scope.clone(), event.event_id.clone()), event);
+        Ok(())
+    }
+
+    impl GitSyncFactory for MemoryAuthoring {}
+
+    impl GitPolicyStore for MemoryAuthoring {
+        async fn git_policy(&self, org: &OrganizationId) -> GitResult<GitPublishPolicyView> {
+            Ok(self
+                .store
+                .database
+                .borrow()
+                .git
+                .policies
+                .get(org)
+                .copied()
+                .unwrap_or_default())
+        }
+        async fn set_git_policy(
+            &self,
+            org: &OrganizationId,
+            context: GitMutationContext,
+            expected: u64,
+            mode: GitPublishMode,
+        ) -> GitResult<GitPublishPolicyView> {
+            fence(&self.directory, org, context.directory_revision).await?;
+            let mut db = self.store.database.borrow_mut();
+            let policy = db.git.policies.entry(org.clone()).or_default();
+            if policy.revision != expected {
+                return Err(GitStoreError::PreconditionFailed);
+            }
+            *policy = GitPublishPolicyView {
+                mode,
+                revision: expected.checked_add(1).ok_or(GitStoreError::Unavailable)?,
+            };
+            let result = *policy;
+            db.git.audit.push((
+                org.clone(),
+                None,
+                context,
+                Audit {
+                    disposition: Some(label(&mode)),
+                    details: Some(serde_json::json!({"revision": result.revision})),
+                    ..Audit::new("policy_changed")
+                },
+            ));
+            Ok(result)
+        }
+    }
+
+    impl GitProject {
+        fn project(&self, db: &Database, scope: &TenantScope) -> GitResult<Project> {
+            let mut catalog = Catalog::new();
+            for record in db.catalog.catalog_records(scope) {
+                let id = &record.runbook_id;
+                let draft = db
+                    .catalog
+                    .get_draft(scope, id)
+                    .ok_or(GitStoreError::Unavailable)?;
+                let version = db
+                    .catalog
+                    .resolve_version(scope, id, None)
+                    .ok()
+                    .map(|v| v.runbook_version_id);
+                let facts = GitCatalogFacts {
+                    runbook_id: id.clone(),
+                    version_id: version,
+                    origin: record.origin,
+                    archived: record.archived,
+                    draft_revision: u64::from(draft.revision),
+                    draft_digest: git_digest(draft.source.as_bytes()),
+                    last_import: self.anchors.get(id).map(|(anchor, _)| anchor.clone()),
+                };
+                catalog.insert(
+                    record.slug.clone(),
+                    CatalogRow {
+                        record: record.clone(),
+                        facts,
+                        detached: self.detached.contains(id)
+                            || record.origin == RunbookOrigin::Ui
+                                && historically_detached(db, scope, id),
+                    },
+                );
+            }
+            Ok(Project {
+                batches: self.batches.clone(),
+                proposals: self.proposals.clone(),
+                intents: self.intents.clone(),
+                catalog,
+                policy: db
+                    .git
+                    .policies
+                    .get(&scope.org_id)
+                    .copied()
+                    .unwrap_or_default(),
+            })
+        }
+
+        fn items(&self, id: &GitBatchId) -> GitResult<&[Item]> {
+            self.items
+                .get(id)
+                .map(Vec::as_slice)
+                .ok_or(GitStoreError::NotFound)
+        }
+
+        fn result(&self, receipt: Receipt, project: &ProjectId) -> GitResult<GitCommitResult> {
+            Ok(GitCommitResult::Committed(match receipt {
+                Receipt::Push(id) => self
+                    .batches
+                    .get(&id)
+                    .ok_or(GitStoreError::NotFound)?
+                    .response(project, self.items(&id)?),
+                Receipt::Response(response) => response,
+            }))
+        }
+
+        fn promote(
+            &mut self,
+            db: &mut Database,
+            scope: &TenantScope,
+            batch: &Batch,
+            now: i64,
+        ) -> Result<(), StoreError> {
+            let items = self
+                .items
+                .get_mut(&batch.batch_id)
+                .ok_or(StoreError::NotFound)?;
+            review_items_complete(batch, items)
+                .map_err(|_| StoreError::Backend("git_sync.incomplete_plan"))?;
+            for item in items {
+                let id = &item.planned_runbook_id;
+                if item.action == GitSyncAction::Archive {
+                    db.catalog.archive_git(scope, id)?;
+                    continue;
+                }
+                let source = item.source_ref.clone().ok_or(StoreError::NotFound)?;
+                let p = item
+                    .prepared(source.clone())
+                    .map_err(|_| StoreError::Backend("git_sync.invalid_item"))?;
+                let bytes = self
+                    .snapshots
+                    .get(&(batch.batch_id.clone(), item.item_id.clone()))
+                    .ok_or(StoreError::NotFound)?;
+                if crate::portable::sha256(bytes) != p.snapshot_digest
+                    || bytes.len() as u64 != p.snapshot_size
+                {
+                    return Err(StoreError::Backend("git_sync.invalid_snapshot"));
+                }
+                if item.action == GitSyncAction::Create {
+                    db.catalog.create_runbook(
+                        scope,
+                        RunbookRecord {
+                            runbook_id: id.clone(),
+                            slug: item.slug.clone(),
+                            origin: RunbookOrigin::Git,
+                            archived: false,
+                        },
+                        source.clone(),
+                    )?;
+                }
+                let refresh = item
+                    .expected_catalog
+                    .as_ref()
+                    .is_none_or(|f| refresh_draft(&f.draft_digest, item));
+                let fresh = p.version_id.clone();
+                let digest = p.snapshot_digest;
+                let view = db.catalog.publish_git_guarded(
+                    scope,
+                    id,
+                    p,
+                    (batch.branch.clone(), batch.commit_sha.clone()),
+                    refresh,
+                )?;
+                if view.runbook_version_id == fresh {
+                    db.blobs
+                        .entry((scope.clone(), snapshot_key(digest)))
+                        .or_insert_with(|| vec![bytes.clone()]);
+
+                    outbox(db, scope, id, &view, now)?;
+                }
+                let anchor = item
+                    .anchor(batch)
+                    .map_err(|_| StoreError::Backend("git_sync.invalid_anchor"))?;
+                self.anchors.insert(id.clone(), (anchor, source));
+                self.detached.remove(id);
+                item.published_version_id = Some(view.runbook_version_id);
+                item.published_version_number = Some(view.runbook_version.get());
+            }
+            Ok(())
+        }
+    }
+
+    impl MemoryAuthoringCatalog {
+        fn git_read<T>(
+            &self,
+            read: impl FnOnce(&Database, &GitProject, &TenantScope) -> GitResult<T>,
+        ) -> GitResult<T> {
+            let scope = &self.store.scope;
+            let db = self.store.database.borrow();
+            let empty = GitProject::default();
+            read(&db, db.git.projects.get(scope).unwrap_or(&empty), scope)
+        }
+    }
+
+    impl GitSyncStore for MemoryAuthoringCatalog {
+        async fn git_catalog_facts(&self, id: &RunbookId) -> GitResult<GitCatalogFacts> {
+            self.git_read(|db, g, scope| Ok(g.project(db, scope)?.row(id)?.facts.clone()))
+        }
+        async fn git_import_source(&self, anchor: &GitImportAnchor) -> GitResult<String> {
+            self.git_read(|_, g, _| {
+                g.anchors
+                    .values()
+                    .find(|(a, _)| a.source_digest == anchor.source_digest)
+                    .map(|(_, s)| s.clone())
+                    .ok_or(GitStoreError::NotFound)
+            })
+        }
+        async fn git_status(&self, query: &GitStatusQuery) -> GitResult<GitStatusView> {
+            self.git_read(|db, g, scope| g.project(db, scope)?.status(query, scope))
+        }
+        async fn git_reviews(&self, page: &GitPage) -> GitResult<DirectoryPage<GitReviewSummary>> {
+            self.git_read(|db, g, scope| g.project(db, scope)?.reviews(scope, page))
+        }
+        async fn git_review(&self, id: &GitBatchId) -> GitResult<GitReviewView> {
+            self.git_read(|db, g, scope| {
+                let batch = g.batches.get(id).ok_or(GitStoreError::NotFound)?;
+                let mut view = batch.view(&scope.project_id, g.items(id)?);
+                view.review = g.project(db, scope)?.summary(batch, &scope.project_id);
+                Ok(view)
+            })
+        }
+        async fn git_review_item(
+            &self,
+            id: &GitBatchId,
+            slug: &str,
+        ) -> GitResult<GitReviewItemView> {
+            self.git_read(|_, g, _| {
+                let batch = g.batches.get(id).ok_or(GitStoreError::NotFound)?;
+                let item = g
+                    .items(id)?
+                    .iter()
+                    .find(|item| item.slug == slug)
+                    .ok_or(GitStoreError::NotFound)?;
+                if batch.baseline_ref.is_none() {
+                    return Err(GitStoreError::BodiesExpired);
+                }
+                Ok(item.detail(
+                    batch.state,
+                    item.baseline_source_ref.clone(),
+                    item.source_ref.clone(),
+                ))
+            })
+        }
+        async fn git_proposal(
+            &self,
+            runbook: &RunbookId,
+            id: &GitProposalId,
+        ) -> GitResult<GitProposalWork> {
+            self.git_read(|db, g, scope| {
+                let record = db
+                    .catalog
+                    .read_runbook(scope, runbook)
+                    .ok_or(GitStoreError::NotFound)?;
+                let p = g
+                    .proposals
+                    .get(id)
+                    .filter(|p| &p.runbook_id == runbook)
+                    .ok_or(GitStoreError::NotFound)?;
+                Ok(GitProposalWork {
+                    proposal: p.view(&record.slug),
+                    source: p.source_ref.clone().ok_or(GitStoreError::BodiesExpired)?,
+                })
+            })
+        }
+        async fn git_proposals(
+            &self,
+            target: &GitTarget,
+            page: &GitPage,
+        ) -> GitResult<DirectoryPage<GitProposalWork>> {
+            self.git_read(|db, g, scope| {
+                let page = g.project(db, scope)?.proposals(scope, target, page)?;
+                let items = page
+                    .items
+                    .into_iter()
+                    .map(|proposal| {
+                        let source = g
+                            .proposals
+                            .get(&proposal.proposal_id)
+                            .and_then(|p| p.source_ref.clone())
+                            .ok_or(GitStoreError::BodiesExpired)?;
+                        Ok(GitProposalWork { proposal, source })
+                    })
+                    .collect::<GitResult<_>>()?;
+                Ok(DirectoryPage {
+                    items,
+                    next_cursor: page.next_cursor,
+                })
+            })
+        }
+        async fn commit_git(
+            &self,
+            context: GitMutationContext,
+            replay: RequestReplay,
+            command: GitProjectCommand,
+        ) -> GitResult<GitCommitResult> {
+            let scope = &self.store.scope;
+            let variables = if command.may_check_review_dependencies() {
+                use crate::directory_operations::DirectoryOperations;
+                Some(
+                    self.directory
+                        .project_variables(&scope.org_id, &scope.project_id)
+                        .await
+                        .map_err(|_| GitStoreError::Unavailable)?
+                        .variables,
+                )
+            } else {
+                None
+            };
+            fence_project(&self.directory, scope, context.directory_revision).await?;
+            let fail = Cell::new(GitStoreError::Unavailable);
+            let rollback = |error| {
+                fail.set(error);
+                StoreError::Backend("git_sync.rollback")
+            };
+            self.store
+                .transaction(|db| {
+                    let mut git = db.git.projects.remove(scope).unwrap_or_default();
+                    let prior = git
+                        .replay
+                        .get(&key(&replay))
+                        .map(|(digest, receipt)| {
+                            if digest != &payload_digest(&replay) {
+                                return Err(GitStoreError::IdempotencyKeyReused);
+                            }
+                            Ok(receipt.clone())
+                        })
+                        .transpose()
+                        .map_err(rollback)?;
+                    let dependencies_changed = |batch: &Batch| {
+                        let dependencies = ReviewDependencies::new(
+                            variables.clone().unwrap_or_default(),
+                            db.catalog.latest_skills(scope),
+                        )?;
+                        for item in git.items[&batch.batch_id]
+                            .iter()
+                            .filter(|item| item.action != GitSyncAction::Archive)
+                        {
+                            let snapshot = git
+                                .snapshots
+                                .get(&(batch.batch_id.clone(), item.item_id.clone()))
+                                .ok_or(GitStoreError::Unavailable)?;
+                            if !dependencies.matches(snapshot)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    };
+                    let mut m = match (&prior, command) {
+                        (
+                            Some(Receipt::Push(batch)),
+                            GitProjectCommand::Submit { submission, .. },
+                        ) if !submission.merge_observations.is_empty() => git
+                            .project(db, scope)
+                            .map_err(rollback)?
+                            .observe_replay(&submission, batch, context.now_ms),
+                        (Some(receipt), _) => {
+                            let result = git.result(receipt.clone(), &scope.project_id);
+                            db.git.projects.insert(scope.clone(), git);
+                            return Ok(result);
+                        }
+                        (None, command) => {
+                            let project = git.project(db, scope).map_err(rollback)?;
+                            let dependencies_changed = project
+                                .pending_dependency_check(&command)
+                                .map(dependencies_changed)
+                                .transpose()
+                                .map_err(rollback)?
+                                .unwrap_or(false);
+                            project
+                                .plan(&context, command, &scope.project_id, dependencies_changed)
+                                .map_err(rollback)?
+                        }
+                    };
+                    if let Effect::Promote(batch) = &m.effect
+                        && dependencies_changed(batch).map_err(rollback)?
+                    {
+                        m = Mutation::stale_decision(
+                            &git.batches[&batch.batch_id],
+                            GitSupersedeCause::CatalogChanged,
+                            context.now_ms,
+                        );
+                    }
+                    for b in m.batches {
+                        git.batches.insert(b.batch_id.clone(), b);
+                    }
+                    match m.effect {
+                        Effect::None => {}
+                        Effect::Stage(batch, plan) => {
+                            let mut items = Vec::new();
+                            for item in &plan.items {
+                                if let Some(p) = &item.publication {
+                                    if crate::portable::sha256(&p.snapshot) != p.snapshot_digest
+                                        || p.snapshot.len() as u64 != p.snapshot_size
+                                    {
+                                        return Err(rollback(GitStoreError::Unavailable));
+                                    }
+                                    git.snapshots.insert(
+                                        (batch.batch_id.clone(), item.item_id.clone()),
+                                        p.snapshot.clone(),
+                                    );
+                                }
+                                items.push(Item::new(
+                                    &batch,
+                                    item,
+                                    item.publication.as_ref().map(|p| p.source.clone()),
+                                    item.baseline_source.clone(),
+                                ));
+                            }
+                            git.items.insert(batch.batch_id.clone(), items);
+                            if batch.state != GitSyncState::Pending {
+                                git.promote(db, scope, &batch, context.now_ms)?;
+                            }
+                        }
+                        Effect::Promote(batch) => git.promote(db, scope, &batch, context.now_ms)?,
+                        Effect::Detach(id) => {
+                            db.catalog.detach_git(scope, &id)?;
+                            git.detached.insert(id);
+                        }
+                        Effect::ProposalSource(id, source) => {
+                            let p = m
+                                .proposals
+                                .iter_mut()
+                                .find(|p| p.proposal_id == id)
+                                .ok_or(StoreError::NotFound)?;
+                            p.source_ref = Some(source);
+                        }
+                    }
+                    for p in m.proposals {
+                        git.proposals.insert(p.proposal_id.clone(), p);
+                    }
+                    for audit in m.audit {
+                        if audit.action == "delivery_intent"
+                            && let (Some(id), Some(details)) = (&audit.proposal_id, &audit.details)
+                        {
+                            let intent: GitDeliveryRevision =
+                                serde_json::from_value(details.clone())
+                                    .map_err(|_| StoreError::Backend("git_sync.invalid_intent"))?;
+                            git.intents
+                                .insert((id.clone(), intent.revision), intent.source_digest);
+                        }
+                        db.git.audit.push((
+                            scope.org_id.clone(),
+                            Some(scope.project_id.clone()),
+                            context.clone(),
+                            audit,
+                        ));
+                    }
+                    self.store.checkpoint(WriteStage::Events)?;
+                    if prior.is_none()
+                        && let Some(receipt) = &m.receipt
+                    {
+                        git.replay
+                            .insert(key(&replay), (payload_digest(&replay), receipt.clone()));
+                    }
+                    let result = if let Some(error) = m.conflict {
+                        Err(error)
+                    } else if let Some(receipt) = prior.or(m.receipt) {
+                        git.result(receipt, &scope.project_id)
+                    } else {
+                        Ok(GitCommitResult::PlanRequired)
+                    };
+                    db.git.projects.insert(scope.clone(), git);
+                    Ok(result)
+                })
+                .map_err(|_| fail.get())?
+        }
+    }
+
+    impl GitRetentionStore for MemoryAuthoring {
+        async fn expire_git_bodies(
+            &self,
+            now_ms: i64,
+            limit: std::num::NonZeroU32,
+        ) -> GitResult<u32> {
+            let mut db = self.store.database.borrow_mut();
+            let mut count = 0;
+            for g in db.git.projects.values_mut() {
+                for b in g.batches.values_mut().filter(|b| {
+                    b.bodies_expire_at_ms
+                        .is_some_and(|deadline| deadline <= now_ms)
+                }) {
+                    if count == limit.get() {
+                        return Ok(count);
+                    }
+                    b.bodies_expire_at_ms = None;
+                    b.manifest_ref = None;
+                    b.baseline_ref = None;
+                    if let Some(items) = g.items.get_mut(&b.batch_id) {
+                        for item in items {
+                            g.snapshots
+                                .remove(&(b.batch_id.clone(), item.item_id.clone()));
+                            item.source_ref = None;
+                            item.baseline_source_ref = None;
+                            item.pins = None;
+                            item.expected_catalog = None;
+                        }
+                    }
+                    count += 1;
+                }
+                for p in g.proposals.values_mut().filter(|p| {
+                    p.bodies_expire_at_ms
+                        .is_some_and(|deadline| deadline <= now_ms)
+                }) {
+                    if count == limit.get() {
+                        return Ok(count);
+                    }
+                    p.bodies_expire_at_ms = None;
+                    p.source_ref = None;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        }
+    }
+}
+
+pub use memory_git::{MemoryAuthoring, MemoryAuthoringCatalog};

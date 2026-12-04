@@ -400,6 +400,8 @@ pub struct UserAssertionClaims {
     pub session_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_mfa: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_projects_approval: Option<GroupProjectsApproval>,
     pub iss: String,
     /// `runner:<install id>`.
     pub aud: String,
@@ -424,6 +426,13 @@ pub struct UserAssertionClaims {
     pub htu: String,
     /// base64url SHA-256 of the body.
     pub bh: String,
+}
+
+/// The core-owned group access change reviewed in this browser approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupProjectsApproval {
+    pub group: runbook_model::RunnerGroupId,
+    pub change: runbook_model::RunnerGroupProjectsRequest,
 }
 
 /// base64url (no padding) SHA-256 of a request body: [`UserAssertionClaims::bh`].

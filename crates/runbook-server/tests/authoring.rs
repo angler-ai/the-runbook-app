@@ -758,6 +758,18 @@ async fn authoring_routes_cross_native_transport() {
         config.authoring.skill_bytes = 4096;
         let worker = runbook_server::http::Worker::start(config).unwrap();
         let router = runbook_server::http::router(worker.client());
+        let status = router
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/v1/projects/project-1/git/status")
+                    .header("authorization", format!("Bearer {}", token(1)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.status(), 200);
         let r = router
             .clone()
             .oneshot(
@@ -1284,3 +1296,6 @@ async fn sync_dry_run_needs_only_read_access() {
     })
     .await;
 }
+
+#[path = "authoring/git_sync.rs"]
+mod git_sync;

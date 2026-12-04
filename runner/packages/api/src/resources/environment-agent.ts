@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { environmentCredentialId } from '@runbook/runner-shared/credential-source';
 import { HttpError } from '@runbook/runner-shared/http';
 import { validateEgress, type AgentConfig } from './agents.ts';
 import { environmentPin, sizes } from './environments.ts';
@@ -40,9 +41,13 @@ export async function applyEnvironment(db: pg.PoolClient, org: string, input: Re
     invalid('limits.max_run_cost_usd');
   if (env.egress && egress?.some((entry) => !env.egress?.some((rule) =>
     rule.host === entry.host && (rule.label === 'write' || entry.label === 'read')))) invalid('egress');
-  for (const credential_id of new Set(Object.values(env.credential_env))) {
-    if (!config.credentials.some((item) => item.credential_id === credential_id && item.delivery === 'proxy')) {
+  for (const entry of Object.values(env.credential_env)) {
+    const binding = config.credentials.find((item) => item.credential_id === environmentCredentialId(entry) && item.delivery === 'proxy');
+    if (!binding) {
       throw new HttpError(422, 'agent.environment_credential_required', 'select the environment credentials with proxy delivery');
+    }
+    if (typeof entry !== 'string' && binding.env_value !== true) {
+      throw new HttpError(422, 'agent.file_value_required', 'secret file delivery requires a project admin to enable real-value delivery for the credential');
     }
   }
   config.environment_id = pin.id;

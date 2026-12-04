@@ -822,3 +822,41 @@ async fn copy_blobs_moves_postgres_blobs_to_object_storage() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_retention_failure_does_not_stop_blob_sweep() {
+    with_factory(async |f| {
+        // Force the retention statement to fail while the blob catalog stays usable.
+        f.admin
+            .client()
+            .batch_execute(
+                "CREATE FUNCTION runbook.fail_git_expiration() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'injected git retention failure'; END $$;
+             CREATE TRIGGER fail_git_expiration BEFORE UPDATE ON runbook.git_sync_item
+             FOR EACH STATEMENT EXECUTE FUNCTION runbook.fail_git_expiration()",
+            )
+            .await
+            .unwrap();
+        let storage = Arc::new(ObjectStorage::new(Arc::new(InMemory::new()), "runbook/"));
+        let tenant = scope(1);
+        let key = BlobKey::Execution {
+            execution_id: runbook_store_conformance::catalog::id(1),
+            name: "crash-orphan".into(),
+        };
+        let path = storage.path(&tenant, &key, &runbook_core::portable::sha256(b"orphan"));
+        storage
+            .store
+            .put(&path, b"orphan".as_slice().into())
+            .await
+            .unwrap();
+        let store = f
+            .fresh_store(tenant)
+            .await
+            .with_objects(Some(storage.clone()));
+        assert_eq!(store.sweep_blobs(std::time::Duration::ZERO).await?, 1);
+        assert!(storage.store.get(&path).await.is_err());
+        Ok(())
+    })
+    .await;
+}

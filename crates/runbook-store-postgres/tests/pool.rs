@@ -128,14 +128,26 @@ async fn readiness_replaces_a_connection_that_stopped_responding() {
     let result = AssertUnwindSafe(async {
         let url = std::env::var("DATABASE_URL").unwrap();
         let target: tokio_postgres::Config = url.parse().unwrap();
-        let [tokio_postgres::config::Host::Tcp(host)] = target.get_hosts() else {
-            panic!("the reconnect fixture needs a single TCP endpoint");
+        // A URL can also include Unix socket hosts. The blackhole proxy
+        // connects to the first TCP endpoint, regardless of those entries.
+        let (index, host) = target
+            .get_hosts()
+            .iter()
+            .enumerate()
+            .find_map(|(index, host)| match host {
+                tokio_postgres::config::Host::Tcp(host) => Some((index, host.clone())),
+                #[cfg(unix)]
+                tokio_postgres::config::Host::Unix(_) => None,
+            })
+            .expect("the reconnect fixture needs a TCP endpoint");
+        let port = match target.get_ports() {
+            [] => 5432,
+            [port] => *port,
+            ports => ports[index],
         };
-        let port = target.get_ports().first().copied().unwrap_or(5432);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (blackhole, mut first) = watch::channel(());
-        let host = host.clone();
         // The proxy accepts a replacement connection, but the first socket
         // stays open and sends no more responses after the simulated outage.
         let proxy = tokio::spawn(async move {

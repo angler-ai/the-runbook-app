@@ -1369,6 +1369,635 @@
       ]
     },
     {
+      "name": "git_audit",
+      "target": "d1",
+      "target_table": "git_audit",
+      "columns": [
+        {
+          "name": "id",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "project_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "actor_kind",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "actor_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "action",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "batch_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "proposal_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "runbook_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "commit_sha",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "branch",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "disposition",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "reason",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "details",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "receipt_principal",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "receipt_operation",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "receipt_key",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "receipt_payload_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "receipt_result",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "occurred_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "git_proposal",
+      "target": "d1",
+      "target_table": "git_proposal",
+      "columns": [
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "project_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "proposal_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "runbook_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "state",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "row_revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "target",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "base_version_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "git_base",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "source_ref",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "source_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "author_kind",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "author_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "summary",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "delivery_intent_revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        },
+        {
+          "name": "delivery_intent_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "delivered_revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        },
+        {
+          "name": "delivered_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "head_sha",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "pr_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "pr_url",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "merge_sha",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "delivery_error",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "created_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "updated_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "terminal_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        },
+        {
+          "name": "bodies_expire_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "git_publish_policy",
+      "target": "d1",
+      "target_table": "git_publish_policy",
+      "columns": [
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "mode",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "changed_by",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "changed_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "git_sync_batch",
+      "target": "d1",
+      "target_table": "git_sync_batch",
+      "columns": [
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "project_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "batch_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "state",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "policy_revision",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "acceptance_order",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "target",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "commit_sha",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "branch",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "position_key",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "manifest_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "retry_of",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "manifest_ref",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "baseline_ref",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "item_count",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "submitted_by_kind",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "submitted_by",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "accepted_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": false
+        },
+        {
+          "name": "decided_by",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "disposition_reason",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "supersede_cause",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "terminal_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        },
+        {
+          "name": "bodies_expire_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "git_sync_item",
+      "target": "d1",
+      "target_table": "git_sync_item",
+      "columns": [
+        {
+          "name": "org_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "project_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "batch_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "item_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "slug",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "path",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "target_path",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "action",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "raw_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "baseline_raw_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "semantic_hash",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "snapshot_digest",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "snapshot_size",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        },
+        {
+          "name": "source_ref",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "baseline_source_ref",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "pins",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "diagnostics",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "expected_catalog",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "planned_runbook_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "planned_version_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "published_version_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "published_version_number",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
+          "nullable": true
+        }
+      ]
+    },
+    {
       "name": "instance_bootstrap",
       "target": "d1",
       "target_table": "instance_bootstrap",
@@ -2236,6 +2865,18 @@
           "pg_type": "bigint",
           "d1_type": "INTEGER",
           "nullable": false
+        },
+        {
+          "name": "git_import_anchor",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "git_detached",
+          "pg_type": "boolean",
+          "d1_type": "INTEGER",
+          "nullable": false
         }
       ]
     },
@@ -2474,6 +3115,12 @@
           "pg_type": "bigint",
           "d1_type": "INTEGER",
           "nullable": false
+        },
+        {
+          "name": "proposal_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": true
         }
       ]
     },
@@ -2492,6 +3139,37 @@
           "name": "project_id",
           "pg_type": "text",
           "d1_type": "TEXT",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "runner_group_proposal_intents",
+      "target": "d1",
+      "target_table": "runner_group_proposal_intents",
+      "columns": [
+        {
+          "name": "install_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "proposal_id",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "change",
+          "pg_type": "text",
+          "d1_type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "expires_at_ms",
+          "pg_type": "bigint",
+          "d1_type": "INTEGER",
           "nullable": false
         }
       ]

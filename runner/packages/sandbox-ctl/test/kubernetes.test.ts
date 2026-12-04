@@ -20,8 +20,20 @@ describe('Kubernetes sandbox template', () => {
       securityContext: { runAsUser: 10001, fsGroup: 10001 },
       containers: [{ image, resources: { requests: { cpu: '500m', memory: '2Gi', 'ephemeral-storage': '1Gi' } } }],
     });
+    expect(pod.spec.volumes).toContainEqual({ name: 'secrets', emptyDir: { medium: 'Memory', sizeLimit: '2Mi' } });
+    expect(pod.spec.containers[0]!.volumeMounts).toContainEqual({ name: 'secrets', mountPath: '/run/secrets' });
     expect(pod.spec.containers[0]!.resources.requests).toEqual(pod.spec.containers[0]!.resources.limits);
     expect(pod.metadata.annotations['runbook.dev/claim-id']).toBe('claim');
+  });
+  it('keeps credential files on a memory volume under /run/secrets and out of the pod spec', () => {
+    const image = 'registry.example/sandbox@sha256:' + 'a'.repeat(64);
+    const pod = podTemplate('pod', 'rb-test', claims, image, 'small', 4300);
+    // tmpfs: the value lives only in pod memory, never on a disk-backed volume.
+    expect(pod.spec.volumes).toContainEqual({ name: 'secrets', emptyDir: { medium: 'Memory', sizeLimit: '2Mi' } });
+    expect(pod.spec.containers[0]!.volumeMounts).toContainEqual({ name: 'secrets', mountPath: '/run/secrets' });
+    // The template never receives a value: nothing secret-shaped can leak into the spec (or API-server logs of it).
+    expect(pod.spec.containers[0]).not.toHaveProperty('env');
+    expect(JSON.stringify(pod)).not.toContain('fixture-secret-value');
   });
   it('mounts the trusted installation helper read-only before custom image code starts', () => {
     const trustedImage = 'registry.example/installation@sha256:' + 'a'.repeat(64);
@@ -59,6 +71,8 @@ describe('Kubernetes sandbox against the API', () => {
   let stallExec: boolean;
   let attest: boolean;
   let initialization: Pick<typeof listener, 'ca_pem'> | undefined;
+  let secretWrites: { command: string[]; stdin: unknown; query: string }[];
+  let secretExit: number;
   let workspace: Record<string, string>;
   let backend: KubernetesSandboxBackend;
   let close: () => Promise<void>;
@@ -70,6 +84,8 @@ describe('Kubernetes sandbox against the API', () => {
     execCommands = [];
     stallExec = false;
     attest = true;
+    secretWrites = [];
+    secretExit = 0;
     workspace = {};
     phase = accepted();
     const api = createServer(async (req, res) => {
@@ -120,6 +136,10 @@ describe('Kubernetes sandbox against the API', () => {
             expect(payload.listener_secret).toBe(listener.listener_secret);
           }
           if (argv.includes('attest') || argv.some((part) => part.includes('Starting gVisor'))) code = attest ? 0 : 1;
+          else if (argv.includes('secret-file-kube')) {
+            secretWrites.push({ command: argv, stdin: payload.stdin, query: url.search });
+            code = secretExit;
+          }
           else if (argv.includes('init')) initialization = payload;
           else if (argv.includes('probe-kube')) code = 0;
           else if (stallExec) return;
@@ -205,6 +225,31 @@ describe('Kubernetes sandbox against the API', () => {
     expect(admitted!.spec.runtimeClassName).toBe('gvisor');
     expect(JSON.stringify(admitted)).not.toContain(listener.listener_secret);
     expect(initialization).toEqual({ ca_pem: listener.ca_pem });
+  });
+
+  it('delivers a credential file on helper stdin with its mode, never in the pod spec or exec request line', async () => {
+    const sandbox = await start();
+    const value = 'fixture first line\nfixture second line\n';
+    const signal = AbortSignal.timeout(5_000);
+    await backend.writeCredentialFile(sandbox, { file: '/run/secrets/deploy_key', mode: '0600' }, value, signal);
+    await backend.writeCredentialFile(sandbox, { file: '/run/secrets/token' }, value, signal);
+    expect(secretWrites).toEqual([
+      { command: ['/runbook-trusted/helper', 'secret-file-kube', '/run/secrets/deploy_key', '0600'],
+        stdin: value, query: expect.any(String) },
+      { command: ['/runbook-trusted/helper', 'secret-file-kube', '/run/secrets/token', '0400'],
+        stdin: value, query: expect.any(String) },
+    ]);
+    // The value rides the exec stdin channel only: not argv, not the request
+    // URL (which API servers log), and not the admitted pod spec.
+    for (const write of secretWrites) {
+      expect(write.command.join(' ')).not.toContain('fixture');
+      expect(write.query).not.toContain('fixture');
+      expect(decodeURIComponent(write.query)).not.toContain('fixture');
+    }
+    expect(JSON.stringify(admitted)).not.toContain('fixture');
+    secretExit = 1;
+    await expect(backend.writeCredentialFile(sandbox, { file: '/run/secrets/again' }, value, signal))
+      .rejects.toMatchObject({ code: 'sandbox.unavailable' });
   });
 
   it('reports exit status and caps output', async () => {

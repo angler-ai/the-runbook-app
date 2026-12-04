@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 mod config;
+mod doctor;
 mod reads;
+mod secrets;
 use config::{CatalogCommand, GroupCommand, McpServerCommand, PolicyCommand, VaultCommand};
 use reads::{BudgetScope, EnvironmentCommand, ProposalCommand, UsageLevel, UsagePeriod};
 
@@ -43,8 +45,29 @@ pub struct RunnerArgs {
     command: RunnerCommand,
 }
 
+impl RunnerArgs {
+    pub fn is_local(&self) -> bool {
+        matches!(self.command, RunnerCommand::Secrets(_))
+    }
+
+    pub fn checks_version(&self) -> bool {
+        matches!(self.command, RunnerCommand::Doctor)
+    }
+
+    pub fn handle_local(self) -> i32 {
+        let RunnerCommand::Secrets(command) = self.command else {
+            unreachable!("handle_local requires a local runner command");
+        };
+        command.run(self.json).unwrap_or_else(|exit| exit)
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum RunnerCommand {
+    /// Check runner setup using the API and report who can fix each finding.
+    Doctor,
+    #[command(subcommand, about = "Plan and generate local process secret files")]
+    Secrets(secrets::SecretsCommand),
     #[command(about = "Issue a one-time runner bootstrap token")]
     Bootstrap {
         #[arg(long, help = "Runner API HTTPS base URL")]
@@ -138,10 +161,17 @@ enum CredentialCommand {
         #[arg(long, help = "JSON file containing metadata only")]
         file: std::path::PathBuf,
     },
-    #[command(about = "Seal a secret from stdin or a hidden prompt and store it in the vault")]
+    #[command(
+        about = "Seal a secret from a file, stdin or a hidden prompt and store it in the vault"
+    )]
     Set {
         credential: String,
         field: String,
+        #[arg(
+            long,
+            help = "Read the UTF-8 secret from this file, preserving final newlines"
+        )]
+        file: Option<PathBuf>,
         #[arg(
             long,
             help = "Expected SHA-256 hex fingerprint of the vault ingest key"
@@ -285,7 +315,7 @@ fn install(api: &ApiClient, org: Option<&str>, id: Option<&str>) -> Exit<String>
     };
     let status = api
         .get_json(&format!("/v1/orgs/{org}/runner"))
-        .map_err(api_failed)?;
+        .map_err(|error| api_failed(error.with_scope("runner:read")))?;
     status["install_id"]
         .as_str()
         .map(str::to_owned)
@@ -299,7 +329,20 @@ fn proxy(
     suffix: &str,
     body: Option<&Value>,
 ) -> Exit<Value> {
-    proxy_reply(api, install, method, suffix, body).map(|reply| reply.body)
+    proxy_reply(api, install, method, suffix, body).map(proposal_result)
+}
+
+fn proposal_result(reply: crate::api::Reply) -> Value {
+    let mut body = reply.body;
+    if reply.status == 202
+        && body["expires_at"].is_string()
+        && let Some(id) = body["id"].as_str()
+    {
+        let message = format!("Filed as proposal {id}. A person must approve it in the browser.");
+        body["proposal_id"] = json!(id);
+        body["message"] = json!(message);
+    }
+    body
 }
 
 fn proxy_reply(
@@ -323,7 +366,14 @@ fn proxy_reply(
         idempotency_key: key.as_deref(),
         if_match: None,
     })
-    .map_err(api_failed)
+    .map_err(|error| {
+        let scope = if method == "GET" {
+            "runner:read"
+        } else {
+            "runner:admin"
+        };
+        api_failed(error.with_scope(scope))
+    })
 }
 
 fn file_json(path: &std::path::Path) -> Exit<Value> {
@@ -348,9 +398,21 @@ pub fn handle_runner(env: &Env, args: RunnerArgs) -> i32 {
 }
 
 fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
+    if args.is_local() {
+        return Ok(args.handle_local());
+    }
+    if matches!(args.command, RunnerCommand::Doctor) {
+        return Ok(doctor::run(
+            env,
+            args.org.as_deref(),
+            args.install.as_deref(),
+            args.json,
+        ));
+    }
     let api = client(env)?;
     let org = args.org.as_deref();
     let result = match args.command {
+        RunnerCommand::Doctor | RunnerCommand::Secrets(_) => unreachable!(),
         RunnerCommand::Bootstrap { url } => {
             let org = crate::admin::resolve_org(&api, org)?;
             let reply = api
@@ -359,7 +421,7 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                     &idempotency_key(&None)?,
                     &json!({"url":url}),
                 )
-                .map_err(api_failed)?;
+                .map_err(|error| api_failed(error.with_scope("runner:admin")))?;
             if !args.json {
                 println!(
                     "{}",
@@ -379,7 +441,7 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                     &idempotency_key(&None)?,
                     &json!({}),
                 )
-                .map_err(api_failed)?;
+                .map_err(|error| api_failed(error.with_scope("runner:admin")))?;
             if !args.json {
                 let token: runbook_model::RunnerJoinTokenView = serde_json::from_value(reply)
                     .map_err(|_| fail("invalid runner join-token response"))?;
@@ -395,7 +457,7 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
             let org = crate::admin::resolve_org(&api, org)?;
             let mut status = api
                 .get_json(&format!("/v1/orgs/{org}/runner"))
-                .map_err(api_failed)?;
+                .map_err(|error| api_failed(error.with_scope("runner:read")))?;
             if let Some(key) = status["vault_identity_key"].as_str() {
                 let raw = B64
                     .decode(key)
@@ -609,7 +671,10 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                         let proposal_id = reply.body["id"]
                             .as_str()
                             .ok_or_else(|| fail("missing credential proposal ID"))?;
-                        json!({ "proposal_id": proposal_id, "expires_at": reply.body["expires_at"] })
+                        json!({
+                            "proposal_id": proposal_id, "expires_at": reply.body["expires_at"],
+                            "message": format!("Filed as proposal {proposal_id}. A person must approve it in the browser."),
+                        })
                     } else {
                         let org = crate::admin::resolve_org(&api, org)?;
                         let anchor = core_vault_identity(&api, &org, &install)?;
@@ -631,6 +696,7 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                 CredentialCommand::Set {
                     credential,
                     field,
+                    file,
                     pin,
                     binding_pin,
                     expected_config,
@@ -652,8 +718,11 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                         &org,
                         &credential,
                         &field,
-                        pin.as_deref(),
-                        binding_pin.as_deref(),
+                        CredentialSetInput {
+                            pin: pin.as_deref(),
+                            binding_pin: binding_pin.as_deref(),
+                            file: file.as_deref(),
+                        },
                     )?
                 }
             }
@@ -1002,10 +1071,15 @@ fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
         // A secret binds like an API key without the header fields: the
         // gateway substitutes its placeholder anywhere in the request.
         "api-key" | "secret" => {
-            let mut hosts = config["hosts"]
-                .as_array()
-                .filter(|hosts| !hosts.is_empty())
-                .ok_or(BAD_DESTINATION)?
+            let hosts = match config.get("hosts") {
+                None if kind == "secret" => &[][..],
+                Some(value) => value.as_array().ok_or(BAD_DESTINATION)?.as_slice(),
+                None => return Err(BAD_DESTINATION),
+            };
+            if kind == "api-key" && hosts.is_empty() {
+                return Err(BAD_DESTINATION);
+            }
+            let mut hosts = hosts
                 .iter()
                 .map(|value| {
                     let normalized = bound_text(value)?.trim().to_lowercase();
@@ -1300,15 +1374,25 @@ fn destination_hash(kind: &Value, binding: &Value) -> String {
     B64.encode(Sha256::digest(document.to_string()))
 }
 
+struct CredentialSetInput<'a> {
+    pin: Option<&'a str>,
+    binding_pin: Option<&'a str>,
+    file: Option<&'a std::path::Path>,
+}
+
 fn set_credential(
     api: &ApiClient,
     install: &str,
     org: &str,
     credential: &str,
     field: &str,
-    pin: Option<&str>,
-    binding_pin: Option<&str>,
+    input: CredentialSetInput<'_>,
 ) -> Exit<Value> {
+    let CredentialSetInput {
+        pin,
+        binding_pin,
+        file,
+    } = input;
     let interactive = io::stdin().is_terminal();
     if !interactive && binding_pin.is_none() {
         return Err(fail(
@@ -1349,7 +1433,18 @@ fn set_credential(
             return Err(fail("credential destination was not confirmed"));
         }
     }
-    let value = read_secret()?;
+    let value = if let Some(path) = file {
+        let mut bytes = Zeroizing::new(Vec::new());
+        std::fs::File::open(path)
+            .and_then(|file| file.take((MAX_SECRET + 1) as u64).read_to_end(&mut bytes))
+            .map_err(|_| fail("cannot read secret from --file"))?;
+        bytes
+    } else {
+        read_secret()?
+    };
+    if metadata["type"] == "secret" && value.len() > 16 * 1024 {
+        return Err(fail("a generic secret must be at most 16 KiB"));
+    }
     std::str::from_utf8(&value).map_err(|_| fail("secret must be UTF-8"))?;
     let binding = SealBinding {
         org_id: org,

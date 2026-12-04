@@ -103,6 +103,9 @@ pub fn sync_response(
             commit_sha,
             branch,
             runbooks,
+            state: None,
+            batch_id: None,
+            review_url: None,
         }),
         etag: None,
     }

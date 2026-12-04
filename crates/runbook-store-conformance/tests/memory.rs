@@ -1031,3 +1031,84 @@ fn notify_digest_rows_are_claimed_by_age_and_marked_sent() {
         ),
     )
 }
+
+#[test]
+fn git_identical_push_replans_stale_pending_reviews() {
+    git_review_retries(false);
+}
+
+#[test]
+fn git_identical_push_replans_after_dependency_changes() {
+    git_review_retries(true);
+}
+
+fn git_review_retries(check_dependencies: bool) {
+    use runbook_core::{
+        directory::{
+            DirectoryCommit, DirectoryMutation, DirectoryStore, OrgRole, ProjectRecord, UserRecord,
+            memory::MemoryDirectory,
+        },
+        git_sync::*,
+        store::memory::{MemoryAuthoring, MemoryExecutionStore},
+    };
+    use runbook_model::GitActor;
+    use runbook_store_conformance::{
+        directory::{org, project, user},
+        execution::projection,
+        git_sync, scope,
+    };
+    run(async {
+        let directory = MemoryDirectory::default();
+        let scope = scope(1);
+        directory
+            .commit(DirectoryCommit {
+                org_id: org(1),
+                expected_revision: 0,
+                mutations: vec![
+                    DirectoryMutation::CreateOrganization {
+                        title: "Test".into(),
+                    },
+                    DirectoryMutation::CreateProject(ProjectRecord {
+                        id: project(1),
+                        org_id: org(1),
+                        slug: "test".into(),
+                        title: "Test".into(),
+                    }),
+                    DirectoryMutation::CreateUser(UserRecord {
+                        id: user(1),
+                        name: "Owner".into(),
+                        active: true,
+                        role: OrgRole::Owner,
+                    }),
+                ],
+            })
+            .await
+            .unwrap();
+        let factory = MemoryAuthoring::new(
+            MemoryExecutionStore::new(scope.clone(), projection(), 0),
+            directory.clone(),
+        );
+        let store = factory.git_scoped(scope.clone());
+        let context = GitMutationContext {
+            directory_revision: 1,
+            actor: GitActor {
+                kind: "human".into(),
+                id: user(1).to_string(),
+            },
+            now_ms: 700,
+        };
+        if check_dependencies {
+            git_sync::assert_approval_revalidates_dependencies(
+                &store,
+                &directory,
+                &scope,
+                context,
+                &user(1),
+            )
+            .await;
+        } else {
+            git_sync::assert_stale_push_resubmits(&factory, &store, &scope.org_id, &context).await;
+        }
+        Ok(())
+    });
+}

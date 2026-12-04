@@ -37,8 +37,31 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         store: &F::Store,
         source: &str,
     ) -> Result<runbook_spec::CompileContext, Error> {
+        let facts = self.compile_facts(r, s, project, store).await?;
+        let mut context = facts.context(r, source)?;
+        // LANG4: pin the published versions this source calls.
+        if source.contains("call") {
+            let runbooks = store
+                .catalog_runbooks()
+                .await
+                .map_err(|e| store_error(r, e))?;
+            context.runbooks =
+                runbook_core::calls::call_targets(store.catalog(), &runbooks, source)
+                    .await
+                    .map_err(|e| store_error(r, e))?;
+        }
+        Ok(context)
+    }
+
+    pub(super) async fn compile_facts(
+        &self,
+        r: &Request,
+        s: &DirectorySnapshot,
+        project: &ProjectId,
+        store: &F::Store,
+    ) -> Result<CompileFacts, Error> {
         use runbook_spec::authoring::{
-            CompileDirectory, DirectoryTeam, DirectoryUser, LatestSkill, compile_context,
+            CompileDirectory, DirectoryTeam, DirectoryUser, LatestSkill,
         };
         let variables = self
             .directory
@@ -78,33 +101,35 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .collect(),
             variables: variables.variables.declarations.into_iter().collect(),
         };
-        let mut context = compile_context(&directory, source)
-            .map_err(|_| error(r, 503, "vars.invalid_stored_declarations"))?;
-        // R0-3: agent steps resolve against the project's agent directory
-        // and default agent (kept in the core, so this works while the
-        // runner is offline).
         let runner = store.runner_agents().await.map_err(|e| store_error(r, e))?;
-        context.agents = Some(
-            runner
+        Ok(CompileFacts {
+            directory,
+            agents: runner
                 .agents
                 .into_iter()
                 .map(|entry| (entry.name.clone(), entry))
                 .collect(),
-        );
-        context.default_agent = runner.default_agent;
-        // LANG4: the project's runbooks this source calls, pinned from the
-        // catalog (a reference that does not resolve stays out, and the
-        // compiler reports it).
-        if source.contains("call") {
-            let runbooks = store
-                .catalog_runbooks()
-                .await
-                .map_err(|e| store_error(r, e))?;
-            context.runbooks =
-                runbook_core::calls::call_targets(store.catalog(), &runbooks, source)
-                    .await
-                    .map_err(|e| store_error(r, e))?;
-        }
+            default_agent: runner.default_agent,
+        })
+    }
+}
+
+pub(super) struct CompileFacts {
+    directory: runbook_spec::authoring::CompileDirectory,
+    agents: BTreeMap<String, runbook_model::AgentDirectoryEntry>,
+    default_agent: Option<String>,
+}
+
+impl CompileFacts {
+    pub(super) fn context(
+        &self,
+        r: &Request,
+        source: &str,
+    ) -> Result<runbook_spec::CompileContext, Error> {
+        let mut context = runbook_spec::authoring::compile_context(&self.directory, source)
+            .map_err(|_| error(r, 503, "vars.invalid_stored_declarations"))?;
+        context.agents = Some(self.agents.clone());
+        context.default_agent = self.default_agent.clone();
         Ok(context)
     }
 }

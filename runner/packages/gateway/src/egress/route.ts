@@ -3,6 +3,7 @@ import { networkInterfaces } from 'node:os';
 import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
 import type { Config } from '@runbook/runner-shared/config';
 import type { EgressPolicy } from '@runbook/runner-shared/contracts/internal';
+import { isCredentialFile } from '@runbook/runner-shared/credential-source';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import type { CapabilityVerifier } from '../capability.ts';
 import type { MaterialStore } from '../material.ts';
@@ -16,14 +17,16 @@ function listenerVariables(value: unknown): ListenerVariable[] | undefined {
   if (!Array.isArray(value) || value.length > 256) throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
   const names = new Set<string>();
   return value.map((item: unknown) => {
-    const { name, credential_id, value: real, substitute, ...extra } = (item ?? {}) as Record<string, unknown>;
+    const { name, credential_id, value: real, substitute, placeholder, file, ...extra } = (item ?? {}) as Record<string, unknown>;
     if (Object.keys(extra).length || typeof name !== 'string' || !VARIABLE_NAME.test(name) || names.has(name) ||
         typeof credential_id !== 'string' || !CREDENTIAL_ID.test(credential_id) ||
-        typeof real !== 'boolean' || typeof substitute !== 'boolean') {
+        typeof real !== 'boolean' || typeof substitute !== 'boolean' || (placeholder !== undefined && placeholder !== false) ||
+        (file !== undefined && (!real || placeholder !== false || !isCredentialFile(file) ||
+          Object.keys(file).some((key) => key !== 'file' && key !== 'mode')))) {
       throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
     }
     names.add(name);
-    return { name, credential_id, value: real, substitute };
+    return { name, credential_id, value: real, substitute, placeholder, file };
   });
 }
 

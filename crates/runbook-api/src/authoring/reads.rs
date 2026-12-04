@@ -164,7 +164,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     .version_data(rb, selector(r, &p["version"])?)
                     .await
                     .map_err(|e| store_error(r, e))?;
-                return Ok(response(
+                let mut answer = response(
                     200,
                     json!(VersionSourceView {
                         version: v.view(rb),
@@ -172,7 +172,11 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                         semantic_hash: hex(&v.semantic_hash),
                         snapshot_digest: hex(&v.snapshot_digest)
                     }),
-                ));
+                );
+                if v.number.is_some() {
+                    answer.etag = Some(git_sync::version_source_etag(&v.version_id));
+                }
+                return Ok(answer);
             }
             "/v1/runbooks/{rb}/versions/{version}/form" => {
                 let rb = rb.ok_or_else(|| error(r, 404, "resource.not_found"))?;

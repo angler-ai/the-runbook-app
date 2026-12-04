@@ -9,6 +9,8 @@ export interface PublicRequest {
   target: string;
   claims: UserAssertionClaims;
   body: unknown;
+  /** The core sent an MFA-blocked write to the dedicated proposal endpoint. */
+  proposeOnly?: true;
   assertion?: { token: string; rawBody: Buffer };
 }
 

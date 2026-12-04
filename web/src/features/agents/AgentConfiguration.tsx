@@ -1,3 +1,4 @@
+import { environmentCredentialId } from '../../../../runner/packages/shared/src/credential-source';
 import { useRunnerRoot } from '../runner/roots';
 import { useState } from 'react';
 import { Button } from '../../ui/primitives/button';
@@ -265,7 +266,9 @@ export function AgentConfiguration({
     selectedTools.some((tool) => tool.server_id === connection.id),
   );
   const requiredBindings = [
-    ...[...new Set(Object.values(environment?.credential_env ?? {}))].map((credential_id) => ({
+    ...[
+      ...new Set(Object.values(environment?.credential_env ?? {}).map(environmentCredentialId)),
+    ].map((credential_id) => ({
       credential_id,
       delivery: 'proxy',
     })),
@@ -304,8 +307,8 @@ export function AgentConfiguration({
               name: credential.name,
               checked: 'env_value' in binding && binding.env_value === true,
               variables: Object.entries(environment?.credential_env ?? {})
-                .filter(([, id]) => id === credential.id)
-                .map(([name]) => name),
+                .filter(([, entry]) => environmentCredentialId(entry) === credential.id)
+                .map(([name, entry]) => (typeof entry === 'string' ? name : entry.file)),
             },
           ]
         : [];
@@ -527,7 +530,7 @@ export function AgentConfiguration({
         <FormSection
           id="agent-secret-values"
           title="Secret values in the sandbox"
-          description="By default the sandbox gets a placeholder, and the gateway swaps in the real value only on requests to the secret's declared hosts. Turn this on only for tools that cannot use HTTPS through the gateway, such as database drivers."
+          description="By default the sandbox gets a placeholder, and the gateway swaps in the real value only on requests to the secret's declared hosts. Enable real-value delivery for hostless secrets, secret files, and tools that need to read the secret directly."
         >
           {secretBindings.map((item) => (
             <label key={item.id} className="flex gap-2 text-sm">
@@ -542,8 +545,9 @@ export function AgentConfiguration({
                 Put the real value of {item.name} in the sandbox environment
                 {item.variables.length > 0 && ` as ${item.variables.join(', ')}`}
                 <span className="block text-xs text-fg-muted">
-                  Destructive: the agent can read the value and send it anywhere it can reach. Every
-                  use is audited, and revoking the credential stops new sandboxes from getting it.
+                  Destructive. The real value is visible to the agent, which can send it anywhere it
+                  can reach. Every use is audited, and revoking the credential stops new sandboxes
+                  from getting it.
                 </span>
               </span>
             </label>

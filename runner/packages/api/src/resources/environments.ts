@@ -3,12 +3,13 @@ import type pg from 'pg';
 import type {
   Environment, EnvironmentConfig, ManagedAgentsEnvironmentState,
 } from '@runbook/runner-shared/contracts/environments';
-import { CREDENTIAL_ENV } from '@runbook/runner-shared/credential-source';
+import { CREDENTIAL_ENV, environmentCredentialId, isCredentialFile, type EnvironmentCredential } from '@runbook/runner-shared/credential-source';
 import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { HttpError } from '@runbook/runner-shared/http';
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
 import { authorize } from '../authorize.ts';
+import { createProposal } from './proposals.ts';
 import type { PublicRequest } from '../server.ts';
 import { validateEgress } from './agents.ts';
 import { digestImage, imageHost, registryHost, resolveImage } from './environment-images.ts';
@@ -57,17 +58,29 @@ export const budgetCost = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 99_999_999.999999;
 export const budgetThreshold = (value: unknown): value is number => int(value, 1, 100);
 
+function variables(value: unknown, field: 'env'): Record<string, string>;
+function variables(value: unknown, field: 'credential_env'): Record<string, EnvironmentCredential>;
 function variables(value: unknown, field: 'env' | 'credential_env') {
+  const files = new Set<string>();
   const entries = Object.entries(object(value));
   if (entries.length > 64) invalid(field, 'supports at most 64 variables');
   for (const [name, item] of entries) {
     if (!variableName.test(name) || name.length > CREDENTIAL_ENV.max_name_length || reserved(name)) invalid(field, 'contains an invalid or reserved name');
-    if (field === 'credential_env' ? !(typeof item === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(item)) : !text(item, 4096))
-      invalid(`${field}.${name}`);
+    if (field === 'credential_env') {
+      const id = typeof item === 'string' ? item : (item as { credential_id?: unknown } | null)?.credential_id;
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) invalid(`${field}.${name}`, 'must name a credential');
+      if (typeof item !== 'string') {
+        if (!isCredentialFile(item) || Object.keys(item).some((key) => !['file', 'mode', 'credential_id'].includes(key))) {
+          invalid(`${field}.${name}`, 'requires a file directly under /run/secrets/ with mode 0400 or 0600');
+        }
+        if (files.has(item.file)) invalid(field, 'requires unique secret file paths');
+        files.add(item.file);
+      }
+    } else if (!text(item, 4096)) invalid(`${field}.${name}`);
     if (field === 'env' && findSecretShapedValues(item).length) invalid(`env.${name}`, 'looks secret; use a credential');
   }
   if (Buffer.byteLength(JSON.stringify(value)) > 32_768) invalid(field, 'is too large');
-  return Object.fromEntries(entries) as Record<string, string>;
+  return Object.fromEntries(entries);
 }
 
 export function environmentConfig(input: unknown, prior = defaults): EnvironmentConfig & { name?: string; description?: string } {
@@ -181,15 +194,19 @@ export async function seedEnvironment(pool: pg.Pool, org: string, digest: string
 }
 
 async function validateCredentials(client: Db, org: string, config: EnvironmentConfig) {
-  const ids = [...new Set(Object.values(config.credential_env))];
+  const entries = Object.values(config.credential_env);
+  const ids = [...new Set(entries.map(environmentCredentialId))];
   if (!ids.length) return;
-  const { rowCount } = await client.query(
-    `SELECT id FROM credentials WHERE org_id = $1 AND id = ANY($2::text[]) AND status <> 'revoked'
-      AND delivery ? $3 AND type = ANY($4::text[])
-      AND jsonb_typeof(config->'hosts') = 'array' AND config->'hosts' <> '[]'::jsonb`, [org, ids, CREDENTIAL_ENV.required_delivery,
+  const { rows } = await client.query<{ id: string; type: string }>(
+    `SELECT id, type FROM credentials WHERE org_id = $1 AND id = ANY($2::text[]) AND status <> 'revoked'
+      AND storage = 'runbook' AND delivery ? $3 AND type = ANY($4::text[])
+      AND (type = 'secret' OR (jsonb_typeof(config->'hosts') = 'array' AND config->'hosts' <> '[]'::jsonb))`,
+    [org, ids, CREDENTIAL_ENV.required_delivery,
       Object.values(CREDENTIAL_TYPES).filter((manifest) => manifest.credential_env).map(({ type }) => type)],
   );
-  if (rowCount !== ids.length) invalid('credential_env', 'requires a proxy credential with bound hosts');
+  if (rows.length !== ids.length) invalid('credential_env', 'requires a Runbook vault proxy credential');
+  if (entries.some((entry) => typeof entry !== 'string' && !rows.some(({ id, type }) =>
+    id === entry.credential_id && type === 'secret'))) invalid('credential_env', 'file delivery requires a secret credential');
 }
 
 /** SQL: the credential row `c` is shared with no project (`none`, or an empty list). */
@@ -274,7 +291,9 @@ function present(row: Stored, allowed: string[]) {
 }
 
 export function environmentResources(pool: pg.Pool) {
-  return async ({ method, body, claims }: PublicRequest, resource: string, id?: string, operation?: string) => {
+  return async ({ method, body, claims, proposeOnly }: PublicRequest, resource: string, id?: string, operation?: string, transaction?: pg.PoolClient) => {
+    const write = <T>(apply: (client: pg.PoolClient) => Promise<T>) =>
+      transaction ? apply(transaction) : withTransaction(pool, apply);
     const org = claims.org_id;
     if (method === 'GET') {
       const allowed = await registryList(pool, org);
@@ -286,7 +305,14 @@ export function environmentResources(pool: pg.Pool) {
          ) v ON true WHERE e.org_id = $1 AND e.deleted_at IS NULL ORDER BY e.is_default DESC,e.name`, [org]);
       return { body: { items: rows.map((row) => present(row, allowed)) } };
     }
-    if (!claims.session_hash || claims.principal !== 'human' || authorize(claims, 'widen', { kind: 'org' }) !== 'allow') denied();
+    if (authorize(claims, 'widen', { kind: 'org' }) === 'deny') denied();
+    if (!proposeOnly && (!claims.session_hash || claims.principal !== 'human')) denied();
+    const propose = async (change: Record<string, unknown>) => ({
+      status: 202,
+      body: await createProposal(pool, claims, {
+        kind: 'catalog.change', targetType: resource, targetId: id ?? null, diff: { resource, method, operation, change },
+      }),
+    });
     const actor = { kind: claims.principal, id: claims.user_id };
     if (resource === 'environment-registries') {
       if (claims.org_role !== 'owner') denied();
@@ -294,7 +320,8 @@ export function environmentResources(pool: pg.Pool) {
       if (!Array.isArray(items) || items.length > 64 || items.some((item) => typeof item !== 'string' || !registryHost(item)))
         invalid('items', 'must contain allowed registry hostnames');
       const registries = [...new Set(items as string[])].sort();
-      await withTransaction(pool, async (client) => {
+      if (proposeOnly) return propose({ items: registries });
+      await write(async (client) => {
         await client.query(
           `INSERT INTO environment_registries (org_id,registries) VALUES ($1,$2)
            ON CONFLICT (org_id) DO UPDATE SET registries = EXCLUDED.registries`, [org, JSON.stringify(registries)],
@@ -307,7 +334,8 @@ export function environmentResources(pool: pg.Pool) {
     const prior = id ? await environmentPin(pool, org, id) ?? missing() : undefined;
     if (method === 'DELETE') {
       if (prior?.is_default) throw new HttpError(409, 'environment.default_required', 'the default environment cannot be deleted');
-      await withTransaction(pool, async (client) => {
+      if (proposeOnly) return propose({});
+      await write(async (client) => {
         const { rowCount } = await client.query(
           'UPDATE environments SET deleted_at = now() WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL', [id, org]);
         if (!rowCount) missing();
@@ -319,6 +347,7 @@ export function environmentResources(pool: pg.Pool) {
     const { name = prior?.name, description = prior?.description ?? '', ...config } =
       environmentConfig(operation ? {} : body, prior?.config);
     if (!name) invalid('name', 'is required');
+    if (proposeOnly) return propose(operation ? {} : object(body));
     const refresh = operation === 'resolve-digest' || !prior || config.image !== prior.config.image;
     const digest = refresh
       ? config.image ? await resolveImage(config.image, allowed)
@@ -329,7 +358,7 @@ export function environmentResources(pool: pg.Pool) {
     const environmentId = id ?? randomUUID();
     const versionId = randomUUID();
     try {
-      return await withTransaction(pool, async (client) => {
+      return await write(async (client) => {
         if (prior) {
           const locked = await client.query(
             'SELECT 1 FROM environments WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE', [id, org]);

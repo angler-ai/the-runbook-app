@@ -144,6 +144,12 @@ pub struct SyncRequest {
     /// Archive this project's Git-managed runbooks that have no file here.
     #[serde(default, skip_serializing_if = "is_false")]
     pub prune: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<GitTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_observations: Vec<GitMergeObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_batch_id: Option<GitBatchId>,
 }
 
 /// What a sync did (or, with `dry_run`, would do) to one runbook.
@@ -177,6 +183,13 @@ pub struct SyncView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub runbooks: Vec<SyncRunbookView>,
+    /// Absent for dry runs and for responses from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<GitSyncState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<GitBatchId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_url: Option<String>,
 }
 
 /// A refused sync: each file with errors, and its diagnostics.

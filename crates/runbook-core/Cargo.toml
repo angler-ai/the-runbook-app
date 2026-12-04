@@ -6,6 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 license = "AGPL-3.0-only"
 
+[features]
+docs = []
+
 [dependencies]
 runbook-engine = { path = "../runbook-engine" }
 runbook-model = { path = "../runbook-model" }

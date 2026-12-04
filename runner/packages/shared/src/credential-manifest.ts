@@ -76,8 +76,8 @@ export const CREDENTIAL_TYPES: Record<CredentialType, CredentialTypeManifest> = 
     description: 'A single secret value, such as a token, password or connection string. The sandbox gets a placeholder, '
       + 'and the gateway swaps in the real value on requests to the declared hosts.',
     configFields: [
-      { name: 'hosts', label: 'Hosts', kind: 'host-list', required: true,
-        help: 'Host names only, e.g. api.example.com. The value is only ever sent to these hosts.' },
+      { name: 'hosts', label: 'Hosts', kind: 'host-list', required: false,
+        help: 'Optional. Leave empty to use the real value in a sandbox variable or file. An agent needs project admin approval.' },
       { name: 'test', label: 'Test request', kind: 'object', required: false,
         help: '{method: GET|HEAD, path}. A {} in the path is replaced by the value.' },
     ],

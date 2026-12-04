@@ -93,6 +93,10 @@ export const VAULT_ERROR_MESSAGES: Record<string, string> = {
     'The project, URL, secret name and hosts are fixed once the secret is in an Anthropic vault. Revoke and re-create to change them.',
   'credential.anthropic_vault_write_pending':
     'A write to the Anthropic vault may have left a copy, so the project, URL and hosts stay as they are for now. Enter the secret again under Rotate and save, or revoke the credential, which clears any copy.',
+  'credential.anthropic_unrestricted_ack_required':
+    'Acknowledge that the agent can send the secret value anywhere the sandbox can reach.',
+  'credential.anthropic_unrestricted_forbidden':
+    'Only an admin of the vault’s project can enable unrestricted networking in a Runbook browser session.',
   'credential.anthropic_vault_sharing':
     'A credential in an Anthropic vault is shared with exactly one project: the one whose vault holds it.',
   'credential.anthropic_vault_provider':

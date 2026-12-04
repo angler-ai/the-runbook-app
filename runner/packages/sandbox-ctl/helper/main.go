@@ -1,3 +1,5 @@
+//go:build linux
+
 // The sandbox controller invokes this static binary from the installation
 // image. A custom image receives it through a read-only volume.
 package main
@@ -15,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -310,9 +313,62 @@ func writeCA(path, value string) error {
 	return err
 }
 
+const secretsDir = "/run/secrets"
+
+var secretPath = regexp.MustCompile(`^/run/secrets/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
+var secretName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
+
+func writeSecretFile(path, mode string, value []byte) error {
+	if !secretPath.MatchString(path) {
+		return errors.New("invalid secret file")
+	}
+	return writeSecretFileIn(secretsDir, strings.TrimPrefix(path, secretsDir+"/"), mode, value)
+}
+
+// writeSecretFileIn creates name inside dir with exactly value and mode. dir
+// is opened without following symlinks and the file is created the same way,
+// so a planted symlink can never redirect the write outside dir.
+func writeSecretFileIn(dir, name, mode string, value []byte) error {
+	if !secretName.MatchString(name) || (mode != "0400" && mode != "0600") || len(value) == 0 || len(value) > 16*1024 {
+		return errors.New("invalid secret file")
+	}
+	permission, _ := strconv.ParseUint(mode, 8, 32)
+	dirFd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(dirFd)
+	fd, err := syscall.Openat(dirFd, name,
+		syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW, uint32(permission))
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), name)
+	defer file.Close()
+	if _, err := file.Write(value); err != nil {
+		return err
+	}
+	return file.Chmod(os.FileMode(permission))
+}
+
 func main() {
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
+		case "secret-file", "secret-file-kube":
+			if len(os.Args) == 4 {
+				var value []byte
+				var err error
+				if os.Args[1] == "secret-file" {
+					value, err = io.ReadAll(io.LimitReader(os.Stdin, 16*1024+1))
+				} else {
+					var input request
+					input, err = packet()
+					value = []byte(input.Stdin)
+				}
+				if err == nil && writeSecretFile(os.Args[2], os.Args[3], value) == nil {
+					return
+				}
+			}
 		case "version":
 			return
 		case "idle":

@@ -1,7 +1,7 @@
 //! `runbook sync push` / `runbook sync pull` (2026-11-17, PRD §12's
 //! open-source path): a repository folder of runbook sources is the source
-//! of truth for a project. `push` publishes the folder as one batch from CI
-//! (`POST /v1/projects/{p}/sync`; any invalid file refuses the batch);
+//! of truth for a project. `push` submits the folder as one batch from CI
+//! (`POST /v1/projects/{p}/sync`), for review or immediate publication;
 //! `pull` writes each runbook's latest published source to the folder, to
 //! start a repository from runbooks written in the app.
 //!
@@ -17,16 +17,18 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+mod proposals;
+
 #[derive(Subcommand, Debug)]
 pub enum SyncCommands {
-    #[command(
-        about = "Publish a folder of runbook sources to its project as one batch (from CI); any invalid file refuses the batch"
-    )]
+    #[command(about = "Submit a folder of runbook sources as one batch from CI")]
     Push(SyncPushArgs),
     #[command(
         about = "Write each runbook's latest published source to a folder (to start a repository from the app)"
     )]
     Pull(SyncPullArgs),
+    #[command(about = "Deliver Runbook proposals to pull requests on GitHub from CI")]
+    Proposals(proposals::ProposalArgs),
 }
 
 #[derive(Args, Debug)]
@@ -66,6 +68,19 @@ pub struct SyncPushArgs {
         help = "Idempotency key (one per project is derived from it)"
     )]
     pub idempotency_key: Option<String>,
+    #[arg(
+        long,
+        help = "Register a GitHub publishing target (github.com/OWNER/REPO)"
+    )]
+    pub repository_key: Option<String>,
+    #[arg(long, help = "Attach verified GitHub pull request merges to this push")]
+    pub reconcile_proposals: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["each_project", "dry_run"],
+        help = "Retry a stale review with the same manifest and a fresh idempotency key"
+    )]
+    pub retry_batch: Option<runbook_model::GitBatchId>,
     #[arg(long, help = "Output the result as JSON")]
     pub json: bool,
 }
@@ -93,6 +108,7 @@ pub fn handle(env: &Env, command: SyncCommands) -> i32 {
     match command {
         SyncCommands::Push(a) => push(env, a).unwrap_or_else(|e| e),
         SyncCommands::Pull(a) => pull(env, a).unwrap_or_else(|e| e),
+        SyncCommands::Proposals(a) => proposals::run(env, a).unwrap_or_else(|e| e),
     }
 }
 
@@ -183,25 +199,36 @@ fn commit_and_branch(a: &SyncPushArgs) -> (Option<String>, Option<String>) {
     (commit, branch)
 }
 
+fn push_projects(dir: &Path, project: Option<&str>, each: bool) -> Exit<Vec<(String, PathBuf)>> {
+    if !each {
+        return Ok(vec![(project_ref(project)?, dir.to_path_buf())]);
+    }
+    let dirs = project_dirs(dir)?;
+    if dirs.is_empty() {
+        return Err(usage(format!("'{}' has no project folders", dir.display())));
+    }
+    Ok(dirs)
+}
+
 fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
-    let projects: Vec<(String, PathBuf)> = if a.each_project {
-        let dirs = project_dirs(&a.dir)?;
-        if dirs.is_empty() {
-            return Err(usage(format!(
-                "'{}' has no project folders",
-                a.dir.display()
-            )));
-        }
-        dirs
-    } else {
-        vec![(project_ref(a.project.as_deref())?, a.dir.clone())]
-    };
+    let projects = push_projects(&a.dir, a.project.as_deref(), a.each_project)?;
     let (commit, branch) = commit_and_branch(&a);
     let key = crate::cliutil::idempotency_key(&a.idempotency_key)?;
     let mut exit = OK;
     let mut results = vec![];
     for (project, dir) in &projects {
-        let files = sources(dir)?;
+        let checkout = if !a.dry_run && (a.repository_key.is_some() || a.reconcile_proposals) {
+            Some(
+                proposals::Checkout::discover(dir, branch.as_deref(), a.repository_key.as_deref())
+                    .map_err(usage)?,
+            )
+        } else {
+            None
+        };
+        let files = match &checkout {
+            Some(checkout) => checkout.local_sources().map_err(usage)?,
+            None => sources(dir)?,
+        };
         let mut body = json!({
             "files": files.iter().map(|(path, source)| json!({"path": path, "source": source})).collect::<Vec<_>>(),
             "dry_run": a.dry_run,
@@ -213,7 +240,19 @@ fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
         if let Some(branch) = &branch {
             body["branch"] = json!(branch);
         }
+        if let Some(retry) = &a.retry_batch {
+            body["retry_batch_id"] = json!(retry);
+        }
         let client = project_client(env, project)?;
+        if let Some(checkout) = &checkout {
+            body["target"] = json!(checkout.target);
+            if a.reconcile_proposals {
+                let observed = proposals::reconcile(checkout, &client, project, commit.as_deref());
+                if !observed.is_empty() {
+                    body["merge_observations"] = json!(observed);
+                }
+            }
+        }
         let path = format!("/v1/projects/{project}/sync");
         let project_key = format!("{key}-{project}");
         let (status, reply) = client
@@ -227,9 +266,13 @@ fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
             .map_err(|e| api_failed_json(e, a.json))?;
         let code = if (200..300).contains(&status) {
             if !a.json {
-                print_result(project, &reply);
+                print_result(project, &reply, &env.host);
             }
-            OK
+            if matches!(reply["state"].as_str(), Some("rejected" | "superseded")) {
+                crate::cliutil::ERROR
+            } else {
+                OK
+            }
         } else {
             report_problem(project, status, &reply, a.json)
         };
@@ -262,7 +305,25 @@ fn project_client(env: &Env, project: &str) -> Exit<ApiClient> {
     }
 }
 
-fn print_result(project: &str, reply: &Value) {
+fn print_result(project: &str, reply: &Value, host: &str) {
+    let label = match reply["state"].as_str() {
+        Some("pending") => Some("Accepted for review"),
+        Some("published") => Some("Published"),
+        Some("unchanged") => Some("Unchanged"),
+        Some("rejected") => Some("Rejected"),
+        Some("superseded") => Some("Superseded"),
+        _ => None,
+    };
+    if let Some(label) = label {
+        let link = reply["review_url"].as_str().unwrap_or_default();
+        if link.starts_with('/') && !link.starts_with("//") {
+            println!("{project}: {label} — {}{link}", host.trim_end_matches('/'));
+        } else if link.starts_with("https://") {
+            println!("{project}: {label} — {link}");
+        } else {
+            println!("{project}: {label}");
+        }
+    }
     let runbooks = reply["runbooks"].as_array().cloned().unwrap_or_default();
     let dry = reply["dry_run"] == json!(true);
     println!(

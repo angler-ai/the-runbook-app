@@ -132,6 +132,22 @@ impl<B: ObjectBucket, O: runbook_store_r2::BlobOwners> runbook_store_d1::sources
                 .await
         })
     }
+    fn put_git(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> runbook_store_d1::sources::SourceFuture<'_, ()> {
+        let name = name.to_owned();
+        Box::pin(async move { self.0.reply_put(&name, bytes).await })
+    }
+    fn get_git(&self, name: &str) -> runbook_store_d1::sources::SourceFuture<'_, Option<Vec<u8>>> {
+        let name = name.to_owned();
+        Box::pin(async move { self.0.reply_get(&name).await })
+    }
+    fn delete_git(&self, name: &str) -> runbook_store_d1::sources::SourceFuture<'_, ()> {
+        let name = name.to_owned();
+        Box::pin(async move { self.0.reply_delete(&name).await })
+    }
     fn get(
         &self,
         digest: [u8; 32],
@@ -992,6 +1008,18 @@ impl<D: D1, O: Objects, B: ObjectBucket> CatalogStore for CfStore<D, O, B> {
         selector: Option<VersionSelector>,
     ) -> Result<VersionView, StoreError> {
         self.catalog.resolve_version(id, selector).await
+    }
+    async fn numbered_snapshots(
+        &self,
+        selectors: &[runbook_core::catalog::NumberedSelector],
+    ) -> Result<
+        std::collections::BTreeMap<
+            runbook_core::catalog::NumberedSelector,
+            runbook_core::catalog::NumberedSnapshot,
+        >,
+        StoreError,
+    > {
+        self.catalog().numbered_snapshots(selectors).await
     }
     async fn version_record(
         &self,

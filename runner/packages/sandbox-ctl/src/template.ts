@@ -37,6 +37,7 @@ export function template(id: string, network: string, image: string, size: Sandb
       NanoCpus: profile.vcpu * 1e9, Memory: profile.gib * 2 ** 30, MemorySwap: profile.gib * 2 ** 30,
       Tmpfs: {
         '/workspace': 'rw,nosuid,nodev,exec,size=256m,uid=10001,gid=10001,mode=0700',
+        '/run/secrets': 'rw,nosuid,nodev,noexec,size=2m,uid=10001,gid=10001,mode=0700',
         '/tmp': 'rw,nosuid,nodev,noexec,size=64m,mode=1777',
         '/runbook-results': 'rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700',
       },

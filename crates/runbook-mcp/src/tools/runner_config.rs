@@ -616,5 +616,8 @@ pub(super) async fn set_group_projects<B: AsyncBackend + ?Sized>(
         b.random_token()?,
     );
     let reply = b.call(request).await?;
+    if reply.body["expires_at"].is_string() && reply.body["id"].is_string() {
+        return Ok(super::proposal_outcome(reply.body));
+    }
     Ok(Outcome::new(json!({"ok":true})).data(reply.body))
 }

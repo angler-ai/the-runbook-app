@@ -6,7 +6,8 @@ import { claudeSettings, type ClaudeEffort } from '@runbook/runner-shared/claude
 import { vertexBinding } from '@runbook/runner-shared/vertex-binding';
 import { modelCachePricing } from '@runbook/runner-shared/model-pricing';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
-import type { SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
+import { environmentCredentialId, isCredentialFile } from '@runbook/runner-shared/credential-source';
+import type { SandboxCredentialVariable, SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
 import { appendAudit } from '@runbook/runner-shared/audit';
 import { CREDENTIAL_TYPES, type CredentialType } from '@runbook/runner-shared/credential-types';
 import { approvedImage, clusterApproved, environmentPin, registryList, seedEnvironment } from './environments.ts';
@@ -119,15 +120,29 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     const { config: environment, image_digest } = pinnedEnvironment;
     const entries = Object.entries(environment.credential_env);
     const allowed = entries.length ? await labels(claims, config, 'proxy') : {};
-    const permitted = entries.filter(([, id]) => allowsCredential(allowed, id, claims.destructive));
-    const types = await credentialTypes([...new Set(permitted.map(([, id]) => id))]);
+    const permitted = entries.filter(([, entry]) => allowsCredential(allowed, environmentCredentialId(entry), claims.destructive));
+    const ids = [...new Set(permitted.map(([, entry]) => environmentCredentialId(entry)))];
+    const { rows } = ids.length ? await pool.query<{ id: string; type: CredentialType; hostless: boolean }>(
+      `SELECT id, type, type = 'secret' AND COALESCE(config->'hosts', '[]'::jsonb) = '[]'::jsonb AS hostless
+       FROM credentials WHERE id = ANY($1::text[]) AND org_id = $2`, [ids, orgId]) : { rows: [] };
+    const credentials = new Map(rows.map((row) => [row.id, row]));
     const real = permitted.length ? await envValues(claims, config, allowed) : [];
+    const variables = permitted.flatMap(([name, entry]): SandboxCredentialVariable[] => {
+      const credential_id = environmentCredentialId(entry);
+      const credential = credentials.get(credential_id);
+      if (!credential) return [];
+      const file = typeof entry === 'string' ? undefined : { file: entry.file, mode: entry.mode };
+      const value = real.includes(credential_id);
+      if ((file || credential.hostless) && !value) return [];
+      return [{ name, credential_id, value, substitute: CREDENTIAL_TYPES[credential.type]?.placeholder === 'substitute',
+        ...((file || credential.hostless) && { placeholder: false as const }), ...(file && { file }) }];
+    });
     return {
       image: image_digest, custom: environment.image !== null,
       size: config.sandbox?.size ?? (config.environment_version_id ? environment.size : groupSize),
-      env: environment.env, credential_names: permitted.map(([name]) => name),
-      credential_variables: permitted.map(([name, credential_id]) => ({ name, credential_id, value: real.includes(credential_id),
-        substitute: CREDENTIAL_TYPES[types[credential_id]!]?.placeholder === 'substitute' })),
+      env: environment.env,
+      credential_names: variables.filter(({ placeholder }) => placeholder !== false).map(({ name }) => name),
+      credential_variables: variables,
       setup: environment.setup, setup_timeout_s: environment.setup_timeout_s,
     } satisfies SandboxEnvironment;
   }
@@ -294,14 +309,22 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const input = body as { action?: unknown; credential_id?: unknown; detail?: unknown } | null;
       const detail = input?.detail as Record<string, unknown> | undefined;
       const valid = input?.action === 'credential.env_injected'
-        ? typeof detail?.variable === 'string' && /^[A-Z_][A-Z0-9_]{0,127}$/.test(detail.variable) && Object.keys(detail).length === 1
+        ? typeof detail?.variable === 'string' && /^[A-Z_][A-Z0-9_]{0,127}$/.test(detail.variable) &&
+          (Object.keys(detail).length === 1 || (Object.keys(detail).length === 2 && isCredentialFile(detail)))
         : input?.action === 'credential.placeholder_blocked' &&
           typeof detail?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(detail.host) && Object.keys(detail).length === 1;
       if (!valid || typeof input?.credential_id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.credential_id)) {
         throw new HttpError(400, 'egress.invalid_audit', 'invalid egress audit record');
       }
       const { claims, config } = await pinned(body);
-      if (input.action === 'credential.env_injected' && !(await envValues(claims, config)).includes(input.credential_id)) denied();
+      if (input.action === 'credential.env_injected') {
+        if (!(await envValues(claims, config)).includes(input.credential_id)) denied();
+        if (detail?.file) {
+          const environment = await sandboxEnvironment(claims, config, 'small');
+          if (!environment?.credential_variables?.some((entry) => entry.value && entry.name === detail.variable &&
+              entry.credential_id === input.credential_id && entry.file?.file === detail.file)) denied();
+        }
+      }
       await appendAudit(pool, {
         actor: { kind: 'process', id: 'gateway' }, action: input.action as string, resource_type: 'credential',
         resource_id: input.credential_id, group_id: claims.group_id, runner_id: claims.runner_id,

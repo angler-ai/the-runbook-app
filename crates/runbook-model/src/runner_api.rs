@@ -185,6 +185,9 @@ pub struct RunnerView {
     pub status: String,
     pub running: u32,
     pub capacity: u32,
+    /// The supported decision contract advertised in the last heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_contract: Option<u32>,
     /// Epoch milliseconds.
     pub last_heartbeat_at: Option<i64>,
 }
@@ -212,6 +215,15 @@ pub struct RunnerStatusView {
     /// Epoch milliseconds.
     pub last_heartbeat_at: Option<i64>,
 }
+pub const APPLY_GROUP_PROJECTS: &str =
+    "/v1/runner-installs/{ri}/group-project-proposals/{proposal}/apply";
+
+/// Request-bound browser approval assertion, relayed by this runner installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerGroupProjectsApprovalRequest {
+    pub assertion: String,
+}
+
 /// `PUT /v1/orgs/{org}/runner/vault-identity` (human organization owner).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -624,6 +636,13 @@ pub const RUNNER_ROUTES: &[PublicRoute] = &[
         Some("RunnerJoinRequest"),
         Some("RunnerJoinedView"),
         201,
+    ),
+    route(
+        "POST",
+        APPLY_GROUP_PROJECTS,
+        Some("RunnerGroupProjectsApprovalRequest"),
+        None,
+        204,
     ),
     route(
         "POST",

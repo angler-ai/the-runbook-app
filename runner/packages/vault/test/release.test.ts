@@ -80,6 +80,13 @@ describe.skipIf(!hasTestDatabase)('vault releases', () => {
     await gateway?.close();
   });
 
+  it('does not test a hostless secret', async () => {
+    const secret = await insertCredential(h, { type: 'secret', config: {} });
+    const tested = await h.call('POST', '/internal/test', { credential_id: secret.id });
+    expect(tested.status).toBe(422);
+    expect(tested.json.error.code).toBe('credential.test_unavailable');
+  });
+
   async function seal(value: string, expectedVersion: number) {
     const key = (await h.call('GET', '/internal/ingest-key')).json;
     const blob = await sealSecret(key, {

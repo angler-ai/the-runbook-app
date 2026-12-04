@@ -507,7 +507,7 @@ fn browser_runner_scopes_follow_project_roles() {
 }
 
 #[test]
-fn mfa_blocks_every_sensitive_route_when_stale_and_with_oauth() {
+fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
     use runbook_api::{
         backends::Backends,
         routes::{MANIFEST, Mfa},
@@ -557,6 +557,12 @@ fn mfa_blocks_every_sensitive_route_when_stale_and_with_oauth() {
             })
             .collect::<Vec<_>>()
             .join("/");
+        let path = path.replacen(
+            "/v1/runners/sample/",
+            "/v1/runners/ri_00000000000000000000000001/",
+            1,
+        );
+        assert!(runbook_api::mfa::sensitive(method, &path));
         for oauth in [false, true] {
             let mut session = session.clone();
             if oauth {
@@ -567,6 +573,23 @@ fn mfa_blocks_every_sensitive_route_when_stale_and_with_oauth() {
             let mut req = request(method, &path, None, Value::Null);
             req.credential = Some(Credential::Session(session));
             let answer = run(r.handle(req));
+            if oauth && path.ends_with("/runner/groups/sample/projects") {
+                assert_eq!(
+                    (answer.status, answer.body["code"].as_str()),
+                    (404, Some("resource.not_found"))
+                );
+                continue;
+            }
+            if oauth
+                && let Some((_, target)) = path.split_once("/proxy")
+                && runner_proxy::route_for(method, target).is_some_and(|route| route.mfa_proposal)
+            {
+                assert_eq!(
+                    (answer.status, answer.body["code"].as_str()),
+                    (403, Some("auth.csrf"))
+                );
+                continue;
+            }
             assert_eq!(
                 answer.status, 403,
                 "{method} {path} oauth={oauth}: {answer:?}"

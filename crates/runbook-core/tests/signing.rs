@@ -59,6 +59,7 @@ fn sign_then_verify_round_trips() {
     let user = UserAssertionClaims {
         session_hash: None,
         fresh_mfa: None,
+        group_projects_approval: None,
         iss: "https://runbooks.example".into(),
         aud: "runner:ri_1".into(),
         jti: "j".into(),

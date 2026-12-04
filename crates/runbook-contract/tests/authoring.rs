@@ -361,3 +361,61 @@ fn runbook_list_declares_search_and_summary_fields() {
         .to_string();
     assert!(tag.contains("\\\\,"), "{tag}");
 }
+
+#[test]
+fn git_sync_keeps_legacy_push_and_distinguishes_unchanged_receipts() {
+    let legacy = json!({"files":[{"path":"check.yml","source":SOURCE}]});
+    assert!(git_validator("SyncRequest").is_valid(&legacy));
+    let parsed: runbook_model::SyncRequest = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+
+    let view = json!({
+        "dry_run": false,
+        "state": "unchanged",
+        "batch_id": "gsb_01JABCDEFGHJKMNPQRSTVWXYZ0",
+        "runbooks": []
+    });
+    assert!(git_validator("SyncView").is_valid(&view));
+    let parsed: runbook_model::SyncView = serde_json::from_value(view.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), view);
+    let mut wrong_id = view;
+    wrong_id["batch_id"] = json!(RBV);
+    assert!(!git_validator("SyncView").is_valid(&wrong_id));
+}
+
+#[test]
+fn git_routes_describe_credentials_and_conditional_writes() {
+    let api = runbook_contract::openapi();
+    let paths = &api["paths"];
+    let decision = &paths["/v1/projects/{p}/git/reviews/{batch}/decision"]["post"];
+    assert_eq!(decision["security"], json!([{"cookieAuth":[]}]));
+    for header in ["If-Match", "Idempotency-Key"] {
+        assert!(
+            decision["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| { p["name"] == header && p["in"] == "header" && p["required"] == true })
+        );
+    }
+    let detach = &paths["/v1/runbooks/{rb}/detach"]["post"];
+    assert_eq!(detach["x-required-scopes"], json!(["runbooks:publish"]));
+    assert!(
+        detach["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "Idempotency-Key" && p["required"] == false)
+    );
+    let proposals = &paths["/v1/projects/{p}/git/proposals"]["get"];
+    assert_eq!(proposals["security"], json!([{"bearerAuth":[]}]));
+    assert_eq!(proposals["x-required-scopes"], json!(["runbooks:publish"]));
+}
+
+fn git_validator(name: &str) -> jsonschema::Validator {
+    let api = runbook_contract::openapi();
+    jsonschema::validator_for(
+        &json!({"$ref":format!("#/components/schemas/{name}"),"components":api["components"]}),
+    )
+    .unwrap()
+}

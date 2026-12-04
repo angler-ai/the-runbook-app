@@ -4,8 +4,10 @@ mod archives;
 mod auth;
 mod authoring;
 mod credentials;
+mod docs;
 mod evidence;
 mod executions;
+mod git_sync;
 mod memory;
 mod mfa;
 mod post_pilot;
@@ -38,9 +40,10 @@ pub fn openapi() -> Value {
     register!(requests; TriggerResponse);
     register!(requests; MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
     register!(requests; StepLogPage);
+    git_sync::schemas(&mut requests);
     register!(requests; Jwks, RunnerBootstrapRequest, RunnerBootstrapView, RunnerRegisterRequest,
         RunnerRegisteredView, RunnerJoinTokenView, RunnerJoinRequest, RunnerJoinedView, RunnerHeartbeatRequest,
-        RunnerStatusView, RunnerGroupRegistryView, RunnerGroupProjectsRequest, RunnerVaultIdentityRequest, AgentDirectoryEntry, RunnerWaitingRequest,
+        RunnerStatusView, RunnerGroupRegistryView, RunnerGroupProjectsRequest, RunnerGroupProjectsApprovalRequest, RunnerVaultIdentityRequest, AgentDirectoryEntry, RunnerWaitingRequest,
         RunnerEventRequest, RunnerDecideRequest, RunnerAbstainRequest, ApprovalAgentNote, ReadyStepPage, RunnerMemoryProposal, RunnerSkillPin, GrantRequest, GrantView, GrantRevokedRequest);
     register!(requests; CreateTokenRequest, TokenView, TokenSecretView, TokenPage);
     register!(requests; CreateWebhookRequest, UpdateWebhookRequest, WebhookView, WebhookSecretView,
@@ -54,7 +57,8 @@ pub fn openapi() -> Value {
         InvitationView, DirectoryPage<InvitationView>, CreateEvidenceRequest, EvidenceSlotView,
         EvidenceView, EvidencePage, ArchiveView, ArchivePage, ArchivedRunView, ArchivedFileView,
         ArchivedEvidenceView);
-    let schemas = requests.definitions().clone();
+    let mut schemas = requests.definitions().clone();
+    git_sync::describe_sync(&mut schemas);
 
     let mut paths = Map::new();
     for (path, method, request, response) in [
@@ -160,6 +164,8 @@ pub fn openapi() -> Value {
             Some("SyncView"),
         ),
         ("/v1/runbooks/{rb}/detach", "post", None, Some("DetachView")),
+        ("/v1/docs/search", "get", None, None),
+        ("/v1/docs/read", "get", None, None),
         ("/v1/me", "get", None, Some("MeView")),
         ("/v1/me", "patch", Some("UpdateMeRequest"), Some("MeUser")),
         ("/v1/me/token", "delete", None, None),
@@ -495,6 +501,9 @@ pub fn openapi() -> Value {
                 &[],
             );
         }
+        if path.starts_with("/v1/docs/") {
+            docs::describe(path, &mut operation);
+        }
         if path == "/v1/me" {
             operation["summary"] = json!("Who the presenting credential is (experimental)");
             operation["description"] = json!(
@@ -725,6 +734,7 @@ pub fn openapi() -> Value {
     runners::register(&mut paths);
     auth::cookie_alternatives(&mut paths);
     mfa::register(&mut paths);
+    git_sync::register(&mut paths);
     json!({
         "openapi":"3.1.0",
         "jsonSchemaDialect":"https://json-schema.org/draft/2020-12/schema",

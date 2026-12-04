@@ -30,10 +30,16 @@ export function readSource(data: FormData) {
   return secretManagerReference({ type: 'gcp-secret-manager', resource, version });
 }
 
-export function validateSecret(value: string, label: string, bearer = false, name = 'token') {
+export function validateSecret(
+  value: string,
+  label: string,
+  bearer = false,
+  name = 'token',
+  maxBytes = MAX_SECRET_BYTES,
+) {
   if (!value.length) throw new FieldError(name, `${label} is required.`);
-  if (new TextEncoder().encode(value).length > MAX_SECRET_BYTES)
-    throw new FieldError(name, `${label} must be at most 64 KiB.`);
+  if (new TextEncoder().encode(value).length > maxBytes)
+    throw new FieldError(name, `${label} must be at most ${maxBytes / 1024} KiB.`);
   if (isCredentialPlaceholder(value))
     throw new FieldError(name, `${label} cannot be a sandbox credential placeholder.`);
   if (bearer && !isVisibleAsciiToken(value))
@@ -84,6 +90,7 @@ export function formDestination(
     if (!value) {
       if (field.required && config[field.name] == null)
         throw new FieldError(field.name, `${field.label} is required.`);
+      if (manifest.type === 'secret' && field.name === 'hosts') config.hosts = [];
       if (baseline && field.name === 'scopes') config.scopes = [];
       continue;
     }

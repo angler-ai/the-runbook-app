@@ -35,6 +35,13 @@ With a shell, run `runbook whoami --json` at the start of the session.
 
 `references/cli.md` maps every MCP tool to its CLI command.
 
+## Read the release documentation
+
+Before guessing about setup, runners, credentials, the YAML language, or CLI
+options, search the connected server's docs. Use `runbook docs search "<query>"`
+and `runbook docs read <path> [--section "<heading>"]`, or call MCP
+`search_docs` and `read_doc`. The docs match the server's release.
+
 ## Starting a run
 
 Start a run only when you are asked to. Read the runbook first (`runbook
@@ -196,3 +203,8 @@ person the returned link and CLI command. The person enters the secret in
 the app or a local CLI prompt. Keep secret values out of chat, tool
 arguments, files and logs. Use the revoke or pause tool when asked to
 reduce access. See [CLI and MCP equivalents](references/cli.md).
+
+For a full install, from no runner to a first step on either runner,
+follow [the runner setup checklist](references/runner-setup.md). It keeps
+the order, names the tool or command for each step you can do, and marks
+the steps to hand to a person or an infrastructure admin.
