@@ -254,13 +254,17 @@ resource "kubernetes_network_policy_v1" "runner" {
     }
 
     dynamic "egress" {
-      for_each = contains(local.runner_google_identities, each.key) ? merge(local.runner_google_cidrs, {
-        ("${google_sql_database_instance.postgres.private_ip_address}/32") = 3307
-        }) : contains(local.runner_anthropic_google_roles, each.key) ? {
-        (local.runner_private_vip_cidr) = 443
-        "169.254.169.254/32"            = 80
-        "169.254.169.252/32"            = 988
-      } : {}
+      for_each = merge(
+        contains(local.runner_google_identities, each.key) ? merge(local.runner_google_cidrs, {
+          ("${google_sql_database_instance.postgres.private_ip_address}/32") = 3307
+          }) : contains(local.runner_anthropic_google_roles, each.key) ? {
+          "169.254.169.254/32" = 80
+          "169.254.169.252/32" = 988
+        } : {},
+        local.runner_anthropic_google_cloud && contains(local.runner_anthropic_upstream_roles, each.key) ? {
+          (local.runner_private_vip_cidr) = 443
+        } : {},
+      )
       content {
         to {
           ip_block {
@@ -443,7 +447,7 @@ resource "kubernetes_manifest" "runner_anthropic_egress" {
     spec = {
       podSelector = {
         matchExpressions = [{
-          key = "runbook.dev/process", operator = "In", values = sort(tolist(local.runner_anthropic_roles))
+          key = "runbook.dev/process", operator = "In", values = sort(tolist(local.runner_anthropic_upstream_roles))
         }]
       }
       egress = [{

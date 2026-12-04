@@ -1,3 +1,4 @@
+import { exchangeId } from '../gateway-operation.ts';
 import { StringDecoder } from 'node:string_decoder';
 import { clipUtf8 } from './evidence.ts';
 
@@ -49,8 +50,12 @@ export function renderResult(tool: string, value: unknown, source?: string): str
     const blocks = data.content as ({ type?: string; text?: string } | null)[];
     const text = blocks.map((block) => block?.type === 'text' && typeof block.text === 'string'
       ? block.text : '[MCP ' + (block?.type ?? 'unknown') + ' content]').join('\n');
-    if (text) return data.isError ? 'MCP error:\n' + text : text;
-    if (data.structuredContent !== undefined) return plain(data.structuredContent);
+    const meta = data._meta as Record<string, unknown> | undefined;
+    const exchange = meta?.['runbook/exchange-id'];
+    const prefix = exchangeId(exchange) ? 'Gateway exchange ID: ' + exchange + '\n' : '';
+    if (text) return prefix + (data.isError ? 'MCP error:\n' + text : text);
+    if (data.structuredContent !== undefined) return prefix + plain(data.structuredContent);
+    if (prefix) return prefix.trimEnd();
   }
   return plain(value, tool === 'str_replace' ? 'context' : tool === 'bash_output' ? 'output' : undefined);
 }

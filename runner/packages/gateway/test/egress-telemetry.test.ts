@@ -66,7 +66,7 @@ it('strips trace headers on sandbox egress and records up to 100 requests and cl
       http.request({ ...options, hostname: '127.0.0.1', port }, callback)) as typeof https.request);
     const store = new MaterialStore();
     const exp = Math.floor(Date.now() / 1000) + 60;
-    const claims = { kind: 'capability', sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner', exp } as GrantClaims;
+    const claims = { kind: 'capability', sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner', exp, connections: null } as GrantClaims;
     const layer = { [host]: 'read' as const };
     const layers = [layer, layer, layer];
     store.put({

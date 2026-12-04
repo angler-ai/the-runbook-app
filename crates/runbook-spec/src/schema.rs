@@ -865,11 +865,26 @@ fn is_valid_user(s: &str) -> bool {
 
 /// Validate supplied values without injecting defaults or changing the source.
 pub fn validate_data(schema: &DataSchema, value: &Value) -> Vec<Diagnostic> {
+    validate_data_inner(schema, value, false)
+}
+
+/// Check function inputs against defaults without expanding repeated defaults
+/// during compilation. Each declaration's default was validated at parse time.
+pub fn validate_data_with_defaults(schema: &DataSchema, value: &Value) -> Vec<Diagnostic> {
+    validate_data_inner(schema, value, true)
+}
+
+fn validate_data_inner(
+    schema: &DataSchema,
+    value: &Value,
+    allow_defaults: bool,
+) -> Vec<Diagnostic> {
     fn visit(
         schema: &DataSchema,
         value: &Value,
         path: &str,
         depth: usize,
+        allow_defaults: bool,
         errors: &mut Vec<Diagnostic>,
     ) {
         if depth > MAX_DATA_DEPTH {
@@ -935,15 +950,31 @@ pub fn validate_data(schema: &DataSchema, value: &Value) -> Vec<Diagnostic> {
             }
             DataType::List { items } if value.is_array() => {
                 for (index, value) in value.as_array().unwrap().iter().enumerate() {
-                    visit(items, value, &format!("{path}[{index}]"), depth + 1, errors);
+                    visit(
+                        items,
+                        value,
+                        &format!("{path}[{index}]"),
+                        depth + 1,
+                        allow_defaults,
+                        errors,
+                    );
                 }
             }
             DataType::Object { properties } if value.is_object() => {
                 for (name, property) in properties {
                     let child_path = property_path(path, name);
                     if let Some(value) = value.get(name) {
-                        visit(property, value, &child_path, depth + 1, errors);
-                    } else if property.required {
+                        visit(
+                            property,
+                            value,
+                            &child_path,
+                            depth + 1,
+                            allow_defaults,
+                            errors,
+                        );
+                    } else if property.required
+                        && (!allow_defaults || matches!(property.default, DefaultValue::Missing))
+                    {
                         errors.push(diagnostic("data.required", &child_path));
                     }
                 }
@@ -993,7 +1024,7 @@ pub fn validate_data(schema: &DataSchema, value: &Value) -> Vec<Diagnostic> {
         return vec![error];
     }
     let mut errors = Vec::new();
-    visit(schema, value, "", 0, &mut errors);
+    visit(schema, value, "", 0, allow_defaults, &mut errors);
     errors
 }
 

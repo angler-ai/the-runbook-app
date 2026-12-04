@@ -105,6 +105,8 @@ step "Clippy (strict)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
 step "Workspace tests"
+# shellcheck source=scripts/function-test-env.sh
+source scripts/function-test-env.sh
 cargo test --workspace --locked
 
 if [ -n "${DATABASE_URL:-}" ]; then

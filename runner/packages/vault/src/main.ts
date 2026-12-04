@@ -9,6 +9,7 @@ import { createKek } from './kek/index.ts';
 import { SecretManager, secretManagerResources } from './secret-manager.ts';
 import { createVaultServer } from './server.ts';
 import { VertexIdentity, vertexTargets } from './vertex-identity.ts';
+import { GoogleIdentity, googleTargets } from './google-identity.ts';
 import { Vault } from './vault.ts';
 
 export async function main(): Promise<void> {
@@ -31,6 +32,7 @@ export async function main(): Promise<void> {
     orgId: required(config.orgId, 'RUNNER_ORG_ID'),
     secretManager,
     vertexIdentity,
+    googleIdentity: new GoogleIdentity(googleTargets(process.env.RUNNER_GOOGLE_IDENTITY_TARGETS)),
     log,
     assertion: {
       coreUrl: issuer,

@@ -207,7 +207,8 @@ it.skipIf(!available || spawnSync('go', ['version']).status !== 0)(
     const location = mkdtempSync(join(tmpdir(), 'runbook-setup-'));
     const helper = join(location, 'helper');
     try {
-      execFileSync('go', ['build', '-o', helper, fileURLToPath(new URL('../helper/main.go', import.meta.url))],
+      execFileSync('go', ['build', '-o', helper, fileURLToPath(new URL('../helper/main.go', import.meta.url)),
+        fileURLToPath(new URL('../helper/function.go', import.meta.url))],
         { env: { ...process.env, GOOS: 'linux', GOARCH: Architecture, CGO_ENABLED: '0' } });
       // The PID file is written by ordinary fixture work. Check from outside
       // the supervisor before another command could read the workspace.

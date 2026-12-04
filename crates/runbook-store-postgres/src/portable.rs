@@ -105,6 +105,26 @@ pub async fn export_project(
     finish(connection, result).await
 }
 
+/// A consistent ordinary archive and sensitive receipt sidecar. The caller
+/// persists the sidecar in protected storage with the corresponding archive.
+pub async fn export_project_with_receipts(
+    config: &DatabaseConfig,
+    scope: &TenantScope,
+) -> Result<(ProjectData, runbook_core::portable::ProtectedReceiptBackup), PortableError> {
+    let connection = open(config, SNAPSHOT_READ).await?;
+    let result = async {
+        let c = connection.client();
+        let data = read_project(c, scope).await?;
+        let secret = crate::operation_receipts::secret(c,scope).await?;
+        let writes_blocked = crate::functions::policy(c,scope).await?.writes_blocked;
+        let receipts = c.query("SELECT body FROM runbook.operation_receipt WHERE org_id=$1 AND project_id=$2 ORDER BY runbook_id,node_id,key_hmac",
+            &[&scope.org_id.as_str(),&scope.project_id.as_str()]).await.map_err(sql)?
+            .iter().map(|r| decode(r.get(0)).map_err(store)).collect::<Result<_,_>>()?;
+        Ok((data, runbook_core::portable::ProtectedReceiptBackup { scope: scope.clone(), secret, writes_blocked, receipts }))
+    }.await;
+    finish(connection, result).await
+}
+
 async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, PortableError> {
     let snapshot = crate::directory::snapshot_in(c, &scope.org_id)
         .await
@@ -277,6 +297,14 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
         });
     }
     rows.memory = crate::memory_entries::export(c, scope).await?;
+    rows.functions = crate::functions::export_library(c, scope).await?;
+    if crate::operation_receipts::secret(c, scope).await?.is_some()
+        || crate::functions::policy(c, scope).await?.writes_blocked
+    {
+        rows.functions
+            .get_or_insert_with(Default::default)
+            .receipts_omitted = true;
+    }
     let mut webhooks = Vec::new();
     for row in c
         .query(
@@ -400,6 +428,10 @@ const SCOPED_TABLES: &[&str] = &[
     "project_event_outbox",
     "memory_entry",
     "memory_revision",
+    "function_policy",
+    "function_head",
+    "operation_dedup_secret",
+    "function_draft_test",
 ];
 
 /// Import into an empty project in one transaction.
@@ -408,10 +440,23 @@ pub async fn import_project(
     data: &ProjectData,
     options: ImportOptions,
 ) -> Result<(), PortableError> {
+    import_project_with_receipts(config, data, options, None).await
+}
+
+/// Trusted native restore. A missing sidecar leaves write replay blocked.
+pub async fn import_project_with_receipts(
+    config: &DatabaseConfig,
+    data: &ProjectData,
+    options: ImportOptions,
+    backup: Option<&runbook_core::portable::ProtectedReceiptBackup>,
+) -> Result<(), PortableError> {
     // Untrusted content: validated before the database is opened.
     validate(data)?;
+    if let Some(backup) = backup {
+        backup.validate(data)?;
+    }
     let connection = open(config, READ_COMMITTED).await?;
-    let result = write_project(connection.client(), data, options).await;
+    let result = write_project(connection.client(), data, options, backup).await;
     finish(connection, result).await
 }
 
@@ -419,6 +464,7 @@ async fn write_project(
     c: &Client,
     data: &ProjectData,
     options: ImportOptions,
+    backup: Option<&runbook_core::portable::ProtectedReceiptBackup>,
 ) -> Result<(), PortableError> {
     let scope = &data.scope;
     let org = scope.org_id.as_str();
@@ -624,6 +670,44 @@ async fn write_project(
             .map_err(store)?
         {
             return Err(PortableError::Conflict("import.id_conflict"));
+        }
+    }
+    let policy = runbook_core::function_store::FunctionPolicy {
+        writes_blocked: match backup {
+            Some(backup) => backup.writes_blocked,
+            None => runbook_core::portable::needs_receipt_reconciliation(rows)?,
+        },
+        ..Default::default()
+    };
+    crate::functions::write_policy(c, scope, &policy).await?;
+    if let Some(library) = &rows.functions {
+        let now_ms = crate::functions::now(c).await?;
+        for (digest, source) in &library.blobs {
+            crate::functions::insert_blob(c, scope, digest, source, now_ms).await?;
+        }
+        let mut versions: Vec<_> = library.versions.iter().collect();
+        versions.sort_by_key(|v| (&v.entry.version.function_id, v.entry.version.version));
+        for version in versions {
+            crate::functions::write_version(c, scope, version).await?;
+        }
+    }
+    for (_, usage) in runbook_core::portable::archived_function_pins(rows)? {
+        crate::functions::write_pins(
+            c,
+            scope,
+            &usage.runbook_id,
+            &usage.version_id,
+            BTreeMap::from([(usage.node_id, usage.pin)]),
+        )
+        .await?;
+    }
+    if let Some(backup) = backup
+        && let Some(secret) = &backup.secret
+    {
+        crate::operation_receipts::write_secret(c, scope, secret).await?;
+        for mut receipt in backup.receipts.iter().cloned() {
+            receipt.after_restore();
+            crate::operation_receipts::write(c, scope, &receipt).await?;
         }
     }
     crate::memory_entries::import(c, &rows.memory)

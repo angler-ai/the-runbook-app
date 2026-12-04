@@ -55,7 +55,7 @@ mod size;
 mod compile;
 pub use compile::{
     CompileContext, CompiledRunbook, MAX_COMPILE_CONTEXT_BYTES, MAX_SNAPSHOT_BYTES, compile,
-    restore,
+    compile_with_functions, restore,
 };
 
 mod context;
@@ -63,6 +63,7 @@ mod context;
 pub mod calls;
 
 pub mod authoring;
+pub mod functions;
 pub mod messages;
 
 pub mod cron;

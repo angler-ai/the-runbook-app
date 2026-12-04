@@ -50,6 +50,12 @@ impl ValueChecker<'_> {
         {
             return Ok((CheckedValue::Literal(Value::Null), destination.cloned()));
         }
+        let function_input = expected == Expected::FunctionInput;
+        let nested_expected = if function_input {
+            Expected::FunctionInput
+        } else {
+            Expected::Any
+        };
         let needs_type = infer || destination.is_some() || expected != Expected::Any;
         let has_templates = match value {
             SourceValue::Text(s) => s.contains("${{"),
@@ -57,9 +63,15 @@ impl ValueChecker<'_> {
         };
         if let (Some(schema), SourceValue::Json(v)) = (schema, value)
             && !has_templates
-            && let Some(e) = crate::validate_data(schema, v).first()
         {
-            return Err(error(&e.code, path));
+            let errors = if function_input {
+                crate::schema::validate_data_with_defaults(schema, v)
+            } else {
+                crate::validate_data(schema, v)
+            };
+            if let Some(e) = errors.first() {
+                return Err(error(&e.code, path));
+            }
         }
         let value = match value {
             SourceValue::Json(Value::String(s)) => SourceValue::Text(s),
@@ -146,7 +158,7 @@ impl ValueChecker<'_> {
                     let (value, ty) = self.value(
                         SourceValue::Json(v),
                         &pointer(path, &i.to_string()),
-                        Expected::Any,
+                        nested_expected,
                         item_destination.as_ref(),
                         item_schema,
                         needs_type,
@@ -205,7 +217,7 @@ impl ValueChecker<'_> {
                     let (value, ty) = self.value(
                         SourceValue::Json(v),
                         &p,
-                        Expected::Any,
+                        nested_expected,
                         declarations.as_ref().and_then(|d| d.get(name)),
                         properties.and_then(|p| p.get(name)),
                         needs_type,
@@ -274,7 +286,9 @@ impl ValueChecker<'_> {
                 }
                 _ => true,
             };
-            if !matches || destination.is_some_and(|d| !self.arena.compatible(ty, d)) {
+            if !matches
+                || destination.is_some_and(|d| !self.arena.compatible_data(ty, d, function_input))
+            {
                 return Err(error("expression.type_error", path));
             }
         }

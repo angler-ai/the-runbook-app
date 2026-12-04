@@ -19,6 +19,7 @@ import { OAuthAccessService } from './oauth/access.ts';
 import { TunneledOAuthProvider, type OAuthProvider } from './oauth/provider.ts';
 import { ReleaseService } from './releases.ts';
 import type { SecretManager } from './secret-manager.ts';
+import type { GoogleIdentity } from './google-identity.ts';
 import { VertexIdentity } from './vertex-identity.ts';
 import { SecretStore } from './secrets.ts';
 
@@ -34,6 +35,7 @@ export interface VaultOptions {
   gateway?: GatewayOptions;
   oauthProvider?: OAuthProvider;
   vertexIdentity?: VertexIdentity;
+  googleIdentity?: GoogleIdentity;
   secretManager?: Pick<SecretManager, 'access' | 'assertAllowed'>;
   /** Managed Agents transport for Anthropic vault storage (tests: a fake's URL or a Google token). */
   anthropic?: AnthropicVaultPlatform;
@@ -110,6 +112,7 @@ export class Vault {
             gateway,
             oauth: this.oauth,
             vertex: this.vertex,
+            google: options.googleIdentity,
             secrets: this.secrets,
             anthropicVaults: this.anthropicVaults,
             now: this.now,

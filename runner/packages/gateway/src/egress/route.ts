@@ -1,3 +1,8 @@
+import { bindingHash } from '@runbook/runner-shared/binding';
+import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { isVisibleAsciiToken } from '@runbook/runner-shared/credential-source';
+import { exchangeId } from '@runbook/runner-shared/gateway-operation';
+import type { MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import { isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
@@ -7,6 +12,9 @@ import { isCredentialFile } from '@runbook/runner-shared/credential-source';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import type { CapabilityVerifier } from '../capability.ts';
 import type { MaterialStore } from '../material.ts';
+import { ConnectionRates } from './request-policy.ts';
+import type { ReceiptFence } from './receipts.ts';
+import { connectHost, type HostRules } from './rules.ts';
 import { sandboxListener, type EgressAudit, type ListenerVariable } from './listener.ts';
 
 const VARIABLE_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -30,22 +38,45 @@ function listenerVariables(value: unknown): ListenerVariable[] | undefined {
   });
 }
 
+export async function vaultDispatch(config: Config, operation: string, capability: string, input: object = {}) {
+  if (!config.urls.vault || !config.outboundTokens.vault) throw new HttpError(503, 'egress.unavailable', 'gateway authority unavailable');
+  const res = await fetch(`${config.urls.vault}/internal/egress/${operation}`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { authorization: `Bearer ${config.outboundTokens.vault}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ ...input, capability }),
+  });
+  if (!res.ok) throw new HttpError(res.status >= 500 ? 503 : 403, 'egress.denied', 'gateway authority unavailable');
+  return res.status === 204 ? undefined : await res.json() as unknown;
+}
+
+export async function mintGoogleToken(config: Config, capability: string, release: MaterialPush) {
+  const result = await vaultDispatch(config, 'google-token', capability, { release_id: release.release_id }) as {
+    token?: unknown; expiresAt?: number; binding_fingerprint?: unknown;
+  } | undefined;
+  if (!result || !isVisibleAsciiToken(result.token) || result.token.length > 16_384 || !Number.isFinite(result.expiresAt) ||
+      result.expiresAt! <= Date.now() || result.binding_fingerprint !== bindingHash('google-identity', release.binding).toString('hex')) {
+    throw new HttpError(403, 'egress.denied', 'gateway authority unavailable');
+  }
+  return { token: result.token, expiresAt: result.expiresAt! };
+}
+
 export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, publicHost: string) {
   const listeners = new Map<string, { listener: Awaited<ReturnType<typeof sandboxListener>>; capability: string }>();
   const creating = new Set<string>();
+  const rates = new ConnectionRates();
   let closing = false;
   const kubernetes = process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes';
   const ports = new Set<number>();
 
   async function authenticate(body: unknown, routeId?: string) {
-    const input = body as { capability?: unknown; sandbox_id?: unknown; listen_host?: unknown; variables?: unknown } | undefined;
+    const input = body as { capability?: unknown; sandbox_id?: unknown; listen_host?: unknown; variables?: unknown; function_egress?: unknown } | undefined;
     const id = routeId ?? input?.sandbox_id;
     if (typeof input?.capability !== 'string' || typeof id !== 'string') {
       throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
     }
     const claims = await verifier.verifyCapability(input.capability);
     if (id !== sandboxIdForClaim(claims)) throw new HttpError(403, 'egress.sandbox_denied', 'sandbox listener unavailable');
-    return { id, claims, capability: input.capability, listenHost: input.listen_host, variables: input.variables };
+    return { id, claims, capability: input.capability, listenHost: input.listen_host, variables: input.variables, functionEgress: input.function_egress };
   }
 
   async function audit(capability: string, action: Parameters<EgressAudit>[0], credentialId: string, detail: Record<string, string>) {
@@ -86,8 +117,29 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
   const route: Route = {
     method: 'POST', path: '/internal/sandboxes', callers: ['sandbox-ctl'],
     async handle({ body }) {
-      const { id, claims, capability, listenHost, variables: requested } = await authenticate(body);
+      const { id, claims, capability, listenHost, variables: requested, functionEgress } = await authenticate(body);
+      const context = gatewayClaim(claims);
       const variables = listenerVariables(requested);
+      let environmentRules: HostRules | undefined;
+      if (context.function) {
+        if (functionEgress !== null && functionEgress !== undefined) {
+          if (!Array.isArray(functionEgress) || functionEgress.length > 256) {
+            throw new HttpError(400, 'egress.invalid', 'invalid function environment policy');
+          }
+          const entries: [string, 'read' | 'write'][] = functionEgress.map((rule: { host?: unknown; label?: unknown } | null) => {
+            if (typeof rule?.host !== 'string' || connectHost(rule.host) !== rule.host ||
+                (rule.label !== 'read' && rule.label !== 'write')) {
+              throw new HttpError(400, 'egress.invalid', 'invalid function environment policy');
+            }
+            return [rule.host, rule.label];
+          });
+          if (new Set(entries.map(([host]) => host)).size !== entries.length) {
+            throw new HttpError(400, 'egress.invalid', 'invalid function environment policy');
+          }
+          environmentRules = Object.fromEntries(entries);
+        }
+      } else if (functionEgress !== undefined) throw new HttpError(400, 'egress.invalid', 'invalid sandbox listener request');
+      if (context.function && variables?.length) throw new HttpError(403, 'egress.sandbox_denied', 'function credential variables unavailable');
       if (creating.has(id) || listeners.has(id) || closing) {
         throw new HttpError(409, 'egress.listener_exists', 'sandbox listener unavailable');
       }
@@ -104,7 +156,19 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
         }
         const entry = { capability };
         const options = {
-          claims, store, layers: [], policy: () => policy(entry.capability), variables,
+          claims, store, layers: [], environmentRules, rates, policy: () => policy(entry.capability), variables,
+          live: async () => { await vaultDispatch(config, 'check', entry.capability); },
+          googleToken: (release: MaterialPush) => mintGoogleToken(config, entry.capability, release),
+          receiptFence: {
+            async begin(input) {
+              const result = await vaultDispatch(config, 'receipt/send', entry.capability, input) as { exchange_id?: unknown } | undefined;
+              if (!exchangeId(result?.exchange_id)) throw new HttpError(503, 'receipt.unavailable', 'receipt unavailable');
+              return result.exchange_id;
+            },
+            async confirm(exchange_id, provider_ref) {
+              await vaultDispatch(config, 'receipt/confirm', entry.capability, { exchange_id, provider_ref });
+            },
+          } satisfies ReceiptFence,
           audit: ((action, credentialId, detail) => audit(entry.capability, action, credentialId, detail)) satisfies EgressAudit,
           listenHost: typeof listenHost === 'string' ? listenHost : config.listen.host,
           publicHost: typeof listenHost === 'string' ? listenHost : publicHost,
@@ -172,8 +236,22 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
     },
   }];
 
+  routes.push({
+    method: 'POST', path: '/internal/claims/record-receipt', callers: ['worker'],
+    async handle({ body, runnerId }) {
+      const input = body as { capability?: unknown; exchange_id?: unknown; provider_ref?: unknown } | null;
+      if (typeof input?.capability !== 'string') throw new HttpError(403, 'receipt.denied', 'receipt unavailable');
+      const claims = await verifier.verifyCapability(input.capability);
+      const runner = runnerId ?? (config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined);
+      const entry = listeners.get(sandboxIdForClaim(claims));
+      if (!entry || runner !== claims.runner_id) throw new HttpError(403, 'receipt.denied', 'receipt unavailable');
+      await entry.listener.recordReceipt(input.exchange_id, input.provider_ref);
+      return { status: 204 };
+    },
+  });
   return {
     routes,
+    exchanges: (id: string) => listeners.get(id)?.listener.exchanges,
     hasSandbox: (id: string) => listeners.has(id),
     close() {
       closing = true;

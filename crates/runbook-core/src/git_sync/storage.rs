@@ -132,6 +132,8 @@ impl Item {
             return Err(corrupt);
         }
         Ok(PreparedPublication {
+            function_policy_revision: None,
+            function_review: None,
             version_id: self.planned_version_id.clone().ok_or(corrupt)?,
             semantic_hash: self.semantic_hash.ok_or(corrupt)?,
             snapshot_digest: self.snapshot_digest.ok_or(corrupt)?,
@@ -193,6 +195,7 @@ impl Batch {
 
     pub fn view(&self, project: &ProjectId, items: &[Item]) -> GitReviewView {
         GitReviewView {
+            blockers: Vec::new(),
             can_decide: false,
             review: self.summary(project),
             items: items.iter().map(|item| item.summary(self.state)).collect(),
@@ -395,7 +398,7 @@ pub fn validate_plan(submission: &GitSubmission, plan: &GitPushPlan) -> GitResul
         retry_batch_id: None,
         merge_observations: vec![],
     })?;
-    if received != submission.manifest {
+    if received.files != submission.manifest.files || received.prune != submission.manifest.prune {
         return Err(invalid);
     }
     Ok(())
@@ -436,17 +439,25 @@ pub fn new_batch(
     policy: GitPublishPolicyView,
     order: u64,
 ) -> Batch {
-    let state = initial_sync_state(
-        policy.mode,
-        plan.items.iter().map(|item| {
-            (
-                item.action,
-                item.publication
-                    .as_ref()
-                    .is_some_and(|p| item.baseline_source.as_ref() == Some(&p.source)),
-            )
-        }),
-    );
+    let state = if plan.items.iter().any(|item| {
+        item.publication
+            .as_ref()
+            .is_some_and(|p| p.function_policy_revision.is_some())
+    }) {
+        GitSyncState::Pending
+    } else {
+        initial_sync_state(
+            policy.mode,
+            plan.items.iter().map(|item| {
+                (
+                    item.action,
+                    item.publication
+                        .as_ref()
+                        .is_some_and(|p| item.baseline_source.as_ref() == Some(&p.source)),
+                )
+            }),
+        )
+    };
     let mut batch = Batch {
         batch_id: plan.batch_id.clone(),
         state,
@@ -520,6 +531,36 @@ fn unified_diff(path: &str, old: Option<&str>, new: Option<&str>) -> String {
         }
     }
     diff
+}
+
+/// Private immutable revision body. Legacy rows contain the YAML directly.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProposalBody {
+    pub source: String,
+    pub dependencies: Vec<GitProposalDependency>,
+}
+
+impl ProposalBody {
+    pub fn encode(self) -> GitResult<String> {
+        if self.dependencies.is_empty() {
+            return Ok(self.source);
+        }
+        serde_json::to_string(&self).map_err(|_| GitStoreError::Unavailable)
+    }
+
+    pub fn decode(body: String, source_digest: &str) -> GitResult<Self> {
+        if git_digest(body.as_bytes()) == source_digest {
+            return Ok(Self {
+                source: body,
+                dependencies: Vec::new(),
+            });
+        }
+        let parsed: Self = serde_json::from_str(&body).map_err(|_| GitStoreError::Unavailable)?;
+        if git_digest(parsed.source.as_bytes()) != source_digest {
+            return Err(GitStoreError::Unavailable);
+        }
+        Ok(parsed)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -729,7 +770,7 @@ pub enum Effect {
     Stage(Batch, Box<GitPushPlan>),
     Promote(Batch),
     Detach(RunbookId),
-    ProposalSource(GitProposalId, String),
+    ProposalSource(GitProposalId, ProposalBody),
 }
 
 pub fn payload_digest(replay: &RequestReplay) -> String {
@@ -1375,7 +1416,13 @@ impl Project {
         m.receipt = Some(Receipt::Response(
             candidate.response(&row.record.slug, status),
         ));
-        m.effect = Effect::ProposalSource(write.proposal_id, write.source);
+        m.effect = Effect::ProposalSource(
+            write.proposal_id,
+            ProposalBody {
+                source: write.source,
+                dependencies: write.dependencies,
+            },
+        );
         m.proposals.push(candidate);
         Ok(())
     }

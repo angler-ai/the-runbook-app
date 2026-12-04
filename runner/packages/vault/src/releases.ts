@@ -1,3 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
+import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { exchangeId, providerRef } from '@runbook/runner-shared/gateway-operation';
+import { GOOGLE_FIELD, GOOGLE_IDENTITY } from './types/google-identity.ts';
+import type { GoogleIdentity } from './google-identity.ts';
 import { currentSpan, identifier, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 // Capabilities, releases and connection tests (design §7.5, §7.6, §7.4).
 //
@@ -24,7 +29,7 @@ import type {
   TestResponse,
 } from '@runbook/runner-shared/contracts/internal';
 import { ATTACHED_VERTEX_PREFIX, type VertexBinding } from '@runbook/runner-shared/vertex-binding';
-import { canRevokeUnrestricted } from './credential-metadata.ts';
+import { canAdministerGoogle, canRevokeUnrestricted } from './credential-metadata.ts';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { JwtError } from '@runbook/runner-shared/jwt';
 import { errorFields, type Logger } from '@runbook/runner-shared/log';
@@ -52,6 +57,7 @@ export interface ReleaseDeps {
   secrets: SecretStore;
   oauth?: OAuthAccessService;
   vertex?: VertexIdentity;
+  google?: GoogleIdentity;
   anthropicVaults?: AnthropicVaultService;
   now: () => Date;
   log: Logger;
@@ -76,6 +82,7 @@ export class ReleaseService {
   readonly renewer: Renewer;
   /** Also used to build a second renewer, as a restarted vault would. */
   readonly d: ReleaseDeps;
+  private readonly testRates = new Map<string, number>();
 
   constructor(deps: ReleaseDeps) {
     this.d = deps;
@@ -118,10 +125,68 @@ export class ReleaseService {
       if (e instanceof JwtError) throw new VaultError(401, 'release.invalid_capability', 'a valid capability is required');
       throw e;
     }
-    if ((await this.runnerGroup(claims.runner_id)) !== claims.group_id) {
+    if (claims.exp * 1000 <= this.d.now().getTime() || (await this.runnerGroup(claims.runner_id)) !== claims.group_id) {
       throw new VaultError(401, 'release.invalid_capability', 'a valid capability is required');
     }
     return claims;
+  }
+
+  async checkDispatch(token: unknown) {
+    const cap = await this.verifyCapability(token);
+    const context = gatewayClaim(cap);
+    const { claims } = await this.d.core.grant(cap.sub, {
+      kind: 'capability', claim_id: cap.claim_id, generation: cap.generation, runner_id: cap.runner_id,
+    }, { sub: cap.sub, claim_id: cap.claim_id, generation: cap.generation, runner_id: cap.runner_id, group_id: cap.group_id,
+      project_id: cap.project_id, agent_id: cap.agent_id, agent_version: cap.agent_version });
+    if (!isDeepStrictEqual(gatewayClaim(claims), context) || claims.destructive !== cap.destructive ||
+        !isDeepStrictEqual(claims.connections, cap.connections) || !isDeepStrictEqual(claims.network, cap.network) ||
+        Math.min(cap.exp * 1000, cap.step_deadline_ms ?? Infinity) <= this.d.now().getTime()) throw notAllowed();
+    return cap;
+  }
+
+  async exchange(action: 'send' | 'confirm', input: { capability?: unknown; connection?: unknown; route?: unknown;
+    request_fingerprint?: unknown; exchange_id?: unknown; provider_ref?: unknown } | undefined) {
+    // Core checks the live owner and observed exchange. Confirmation can
+    // acknowledge a response even after a binding is revoked or an earlier
+    // confirmation moved the operation to read-only recovery.
+    const cap = action === 'send'
+      ? await this.checkDispatch(input?.capability)
+      : await this.verifyCapability(input?.capability);
+    const context = gatewayClaim(cap);
+    if (!context.keyed || (context.readOnly &&
+        (action === 'send' || context.operation?.provider_ref === undefined ||
+         context.function?.purpose.kind === 'draft_test'))) throw notAllowed();
+    if (action === 'confirm') {
+      if (!exchangeId(input?.exchange_id) || !providerRef(input.provider_ref)) bad('receipt');
+      await this.d.core.exchange(cap, action, { exchange_id: input.exchange_id, provider_ref: input.provider_ref });
+      return;
+    }
+    if (typeof input?.connection !== 'string' || !ID.test(input.connection) || typeof input.route !== 'string' || !ID.test(input.route) ||
+        typeof input.request_fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(input.request_fingerprint)) bad('receipt');
+    return this.d.core.exchange(cap, action, { connection: input.connection, route: input.route, request_fingerprint: input.request_fingerprint });
+  }
+
+  async googleToken(input: { capability?: unknown; release_id?: unknown } | undefined) {
+    const claims = await this.checkDispatch(input?.capability);
+    const release = input?.release_id;
+    if (typeof release !== 'string' || !ID.test(release) || !this.d.google) throw notAllowed();
+    const { rows: [row] } = await this.d.pool.query<{ credential_id: string; expires_at: Date; delivery: Delivery }>(
+      `SELECT credential_id, expires_at, delivery FROM releases WHERE id = $1 AND step_run_id = $2
+       AND claim_id = $3 AND generation = $4 AND runner_id = $5 AND status = 'live' AND field = $6 AND expires_at > now()`,
+      [release, claims.sub, claims.claim_id, claims.generation, claims.runner_id, GOOGLE_FIELD]);
+    if (!row) throw notAllowed();
+    const verify = async () => {
+      const credential = await this.d.secrets.credential(row.credential_id);
+      if (credential.type !== GOOGLE_IDENTITY) throw notAllowed();
+      await checkRunnerPolicy(this.d.pool, claims, credential, row.delivery);
+      return this.d.secrets.binding(credential);
+    };
+    const { binding, hash } = await verify();
+    const result = await this.d.google.mint(claims, binding, row.delivery,
+      Math.min(claims.exp * 1000, row.expires_at.getTime(), claims.step_deadline_ms ?? Infinity));
+    const current = await verify();
+    if (!current.hash.equals(hash)) throw notAllowed();
+    return { ...result, binding_fingerprint: hash.toString('hex') };
   }
 
   private async audit(action: string, credentialId: string, cap: GrantClaims | undefined, detail: Record<string, unknown>) {
@@ -152,7 +217,7 @@ export class ReleaseService {
       const unrestrictedAdmin = canRevokeUnrestricted(claims, {
         type: credential.type, storage: credential.storage ?? '', config: credential.config, sharing: credential.sharing,
       });
-      if (!claims.scopes.includes('runner:admin') || (!orgAdmin && !projectAdmin && !unrestrictedAdmin)) throw notAllowed();
+      if (!claims.scopes.includes('runner:admin') || (!orgAdmin && !projectAdmin && !unrestrictedAdmin && !canAdministerGoogle(claims, credential.type, credential.sharing))) throw notAllowed();
       if (credential.status !== 'revoked' && credential.storage === 'anthropic_vault') {
         // Design §6.6: archive at Anthropic first (it purges the secret); a failure leaves the credential as it was.
         if (!this.d.anthropicVaults) throw new VaultError(503, 'anthropic.vault_unavailable', 'Anthropic vault storage is unavailable');
@@ -279,6 +344,7 @@ export class ReleaseService {
     const attached = credentialId.startsWith(ATTACHED_VERTEX_PREFIX);
     let field: string;
     let version: number;
+    let credentialType: string | undefined;
     try {
       if (attached) {
         await checkVertexPolicy(this.d.vertex, this.d.pool, cap, credentialId, delivery);
@@ -289,15 +355,23 @@ export class ReleaseService {
           throw notAllowed();
         });
         await checkRunnerPolicy(this.d.pool, cap, credential, delivery);
-        const impl = typeImpl(credential.type);
-        const oauth = credential.type === 'mcp-oauth';
-        if (!oauth && impl.secretFields.length !== 1) throw new VaultError(400, 'release.unsupported_type', 'type not releasable in v1');
-        field = oauth ? 'access_token' : impl.secretFields[0] as string;
-        if (oauth && credential.status !== 'active') throw unavailable();
-        const latest = oauth ? (await getConnection(this.d.pool, credentialId))?.generation :
-          await this.d.secrets.latestVersion(credentialId, field);
-        if (latest === undefined) throw new VaultError(409, 'secret.not_set', 'the credential has no secret yet');
-        version = latest;
+        credentialType = credential.type;
+        if (credential.type === GOOGLE_IDENTITY) {
+          if (!this.d.google) throw notAllowed();
+          this.d.google.target(cap, this.d.secrets.binding(credential).binding, delivery);
+          field = GOOGLE_FIELD;
+          version = 1;
+        } else {
+          const impl = typeImpl(credential.type);
+          const oauth = credential.type === 'mcp-oauth';
+          if (!oauth && impl.secretFields.length !== 1) throw new VaultError(400, 'release.unsupported_type', 'type not releasable in v1');
+          field = oauth ? 'access_token' : impl.secretFields[0] as string;
+          if (oauth && credential.status !== 'active') throw unavailable();
+          const latest = oauth ? (await getConnection(this.d.pool, credentialId))?.generation :
+            await this.d.secrets.latestVersion(credentialId, field);
+          if (latest === undefined) throw new VaultError(409, 'secret.not_set', 'the credential has no secret yet');
+          version = latest;
+        }
       }
     } catch (e) {
       const code = e instanceof VaultError ? e.code : 'internal';
@@ -342,6 +416,7 @@ export class ReleaseService {
     let materialExpiry = claims.exp * 1000;
     let vertex: VertexBinding | undefined;
     try {
+      if (gatewayClaim(cap).function && !isDeepStrictEqual(gatewayClaim(claims).function, gatewayClaim(cap).function)) throw notAllowed();
       const deliver = async (material: OAuthAccess['material'], binding: Record<string, unknown>, expiry: number, db: pg.Pool | pg.PoolClient) => {
         materialExpiry = expiry;
         await db.query(
@@ -380,6 +455,7 @@ export class ReleaseService {
             runner_id: claims.runner_id,
             credential_id: credentialId,
             delivery,
+            ...(credentialType && { credential_type: credentialType }),
             binding,
             material,
             expires_at: new Date(expiry).toISOString(),
@@ -400,6 +476,12 @@ export class ReleaseService {
         const access = await this.d.vertex.access(serviceAccount, materialExpiry);
         vertex = binding;
         await deliver(access.material, { ...binding }, access.expiresAt, this.d.pool);
+      } else if (field === GOOGLE_FIELD) {
+        const credential = await this.d.secrets.credential(credentialId);
+        await checkRunnerPolicy(this.d.pool, claims, credential, delivery);
+        const { binding } = this.d.secrets.binding(credential);
+        this.d.google!.target(claims, binding, delivery);
+        await deliver({ fields: {} }, binding, materialExpiry, this.d.pool);
       } else if (field === 'access_token') {
         if (!this.d.oauth) throw unavailable();
         await this.d.oauth.ensureAccess(credentialId, 'release');
@@ -483,7 +565,8 @@ export class ReleaseService {
     if (credential_id === undefined) return this.d.gateway.discover({ url, transport });
     if (typeof credential_id !== 'string' || !ID.test(credential_id)) bad('credential_id');
     const credential = await this.d.secrets.credential(credential_id);
-    if ((credential.type !== 'mcp-bearer' && !(credential.type === 'mcp-oauth' && oauthAuthorized)) || credential.status !== 'active' || this.d.secrets.binding(credential).binding.url !== url) {
+    if ((credential.type !== 'mcp-bearer' && !(['mcp-oauth', GOOGLE_IDENTITY].includes(credential.type) && oauthAuthorized)) ||
+        (credential.type === GOOGLE_IDENTITY && transport !== 'streamable-http') || credential.status !== 'active' || this.d.secrets.binding(credential).binding.url !== url) {
       throw new VaultError(403, 'mcp.discovery_denied', 'MCP discovery credential unavailable');
     }
     return this.withTestMaterial(credential.id, async ({ releaseId, version }) => {
@@ -492,6 +575,7 @@ export class ReleaseService {
       if (credential.type === 'mcp-oauth') {
         await this.d.oauth?.recordSuccessfulAccess(credential.id, version, startedAt);
       }
+      if (credential.type === GOOGLE_IDENTITY) await this.audit('credential.google_discovered', credential.id, undefined, {});
       return tools;
     }, oauthAuthorized);
   }
@@ -503,7 +587,9 @@ export class ReleaseService {
     const oauth = credential.type === 'mcp-oauth';
     const releaseId = id('rel_test');
     const stepRunId = `test:${releaseId}`;
-    const delivery = typeImpl(credential.type).deliveries[0] as Delivery;
+    const google = credential.type === GOOGLE_IDENTITY;
+    const googleBinding = google ? this.d.secrets.binding(credential) : undefined;
+    const delivery = googleBinding?.binding.url ? 'mcp' : typeImpl(credential.type).deliveries[0] as Delivery;
     const expires = this.d.now().getTime() + 1000 * TEST_RELEASE_SECONDS;
     const push = async (field: string, version: number, binding: Record<string, unknown>, material: OAuthAccess['material'], expiry: number,
       db: pg.Pool | pg.PoolClient) => {
@@ -513,11 +599,38 @@ export class ReleaseService {
         [releaseId, stepRunId, credentialId, field, version, delivery, new Date(expiry), this.d.now()],
       );
       await this.d.gateway.push({
-        release_id: releaseId, step_run_id: stepRunId, credential_id: credentialId, delivery, binding, material, expires_at: new Date(expiry).toISOString(),
+        release_id: releaseId, step_run_id: stepRunId, credential_id: credentialId, delivery, binding, material,
+        ...(google && { credential_type: GOOGLE_IDENTITY }), expires_at: new Date(expiry).toISOString(),
       });
       return { releaseId, binding, version };
     };
     try {
+      if (googleBinding) {
+        const { binding, hash } = googleBinding;
+        if (!this.d.google || credential.status !== 'active') throw notAllowed();
+        const at = this.d.now().getTime();
+        for (const [key, until] of this.testRates) if (until <= at) this.testRates.delete(key);
+        if (this.testRates.has(credentialId) || this.testRates.size >= 128) {
+          throw new VaultError(429, 'credential.test_rate_limited', 'connection tests are rate limited');
+        }
+        this.testRates.set(credentialId, at + 10_000);
+        const { rows } = await this.d.pool.query<{ project_id: string; group_id: string }>(
+          `SELECT DISTINCT p.project_id, g.group_id FROM groups g
+           CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN $1::jsonb->>'projects' = 'all'
+             THEN g.projects WHEN jsonb_typeof($1::jsonb->'projects') = 'array' THEN $1::jsonb->'projects' ELSE '[]' END) p(project_id)
+           WHERE g.kind = 'native' AND (g.all_projects OR g.projects ? p.project_id)
+             AND ($2::jsonb = '"all"'::jsonb OR $2::jsonb ? g.group_id)
+           ORDER BY p.project_id, g.group_id LIMIT 256`, [JSON.stringify(credential.sharing), JSON.stringify(credential.groups)]);
+        const scope = rows.find((row) => {
+          try { this.d.google!.target(row, binding, delivery); return true; } catch { return false; }
+        });
+        if (!scope) throw notAllowed();
+        const minted = await this.d.google.mint(scope, binding, delivery, expires);
+        const current = await this.d.secrets.credential(credentialId);
+        if (current.status !== 'active' || !isDeepStrictEqual(current.sharing, credential.sharing) ||
+            !hash.equals(this.d.secrets.binding(current).hash)) throw notAllowed();
+        return await action(await push(GOOGLE_FIELD, 1, binding, { fields: { token: minted.token } }, minted.expiresAt, this.d.pool));
+      }
       if (oauth) {
         if (!this.d.oauth) throw unavailable();
         if (refresh) await this.d.oauth.ensureAccess(credentialId, 'test');
@@ -544,7 +657,7 @@ export class ReleaseService {
     if (typeof body?.credential_id !== 'string' || !ID.test(body.credential_id)) bad('credential_id');
     const credential = await this.d.secrets.credential(body.credential_id);
     const impl = typeImpl(credential.type);
-    if (credential.type === 'secret') {
+    if (credential.type === 'secret' || credential.type === GOOGLE_IDENTITY) {
       impl.testRequest(this.d.secrets.binding(credential).binding, credential.config);
     }
     return this.withTestMaterial(credential.id, async ({ releaseId, binding, version }) => {

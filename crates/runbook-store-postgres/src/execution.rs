@@ -61,6 +61,7 @@ pub(crate) struct OwnerCheckPause {
     released: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Head {
     pub(crate) revision: u64,
     pub(crate) projection: ExecutionProjection,
@@ -421,6 +422,22 @@ impl PostgresExecutionStore {
             }
         }
         for claim in &batch.claims {
+            if claim.action == runbook_core::ClaimAction::Claim
+                && let Some(pin) = batch
+                    .projection
+                    .steps
+                    .iter()
+                    .find(|step| step.step_run_id == claim.step_run_id)
+                    .and_then(|step| step.runner.as_ref()?.function.as_ref())
+            {
+                let worker = claim
+                    .session
+                    .principal
+                    .strip_prefix("runner:")
+                    .and_then(|id| id.parse().ok())
+                    .ok_or(StoreError::InvalidBatch("claim.wrong_runner"))?;
+                crate::functions::verify_function_worker(c, &self.scope, pin, &worker).await?;
+            }
             let generation = c
                 .query_opt(
                     "SELECT generation FROM runbook.execution_claim \
@@ -857,6 +874,77 @@ impl ExecutionStore for PostgresExecutionStore {
         }
         .await;
         finish_commit(&mut conn, result).await
+    }
+}
+
+impl PostgresExecutionStore {
+    /// Prepare an event while the caller owns the execution-row lock.
+    pub(crate) async fn append_receipt_event(
+        &self,
+        c: &Client,
+        head: Head,
+        at_ms: i64,
+        event: runbook_engine::Event,
+        actor: runbook_model::ActorRef,
+    ) -> Result<(), StoreError> {
+        use runbook_core::{actor, blob::BlobKey, start::StartRecord};
+
+        let id = &head.projection.execution_id;
+        let record: StartRecord = decode(c.query_opt(
+            "SELECT body FROM runbook.execution_start WHERE org_id=$1 AND project_id=$2 AND execution_id=$3",
+            &[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(), &id.as_str()],
+        ).await.map_err(db)?.ok_or(StoreError::NotFound)?.get(0))?;
+        let bytes = self
+            .get_blob_in(
+                c,
+                &BlobKey::Shared {
+                    hash: record.snapshot_digest,
+                },
+            )
+            .await?;
+        let compiled = runbook_spec::restore(&bytes)
+            .map_err(|_| StoreError::Backend("start.snapshot_restore_failed"))?;
+        let directory = crate::directory::snapshot_in(c, &self.scope.org_id)
+            .await
+            .map_err(|_| StoreError::Backend("actor.directory_unavailable"))?;
+        let snapshot = read_stored(c, head.clone()).await?;
+        let session = PostgresSession {
+            store: self.clone(),
+            conn: RefCell::new(None),
+            snapshot: snapshot.clone(),
+            at_ms,
+            consumed: Cell::new(true),
+        };
+        let error = |e: actor::ActorError| StoreError::InvalidBatch(e.code());
+        let mut work = actor::rebuild(
+            self,
+            session,
+            snapshot,
+            directory,
+            self.scope.clone(),
+            record,
+            compiled,
+        )
+        .map_err(error)?;
+        if let runbook_engine::Event::FunctionReceiptResolved { step_run_id } = &event
+            && work.runtime.state.steps[work.step_index(step_run_id).map_err(error)?]
+                .runner
+                .waiting_reason
+                .as_deref()
+                != Some("receipt.outcome_unknown")
+        {
+            // Receipts from previous releases may have no corresponding wait.
+            return Ok(());
+        }
+        work.append(event, actor).map_err(error)?;
+        work.settle().map_err(error)?;
+        match self
+            .apply_commit(c, work.into_commit(), Some(head), Some(at_ms))
+            .await?
+        {
+            CommitResult::Committed(_) => Ok(()),
+            CommitResult::Conflict => Err(StoreError::InvalidBatch("receipt.claim_conflict")),
+        }
     }
 }
 

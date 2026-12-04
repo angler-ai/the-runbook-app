@@ -75,6 +75,95 @@ async fn install_row(
     .transpose()
 }
 
+pub(crate) async fn registry_status(
+    c: &tokio_postgres::Client,
+    org: &OrganizationId,
+    now_ms: i64,
+) -> Result<RunnerStatusView, RunnerError> {
+    let Some(install) = install_row(c, org).await? else {
+        return Ok(no_install());
+    };
+    let mut groups = Vec::new();
+    for row in c
+        .query(
+            "SELECT g.id, g.name, CASE WHEN g.all_projects \
+                   THEN coalesce((SELECT array_agg(p.project_id ORDER BY p.project_id) \
+                     FROM runbook.project p WHERE p.org_id = g.org_id), '{}') \
+                   ELSE coalesce((SELECT array_agg(gp.project_id ORDER BY gp.project_id) \
+                     FROM runbook.runner_group_projects gp WHERE gp.group_id = g.id), '{}') END, \
+                 g.kind, g.all_projects \
+                 FROM runbook.runner_groups g WHERE g.install_id = $1 ORDER BY g.id",
+            &[&install.id.as_str()],
+        )
+        .await
+        .map_err(store)?
+    {
+        let projects: Vec<String> = row.get(2);
+        groups.push(RunnerGroupView {
+            kind: parse(row.get::<_, &str>(3))?,
+            id: parse(row.get::<_, &str>(0))?,
+            name: row.get(1),
+            all_projects: row.get(4),
+            projects: projects
+                .iter()
+                .map(|p| parse(p))
+                .collect::<Result<_, _>>()?,
+        });
+    }
+    let mut runners = Vec::new();
+    for row in c
+            .query(
+                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1, function_capability \
+                 FROM runbook.runner_runners WHERE install_id = $1 ORDER BY id",
+                &[&install.id.as_str()],
+            )
+            .await
+            .map_err(store)?
+        {
+            runners.push(RunnerView {
+                functions: row.get::<_, Option<&str>>(10)
+                    .map(serde_json::from_str).transpose()
+                    .map_err(|_| RunnerError::Store(runbook_core::StoreError::Backend("postgres.decode_failed")))?,
+
+                kind: parse(row.get::<_, &str>(8))?,
+                id: parse(row.get::<_, &str>(0))?,
+                name: row.get(1),
+                group_id: parse(row.get::<_, &str>(2))?,
+                version: row.get(3),
+                status: row.get(4),
+                running: u32_of(row.get(5)),
+                capacity: u32_of(row.get(6)),
+                decision_contract: (row.get::<_, bool>(9)).then_some(RUNNER_DECISION_CONTRACT),
+                last_heartbeat_at: row.get(7),
+            });
+        }
+    let queued_steps: i64 = c
+            .query_one(
+                concat!(
+                    "SELECT count(*) FROM runbook.runner_ready_steps r \
+                     JOIN runbook.runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id \
+                     WHERE a.install_id = $1 AND r.org_id = $2 AND a.project_id = r.project_id \
+                     AND r.decision IS NULL AND ",
+                    crate::agent_directory::group_allows!("a.group_id", "r.project_id")
+                ),
+                &[&install.id.as_str(), &org.as_str()],
+            )
+            .await
+            .map_err(store)?
+            .get(0);
+    Ok(RunnerStatusView {
+        install_id: Some(install.id),
+        status: install_status(install.last_heartbeat_at_ms, now_ms),
+        version: Some(install.version),
+        contract_version: Some(install.contract_version),
+        vault_identity_key: install.vault_identity_key,
+        groups,
+        runners,
+        queued_steps: Some(queued_steps as u64),
+        last_heartbeat_at: install.last_heartbeat_at_ms,
+    })
+}
+
 impl RunnerStore for PostgresRunners {
     async fn create_bootstrap(
         &self,
@@ -399,9 +488,13 @@ impl RunnerStore for PostgresRunners {
                 .await?;
             }
             for runner in &heartbeat.runners {
+                let function_capability = runner.functions.as_ref().map(|capability| {
+                    serde_json::to_string(capability).expect("serializable function capability")
+                });
                 c.execute(
                     "UPDATE runbook.runner_runners SET status = $3, running = $4, capacity = $5, \
-                     last_heartbeat_at_ms = $6, decision_v1 = $7, version = coalesce($8, version) \
+                     last_heartbeat_at_ms = $6, decision_v1 = $7, version = coalesce($8, version),
+                     function_capability = CASE WHEN kind = 'native' THEN $9 ELSE NULL END \
                      WHERE id = $1 AND install_id = $2",
                     &[
                         &runner.id.as_str(),
@@ -412,6 +505,7 @@ impl RunnerStore for PostgresRunners {
                         &now_ms,
                         &(runner.decision_contract == Some(RUNNER_DECISION_CONTRACT)),
                         &runner.version,
+                        &function_capability,
                     ],
                 )
                 .await?;
@@ -435,84 +529,7 @@ impl RunnerStore for PostgresRunners {
     ) -> Result<RunnerStatusView, RunnerError> {
         let conn = self.conn().await?;
         let c = conn.client();
-        let Some(install) = install_row(c, org).await? else {
-            return Ok(no_install());
-        };
-        let mut groups = Vec::new();
-        for row in c
-            .query(
-                "SELECT g.id, g.name, CASE WHEN g.all_projects \
-                   THEN coalesce((SELECT array_agg(p.project_id ORDER BY p.project_id) \
-                     FROM runbook.project p WHERE p.org_id = g.org_id), '{}') \
-                   ELSE coalesce((SELECT array_agg(gp.project_id ORDER BY gp.project_id) \
-                     FROM runbook.runner_group_projects gp WHERE gp.group_id = g.id), '{}') END, \
-                 g.kind, g.all_projects \
-                 FROM runbook.runner_groups g WHERE g.install_id = $1 ORDER BY g.id",
-                &[&install.id.as_str()],
-            )
-            .await
-            .map_err(store)?
-        {
-            let projects: Vec<String> = row.get(2);
-            groups.push(RunnerGroupView {
-                kind: parse(row.get::<_, &str>(3))?,
-                id: parse(row.get::<_, &str>(0))?,
-                name: row.get(1),
-                all_projects: row.get(4),
-                projects: projects
-                    .iter()
-                    .map(|p| parse(p))
-                    .collect::<Result<_, _>>()?,
-            });
-        }
-        let mut runners = Vec::new();
-        for row in c
-            .query(
-                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1 \
-                 FROM runbook.runner_runners WHERE install_id = $1 ORDER BY id",
-                &[&install.id.as_str()],
-            )
-            .await
-            .map_err(store)?
-        {
-            runners.push(RunnerView {
-                kind: parse(row.get::<_, &str>(8))?,
-                id: parse(row.get::<_, &str>(0))?,
-                name: row.get(1),
-                group_id: parse(row.get::<_, &str>(2))?,
-                version: row.get(3),
-                status: row.get(4),
-                running: u32_of(row.get(5)),
-                capacity: u32_of(row.get(6)),
-                decision_contract: (row.get::<_, bool>(9)).then_some(RUNNER_DECISION_CONTRACT),
-                last_heartbeat_at: row.get(7),
-            });
-        }
-        let queued_steps: i64 = c
-            .query_one(
-                concat!(
-                    "SELECT count(*) FROM runbook.runner_ready_steps r \
-                     JOIN runbook.runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id \
-                     WHERE a.install_id = $1 AND r.org_id = $2 AND a.project_id = r.project_id \
-                     AND r.decision IS NULL AND ",
-                    crate::agent_directory::group_allows!("a.group_id", "r.project_id")
-                ),
-                &[&install.id.as_str(), &org.as_str()],
-            )
-            .await
-            .map_err(store)?
-            .get(0);
-        Ok(RunnerStatusView {
-            install_id: Some(install.id),
-            status: install_status(install.last_heartbeat_at_ms, now_ms),
-            version: Some(install.version),
-            contract_version: Some(install.contract_version),
-            vault_identity_key: install.vault_identity_key,
-            groups,
-            runners,
-            queued_steps: Some(queued_steps as u64),
-            last_heartbeat_at: install.last_heartbeat_at_ms,
-        })
+        registry_status(c, org, now_ms).await
     }
 
     async fn set_vault_identity(
@@ -717,9 +734,9 @@ impl RunnerStore for PostgresRunners {
         project: Option<&ProjectId>,
         after: Option<(i64, &StepRunId)>,
         limit: u64,
-        decision_since: Option<i64>,
+        protocols: runbook_core::runners::ReadyProtocols,
     ) -> Result<Vec<ReadyStepView>, RunnerError> {
-        self.ready_steps_query(install, group, project, after, limit, decision_since)
+        self.ready_steps_query(install, group, project, after, limit, protocols)
             .await
     }
 }

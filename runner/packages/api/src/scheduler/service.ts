@@ -1,3 +1,4 @@
+import { FUNCTION_PROTOCOL, FUNCTION_SENTINEL, validEnvironmentPin } from '@runbook/runner-shared/contracts/function';
 import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import { DECISION_CONTRACT } from '@runbook/runner-shared/contracts/core';
 import type { EnvironmentBudgets } from '@runbook/runner-shared/contracts/environments';
@@ -55,7 +56,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
       const signal = AbortSignal.timeout(10_000);
       let cursor: string | undefined;
       do {
-        const query = new URLSearchParams({ group, limit: '100', decision_contract: String(DECISION_CONTRACT) });
+        const query = new URLSearchParams({ group, limit: '100', decision_contract: String(DECISION_CONTRACT), function_protocol_version: String(FUNCTION_PROTOCOL) });
         if (cursor) query.set('cursor', cursor);
         if (project) query.set('project', project);
         const result = await core(`/ready?${query}`, undefined, signal);
@@ -93,7 +94,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
   const routes: Route[] = [
     { method: 'POST', path: '/internal/admission', callers: ['worker', 'anthropic'],
       async handle({ body, runnerId }) {
-        const value = body as { free_slots?: number; decision_contract?: unknown } | undefined;
+        const value = body as { free_slots?: number; decision_contract?: unknown; function_protocol_version?: unknown } | undefined;
         if (!runnerId) throw new HttpError(403, 'scheduler.runner_required', 'runner authentication required');
         if (!value || !Number.isSafeInteger(value.free_slots) || value.free_slots! < 0) {
           throw new HttpError(400, 'scheduler.invalid', 'invalid admission request');
@@ -109,6 +110,9 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         for (const item of queue.ordered()) {
           if (items.length >= Math.min(value.free_slots!, runner.capacity)) break;
           if (item.kind === 'decision' && value.decision_contract !== DECISION_CONTRACT) continue;
+          if (item.kind === 'function' && (value.function_protocol_version !== FUNCTION_PROTOCOL ||
+              item.agent_id !== FUNCTION_SENTINEL || item.function?.group_id !== runner.group_id ||
+              !validEnvironmentPin(item.function.environment))) continue;
           try {
             const result = await admit(db, item, async (client) => {
               const { rows: [policy] } = await client.query<Settings>(
@@ -117,6 +121,31 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
                  FROM policy p CROSS JOIN groups g WHERE g.group_id = $1`, [runner.group_id],
               );
               if (!policy) throw new HttpError(503, 'scheduler.policy_unavailable', 'scheduler policy unavailable');
+              if (item.kind === 'function') {
+                const pin = item.function!.environment;
+                const { rows: [environment] } = await client.query<{
+                  name: string; current: EnvironmentBudgets; pinned: EnvironmentBudgets;
+                }>(`SELECT e.name, v.config->'budgets' AS pinned, latest.config->'budgets' AS current
+                    FROM environments e JOIN environment_versions v ON v.environment_id=e.id
+                    JOIN LATERAL (SELECT config FROM environment_versions WHERE environment_id=e.id ORDER BY version DESC LIMIT 1) latest ON true
+                    WHERE e.org_id=$1 AND e.id=$2 AND v.version=$3 AND e.deleted_at IS NULL`, [options.orgId, pin.environment_id, pin.environment_version]);
+                if (!environment && !pin.environment_id.startsWith('builtin:')) return undefined;
+                const stepCap = item.max_cost_usd ?? Number(policy.agent_max_cost_usd);
+                return { agentVersionId: FUNCTION_SENTINEL, context: {
+                  orgId: options.orgId, groupId: runner.group_id, runnerId: runner.runner_id, projectId: item.project_id,
+                  agentId: FUNCTION_SENTINEL, runId: item.execution_id, stepId: item.step_run_id, timeZone: policy.time_zone,
+                  environmentId: environment ? pin.environment_id : undefined,
+                  names: { org: 'Organization', group: policy.group_name, agent: 'Functions', environment: environment?.name },
+                  alerts: configuredAlerts(policy, item.project_id, undefined, environment?.current),
+                  caps: configuredCaps(policy, item.project_id, undefined, stepCap, environment?.current),
+                  pinnedCaps: configuredCaps(policy, item.project_id, undefined, stepCap, environment?.pinned),
+                }, limits: {
+                  org: policy.org_concurrency, group: policy.group_concurrency,
+                  project: policy.project_limits[item.project_id]?.concurrency ?? null,
+                  environment: Math.min(environment?.current?.concurrency ?? Infinity, environment?.pinned?.concurrency ?? Infinity),
+                  agent: null, runner: runner.capacity,
+                } };
+              }
               const { rows: [agent] } = await client.query<{ status: string; name: string; version_id: string; ceiling: { max_cost_usd: number }; config: { limits?: AgentLimits };
                 environment_id: string | null; environment_name: string | null; environment_budgets: EnvironmentBudgets | null; pinned_budgets: EnvironmentBudgets | null }>(
                 `SELECT a.status,a.name,v.id AS version_id,v.ceiling,v.config,e.id AS environment_id,
@@ -164,7 +193,8 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
               else await db.query('DELETE FROM budget_waiting WHERE step_run_id = $1', [item.step_run_id]);
             } else {
               queue.admitted(item);
-              items.push({ step_run_id: item.step_run_id, ...(item.kind === 'decision' && { kind: item.kind }), ...result });
+              items.push({ step_run_id: item.step_run_id,
+                ...((item.kind === 'decision' || item.kind === 'function') && { kind: item.kind }), ...result });
             }
           } catch {
             options.log?.error('scheduler item admission failed', { step_run_id: item.step_run_id, runner_id: runnerId });

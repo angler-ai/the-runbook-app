@@ -1763,6 +1763,9 @@ as: step
 
 How a failed attempt is retried; the same keys as
 [`spec.defaults.retry`](#specdefaultsretry), which it replaces key by key.
+A function can have at most three attempts. To enable retries on a function,
+set `on: [transient]` on the step itself, even if it inherits
+`max_attempts`.
 
 ```yaml
 - id: smoke_test
@@ -3093,4 +3096,137 @@ a matching type (`spec.call_unknown_output`, `spec.call_output_type`).
     with: { service: api }
     outputs:
       error_rate: { type: number }
+```
+
+# Function steps
+
+Function steps are available in the PostgreSQL edition. A project administrator
+enables the beta and attaches a runner group that serves the selected runtime.
+Publishing pins the reviewed source, runtime, Environment and connections.
+
+## spec.functions
+type: map of aliases to paths
+as: doc
+
+Declare project function aliases for `run.function`. Use a normalized
+project-relative `.py` or `.ts` path. The server resolves an uploaded
+function by its provenance path, then by an unambiguous basename.
+
+```yaml
+metadata: { id: library-function }
+spec:
+  functions:
+    normalize: ./functions/normalize.ts
+  steps:
+    - id: normalize
+      run: { function: normalize }
+```
+
+## spec.steps[].run
+type: object
+as: step
+
+Select a function task. Supply either `script` for inline code or
+`function` for a project function alias. Use `with` for input values and
+`outputs` for output declarations. Omit `connections` to run without network
+access.
+
+```yaml
+- id: transform
+  run: { runtime: node@26, script: 'console.log(JSON.stringify({outputs: {}}))' }
+```
+
+## spec.steps[].run.script
+type: string
+as: step
+
+Inline Python or TypeScript source, up to 32 KiB of UTF-8. Choose a runtime
+with `run.runtime`.
+
+```yaml
+- id: transform
+  run:
+    runtime: python@3.12
+    script: |
+      import json
+      print(json.dumps({"outputs": {"count": 7}}))
+  outputs: { count: { type: integer } }
+```
+
+## spec.steps[].run.function
+type: string
+as: doc
+
+Name an alias declared in `spec.functions`. The project function's contract
+provides the default input and output declarations.
+
+```yaml
+metadata: { id: normalize-data }
+spec:
+  functions: { normalize: ./functions/normalize.ts }
+  steps:
+    - id: normalize
+      run: { function: normalize }
+```
+
+## spec.steps[].run.runtime
+type: string
+as: step
+
+Use `python` or `node` to select the operator's configured family default,
+or specify `python@3.12`, `python@3.13`, `node@24` or `node@26`.
+Inline code requires this field. A project function can infer the family
+from the alias path.
+
+```yaml
+- id: transform
+  run: { runtime: node@26, script: 'console.log(JSON.stringify({outputs: {}}))' }
+```
+
+## spec.steps[].run.inputs
+type: declaration map
+as: step
+
+Declare the typed inputs of an inline function and pass their values with
+`with`. On a project function, input declarations must match its contract.
+
+```yaml
+- id: double
+  run:
+    runtime: python
+    inputs: { count: { type: integer, required: true } }
+    script: |
+      import json, sys
+      count = json.load(sys.stdin)["inputs"]["count"]
+      print(json.dumps({"outputs": {"count": count * 2}}))
+  with: { count: 7 }
+  outputs: { count: { type: integer } }
+```
+
+## spec.steps[].environment
+type: string
+as: step
+
+Select a named runner Environment for this function. The published version
+pins its exact version and image digest.
+
+```yaml
+- id: transform
+  environment: data-tools
+  run: { runtime: node@26, script: 'console.log(JSON.stringify({outputs: {}}))' }
+```
+
+## spec.steps[].idempotency_key
+type: string or expression
+as: step
+
+Give a function or agent operation a stable key for receipt lookup. The
+evaluated key must contain 1–128 UTF-8 bytes and no control characters.
+Use a key that identifies one intended external operation across attempts.
+
+```yaml
+- id: submit_order
+  actor: agent
+  idempotency_key: order-42
+  instructions: Submit order 42.
 ```

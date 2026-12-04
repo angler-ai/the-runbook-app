@@ -15,7 +15,7 @@ export function usageWindow(level: string, period: string, date: string) {
     start: period === 'day' ? date : `${date.slice(0, 7)}-01` };
 }
 
-export async function readUsage(pool: pg.Pool, window: ReturnType<typeof usageWindow>, projectIds: string[] | null) {
+export async function readUsage(pool: pg.Pool, window: ReturnType<typeof usageWindow>, projectIds: string[] | null, groupId: string | null = null) {
   const group = window.column ?? 'NULL::text';
   const result = await pool.query(
     `SELECT resource_id, kind, SUM(cost_usd) AS cost_usd, SUM(input_tokens) AS input_tokens,
@@ -26,14 +26,16 @@ export async function readUsage(pool: pg.Pool, window: ReturnType<typeof usageWi
        WHERE created_at >= ($1::date::timestamp AT TIME ZONE time_zone)
          AND created_at < (($1::date + $2::interval) AT TIME ZONE time_zone)
          AND ($3::text[] IS NULL OR project_id = ANY($3))
+         AND ($4::text IS NULL OR group_id = $4)
        UNION ALL
        SELECT ${group}, kind, cost_usd, input_tokens, output_tokens, cached_tokens
        FROM runner_archive_daily_usage
        WHERE day >= $1::date AND day < $1::date + $2::interval
          AND ($3::text[] IS NULL OR project_id = ANY($3))
+         AND ($4::text IS NULL OR group_id = $4)
      ) usage
      GROUP BY 1, 2 ORDER BY 1, 2`,
-    [window.start, window.period === 'day' ? '1 day' : '1 month', projectIds],
+    [window.start, window.period === 'day' ? '1 day' : '1 month', projectIds, groupId],
   );
   return result.rows;
 }

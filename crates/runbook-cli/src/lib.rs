@@ -13,6 +13,7 @@ pub mod docgen;
 pub mod docs;
 pub mod evidence;
 pub mod exec;
+pub mod function;
 pub mod host;
 pub mod keychain;
 pub mod logins;

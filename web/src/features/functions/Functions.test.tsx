@@ -1,0 +1,502 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryHistory } from '@tanstack/react-router';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { afterEach, expect, test, vi } from 'vitest';
+import { App } from '../../App';
+import { endSession } from '../../api/session-end';
+import { sessionStore } from '../../api/token-store';
+import { createAppRouter } from '../../routes/router';
+import { server } from '../../test/msw/server';
+import * as fixture from '../../../e2e/runner/fixtures';
+import { RunFunctionDetails } from './RunFunctionDetails';
+import { stepRun } from '../execution/fixtures/runs';
+import { functionAvailability } from './availability';
+import { starterContract, template } from './contract';
+import { PublishReview } from './PublishReview';
+import { TestResultDetails, TestRunDrawer } from './TestRunDrawer';
+import type { RunnerStatus } from '../runner/api';
+
+const root = '/p/operations/functions';
+const source = template('python');
+const functionVersion = {
+  entry: {
+    name: 'greet',
+    reference: 'functions/greet.py',
+    family: 'python',
+    version: { function_id: 'fn_greet', version: 2, digest: 'abc' },
+    profiles: ['python@3.12'],
+  },
+  author: { kind: 'human', user_id: fixture.fixtureUser.id },
+  created_at_ms: 1,
+  used_by_count: 1,
+};
+const libraryUrl = `*/v1/projects/${fixture.project.id}/functions`;
+
+vi.mock('./MonacoFunction', () => ({
+  default: ({
+    source,
+    original,
+    language,
+    readOnly,
+    onChange,
+    onSave,
+    diagnostics,
+  }: {
+    source: string;
+    original?: string;
+    language: string;
+    readOnly?: boolean;
+    onChange?: (value: string) => void;
+    onSave?: () => void;
+    diagnostics?: { message: string }[];
+  }) => (
+    <>
+      <textarea
+        aria-label={`${language} code`}
+        value={source}
+        readOnly={readOnly || original !== undefined}
+        onChange={(event) => onChange?.(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.ctrlKey && event.key === 's') onSave?.();
+        }}
+      />
+      {original !== undefined && <pre aria-label="Original function code">{original}</pre>}
+      {diagnostics?.map(({ message }) => (
+        <span key={message} data-testid="marker">
+          {message}
+        </span>
+      ))}
+    </>
+  ),
+}));
+
+afterEach(() => {
+  endSession();
+  vi.restoreAllMocks();
+});
+
+function open(path: string, { available = true, writer = true, items = [functionVersion] } = {}) {
+  sessionStore.setCookieSession();
+  server.use(
+    http.get('*/v1/meta', () =>
+      HttpResponse.json({ capabilities: available ? { functions: true } : {} }),
+    ),
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        ...fixture.fixtureMe,
+        credential: {
+          ...fixture.fixtureMe.credential,
+          scopes: writer ? ['runbooks:read', 'runbooks:write'] : ['runbooks:read'],
+        },
+      }),
+    ),
+    http.get('*/v1/orgs', () => HttpResponse.json({ items: [fixture.fixtureMe.org] })),
+    http.get(`*/v1/orgs/${fixture.org}/projects`, () =>
+      HttpResponse.json({ items: [fixture.fixtureProject] }),
+    ),
+    http.get(`*/v1/orgs/${fixture.org}/runner`, () =>
+      HttpResponse.json({ groups: [], runners: [], status: 'none' }),
+    ),
+    http.get(`*/v1/orgs/${fixture.org}/users`, () =>
+      HttpResponse.json({ items: [fixture.fixtureUser] }),
+    ),
+    http.get(`*/v1/orgs/${fixture.org}/teams`, () => HttpResponse.json({ items: [] })),
+    http.get(`*/v1/projects/${fixture.project.id}/runbooks`, () =>
+      HttpResponse.json({ items: [] }),
+    ),
+    http.get(`*/v1/projects/${fixture.project.id}/executions`, () =>
+      HttpResponse.json({ items: [] }),
+    ),
+    http.get(libraryUrl, () => HttpResponse.json({ items })),
+    http.get(libraryUrl + '/greet', () =>
+      HttpResponse.json({ ...functionVersion, source }, { headers: { etag: '"fn_greet-2-abc"' } }),
+    ),
+    http.get(libraryUrl + '/greet/versions', () =>
+      HttpResponse.json({
+        items: [
+          functionVersion,
+          {
+            ...functionVersion,
+            entry: {
+              ...functionVersion.entry,
+              version: { ...functionVersion.entry.version, version: 1 },
+            },
+          },
+        ],
+      }),
+    ),
+    http.get(libraryUrl + '/greet/versions/1', () =>
+      HttpResponse.json({ ...functionVersion, source: source + '# first version' }),
+    ),
+    http.get(libraryUrl + '/greet/usage', () => HttpResponse.json({ items: [] })),
+  );
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
+  render(<App router={router} />);
+  return router;
+}
+
+test('shows the Functions list and latest use count to readers', async () => {
+  open(root, { writer: false });
+  const list = await screen.findByRole('table', { name: 'Functions' });
+  expect(within(list).getByText('Used by 1 published runbook')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'New function' })).toBeNull();
+});
+
+test('shows the empty state and offers both templates to writers', async () => {
+  open(root, { items: [] });
+  expect(await screen.findByText('No functions yet')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'New function' }));
+  expect(screen.getByRole('link', { name: 'Python template' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'TypeScript template' })).toBeVisible();
+});
+
+test('gates the direct route and navigation when the edition omits the flag', async () => {
+  open(root, { available: false });
+  expect(
+    await screen.findByText('Functions are available only on self-hosted PostgreSQL.'),
+  ).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Functions' })).toBeNull();
+});
+
+test('keeps a dirty draft and opens immutable versions for comparison', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  open(root + '/greet');
+  const editor = await screen.findByRole('textbox', { name: 'python code' });
+  fireEvent.change(editor, { target: { value: source + '# draft' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Version 1' }));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(editor).toHaveValue(source + '# draft');
+  fireEvent.click(screen.getAllByRole('link', { name: 'Functions' }).at(-1)!);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(editor).toBeVisible();
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Version 1' }));
+  await waitFor(() =>
+    expect(screen.getByRole('textbox', { name: 'python code' })).toHaveValue(
+      source + '# first version',
+    ),
+  );
+  expect(screen.getByRole('textbox', { name: 'python code' })).toHaveAttribute('readonly');
+  expect(screen.queryByRole('button', { name: 'Save version' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Current draft' }));
+  fireEvent.change(screen.getByLabelText('Compare with'), { target: { value: '1' } });
+  expect(await screen.findByLabelText('Original function code')).toHaveTextContent(
+    '# first version',
+  );
+  expect(screen.getByRole('button', { name: 'Test run' })).toBeDisabled();
+  expect(screen.getByText('Attach a compatible native runner in project settings.')).toBeVisible();
+});
+
+test.each(['python', 'typescript'] as const)(
+  'passes %s validation issues to Monaco and preserves the draft',
+  async (language) => {
+    open(root + '/create/' + language);
+    server.use(
+      http.post(libraryUrl, () =>
+        HttpResponse.json(
+          {
+            code: 'spec.validation_failed',
+            errors: [{ code: 'spec.function_syntax', message: 'Syntax issue', line: 5, column: 2 }],
+          },
+          { status: 422 },
+        ),
+      ),
+    );
+    fireEvent.change(await screen.findByRole('textbox', { name: /Function name/ }), {
+      target: { value: 'greet' },
+    });
+    const editor = await screen.findByRole('textbox', { name: language + ' code' });
+    fireEvent.change(editor, { target: { value: template(language) + '# edited' } });
+    fireEvent.keyDown(editor, { ctrlKey: true, key: 's' });
+    expect(await screen.findByTestId('marker')).toHaveTextContent('Syntax issue');
+    expect(editor).toHaveValue(template(language) + '# edited');
+  },
+);
+
+test('remembers samples per draft and clears them at sign-out', () => {
+  const client = new QueryClient();
+  const form = (sampleKey: string) => (
+    <QueryClientProvider client={client}>
+      <TestRunDrawer
+        project="p"
+        sampleKey={sampleKey}
+        schema={starterContract.inputs}
+        draft={{ source, runtime: 'python@3.12', connections: {} }}
+        onDiagnostics={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  const first = render(form('draft01'));
+  fireEvent.click(screen.getByRole('button', { name: 'Test run' }));
+  fireEvent.change(screen.getByLabelText('name (string, required)'), { target: { value: 'Ada' } });
+  first.unmount();
+  const resumed = render(form('draft01'));
+  fireEvent.click(screen.getByRole('button', { name: 'Test run' }));
+  expect(screen.getByLabelText('name (string, required)')).toHaveValue('Ada');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit JSON' }));
+  expect(screen.getByLabelText('Sample inputs JSON')).toHaveValue(
+    JSON.stringify({ name: 'Ada' }, null, 2),
+  );
+  resumed.unmount();
+  endSession();
+  render(form('draft01'));
+  fireEvent.click(screen.getByRole('button', { name: 'Test run' }));
+  expect(screen.getByLabelText('name (string, required)')).toHaveValue('');
+});
+
+test('renders validated outputs or an unavailable outcome for a blocked write', () => {
+  const { rerender } = render(
+    <TestResultDetails
+      result={{
+        status: 'succeeded',
+        outputs: { count: 2 },
+        logs: ['[redacted]'],
+        exit_code: 0,
+        duration_ms: 12,
+      }}
+    />,
+  );
+  expect(screen.getByText('No receipt required')).toBeVisible();
+  expect(screen.getByText('[redacted]')).toBeVisible();
+  expect(screen.getByText('succeeded · 12 ms · Exit code 0')).toBeVisible();
+  rerender(
+    <TestResultDetails
+      result={{
+        status: 'failed',
+        failure: 'blocked',
+        excluded_connections: ['writer'],
+        outputs: { count: 2 },
+      }}
+    />,
+  );
+  expect(screen.getByText(/Outcome unavailable/)).toBeVisible();
+  expect(screen.queryByText('Outputs')).toBeNull();
+});
+
+test('distinguishes a missing native group, offline worker and incompatible runner', () => {
+  const status = fixture.fixtureStatus as unknown as RunnerStatus;
+  expect(functionAvailability({ ...status, groups: [] }, fixture.project.id).reason).toMatch(
+    /Attach/,
+  );
+  expect(functionAvailability({ ...status, status: 'offline' }, fixture.project.id).reason).toMatch(
+    /Reconnect/,
+  );
+  const runners = status.runners.map((runner) => ({ ...runner, last_heartbeat_at: Date.now() }));
+  expect(functionAvailability({ ...status, runners }, fixture.project.id).reason).toMatch(
+    /Upgrade/,
+  );
+});
+
+test('refreshes a stale publish review and confirms the new token', async () => {
+  let prepared = 0;
+  const submitted: string[] = [];
+  const onPublished = vi.fn();
+  const client = new QueryClient();
+  server.use(
+    http.post('*/v1/runbooks/rb_greet/publish-review', () =>
+      HttpResponse.json({
+        review_token: `token-${++prepared}`,
+        diagnostics: [],
+        blockers: [],
+        functions: [
+          {
+            before: null,
+            after: {
+              node: 'greet',
+              version: { version: 2, digest: 'abc' },
+              connections: { catalog: { rules: { label: 'read' } } },
+              environment: {
+                status: 'deprecated',
+                replacement: 'python@3.13',
+                removal_at: '2027-01-01',
+              },
+            },
+          },
+        ],
+        artifacts: { abc: source },
+      }),
+    ),
+    http.post('*/v1/runbooks/rb_greet/publish-review/confirm', async ({ request }) => {
+      const body = (await request.json()) as { review_token: string };
+      submitted.push(body.review_token);
+      return body.review_token === 'token-1'
+        ? HttpResponse.json({ code: 'function.review_stale' }, { status: 409 })
+        : HttpResponse.json({ runbook_version: 3 });
+    }),
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <PublishReview
+        runbook="rb_greet"
+        etag='"r4"'
+        revision={4}
+        canConfirm
+        onClose={() => undefined}
+        onReload={() => undefined}
+        onPublished={onPublished}
+      />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText(/Deprecated.*python@3.13/)).toBeVisible();
+  expect(screen.getByText('catalog · Added')).toBeVisible();
+  const confirm = screen.getByRole('button', { name: 'Publish reviewed version' });
+  fireEvent.click(confirm);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/dependencies changed/);
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh review' }));
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  await waitFor(() => expect(onPublished).toHaveBeenCalled());
+  expect(submitted).toEqual(['token-1', 'token-2']);
+});
+
+test('opens the published library pin and previews its update before review', async () => {
+  const runbook = 'rb_greet';
+  const prior = { ...functionVersion.entry.version, version: 1, digest: 'older' };
+  const draft = [
+    'apiVersion: therunbook.app/v1',
+    'kind: Runbook',
+    'metadata: { id: greet, title: Greet }',
+    'spec:',
+    '  functions: { greet: ./functions/greet.py }',
+    '  steps:',
+    '    - id: greet',
+    '      title: Greet a visitor',
+    '      with: { name: Ada }',
+    '      run: { function: greet }',
+  ].join('\n');
+  open('/p/operations/runbooks/' + runbook + '/editor');
+  server.use(
+    http.get('*/v1/runbooks/' + runbook, () =>
+      HttpResponse.json({
+        runbook_id: runbook,
+        slug: 'greet',
+        title: 'Greet',
+        latest_version: 1,
+        origin: 'direct',
+      }),
+    ),
+    http.get('*/v1/runbooks/' + runbook + '/draft', () =>
+      HttpResponse.json(
+        { source: draft, revision: 1, diagnostics: [] },
+        { headers: { etag: '"r1"' } },
+      ),
+    ),
+    http.get('*/v1/runbooks/' + runbook + '/versions/1', () =>
+      HttpResponse.json({
+        source: draft,
+        runbook_version: 1,
+        runbook_version_id: 'rbv_old',
+      }),
+    ),
+    http.get(libraryUrl + '/greet/versions/2', () =>
+      HttpResponse.json({ ...functionVersion, source }),
+    ),
+    http.get(libraryUrl + '/greet/usage', () =>
+      HttpResponse.json({
+        items: [{ runbook_id: runbook, version_id: 'rbv_old', node_id: 'greet', pin: prior }],
+      }),
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /^Greet a visitor, Function step/ }));
+  expect(await screen.findByText('greet · Version 1 (published pin)')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Open function' }));
+  expect(await screen.findByRole('textbox', { name: 'python code' })).toHaveValue(
+    source + '# first version',
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Update available/ }));
+  expect(await screen.findByLabelText('Original function code')).toHaveTextContent(
+    '# first version',
+  );
+  expect(screen.getByRole('textbox', { name: 'python code' })).toHaveValue(source);
+  expect(screen.getByText('greet · Version 1 (published pin)')).toBeVisible();
+});
+
+test('run details display exact snapshot pins even when the configured selector differs', async () => {
+  server.use(http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { functions: true } })));
+  const digest = 'sha256:' + 'b'.repeat(64);
+  const { step, section } = stepRun('reply', {
+    status: 'succeeded',
+    step: {
+      function: {
+        environment: {
+          environment_id: 'tools-node',
+          environment_version: 4,
+          profile: 'node@26',
+          release: '26.8.1',
+          image_digest: digest,
+        },
+        environment_name: 'Incident tools',
+        version: { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
+        source_digest: 'a'.repeat(64),
+      },
+    },
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RunFunctionDetails
+        target={{ runtime: 'node', alias: 'reply', environment: 'tools' }}
+        step={step}
+        section={section}
+      />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('node@26 · 26.8.1')).toBeVisible();
+  expect(screen.getByText('Incident tools · Version 4')).toBeVisible();
+  expect(screen.getByText('reply · Version 3')).toBeVisible();
+  expect(screen.getByText(digest)).toBeVisible();
+});
+
+test('looks up a linked receipt on the server and uses the latest revision after conflict', async () => {
+  const path = '/p/operations/receipts?receipt=linked-receipt';
+  const receipt = {
+    id: 'linked-receipt',
+    node_id: 'notify',
+    state: 'outcome_unknown',
+    etag: '"receipt-3"',
+    updated_at_ms: 1,
+  };
+  const resolveEtags: (string | null)[] = [];
+  open(path);
+  server.use(
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        ...fixture.fixtureMe,
+        org: { ...fixture.fixtureMe.org, role: 'owner' },
+        credential: {
+          ...fixture.fixtureMe.credential,
+          scopes: ['executions:read', 'runbooks:publish'],
+        },
+      }),
+    ),
+    http.get(`*/v1/projects/${fixture.project.id}/function-receipts`, ({ request }) => {
+      expect(new URL(request.url).searchParams.get('receipt')).toBe(receipt.id);
+      return HttpResponse.json({ items: [receipt] });
+    }),
+    http.post(
+      `*/v1/projects/${fixture.project.id}/function-receipts/${receipt.id}/resolve`,
+      ({ request }) => {
+        resolveEtags.push(request.headers.get('if-match'));
+        return resolveEtags.length === 1
+          ? HttpResponse.json(
+              { code: 'receipt.revision_changed', current: { ...receipt, etag: '"receipt-4"' } },
+              { status: 412, headers: { 'content-type': 'application/problem+json' } },
+            )
+          : HttpResponse.json({ ...receipt, state: 'resolved_no_effect' });
+      },
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Resolve' }));
+  fireEvent.change(screen.getByLabelText('Verified outcome'), {
+    target: { value: 'no_effect_verified' },
+  });
+  fireEvent.change(screen.getByLabelText('Reason'), {
+    target: { value: 'Checked provider history' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Record resolution' }));
+  expect(await screen.findByText(/Review before submitting again/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Record resolution' }));
+  await waitFor(() => expect(resolveEtags).toEqual(['"receipt-3"', '"receipt-4"']));
+});

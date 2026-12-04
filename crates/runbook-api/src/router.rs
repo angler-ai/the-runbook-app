@@ -67,6 +67,15 @@ impl<B: Backends> Router<B> {
 
     /// Answer one API request.
     pub async fn handle(&self, mut request: Request) -> Response {
+        if !self.backends.supports_functions() {
+            if crate::function_edition::path_is_native(&request.path) {
+                return crate::function_edition::unsupported(&request.request_id, "Function APIs");
+            }
+            if let Some(response) = crate::function_edition::shared_request(&request) {
+                return response;
+            }
+        }
+
         // `/internal/*` is the host's own services' only, through their own
         // entry points ([`Router::can_register`]); a host that forwards
         // every path still exposes none of it.
@@ -231,14 +240,17 @@ impl<B: Backends> Router<B> {
                             )
                         });
                 }
-                AuthoringService::new(
+                let mut service = AuthoringService::new(
                     b.directory(),
                     b.credentials(),
                     b.authoring(),
                     self.config.authoring.clone(),
-                )
-                .handle(r)
-                .await
+                );
+                service.functions_supported = b.supports_functions();
+                if crate::function_edition::path_is_native(&r.path) {
+                    return service.handle_function(b, &r).await;
+                }
+                service.handle(r).await
             }),
             Area::Directory => Box::pin(async move {
                 crate::Service::new(
@@ -269,6 +281,7 @@ impl<B: Backends> Router<B> {
         let limits = &self.config.authoring;
         body["capabilities"]["executions"] = json!(true);
         body["capabilities"]["authoring"] = json!(true);
+        body["capabilities"]["functions"] = json!(self.backends.supports_functions());
         body["capabilities"]["skills"] = json!(true);
         body["capabilities"]["mcp"] = json!(true);
         body["limits"]["source_bytes"] = json!(limits.source_bytes);
@@ -328,7 +341,7 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::CanRegister
     } else if crate::device::recognizes(method, path) {
         Area::Device
-    } else if crate::runners::recognizes(path) {
+    } else if crate::runners::recognizes(path) || crate::runner_access::is_function_route(path) {
         Area::Runners
     } else if crate::invitations::recognizes(path) {
         Area::Invitations
@@ -374,7 +387,7 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::Actors
     } else if crate::executions::recognizes(path) {
         Area::Executions
-    } else if crate::authoring::recognizes(path) {
+    } else if crate::authoring::recognizes(path) || crate::function_edition::path_is_native(path) {
         Area::Authoring
     } else {
         Area::Directory

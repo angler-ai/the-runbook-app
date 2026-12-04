@@ -166,6 +166,10 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     const window = usageWindow('project', 'month', new Date().toISOString().slice(0, 10));
     const budgets = await budgetsOverview(api, user);
     const usage = await readUsage(api, window, ['project']);
+    expect(usage).not.toHaveLength(0);
+    expect(await readUsage(api, window, ['project'], 'group')).toEqual(usage);
+    expect(await readUsage(api, window, ['project'], 'other-group')).toEqual([]);
+    expect(await readUsage(api, window, ['other-project'], 'group')).toEqual([]);
     const metrics = await loadUsageMetrics(api);
     expect(budgets.items).toEqual(expect.arrayContaining(['org', 'run', 'step'].map((scope) =>
       expect.objectContaining({ scope, spend: 0.75, daily_spend: expect.arrayContaining([expect.objectContaining({ spend_usd: 0.75 })]) }),
@@ -173,6 +177,8 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     expect(await runRetention(api, store, org, config, new Date(Date.now() + 32 * 86_400_000))).toBe(1);
     expect(await budgetsOverview(api, user)).toEqual(budgets);
     expect(await readUsage(api, window, ['project'])).toEqual(usage);
+    expect(await readUsage(api, window, ['project'], 'group')).toEqual(usage);
+    expect(await readUsage(api, window, ['project'], 'other-group')).toEqual([]);
     expect(await loadUsageMetrics(api)).toBe(metrics);
     expect((await admin.query("SELECT admission_reservation_id FROM slots WHERE id='slot'")).rows).toEqual([{ admission_reservation_id: null }]);
     expect(await reserve(scheduler, { ...ctx, stepId: 'later', runId: 'later-run' }, 0.26, 'model')).toEqual({ level: 'org' });

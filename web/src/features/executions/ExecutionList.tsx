@@ -1,7 +1,7 @@
 // Execution list (M3): URL-synced filters, D22 cursor paging via the
 // A6 table's Load more, rows link to the live document. A runbook's Runs
 // tab reuses this with the runbook filter locked.
-import { useNavigate } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { ApiError } from '../../api/client';
 import { useRunbooks } from '../../api/hooks';
 import { useDirectoryNames } from '../context/names';
@@ -26,7 +26,6 @@ export function ExecutionList({
   onFiltersChange,
   lockedRunbook,
 }: ExecutionListProps) {
-  const navigate = useNavigate();
   const names = useDirectoryNames();
   const { resolveProject } = useOrgContext();
   const project = resolveProject(projectRef);
@@ -54,7 +53,7 @@ export function ExecutionList({
     .map((entry) => toTableRow(entry, slugById));
 
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 gap-3">
       <FilterBar
         statuses={filters.statuses}
         onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
@@ -108,9 +107,15 @@ export function ExecutionList({
           hasMore={Boolean(search.hasNextPage)}
           isLoadingMore={search.isFetchingNextPage}
           onLoadMore={() => void search.fetchNextPage()}
-          onSelectExecution={(execution) =>
-            void navigate({ to: '/x/$exe', params: { exe: execution.id } })
-          }
+          renderTitle={(execution) => (
+            <Link
+              to="/x/$exe"
+              params={{ exe: execution.id }}
+              className="font-semibold text-fg hover:text-accent hover:underline"
+            >
+              {execution.title}
+            </Link>
+          )}
         />
       ) : null}
     </div>

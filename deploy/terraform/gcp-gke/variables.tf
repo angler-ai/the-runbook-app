@@ -122,7 +122,7 @@ variable "sql_maintenance_window_update_track" {
 
 variable "image" {
   type        = string
-  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.2.3)."
+  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.2.4)."
 
   validation {
     condition     = can(regex("(:(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$", var.image))
@@ -474,7 +474,7 @@ variable "runner_sandbox_image" {
 }
 
 variable "runner_anthropic" {
-  description = "Optional Anthropic runner placement. claude-api uses a Claude API key from the vault. google-cloud (Claude on Google Cloud, Anthropic managed) gives the coordinator and the sandbox worker their own Google service accounts with roles/claude.user on project, through Workload Identity, and calls claude.googleapis.com for workspace_id; no keys."
+  description = "Optional Anthropic runner placement. claude-api uses a Claude API key from the vault. google-cloud (Claude on Google Cloud, Anthropic managed) gives the coordinator and the sandbox worker their own Google service accounts through Workload Identity. They and the existing vault identity receive roles/claude.user on project and call claude.googleapis.com for workspace_id; no keys."
   type = object({
     enabled      = bool
     platform     = string
@@ -713,6 +713,17 @@ variable "ingress_enabled" {
   type        = bool
   default     = true
   description = "Create the public GKE Ingress, reserved external IP, and managed certificate."
+}
+
+variable "runner_function_images" {
+  description = "Verified function-images.json release catalog, including retained Environment versions. Add their exact image references to runner_sandbox_images as well."
+  type        = string
+  default     = "[]"
+
+  validation {
+    condition     = can(tolist(jsondecode(var.runner_function_images)))
+    error_message = "Supply the function runtime catalog as JSON."
+  }
 }
 
 variable "runner_sandbox_images" {

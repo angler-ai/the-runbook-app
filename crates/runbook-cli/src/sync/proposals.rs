@@ -13,7 +13,7 @@ use runbook_model::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -102,6 +102,124 @@ impl Failure {
     }
 }
 
+#[derive(Deserialize)]
+struct ProposalWork {
+    #[serde(flatten)]
+    runbook: GitProposalWork,
+}
+
+struct Edit {
+    path: String,
+    mode: String,
+    bytes: Vec<u8>,
+}
+
+type AttachmentDigests = BTreeMap<String, String>;
+
+const ATTACHMENT_BASE: Failure = Failure::new(
+    git_error::BASE_CHANGED,
+    "A proposal dependency path changed on the protected branch. Rebase the proposal against the current file.",
+);
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl ProposalWork {
+    fn attachments(&self) -> Result<Vec<(&runbook_model::GitProposalDependency, Vec<u8>)>> {
+        let invalid = || Failure::local("Invalid proposal dependency manifest.");
+        let mut bytes_remaining = GIT_SYNC_MAX_SOURCE_BYTES
+            .checked_sub(self.runbook.source.len())
+            .ok_or_else(invalid)?;
+        if self.runbook.dependencies.len() >= GIT_SYNC_MAX_ITEMS {
+            return Err(invalid());
+        }
+        let mut seen = BTreeSet::new();
+        for file in &self.runbook.dependencies {
+            super::dependencies::validate_project_path(&file.path).map_err(|_| invalid())?;
+            if !seen.insert(file.path.to_ascii_lowercase())
+                || file
+                    .base_digest
+                    .as_deref()
+                    .is_some_and(|digest| !valid_digest(digest))
+            {
+                return Err(invalid());
+            }
+        }
+        self.runbook
+            .dependencies
+            .iter()
+            .map(|file| {
+                let path = file.path.to_ascii_lowercase();
+                if path
+                    .match_indices('/')
+                    .any(|(i, _)| seen.contains(&path[..i]))
+                    || file.content.len() > bytes_remaining.div_ceil(3) * 4
+                {
+                    return Err(invalid());
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&file.content)
+                    .map_err(|_| invalid())?;
+                bytes_remaining = bytes_remaining
+                    .checked_sub(bytes.len())
+                    .ok_or_else(invalid)?;
+                Ok((file, bytes))
+            })
+            .collect()
+    }
+
+    fn attachment_digests(&self) -> Result<AttachmentDigests> {
+        Ok(self
+            .attachments()?
+            .iter()
+            .map(|(file, bytes)| (file.path.clone(), git_digest(bytes)))
+            .collect())
+    }
+
+    fn edits(&self, dir: &Path, base: &str) -> Result<Vec<Edit>> {
+        let file = destination(dir, base, &self.runbook)?;
+        let p = &self.runbook.proposal;
+        let mut edits = vec![Edit {
+            path: file_path(&p.target, &file.name),
+            mode: file.mode,
+            bytes: self.runbook.source.as_bytes().to_vec(),
+        }];
+        let yaml = file.name.to_ascii_lowercase();
+        for (attachment, bytes) in self.attachments()? {
+            let lowercase = attachment.path.to_ascii_lowercase();
+            if (!lowercase.contains('/')
+                && (lowercase.ends_with(".yaml") || lowercase.ends_with(".yml")))
+                || lowercase == yaml
+                || lowercase
+                    .strip_prefix(yaml.as_str())
+                    .is_some_and(|p| p.starts_with('/'))
+            {
+                return Err(ATTACHMENT_BASE);
+            }
+            let path = file_path(&p.target, &attachment.path);
+            let entry = proposal_attachment_at(dir, base, &path).map_err(|_| ATTACHMENT_BASE)?;
+            let mode = match (entry, &attachment.base_digest) {
+                (Some(entry), Some(digest)) => {
+                    let previous = blob_bytes(dir, &entry, GIT_SYNC_MAX_SOURCE_BYTES)
+                        .map_err(|_| ATTACHMENT_BASE)?;
+                    if git_digest(&previous) != *digest {
+                        return Err(ATTACHMENT_BASE);
+                    }
+                    entry.mode
+                }
+                (None, None) => "100644".into(),
+                _ => return Err(ATTACHMENT_BASE),
+            };
+            edits.push(Edit { path, mode, bytes });
+        }
+        Ok(edits)
+    }
+}
+
 pub(super) struct Checkout {
     root: PathBuf,
     pub target: GitTarget,
@@ -175,7 +293,7 @@ impl Checkout {
             root: root.to_path_buf(),
             target,
         };
-        checkout.local_entries()?;
+        checkout.local_folder().map_err(|e| e.detail)?;
         Ok(checkout)
     }
 
@@ -193,54 +311,68 @@ impl Checkout {
         Ok(dir)
     }
 
-    fn local_entries(&self) -> std::result::Result<Vec<(String, PathBuf)>, &'static str> {
-        let folder = self.local_folder().map_err(|e| e.detail)?;
-        let failure = "Cannot read direct YAML files in the project folder.";
-        let mut files = vec![];
-        for entry in fs::read_dir(folder).map_err(|_| failure)? {
-            let entry = entry.map_err(|_| failure)?;
-            if !entry
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "yml" || ext == "yaml")
-            {
-                continue;
-            }
-            let kind = entry.file_type().map_err(|_| failure)?;
-            if kind.is_symlink() {
-                return Err("Project YAML files must not be symlinks.");
-            }
-            if kind.is_file() {
-                files.push((
-                    entry.file_name().into_string().map_err(|_| failure)?,
-                    entry.path(),
-                ));
-            }
+    fn project_entries(&self, commit: &str, path: &str) -> Result<Vec<Entry>> {
+        if !is_oid(commit) {
+            return Err(TARGET);
         }
-        files.sort();
-        Ok(files)
+        let Some(tree) = tree_at(
+            &self.root,
+            commit,
+            file_path(&self.target, path).trim_end_matches('/'),
+        )?
+        else {
+            return Err(BASE);
+        };
+        tree_entries(&self.root, &tree)
     }
 
-    pub(super) fn local_sources(&self) -> std::result::Result<Vec<(String, String)>, &'static str> {
-        use std::io::Read;
-        let mut remaining = GIT_SYNC_MAX_SOURCE_BYTES;
-        let entries = self.local_entries()?;
-        if entries.len() > GIT_SYNC_MAX_ITEMS {
-            return Err("Project folder exceeds the Git sync file limit.");
-        }
-        entries
-            .into_iter()
-            .map(|(name, path)| {
-                let mut bytes = String::new();
-                fs::File::open(path)
-                    .and_then(|file| file.take(remaining as u64 + 1).read_to_string(&mut bytes))
-                    .map_err(|_| "Cannot read direct YAML files in the project folder.")?;
-                remaining = remaining
-                    .checked_sub(bytes.len())
-                    .ok_or("Project folder exceeds the Git sync source limit.")?;
-                Ok((name, bytes))
+    pub(super) fn entries(
+        &self,
+        commit: &str,
+        path: &str,
+    ) -> std::result::Result<Vec<(String, crate::skill::BundleEntryKind)>, String> {
+        use crate::skill::BundleEntryKind as Kind;
+        self.project_entries(commit, path)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| {
+                        (
+                            entry.name,
+                            match entry.mode.as_str() {
+                                "040000" => Kind::Directory,
+                                "100644" | "100755" => Kind::File,
+                                _ => Kind::Unsupported,
+                            },
+                        )
+                    })
+                    .collect()
             })
-            .collect()
+            .map_err(|e| {
+                format!(
+                    "Cannot read project directory {path:?} at {commit}: {}",
+                    e.detail
+                )
+            })
+    }
+
+    pub(super) fn read_file(
+        &self,
+        commit: &str,
+        path: &str,
+        limit: usize,
+    ) -> std::result::Result<Vec<u8>, String> {
+        let result = (|| {
+            if !is_oid(commit) {
+                return Err(TARGET);
+            }
+            let path = file_path(&self.target, path);
+            let entry = entry_at(&self.root, commit, &path)?.ok_or(BASE)?;
+            blob_bytes(&self.root, &entry, limit)
+        })();
+        result.map_err(|_| {
+            format!("{path}: expected a regular file within the source byte limit at {commit}")
+        })
     }
 }
 
@@ -427,7 +559,8 @@ fn is_oid(value: &str) -> bool {
 
 fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
+    cmd.arg("--no-replace-objects")
+        .arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null"]);
     for (key, _) in std::env::vars_os() {
@@ -620,31 +753,38 @@ impl<'a> Worktree<'a> {
         &self,
         base: &str,
         head: Option<&str>,
-        path: &str,
-        file: &Destination,
-        work: &GitProposalWork,
+        edits: Vec<Edit>,
+        work: &ProposalWork,
     ) -> Result<String> {
         let dir = &self.path;
         run_git(dir, &["read-tree", base])?;
-        let blob = text(output(
-            git_command(dir).args(["hash-object", "-w", "--stdin"]),
-            Some(work.source.as_bytes()),
-        )?)?;
-        run_git(
-            dir,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("{},{},{path}", file.mode, blob.trim()),
-            ],
-        )?;
+        for edit in edits {
+            let blob = text(output(
+                git_command(dir).args(["hash-object", "-w", "--stdin"]),
+                Some(&edit.bytes),
+            )?)?;
+            run_git(
+                dir,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{},{},{}", edit.mode, blob.trim(), edit.path),
+                ],
+            )?;
+        }
         let tree = run_git(dir, &["write-tree"])?;
-        let delivery = proposed_revision(&work.proposal);
-        let marker = format!(
+        let proposal = &work.runbook.proposal;
+        let delivery = proposed_revision(proposal);
+        let mut marker = format!(
             "runbook-proposal {} {} {}",
-            work.proposal.proposal_id, delivery.revision, delivery.source_digest
+            proposal.proposal_id, delivery.revision, delivery.source_digest
         );
+        if !work.runbook.dependencies.is_empty() {
+            let manifest = serde_json::to_vec(&work.attachment_digests()?).map_err(|_| HEAD)?;
+            marker.push(' ');
+            marker.push_str(&base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(manifest));
+        }
         // The previous proposal head contains only our managed edit. Merge
         // the latest base and replace that edit with the exact new bytes.
         let mut cmd = git_command(dir);
@@ -660,7 +800,10 @@ impl<'a> Worktree<'a> {
         if let Some(head) = head {
             cmd.args(["-p", head]);
         }
-        let commit = text(output(cmd.args(["-p", base, "-m", &marker]), None)?)?;
+        let commit = text(output(
+            cmd.args(["-p", base, "-F", "-"]),
+            Some(marker.as_bytes()),
+        )?)?;
         Ok(commit.trim().into())
     }
 }
@@ -702,6 +845,76 @@ fn tree_entries(dir: &Path, tree: &str) -> Result<Vec<Entry>> {
         .collect()
 }
 
+fn tree_at(dir: &Path, commit: &str, path: &str) -> Result<Option<String>> {
+    let mut tree = commit.to_owned();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        let Some(entry) = tree_entries(dir, &tree)?
+            .into_iter()
+            .find(|e| e.name == part)
+        else {
+            return Ok(None);
+        };
+        if entry.mode != "040000" {
+            return Err(BASE);
+        }
+        tree = entry.oid;
+    }
+    Ok(Some(tree))
+}
+
+fn entry_at(dir: &Path, commit: &str, path: &str) -> Result<Option<Entry>> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let Some(tree) = tree_at(dir, commit, parent)? else {
+        return Ok(None);
+    };
+    Ok(tree_entries(dir, &tree)?
+        .into_iter()
+        .find(|e| e.name == name))
+}
+
+/// Match the exact path and reject case-folded conflicts, including in parents.
+fn proposal_attachment_at(dir: &Path, commit: &str, path: &str) -> Result<Option<Entry>> {
+    let mut tree = commit.to_owned();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let entries = tree_entries(dir, &tree)?;
+        let mut matched = entries
+            .into_iter()
+            .filter(|entry| entry.name.eq_ignore_ascii_case(part));
+        let Some(entry) = matched.next() else {
+            return Ok(None);
+        };
+        if entry.name != part || matched.next().is_some() {
+            return Err(BASE);
+        }
+        if parts.peek().is_none() {
+            return Ok(Some(entry));
+        }
+        if entry.mode != "040000" {
+            return Err(BASE);
+        }
+        tree = entry.oid;
+    }
+    Err(BASE)
+}
+
+fn blob_bytes(dir: &Path, entry: &Entry, limit: usize) -> Result<Vec<u8>> {
+    if !matches!(entry.mode.as_str(), "100644" | "100755") {
+        return Err(BASE);
+    }
+    let size = run_git(dir, &["cat-file", "-s", &entry.oid])?
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| BASE)?;
+    if size > limit {
+        return Err(BASE);
+    }
+    output(
+        git_command(dir).args(["cat-file", "blob", &entry.oid]),
+        None,
+    )
+}
+
 fn file_path(target: &GitTarget, name: &str) -> String {
     if target.folder.is_empty() {
         name.into()
@@ -722,17 +935,10 @@ struct Folder {
 }
 
 fn folder_at(dir: &Path, commit: &str, proposal: &GitProposalView) -> Result<Folder> {
-    let mut entries = tree_entries(dir, commit)?;
-    for component in proposal.target.folder.split('/').filter(|p| !p.is_empty()) {
-        let Some(child) = entries.iter().find(|entry| entry.name == component) else {
-            entries.clear();
-            break;
-        };
-        if child.mode != "040000" {
-            return Err(BASE);
-        }
-        entries = tree_entries(dir, &child.oid)?;
-    }
+    let entries = tree_at(dir, commit, &proposal.target.folder)?
+        .map(|tree| tree_entries(dir, &tree))
+        .transpose()?
+        .unwrap_or_default();
     let mut matching = None;
     let mut bytes = 0usize;
     for (i, entry) in entries
@@ -825,11 +1031,34 @@ fn is_ancestor(dir: &Path, older: &str, newer: &str) -> bool {
     .is_ok()
 }
 
-fn managed_commit(
+struct ManagedCommit {
+    revision: GitDeliveryRevision,
+    parents: Vec<String>,
+    yaml: String,
+    attachments: AttachmentDigests,
+}
+
+fn verify_attachments(
     dir: &Path,
-    head: &str,
-    p: &GitProposalView,
-) -> Result<(GitDeliveryRevision, Vec<String>)> {
+    commit: &str,
+    target: &GitTarget,
+    manifest: &AttachmentDigests,
+) -> Result<()> {
+    let mut remaining = GIT_SYNC_MAX_SOURCE_BYTES;
+    for (path, digest) in manifest {
+        super::dependencies::validate_project_path(path).map_err(|_| HEAD)?;
+        let path = file_path(target, path);
+        let entry = proposal_attachment_at(dir, commit, &path)?.ok_or(BASE)?;
+        let bytes = blob_bytes(dir, &entry, remaining)?;
+        remaining -= bytes.len();
+        if git_digest(&bytes) != *digest {
+            return Err(BASE);
+        }
+    }
+    Ok(())
+}
+
+fn managed_commit(dir: &Path, head: &str, p: &GitProposalView) -> Result<ManagedCommit> {
     let description = run_git(dir, &["show", "-s", "--format=%P%n%B", head]).map_err(|_| HEAD)?;
     let (parents, message) = description.trim_end().split_once('\n').ok_or(HEAD)?;
     let parents: Vec<String> = parents.split_whitespace().map(str::to_owned).collect();
@@ -842,7 +1071,20 @@ fn managed_commit(
     }
     let revision = fields.next().and_then(|r| r.parse().ok()).ok_or(HEAD)?;
     let digest = fields.next().ok_or(HEAD)?;
-    if fields.next().is_some() || revision == 0 || digest.len() != 64 {
+    let attachments: AttachmentDigests = match fields.next() {
+        Some(manifest) => {
+            let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(manifest)
+                .map_err(|_| HEAD)?;
+            serde_json::from_slice(&bytes).map_err(|_| HEAD)?
+        }
+        None => BTreeMap::new(),
+    };
+    if fields.next().is_some()
+        || revision == 0
+        || !valid_digest(digest)
+        || attachments.len() >= GIT_SYNC_MAX_ITEMS
+    {
         return Err(HEAD);
     }
     let managed_base = parents.last().ok_or(HEAD)?;
@@ -863,26 +1105,39 @@ fn managed_commit(
             head,
         ],
     )?;
-    if !changed.is_empty() && changed.strip_suffix('\0') != Some(&file_path(&p.target, &file.name))
-    {
+    if changed.split_terminator('\0').any(|path| {
+        path != file_path(&p.target, &file.name)
+            && !attachments
+                .keys()
+                .any(|name| path == file_path(&p.target, name))
+    }) {
         return Err(HEAD);
     }
-    Ok((
-        GitDeliveryRevision {
+    verify_attachments(dir, head, &p.target, &attachments).map_err(|_| HEAD)?;
+    Ok(ManagedCommit {
+        revision: GitDeliveryRevision {
             revision,
             source_digest: digest.into(),
         },
         parents,
-    ))
+        yaml: file.name,
+        attachments,
+    })
 }
 
 fn owned_head(
     dir: &Path,
     head: &str,
     base: &str,
-    proposal: &GitProposalView,
+    work: &ProposalWork,
 ) -> Result<GitDeliveryRevision> {
-    let (revision, parents) = managed_commit(dir, head, proposal)?;
+    let proposal = &work.runbook.proposal;
+    let managed = managed_commit(dir, head, proposal)?;
+    let revision = managed.revision;
+    if revision.revision == proposal.revision && managed.attachments != work.attachment_digests()? {
+        return Err(HEAD);
+    }
+    let parents = managed.parents;
     if !is_ancestor(dir, parents.last().ok_or(HEAD)?, base) {
         return Err(BASE);
     }
@@ -895,7 +1150,9 @@ fn owned_head(
             .then_some(revision)
             .ok_or(HEAD);
     }
-    if proposal.delivery_intent.as_ref() != Some(&revision) {
+    if proposal.delivery_intent.as_ref() != Some(&revision)
+        || revision.revision != proposal.revision && !managed.attachments.is_empty()
+    {
         return Err(HEAD);
     }
     // If a revision was pushed but never acknowledged, its successor can
@@ -919,13 +1176,15 @@ fn owned_head(
         {
             return Ok(revision);
         }
-        let (older, older_parents) = managed_commit(dir, parent, proposal)?;
-        if older.revision >= previous || !is_ancestor(dir, older_parents.last().ok_or(HEAD)?, base)
+        let older = managed_commit(dir, parent, proposal)?;
+        if !older.attachments.is_empty()
+            || older.revision.revision >= previous
+            || !is_ancestor(dir, older.parents.last().ok_or(HEAD)?, base)
         {
             return Err(HEAD);
         }
-        previous = older.revision;
-        parents = older_parents;
+        previous = older.revision.revision;
+        parents = older.parents;
     }
     Err(HEAD)
 }
@@ -937,7 +1196,7 @@ struct ProposalApi<'a> {
 }
 
 impl ProposalApi<'_> {
-    fn for_each(&self, mut visit: impl FnMut(GitProposalWork)) -> Result<()> {
+    fn for_each(&self, mut visit: impl FnMut(ProposalWork)) -> Result<()> {
         let path = format!("/v1/projects/{}/git/proposals", self.project);
         const PAGE: usize = 20;
         let mut query = vec![
@@ -958,7 +1217,7 @@ impl ProposalApi<'_> {
                     ..Default::default()
                 })
                 .map_err(Failure::api)?;
-            let page: DirectoryPage<GitProposalWork> = serde_json::from_value(reply.body)
+            let page: DirectoryPage<ProposalWork> = serde_json::from_value(reply.body)
                 .map_err(|_| Failure::local("Runbook returned an invalid proposal page."))?;
             if page.items.len() > PAGE || page.items.is_empty() && page.next_cursor.is_some() {
                 return Err(Failure::local(
@@ -966,13 +1225,13 @@ impl ProposalApi<'_> {
                 ));
             }
             for work in page.items {
-                if !seen.insert(work.proposal.proposal_id.clone()) {
+                if !seen.insert(work.runbook.proposal.proposal_id.clone()) {
                     return Err(Failure::local(
                         "Runbook repeated a proposal in the listing. Retry delivery.",
                     ));
                 }
                 if matches!(
-                    work.proposal.state,
+                    work.runbook.proposal.state,
                     GitProposalState::Open | GitProposalState::PrOpened
                 ) {
                     visit(work);
@@ -1045,7 +1304,7 @@ fn result_value(state: &str, pr: Option<&GitPullRequest>) -> Value {
 }
 
 impl Delivery<'_> {
-    fn deliver(&self, work: GitProposalWork, proposal: &mut GitProposalView) -> Result<Value> {
+    fn deliver(&self, work: ProposalWork, proposal: &mut GitProposalView) -> Result<Value> {
         if proposal.target != *self.api.target {
             return Err(TARGET);
         }
@@ -1102,16 +1361,15 @@ impl Delivery<'_> {
             .as_ref()
             .map(|sha| {
                 self.remote.fetch(&tree.path, sha)?;
-                owned_head(&tree.path, sha, &base, proposal)
+                owned_head(&tree.path, sha, &base, &work)
             })
             .transpose()?;
         let delivery = proposed_revision(proposal);
-        let file = destination(&tree.path, &base, &work)?;
+        let edits = work.edits(&tree.path, &base)?;
         let sha = match (head.as_deref(), found) {
             (Some(sha), Some(found)) if found == delivery => sha.to_owned(),
             _ => {
-                let path = file_path(self.api.target, &file.name);
-                let sha = tree.commit(&base, head.as_deref(), &path, &file, &work)?;
+                let sha = tree.commit(&base, head.as_deref(), edits, &work)?;
                 *proposal = self.api.report(
                     proposal,
                     GitProposalReport::Intent {
@@ -1209,7 +1467,7 @@ pub(super) fn run(env: &Env, a: ProposalArgs) -> Exit<i32> {
                 remote: &remote,
             };
             delivery.api.for_each(|work| {
-                let mut proposal = work.proposal.clone();
+                let mut proposal = work.runbook.proposal.clone();
                 let mut info = match delivery.deliver(work, &mut proposal) {
                     Ok(info) => info,
                     Err(error) => {
@@ -1326,14 +1584,14 @@ pub(super) fn reconcile(
                 checkout,
                 &github,
                 &remote,
-                &work.proposal,
+                &work,
                 commit.unwrap_or_default(),
             ) {
                 Ok(Some(observation)) => observations.push(observation),
                 Ok(None) => {}
                 Err(error) => eprintln!(
                     "{project}: {} — {}",
-                    work.proposal.proposal_id, error.detail
+                    work.runbook.proposal.proposal_id, error.detail
                 ),
             }
         })?;
@@ -1352,9 +1610,10 @@ fn observe(
     checkout: &Checkout,
     github: &dyn Provider,
     remote: &Remote<'_>,
-    proposal: &GitProposalView,
+    work: &ProposalWork,
     commit: &str,
 ) -> Result<Option<GitMergeObservation>> {
+    let proposal = &work.runbook.proposal;
     if proposal.target != checkout.target {
         return Err(TARGET);
     }
@@ -1369,33 +1628,45 @@ fn observe(
     if !is_ancestor(dir, &merge_sha, commit) {
         return Err(BASE);
     }
-    let delivered = match &proposal.receipt {
-        Some(receipt) if receipt.head_sha == pr.head && receipt.pull_request == pr.receipt => {
-            receipt.delivered.clone()
-        }
-        _ => {
-            let work = Worktree::new(dir)?;
-            if remote.fetch(&work.path, &pr.head).is_err() {
-                remote.fetch(&work.path, &format!("refs/pull/{}/head", pr.receipt.id))?;
+    let managed = match managed_commit(dir, &pr.head, proposal) {
+        Ok(managed) => managed,
+        Err(_) => {
+            let tree = Worktree::new(dir)?;
+            if remote.fetch(&tree.path, &pr.head).is_err() {
+                remote.fetch(&tree.path, &format!("refs/pull/{}/head", pr.receipt.id))?;
             }
-            let (delivered, parents) = managed_commit(&work.path, &pr.head, proposal)?;
-            if delivered.revision > proposal.revision
-                || !is_ancestor(&work.path, parents.last().ok_or(HEAD)?, commit)
-            {
-                return Err(HEAD);
-            }
-            delivered
+            managed_commit(&tree.path, &pr.head, proposal)?
         }
     };
-    if delivered.revision == proposal.revision && delivered != proposed_revision(proposal) {
+    let delivered = managed.revision;
+    if delivered.revision > proposal.revision
+        || !is_ancestor(dir, managed.parents.last().ok_or(HEAD)?, commit)
+    {
+        return Err(HEAD);
+    }
+    if delivered.revision == proposal.revision {
+        if delivered != proposed_revision(proposal)
+            || managed.attachments != work.attachment_digests()?
+        {
+            return Err(HEAD);
+        }
+    } else if !managed.attachments.is_empty()
+        && !proposal.receipt.as_ref().is_some_and(|r| {
+            r.delivered == delivered && r.head_sha == pr.head && r.pull_request == pr.receipt
+        })
+    {
         return Err(HEAD);
     }
     if !folder_at(dir, &merge_sha, proposal)?
         .matching
-        .is_some_and(|f| f.digest == delivered.source_digest)
+        .is_some_and(|f| {
+            f.digest == delivered.source_digest
+                && (managed.attachments.is_empty() || f.name == managed.yaml)
+        })
     {
         return Err(BASE);
     }
+    verify_attachments(dir, &merge_sha, &proposal.target, &managed.attachments)?;
     Ok(Some(GitMergeObservation {
         proposal_id: proposal.proposal_id.clone(),
         receipt: GitDeliveryReceipt {

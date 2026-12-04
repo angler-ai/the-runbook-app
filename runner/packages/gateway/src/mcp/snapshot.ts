@@ -9,7 +9,7 @@ export interface PinnedTool {
 
 interface Upstream {
   list(): Promise<Tool[]>;
-  call(name: string, args: Record<string, unknown>, idempotencyKey?: string): Promise<unknown>;
+  call(name: string, args: Record<string, unknown>, idempotencyKey?: string, fence?: () => Promise<void>): Promise<unknown>;
 }
 
 function unavailable(): HttpError {
@@ -50,9 +50,9 @@ export class StepTools {
       .map(({ tool }) => tool);
   }
 
-  async call(name: string, args: Record<string, unknown>, idempotencyKey?: string): Promise<unknown> {
+  async call(name: string, args: Record<string, unknown>, idempotencyKey?: string, fence?: () => Promise<void>): Promise<unknown> {
     const entry = this.pinned.find(({ tool }) => tool.name === name);
     if (!entry || !this.allowed(entry) || !this.matches(entry.tool, await this.upstream.list())) throw unavailable();
-    return this.upstream.call(name, args, idempotencyKey);
+    return fence ? this.upstream.call(name, args, idempotencyKey, fence) : this.upstream.call(name, args, idempotencyKey);
   }
 }

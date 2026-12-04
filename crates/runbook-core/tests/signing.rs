@@ -28,6 +28,8 @@ fn grant(exp: i64) -> GrantClaims {
         group_id: "rg_00000000000000000000000001".into(),
         agent_id: "agt_1".into(),
         agent_version: "agv_1".into(),
+        function: None,
+        operation: None,
         project_id: "prj_00000000000000000000000001".into(),
         reach: None,
         destructive: false,

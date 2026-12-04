@@ -10,7 +10,9 @@ pub mod directory;
 pub mod eligibility;
 pub mod execution;
 pub mod execution_scoped;
+pub mod functions;
 pub mod git_sync;
+
 pub mod language;
 pub mod listing;
 pub mod notify;

@@ -1392,6 +1392,12 @@ async fn fetch_response(req: Request, env: Env, app: &str) -> Result<Response> {
     let url = req.url()?;
     let path = url.path().to_owned();
     let query = url.query().map(str::to_owned);
+    if runbook_api::function_edition::path_is_native(&path) {
+        return to_response(runbook_api::function_edition::unsupported(
+            &format!("req_{}", js_sys::Date::now() as i64),
+            "Function APIs",
+        ));
+    }
     match (req.method(), path.as_str()) {
         (Method::Get, "/health") => Response::ok("ok"),
         (Method::Post, "/internal/bootstrap") => bootstrap_route(req, env).await,

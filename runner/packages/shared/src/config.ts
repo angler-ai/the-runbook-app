@@ -415,6 +415,22 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
     if (u) config.urls[callee] = u;
   }
 
+  // The gateway uses this separate peer for live function fences and late
+  // identity minting. Old deployments can omit it and keep legacy egress.
+  const gatewayVaultToken = 'RUNNER_TOKEN_GATEWAY_VAULT';
+  if (get(gatewayVaultToken)) {
+    if (role === 'vault') {
+      const token = secret(gatewayVaultToken);
+      if (token && (Object.values(config.inboundTokens).includes(token) || Object.values(config.workerTokens ?? {}).includes(token))) problems.push(`${gatewayVaultToken} must be unique`);
+      else if (token) config.inboundTokens.gateway = token;
+    } else if (role === 'gateway') {
+      const token = secret(gatewayVaultToken);
+      const destination = url('VAULT_URL', true, internalSchemes);
+      if (token) config.outboundTokens.vault = token;
+      if (destination) config.urls.vault = destination;
+    } else forbid(gatewayVaultToken, 'this peer token belongs to gateway and vault');
+  }
+
   const kekVars = ['RUNNER_KEK_PROVIDER', 'RUNNER_KEK_LOCAL_FILE', 'RUNNER_KEK_GCP_KEY'];
   if (spec.kek) {
     const provider = need('RUNNER_KEK_PROVIDER');

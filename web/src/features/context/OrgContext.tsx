@@ -14,6 +14,7 @@ import {
   type ProjectView,
   type TeamView,
 } from '../../api/hooks';
+import { TablePreferenceScope } from '../../ui/lists/TablePreferenceScope';
 import { shortId } from '../../ui/execution/names';
 
 export interface DirectoryCache {
@@ -78,7 +79,13 @@ export function OrgProvider({ children }: { children: ReactNode }) {
     users.data,
   ]);
 
-  return <OrgContext.Provider value={value}>{children}</OrgContext.Provider>;
+  const userId = me.data?.user?.id;
+  const tableScope = orgId && userId ? JSON.stringify([orgId, userId]) : undefined;
+  return (
+    <OrgContext.Provider value={value}>
+      <TablePreferenceScope.Provider value={tableScope}>{children}</TablePreferenceScope.Provider>
+    </OrgContext.Provider>
+  );
 }
 
 export function useOrgContext(): OrgContextValue {

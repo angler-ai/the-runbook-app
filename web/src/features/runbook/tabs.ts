@@ -10,6 +10,7 @@ export interface OverviewSearch extends ExecutionSearch {
   tab?: Exclude<OverviewTab, 'graph'>;
   /** The run picked in the Runs tab. */
   run?: string;
+  version?: string;
 }
 
 export function isOverviewTab(value: unknown): value is OverviewTab {
@@ -22,6 +23,7 @@ export function validateOverviewSearch(search: Record<string, unknown>): Overvie
   return {
     ...filters,
     ...(isOverviewTab(tab) && tab !== 'graph' ? { tab } : {}),
+    ...(typeof search.version === 'string' && search.version ? { version: search.version } : {}),
     ...(typeof search.run === 'string' && search.run ? { run: search.run } : {}),
   };
 }

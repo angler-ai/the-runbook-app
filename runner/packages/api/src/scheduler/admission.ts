@@ -1,3 +1,4 @@
+import { FUNCTION_SENTINEL } from '@runbook/runner-shared/contracts/function';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { GrantClaims, ReadyItem, WaitingReason } from '@runbook/runner-shared/contracts/core';
@@ -194,6 +195,14 @@ export async function admit(pool: pg.Pool, item: ReadyItem, input: BudgetContext
        FROM slots WHERE released_at IS NULL`,
       [context.groupId, context.projectId, context.agentId, context.runnerId, context.environmentId ?? null],
     );
+    if (item.kind === 'function') {
+      const { rows: [functions] } = await client.query<{ org: number; project: number }>(
+        `SELECT count(*)::int AS org, count(*) FILTER (WHERE project_id=$1)::int AS project
+         FROM slots WHERE agent_id=$2 AND released_at IS NULL`, [context.projectId, FUNCTION_SENTINEL]);
+      if (functions!.org >= 8 || functions!.project >= 2) {
+        return { reason: functions!.org >= 8 ? 'limit:org' : 'limit:project' };
+      }
+    }
     const reason = checkConcurrency(counts!, limits);
     if (reason) {
       const scope = reason.slice('limit:'.length) as Level | 'environment';
@@ -204,7 +213,7 @@ export async function admit(pool: pg.Pool, item: ReadyItem, input: BudgetContext
     }
     const id = randomUUID();
     const stepCap = Math.min(context.caps.step ?? defaultLimits.stepUsd, context.pinnedCaps?.step ?? Infinity);
-    const reservation = await tryReserve(client, context, admissionAmount(stepCap), 'admission', now);
+    const reservation = await tryReserve(client, context, item.kind === 'function' ? 0 : admissionAmount(stepCap), 'admission', now);
     if (reservation instanceof CapExceeded)
       return { reason: `limit:${reservation.level}`, budget: budgetBlock(context, reservation.level, reservation.key, reservation.period, reservation.cap) };
     await client.query(

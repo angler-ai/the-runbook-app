@@ -8,6 +8,8 @@ pub(crate) struct StagedStore(Database);
 
 fn has_rows(db: &Database, scope: &TenantScope) -> bool {
     db.catalog.portable_has_rows(scope)
+        || db.catalog.functions.contains_key(scope)
+        || db.receipts.secrets.contains_key(scope)
         || db.owners.values().any(|owner| owner == scope)
         || db.tombstones.values().any(|t| &t.scope == scope)
         || db.blobs.keys().any(|(owner, _)| owner == scope)
@@ -83,10 +85,39 @@ impl MemoryExecutionStore {
             })
             .collect();
         rows.memory = db.memory.export(scope);
+        rows.functions = db
+            .catalog
+            .functions
+            .get(scope)
+            .and_then(MemoryFunctions::portable_export);
         Ok(rows)
     }
+    pub(crate) fn portable_receipts(&self) -> crate::portable::ProtectedReceiptBackup {
+        let db = self.database.borrow();
+        crate::portable::ProtectedReceiptBackup {
+            scope: self.scope.clone(),
+            secret: db.receipts.secrets.get(&self.scope).copied(),
+            writes_blocked: db
+                .catalog
+                .functions
+                .get(&self.scope)
+                .is_some_and(|f| f.policy.writes_blocked),
+            receipts: db
+                .receipts
+                .rows
+                .get(&self.scope)
+                .into_iter()
+                .flat_map(|rows| rows.values())
+                .cloned()
+                .collect(),
+        }
+    }
     /// Stage the archive's rows into a copy of the database.
-    pub(crate) fn portable_stage(&self, rows: &StoreRows) -> Result<StagedStore, PortableError> {
+    pub(crate) fn portable_stage(
+        &self,
+        rows: &StoreRows,
+        backup: Option<&crate::portable::ProtectedReceiptBackup>,
+    ) -> Result<StagedStore, PortableError> {
         let scope = &self.scope;
         let mut db = self.database.borrow().clone();
         if has_rows(&db, scope) {
@@ -174,6 +205,33 @@ impl MemoryExecutionStore {
             StoreError::InvalidBatch("import.id_conflict") => conflict,
             other => other.into(),
         })?;
+        db.catalog.functions.insert(
+            scope.clone(),
+            MemoryFunctions::portable_import(
+                rows,
+                match backup {
+                    Some(backup) => backup.writes_blocked,
+                    None => crate::portable::needs_receipt_reconciliation(rows)?,
+                },
+            )?,
+        );
+        if let Some(backup) = backup
+            && let Some(secret) = backup.secret
+        {
+            db.receipts.secrets.insert(scope.clone(), secret);
+            db.receipts.rows.insert(
+                scope.clone(),
+                backup
+                    .receipts
+                    .iter()
+                    .cloned()
+                    .map(|mut r| {
+                        r.after_restore();
+                        (r.id.clone(), r)
+                    })
+                    .collect(),
+            );
+        }
         Ok(StagedStore(db))
     }
     pub(crate) fn portable_install(&self, staged: StagedStore) {

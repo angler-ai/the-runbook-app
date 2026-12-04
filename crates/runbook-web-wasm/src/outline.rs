@@ -4,7 +4,7 @@ use runbook_spec::ir::{
     Actor, ApprovalTimeout, Assignee, EndStatus, FailurePolicy, Instructions, Join, Node, NodeKind,
     NormalizedRunbook, Recipient, WaitKind,
 };
-use runbook_spec::{DataSchema, DataType};
+use runbook_spec::{DataSchema, DataType, functions::FunctionSource};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -69,6 +69,8 @@ pub struct OutlineNode {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutlineOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<OutlineFunction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<OutlineApproval>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<OutlineWait>,
@@ -84,6 +86,16 @@ pub struct OutlineNode {
     pub set: Option<OutlineSet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<OutlineEnd>,
+}
+
+/// The source-level choice. Runbook details retrieve exact pins from core.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OutlineFunction {
+    pub runtime: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -265,6 +277,7 @@ fn node(n: &Node) -> OutlineNode {
         skills: vec![],
         checklist: vec![],
         outputs: vec![],
+        function: None,
         approval: None,
         wait: None,
         join: None,
@@ -276,6 +289,22 @@ fn node(n: &Node) -> OutlineNode {
     };
     let (kind, hint) = match &n.kind {
         NodeKind::Task(t) => {
+            if let Some(step) = &t.function {
+                let runtime = step.runtime.as_str();
+                out.function = Some(OutlineFunction {
+                    runtime,
+                    alias: match &step.source {
+                        FunctionSource::Library { alias, .. } => Some(alias.clone()),
+                        _ => None,
+                    },
+                    environment: step.environment.clone(),
+                });
+                out.destructive = t.destructive;
+                out.outputs = outputs(&t.outputs);
+                out.kind = "task";
+                out.hint = Some(runtime.into());
+                return out;
+            }
             out.actor = Some(actor(t.actor));
             out.check = t.check;
             out.destructive = t.destructive;

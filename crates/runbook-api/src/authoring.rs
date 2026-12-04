@@ -14,6 +14,8 @@ use runbook_model::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod context;
+pub(crate) mod functions;
+mod git_dependencies;
 mod git_sync;
 mod reads;
 mod sync;
@@ -45,6 +47,8 @@ pub struct AuthoringService<D, C, F> {
     pub credentials: C,
     pub factory: F,
     pub limits: AuthoringLimits,
+    pub(crate) functions_supported: bool,
+    function_registry: Option<RunnerStatusView>,
 }
 pub(crate) use git_sync::handles as handles_git;
 
@@ -55,6 +59,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             credentials,
             factory,
             limits,
+            functions_supported: false,
+            function_registry: None,
         }
     }
     pub async fn handle(&self, r: Request) -> Response {
@@ -137,7 +143,10 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 } else {
                     runbook_spec::CompileContext::default()
                 };
-                return Ok(response(200, json!(validate(&b.source, &context))));
+                let diagnostics = self
+                    .draft_validation(r, &b.source, context, store.as_ref())
+                    .await?;
+                return Ok(response(200, json!(diagnostics)));
             }
             let store = store.ok_or_else(|| error(r, 404, "resource.not_found"))?;
             let catalog = store.catalog();
@@ -235,7 +244,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                             origin: RunbookOrigin::Ui,
                             archived: false,
                         },
-                        diagnostics: runbook_core::publish::draft_diagnostics(&b.source, &context),
+                        diagnostics: self
+                            .draft_diagnostics(r, &b.source, context, &store)
+                            .await?,
                         source: b.source,
                     }
                 }
@@ -280,15 +291,25 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                         AuthoringCommand::Save {
                             runbook_id: rb.clone(),
                             revision: draft.revision.get(),
-                            diagnostics: runbook_core::publish::draft_diagnostics(
-                                &b.source, &context,
-                            ),
+                            diagnostics: self
+                                .draft_diagnostics(r, &b.source, context, &store)
+                                .await?,
                             source: b.source,
                         }
                     } else {
                         if !r.body.is_null() && r.body != json!({}) {
                             return Err(error(r, 422, "request.invalid"));
                         }
+                        if crate::function_edition::source_uses_functions(&draft.source) {
+                            if !self.functions_supported {
+                                return Err(crate::function_edition::unsupported(
+                                    &r.request_id,
+                                    "Function steps and operation receipts",
+                                ));
+                            }
+                            return Err(error(r, 409, "function.review_required"));
+                        }
+
                         let context = self
                             .compile_context(
                                 r,

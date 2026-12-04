@@ -62,6 +62,9 @@ pub(crate) fn resolve(
         let NodeKind::Task(task) = &mut node.kind else {
             return;
         };
+        if task.function.is_some() {
+            return;
+        }
         check_task(
             &node.source_path,
             task,
@@ -163,7 +166,7 @@ fn check_vaults(selected: &[String], entry: &AgentDirectoryEntry, errors: &mut V
     }
 }
 
-fn for_each_node(nodes: &mut [Node], f: &mut impl FnMut(&mut Node)) {
+pub(crate) fn for_each_node(nodes: &mut [Node], f: &mut impl FnMut(&mut Node)) {
     for node in nodes {
         f(node);
         match &mut node.kind {

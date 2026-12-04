@@ -3,22 +3,14 @@
 // started it), the right pane is the run itself. The first run is selected
 // until another is picked; the choice is in the URL (`?run=`). On a phone
 // the list is the page and a run opens on its own page.
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { ExternalLink, PlayCircle } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError } from '../../api/client';
 import { formatRelativeTime } from '../../lib/format';
-import {
-  EmptyState,
-  ErrorState,
-  ListPaneHeading,
-  ListPaneItem,
-  ListPaneItems,
-  Skeleton,
-  SplitPane,
-} from '../../ui/layout';
+import { EmptyState, ErrorState, Skeleton, SplitPane } from '../../ui/layout';
 import { FilterBar, startedBy, triggerLabel } from '../../ui/lists';
-import { Button } from '../../ui/primitives/button';
+import { DataTable } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { useDirectoryNames } from '../context/names';
 import { useOrgContext } from '../context/OrgContext';
@@ -68,7 +60,6 @@ export function RunbookRuns({
   selected,
   onSelect,
 }: RunbookRunsProps) {
-  const navigate = useNavigate();
   const names = useDirectoryNames();
   const { resolveProject } = useOrgContext();
   const project = resolveProject(projectRef);
@@ -81,14 +72,6 @@ export function RunbookRuns({
   const now = useNow();
   const [view, setView] = useState<RunView>('graph');
   const current = selected ?? entries[0]?.id;
-
-  function pick(id: string) {
-    if (globalThis.matchMedia?.(NARROW).matches) {
-      void navigate({ to: '/x/$exe', params: { exe: id } });
-      return;
-    }
-    onSelect(id);
-  }
 
   const filterBar = (
     <FilterBar
@@ -152,54 +135,61 @@ export function RunbookRuns({
       <SplitPane
         ariaLabel="Runs"
         fillViewport
-        leftWidth="md:w-80 lg:w-96"
+        leftWidth="md:w-2/5"
         leftClassName="p-3 sm:p-4"
         rightClassName="hidden md:block"
         left={
-          <section aria-labelledby="runs-list-heading">
-            <ListPaneHeading
-              id="runs-list-heading"
-              title="Runs"
-              count={entries.length}
-              more={Boolean(search.hasNextPage)}
-            />
-            <ListPaneItems>
-              {entries.map((entry) => {
-                const identity = identities.get(entry.id);
-                const named = entry.title && entry.title !== runbookTitle;
-                const label = named ? entry.title : (identity?.summary ?? entry.title ?? 'Run');
-                const who = starter(entry.created_by, names.nameOf);
-                const detail = [
-                  named && identity?.summary ? identity.summary : null,
-                  formatRelativeTime(entry.created_at_ms, now),
-                  who,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                return (
-                  <ListPaneItem
-                    key={entry.id}
-                    slot="run-row"
-                    selected={entry.id === current}
-                    onSelect={() => pick(entry.id)}
-                    title={label}
-                    trailing={<StatusPill status={entry.status} />}
-                    detail={detail}
-                  />
-                );
-              })}
-            </ListPaneItems>
-            {search.hasNextPage ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void search.fetchNextPage()}
-                disabled={search.isFetchingNextPage}
-              >
-                {search.isFetchingNextPage ? 'Loading…' : 'Load more'}
-              </Button>
-            ) : null}
-          </section>
+          <DataTable
+            label="Runbook runs"
+            columns={['Run', 'Status', 'Started', 'Initiator']}
+            cursor={{
+              hasMore: Boolean(search.hasNextPage),
+              loading: search.isFetchingNextPage,
+              loadMore: () => void search.fetchNextPage(),
+            }}
+            rows={entries.map((entry) => {
+              const identity = identities.get(entry.id);
+              const named = entry.title && entry.title !== runbookTitle;
+              const label = named ? entry.title : (identity?.summary ?? entry.title ?? 'Run');
+              const who = starter(entry.created_by, names.nameOf);
+              return {
+                id: entry.id,
+                values: [label, entry.status, entry.created_at_ms, who],
+                cells: [
+                  <div data-slot="run-row" className="min-w-28">
+                    <Link
+                      to="/x/$exe"
+                      params={{ exe: entry.id }}
+                      aria-current={entry.id === current ? 'true' : undefined}
+                      className="font-medium text-accent hover:underline"
+                      onClick={(event) => {
+                        if (
+                          window.matchMedia?.(NARROW).matches ||
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.altKey ||
+                          event.shiftKey
+                        )
+                          return;
+                        event.preventDefault();
+                        onSelect(entry.id);
+                      }}
+                    >
+                      {label}
+                    </Link>
+                    {named && identity?.summary && (
+                      <p className="text-xs text-fg-muted">{identity.summary}</p>
+                    )}
+                  </div>,
+                  <StatusPill status={entry.status} />,
+                  <span className="whitespace-nowrap">
+                    {formatRelativeTime(entry.created_at_ms, now)}
+                  </span>,
+                  who ?? '—',
+                ],
+              };
+            })}
+          />
         }
         right={
           current ? (

@@ -12,7 +12,7 @@ import { minimalChange } from './textChange';
 import * as monaco from 'monaco-editor/editor/editor.api.js';
 import 'monaco-editor/features/register.all.js';
 import 'monaco-editor/languages/definitions/yaml/register.js';
-import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
+import { prefersDark, registerMonacoWorker } from './monacoSetup';
 import { configureMonacoYaml } from 'monaco-yaml';
 import YamlWorker from 'monaco-yaml/yaml.worker.js?worker';
 import runbookSchema from '../../../../schemas/runbook-v1.json';
@@ -29,10 +29,6 @@ export interface EditorMarker {
   provisional: boolean;
 }
 
-function workerFor(label: string): Worker {
-  return label === 'yaml' ? new YamlWorker() : new EditorWorker();
-}
-
 /**
  * monaco-yaml 5.5 (through monaco-worker-manager) still calls the pre-0.55
  * `createWebWorker({ moduleId, label, createData })`; monaco-editor 0.57 takes
@@ -41,12 +37,11 @@ function workerFor(label: string): Worker {
  * the first message starts the worker's initializer, the second is createData.
  */
 function createLegacyWebWorker(opts: {
-  label?: string;
   createData?: unknown;
   host?: Record<string, (...args: unknown[]) => unknown>;
   keepIdleModels?: boolean;
 }) {
-  const worker = workerFor(opts.label ?? '');
+  const worker = new YamlWorker();
   worker.postMessage('ignore');
   worker.postMessage(opts.createData);
   return monaco.editor.createWebWorker({
@@ -60,9 +55,7 @@ let configured = false;
 function configureOnce() {
   if (configured) return;
   configured = true;
-  (globalThis as { MonacoEnvironment?: monaco.Environment }).MonacoEnvironment = {
-    getWorker: (_moduleId: string, label: string) => workerFor(label),
-  };
+  registerMonacoWorker('yaml', () => new YamlWorker());
   const monacoForYaml = {
     ...monaco,
     editor: { ...monaco.editor, createWebWorker: createLegacyWebWorker },
@@ -81,13 +74,6 @@ function configureOnce() {
       },
     ],
   });
-}
-
-function prefersDark(): boolean {
-  const theme = document.documentElement.dataset.theme;
-  if (theme === 'dark') return true;
-  if (theme === 'light') return false;
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
 }
 
 function toMarkerData(markers: EditorMarker[]): monaco.editor.IMarkerData[] {

@@ -134,6 +134,78 @@ pub trait Backends: Clone {
         String::new()
     }
     fn executions(&self) -> Self::Executions;
+    /// This edition serves PostgreSQL function features.
+    fn supports_functions(&self) -> bool {
+        false
+    }
+
+    /// Reviewed, live bindings returned by the trusted native directory.
+    fn function_bindings(
+        &self,
+        _scope: &TenantScope,
+        _group: &str,
+    ) -> impl Future<
+        Output = Result<
+            std::collections::BTreeMap<String, runbook_core::function_admission::ReviewedBinding>,
+            StoreError,
+        >,
+    > {
+        std::future::ready(Ok(Default::default()))
+    }
+
+    fn queue_function_test(
+        &self,
+        _scope: &TenantScope,
+        _draft: runbook_core::function_admission::DraftFunctionTest,
+    ) -> impl Future<Output = Result<serde_json::Value, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("function.tests_unavailable")))
+    }
+
+    fn function_test_result(
+        &self,
+        _scope: &TenantScope,
+        _actor: &UserId,
+        _id: &str,
+    ) -> impl Future<Output = Result<serde_json::Value, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn load_function_test(
+        &self,
+        _org: &OrganizationId,
+        _id: &str,
+    ) -> impl Future<
+        Output = Result<
+            Option<(
+                TenantScope,
+                runbook_core::function_admission::DraftFunctionTest,
+                runbook_core::function_admission::DraftTestState,
+            )>,
+            StoreError,
+        >,
+    > {
+        std::future::ready(Ok(None))
+    }
+    fn update_function_test(
+        &self,
+        _scope: &TenantScope,
+        _draft: &runbook_core::function_admission::DraftFunctionTest,
+        _update: runbook_core::function_admission::DraftTestUpdate,
+    ) -> impl Future<Output = Result<serde_json::Value, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn receipt_detail_retention_ms(&self, _project: &runbook_model::ProjectId) -> i64 {
+        runbook_core::operation_receipts::RECEIPT_DETAIL_MS
+    }
+
+    fn operation_receipts(
+        &self,
+        _scope: &TenantScope,
+    ) -> Option<impl runbook_core::operation_receipts::OperationReceiptStore> {
+        None::<runbook_core::store::memory::MemoryExecutionStore>
+    }
+
     fn authoring(&self) -> Self::Authoring;
     /// Git sync needs the authoritative project writer. Hosts opt in when
     /// their authoring factory implements the Git transaction ports.

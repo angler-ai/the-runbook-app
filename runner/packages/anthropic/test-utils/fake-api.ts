@@ -68,6 +68,12 @@ export class FakeAnthropicApi implements AnthropicApi {
     return structuredClone(step);
   }
 
+  readonly verifiedModels: { stepRunId: string; claimId: string; capability: string; profile: string; verification: string }[] = [];
+
+  async verifyModel(stepRunId: string, claimId: string, capability: string, profile: string, verification: string): Promise<void> {
+    this.verifiedModels.push({ stepRunId, claimId, capability, profile, verification });
+  }
+
   async recordAgent(versionId: string, body: RecordAgentBody): Promise<void> {
     this.calls.push(`recordAgent ${versionId}`);
     this.agents.set(versionId, { ...body });

@@ -233,6 +233,20 @@ function rewrite(files, path, bytes) {
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2)));
 }
 
+test('function archives return the PostgreSQL edition boundary', async () => {
+  const files = unzip(fixture);
+  const manifest = JSON.parse(files.get('manifest.json').toString('utf8'));
+  const path = 'function_library.ndjson';
+  const bytes = Buffer.from('{}\n');
+  const firstBlob = manifest.files.findIndex((entry) => entry.path.startsWith('blobs/'));
+  manifest.files.splice(firstBlob, 0, { path, bytes: bytes.length, sha256: sha256(bytes), records: 1 });
+  files.set('manifest.json', Buffer.from(JSON.stringify(manifest)));
+  files.set(path, bytes);
+  const result = await operator('/internal/portable/import', { method: 'POST', body: zip(files) });
+  assert.equal(result.status, 501);
+  assert.equal((await result.json()).code, 'edition.unsupported');
+});
+
 /** The fixture with one more blob, `filler` random bytes, for its first run. */
 function withBlob(filler) {
   const files = unzip(fixture);

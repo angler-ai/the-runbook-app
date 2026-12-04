@@ -3045,6 +3045,212 @@
         ],
         "type": "object"
       },
+      "FunctionConnectionPin": {
+        "additionalProperties": false,
+        "description": "Reviewed binding identity. The fingerprint covers route rules and classification.\nSecret revision is intentionally independent and is resolved at release.",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Lowercase hexadecimal SHA-256 of the canonical binding.",
+            "type": "string"
+          },
+          "permits_mutation": {
+            "type": "boolean"
+          },
+          "privilege": {
+            "$ref": "#/components/schemas/FunctionConnectionPrivilege"
+          }
+        },
+        "required": [
+          "connection_id",
+          "fingerprint",
+          "privilege",
+          "permits_mutation"
+        ],
+        "type": "object"
+      },
+      "FunctionConnectionPrivilege": {
+        "enum": [
+          "read",
+          "write",
+          "destructive"
+        ],
+        "type": "string"
+      },
+      "FunctionEnvironmentPin": {
+        "additionalProperties": false,
+        "description": "Exact interpreter and immutable Environment image accepted during review.\nBuilt-in images have Environment IDs and versions too.",
+        "properties": {
+          "environment_id": {
+            "type": "string"
+          },
+          "environment_version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "image_digest": {
+            "description": "OCI SHA-256 digest with the `sha256:` prefix.",
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/RuntimeProfile"
+          },
+          "release": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "environment_version",
+          "profile",
+          "release",
+          "image_digest"
+        ],
+        "type": "object"
+      },
+      "FunctionEnvironmentRelease": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pin": {
+            "$ref": "#/components/schemas/FunctionEnvironmentPin"
+          },
+          "removal_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replacement": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/FunctionImageStatus"
+          }
+        },
+        "required": [
+          "pin",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "FunctionExecutionPin": {
+        "additionalProperties": false,
+        "description": "Execution selection for one function node. Core supplies these reviewed facts\nafter authorizing the project, environment and bindings.",
+        "properties": {
+          "connections": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FunctionConnectionPin"
+            },
+            "description": "Keyed by the authored connection name used in SDK calls.",
+            "type": "object"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/FunctionEnvironmentPin"
+          },
+          "environment_name": {
+            "description": "The selected name for a custom Environment. Absent for the built-in.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "environment",
+          "connections"
+        ],
+        "type": "object"
+      },
+      "FunctionImageStatus": {
+        "enum": [
+          "available",
+          "deprecated",
+          "missing",
+          "retired"
+        ],
+        "type": "string"
+      },
+      "FunctionRunnerCapability": {
+        "additionalProperties": false,
+        "description": "Exact images registered by a trusted native runner for function claims.",
+        "properties": {
+          "bindings": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^prj_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ReviewedFunctionBinding"
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "catalog": {
+            "items": {
+              "$ref": "#/components/schemas/FunctionEnvironmentRelease"
+            },
+            "type": "array"
+          },
+          "environments": {
+            "items": {
+              "$ref": "#/components/schemas/FunctionEnvironmentPin"
+            },
+            "type": "array"
+          },
+          "protocol_version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "protocol_version",
+          "environments"
+        ],
+        "type": "object"
+      },
+      "FunctionVersionPin": {
+        "additionalProperties": false,
+        "description": "Identifies a physical library version and the complete reviewed UTF-8 source.",
+        "properties": {
+          "digest": {
+            "description": "Lowercase hexadecimal SHA-256 of header and source together.",
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "function_id",
+          "version",
+          "digest"
+        ],
+        "type": "object"
+      },
       "GitActor": {
         "description": "A stable audit identity. Never carries the caller's credential secret.",
         "properties": {
@@ -3224,6 +3430,31 @@
         ],
         "type": "object"
       },
+      "GitProposalDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "base_digest": {
+            "description": "SHA-256 of the protected branch file, or null when the path must be absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "description": "Standard base64 of the exact proposed bytes.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "base_digest",
+          "content"
+        ],
+        "type": "object"
+      },
       "GitProposalId": {
         "pattern": "^gsp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "type": "string"
@@ -3326,6 +3557,13 @@
       "GitProposalRequest": {
         "additionalProperties": false,
         "properties": {
+          "dependencies": {
+            "description": "Exact dependency edits relative to the project's Git folder.",
+            "items": {
+              "$ref": "#/components/schemas/GitProposalDependency"
+            },
+            "type": "array"
+          },
           "proposal_id": {
             "anyOf": [
               {
@@ -3551,6 +3789,12 @@
       },
       "GitProposalWork": {
         "properties": {
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/GitProposalDependency"
+            },
+            "type": "array"
+          },
           "proposal": {
             "$ref": "#/components/schemas/GitProposalView"
           },
@@ -3562,6 +3806,45 @@
         "required": [
           "proposal",
           "source"
+        ],
+        "type": "object"
+      },
+      "GitPublicationBlocker": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "connection": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "next_action": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message"
         ],
         "type": "object"
       },
@@ -3824,6 +4107,13 @@
       },
       "GitReviewView": {
         "properties": {
+          "blockers": {
+            "description": "Publication blockers recorded when the batch was staged.",
+            "items": {
+              "$ref": "#/components/schemas/GitPublicationBlocker"
+            },
+            "type": "array"
+          },
           "bodies_expired": {
             "description": "True after body retention cleanup. The summary remains available.",
             "type": "boolean"
@@ -5521,6 +5811,16 @@
           "execution_id": {
             "$ref": "#/components/schemas/ExecutionId"
           },
+          "function": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionExecutionPin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "$ref": "#/components/schemas/RunnerWorkKind",
             "default": "step"
@@ -5794,6 +6094,22 @@
           "comments",
           "ready_work",
           "next_action"
+        ],
+        "type": "object"
+      },
+      "ReviewedFunctionBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/components/schemas/FunctionConnectionPin"
+          },
+          "rules": {
+            "description": "Non-secret canonical delivery, destination and policy rules shown in review."
+          }
+        },
+        "required": [
+          "pin",
+          "rules"
         ],
         "type": "object"
       },
@@ -6230,6 +6546,16 @@
               "null"
             ]
           },
+          "functions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionRunnerCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "$ref": "#/components/schemas/RunnerId"
           },
@@ -6633,6 +6959,16 @@
               "null"
             ]
           },
+          "functions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionRunnerCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "group_id": {
             "$ref": "#/components/schemas/RunnerGroupId"
           },
@@ -6718,7 +7054,18 @@
       "RunnerWorkKind": {
         "enum": [
           "step",
-          "decision"
+          "decision",
+          "function"
+        ],
+        "type": "string"
+      },
+      "RuntimeProfile": {
+        "description": "Supported authoring syntax profile. Patch releases are pinned separately.",
+        "enum": [
+          "python@3.12",
+          "python@3.13",
+          "node@24",
+          "node@26"
         ],
         "type": "string"
       },
@@ -7227,6 +7574,37 @@
         "required": [
           "reminders_sent",
           "escalated"
+        ],
+        "type": "object"
+      },
+      "StepFunctionView": {
+        "properties": {
+          "environment": {
+            "$ref": "#/components/schemas/FunctionEnvironmentPin"
+          },
+          "environment_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_digest": {
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionVersionPin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "environment",
+          "source_digest"
         ],
         "type": "object"
       },
@@ -7850,6 +8228,17 @@
               }
             ],
             "description": "LANG9: reminders sent for this step's current attempt and its\nfollow-up escalation, once either has happened."
+          },
+          "function": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepFunctionView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Immutable function pins from this run's compiled snapshot."
           },
           "id": {
             "$ref": "#/components/schemas/StepRunId"
@@ -18448,6 +18837,2571 @@
         ]
       }
     },
+    "/v1/projects/{p}/function-policy": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__function-policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      },
+      "put": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "put_v1_projects__p__function-policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "editors_can_publish": {
+                    "type": "boolean"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "group_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "editors_can_publish"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-policy/reconcile-receipts": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_projects__p__function-policy_reconcile-receipts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-receipts": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__function-receipts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "receipt",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "execution_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step_run_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-receipts/{receipt}/resolve": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_projects__p__function-receipts__receipt__resolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "receipt",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "applied",
+                      "no_effect_verified"
+                    ],
+                    "type": "string"
+                  },
+                  "provider_ref": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:publish"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-tests": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_projects__p__function-tests",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "connections": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "contract": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connections": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "inputs": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "outputs": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "inputs",
+                      "outputs",
+                      "connections"
+                    ],
+                    "type": "object"
+                  },
+                  "environment": {
+                    "type": "string"
+                  },
+                  "inputs": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "preview": {
+                    "type": "boolean"
+                  },
+                  "runtime": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "runtime",
+                  "inputs",
+                  "connections"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:write"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-tests/{test}": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__function-tests__test_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "test",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:write"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__functions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read"
+        ]
+      },
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_projects__p__functions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "source"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:write"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions/{name}": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__functions__name_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions/{name}/usage": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__functions__name__usage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions/{name}/versions": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__functions__name__versions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions/{name}/versions/{number}": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_projects__p__functions__name__versions__number_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read"
+        ]
+      }
+    },
     "/v1/projects/{p}/git/proposals": {
       "get": {
         "description": "Project-scoped service token and exact publishing target.",
@@ -26858,6 +29812,388 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/runbooks/{rb}/publish-review": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_runbooks__rb__publish-review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {},
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:publish"
+        ]
+      }
+    },
+    "/v1/runbooks/{rb}/publish-review/confirm": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_runbooks__rb__publish-review_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "review_token": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "review_token"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:publish"
+        ]
+      }
+    },
     "/v1/runbooks/{rb}/versions": {
       "get": {
         "description": "Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.",
@@ -32619,6 +35955,589 @@
         "x-decision": "D49",
         "x-implementation": "implemented",
         "x-package": "UP1"
+      }
+    },
+    "/v1/step-runs/{sr}/function-artifact": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_step-runs__sr__function-artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sr",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:claim"
+        ]
+      }
+    },
+    "/v1/step-runs/{sr}/function-receipt/confirm": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_step-runs__sr__function-receipt_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sr",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "claim": {
+                    "$ref": "#/components/schemas/ClaimRef"
+                  },
+                  "exchange_id": {
+                    "type": "string"
+                  },
+                  "provider_ref": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "claim",
+                  "exchange_id",
+                  "provider_ref"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:release"
+        ]
+      }
+    },
+    "/v1/step-runs/{sr}/function-receipt/send": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_step-runs__sr__function-receipt_send",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sr",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "claim": {
+                    "$ref": "#/components/schemas/ClaimRef"
+                  },
+                  "connection": {
+                    "type": "string"
+                  },
+                  "request_fingerprint": {
+                    "type": "string"
+                  },
+                  "route": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "claim",
+                  "connection",
+                  "route",
+                  "request_fingerprint"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:release"
+        ]
       }
     },
     "/v1/step-runs/{sr}/grants": {

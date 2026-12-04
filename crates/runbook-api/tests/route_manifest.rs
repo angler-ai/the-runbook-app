@@ -211,3 +211,20 @@ fn oauth_discovery_routes_are_listed() {
         );
     }
 }
+
+#[test]
+fn function_routes_are_part_of_the_public_contract() {
+    let public = manifest_keys(|route| route.kind == Kind::Public);
+    for (method, path) in [
+        ("GET", "/v1/projects/{p}/functions"),
+        ("POST", "/v1/projects/{p}/functions"),
+        ("GET", "/v1/projects/{p}/functions/{name}"),
+        ("GET", "/v1/projects/{p}/functions/{name}/versions"),
+        ("GET", "/v1/projects/{p}/functions/{name}/versions/{number}"),
+        ("GET", "/v1/projects/{p}/function-policy"),
+        ("PUT", "/v1/projects/{p}/function-policy"),
+        ("POST", "/v1/runbooks/{rb}/publish-review"),
+    ] {
+        assert!(public.contains(&key(method, path)), "{method} {path}");
+    }
+}

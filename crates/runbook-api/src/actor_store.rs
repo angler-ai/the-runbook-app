@@ -264,7 +264,7 @@ pub(crate) fn declared_principal(
         credential_ref: identity.credential_ref.clone(),
     })
 }
-fn claim_principal<S: SessionStore>(
+pub(crate) fn claim_principal<S: SessionStore>(
     work: &ActorWork<S>,
     identity: &Identity,
     step: &StepRunId,

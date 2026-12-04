@@ -3,13 +3,16 @@ import { defineConfig, devices } from '@playwright/test';
 const baseURL = 'http://127.0.0.1:5186';
 export default defineConfig({
   testDir: '.',
-  testMatch: 'runner.walk.ts',
+  testMatch: ['runner.walk.ts', 'functions.spec.ts', 'ui-polish.spec.ts'],
   workers: 2,
   timeout: 90_000,
   reporter: [['list']],
   use: { ...devices['Desktop Chrome'], baseURL, trace: 'off' },
   webServer: {
-    command: 'npm run dev -- --port 5186',
+    command:
+      process.env.RUNNER_UI_PRODUCTION === '1'
+        ? 'npm run preview -- --port 5186'
+        : 'npm run dev -- --port 5186',
     cwd: new URL('../..', import.meta.url).pathname,
     url: baseURL,
     timeout: 30_000,

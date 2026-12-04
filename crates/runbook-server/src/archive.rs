@@ -5,7 +5,8 @@
 use runbook_core::portable::{self, Archive, BLOB_DIR, MANIFEST, PortableError};
 use runbook_model::OrganizationId;
 use runbook_store_postgres::{
-    DatabaseConfig, PostgresStore, export_project, import_project, resolve_project,
+    DatabaseConfig, PostgresStore, export_project_with_receipts, import_project_with_receipts,
+    resolve_project,
 };
 use std::{fmt, fs, path::Path};
 
@@ -187,6 +188,34 @@ async fn migrated(config: &DatabaseConfig) -> Result<(), CommandError> {
     Ok(())
 }
 
+const RECEIPT_BACKUP: &str = "receipts.protected.json";
+
+fn attach_receipts(
+    archive: &mut Archive,
+    backup: portable::ProtectedReceiptBackup,
+) -> Result<(), CommandError> {
+    let checksum = portable::sha256(&archive.files[MANIFEST]);
+    let bytes = serde_json::to_vec(&(checksum, backup))
+        .map_err(|_| fail("archive.invalid_receipt_backup"))?;
+    archive.files.insert(RECEIPT_BACKUP.into(), bytes);
+    Ok(())
+}
+
+fn take_receipts(
+    archive: &mut Archive,
+) -> Result<Option<portable::ProtectedReceiptBackup>, CommandError> {
+    let Some(bytes) = archive.files.remove(RECEIPT_BACKUP) else {
+        return Ok(None);
+    };
+    let invalid = || fail("archive.invalid_receipt_backup");
+    let (checksum, backup): ([u8; 32], _) =
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if checksum != portable::sha256(&archive.files[MANIFEST]) {
+        return Err(invalid());
+    }
+    Ok(Some(backup))
+}
+
 /// `runbook-server export --org <id> --project <id|slug> --out <dir>`.
 pub async fn export(
     config: &DatabaseConfig,
@@ -203,8 +232,14 @@ pub async fn export(
         org_id: org.clone(),
         project_id,
     };
-    let data = export_project(config, &scope).await?;
-    let archive = portable::encode(&data, created_at_ms)?;
+    let (data, backup) = export_project_with_receipts(config, &scope).await?;
+    let mut archive = portable::encode(&data, created_at_ms)?;
+    if backup.secret.is_some()
+        || backup.writes_blocked
+        || portable::needs_receipt_reconciliation(&data.rows)?
+    {
+        attach_receipts(&mut archive, backup)?;
+    }
     write_dir(&archive, out)?;
     Ok(summary("Exported", &data, &archive))
 }
@@ -220,7 +255,7 @@ pub async fn import(
     options: portable::ImportOptions,
 ) -> Result<String, CommandError> {
     let is_file = fs::symlink_metadata(input).is_ok_and(|m| m.file_type().is_file());
-    let (archive, data) = if is_file {
+    let (archive, data, backup) = if is_file {
         let name = input
             .file_name()
             .and_then(|n| n.to_str())
@@ -231,17 +266,18 @@ pub async fn import(
         let (_, data) = runbook_core::archives::import::to_project_data(&bytes)?;
         let mut archive = Archive::default();
         archive.files.insert(name, bytes);
-        (archive, data)
+        (archive, data, None)
     } else {
-        let archive = read_dir(input)?;
-        let (_, data) = portable::decode(&archive)?;
-        (archive, data)
+        let mut archive = read_dir(input)?;
+        let backup = take_receipts(&mut archive)?;
+        let (_, data) = portable::decode_native(&archive)?;
+        (archive, data, backup)
     };
     if org.is_some_and(|org| org != &data.scope.org_id) {
         return Err(fail("import.org_mismatch"));
     }
     migrated(config).await?;
-    import_project(config, &data, options).await?;
+    import_project_with_receipts(config, &data, options, backup.as_ref()).await?;
     Ok(summary("Imported", &data, &archive))
 }
 
@@ -280,6 +316,34 @@ mod tests {
             .files
             .insert(format!("{BLOB_DIR}{}", "a".repeat(64)), vec![0, 1, 2]);
         archive
+    }
+
+    #[test]
+    fn protected_receipts_round_trip_and_bind_to_manifest() {
+        let dir = scratch("receipts");
+        let mut archive = sample();
+        attach_receipts(
+            &mut archive,
+            portable::ProtectedReceiptBackup {
+                scope: runbook_core::catalog::TenantScope {
+                    org_id: "org_00000000000000000000000001".parse().unwrap(),
+                    project_id: "prj_00000000000000000000000001".parse().unwrap(),
+                },
+                secret: Some([41; 32]),
+                writes_blocked: true,
+                receipts: vec![],
+            },
+        )
+        .unwrap();
+        write_dir(&archive, &dir).unwrap();
+        let mut restored = read_dir(&dir).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let recovered = take_receipts(&mut restored).unwrap().unwrap();
+        assert_eq!(recovered.secret, Some([41; 32]));
+        assert!(recovered.writes_blocked);
+        assert_eq!(restored, sample());
+        archive.files.get_mut(MANIFEST).unwrap().push(b' ');
+        assert!(take_receipts(&mut archive).is_err());
     }
 
     #[test]

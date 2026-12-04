@@ -1,4 +1,5 @@
 import { fetchWithTrace, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
+import { createLogger } from '@runbook/runner-shared/log';
 import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import type { Config } from '@runbook/runner-shared/config';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
@@ -10,6 +11,8 @@ import { invokeModel, providerModel } from './providers.ts';
 
 import { streamModel, type StreamInput } from './stream.ts';
 import { observeProviderFetch, streamResponseLimit } from './stream-fetch.ts';
+
+const log = createLogger('gateway', { component: 'model' });
 
 export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, redaction: Redaction, streaming = false): Route {
   async function api(path: string, body: unknown, permittedStatus = 200, timeoutMs = 10_000): Promise<Response> {
@@ -55,6 +58,16 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
       const timeout = AbortSignal.timeout(availableMs);
       const signal = inbound?.signal ? AbortSignal.any([timeout, inbound.signal]) : timeout;
       if (!store.active(claims)) throw new HttpError(403, 'model.claim_ended', 'model claim unavailable');
+      async function verify(verification: string | undefined) {
+        if (!verification) return;
+        try {
+          await api('/internal/model/verified', {
+            capability: input.capability, profile: input.profile, verification,
+          }, 409, 2000);
+        } catch {
+          log.warn('Model profile verification could not be recorded');
+        }
+      }
       if (streaming) {
         const streamInput = body as StreamInput;
         const response = await api('/internal/model/profile', { capability: input.capability, profile: input.profile }, 403);
@@ -90,11 +103,7 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
             return providerModel(profile, current.material.fields, (fetcher) =>
               observeProviderFetch(fetcher, tick, observe, undefined, streamResponseLimit(profile), respond), dispatched).doStream(call);
           },
-          finished() {
-            if (profile.verification) void api('/internal/model/verified', {
-              capability: input.capability, profile: input.profile, verification: profile.verification,
-            }, 409, 2000).catch(() => undefined);
-          },
+          finished: () => verify(profile.verification),
         });
       }
       let verification: string | undefined;
@@ -133,11 +142,7 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
         },
         redact: redaction.redact,
       }, input));
-      if (verification) {
-        await api('/internal/model/verified', {
-          capability: input.capability, profile: input.profile, verification,
-        }, 409, 2000).catch(() => undefined);
-      }
+      await verify(verification);
       return { body: result };
     },
   };

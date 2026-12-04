@@ -1,0 +1,155 @@
+---
+title: Operation receipts
+description: One recorded external operation per idempotency key, outcome states, operator recovery, and reconciling imports.
+sidebar:
+  order: 13
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+An operation receipt records one external operation from a function or agent
+step. Declare an `idempotency_key` on the step to turn receipts on. The key
+names the intended operation. It is separate from a webhook start dedupe key
+and from transport retry handling.
+
+Leave the key out for read-only work. A function with any write route needs
+a stable explicit key. For an agent, adding a key opts the step into mediated
+writes with the same lifecycle. An agent step without a key keeps its old
+behavior and has no external write deduplication guarantee.
+
+## How a key is scoped
+
+The server evaluates the key once before the first claim. It must be 1 to
+128 UTF-8 bytes with no control characters. For example:
+`reply-${{ inputs.request_id }}`. For a key local to a run, use a stable run
+and iteration or item identifier. Never use the attempt number.
+
+The scope uses stable runbook and node IDs. It survives a new run and a
+republish. Different nodes can use the same string on their own. The server
+fingerprints the executable, including schema and connection contract, plus
+the validated operation inputs. On send it adds the method and route or
+tool, and a canonical request without injected credentials or per-attempt
+metadata. Reusing a key for different work fails with **Key already used for
+different work**. Changing the key on purpose authorizes a new operation
+through the normal gates.
+
+A task that needs several external mutations uses one receipt-keyed step per
+operation.
+
+## States
+
+| State | Meaning |
+| --- | --- |
+| Reserved | The key is claimed. No mutation has gone out yet |
+| Sending | The gateway committed the send fence and forwarded the first mutation |
+| Confirmed | Code confirmed the write with a provider reference |
+| Completed | Validated outputs are committed with the step result |
+| Outcome unknown | A send happened without confirmation. The step waits for an operator |
+| Resolved no effect | An operator verified the write had no effect, so a new attempt may run |
+
+One mutation per key. The gateway reserves `sending` with a guarded commit
+right before it forwards the first mutation. No send goes out when that
+commit is uncertain. It consumes the send authorization once. It never
+recovers a sending reservation by issuing the authorization again. Automatic
+upstream write retries and transparent redirects stay off.
+
+If policy, quota, credential mint, or connection validation fails before the
+send fence, no mutation was attempted. After the fence, a lost transport,
+lost owner, or missing confirmation yields **Outcome unknown**. An HTTP
+status alone cannot prove whether a write happened.
+
+After you check the provider response, call `record_receipt` from the SDK
+before you do more work. See [Connections and the
+SDK](/language/functions/#connections-and-the-sdk). The gateway authenticates
+the exchange to core and matches it to a response on that claim. Pass a
+bounded provider reference of at most 512 bytes, with no raw response. A
+confirmed receipt marks the operation applied even if the step report later
+fails.
+
+A send without confirmation cannot complete, even when the script returns
+valid outputs. A successful keyed read-only task can complete straight from
+reserved once the gateway confirms no send went out. A retry after
+confirmation may read the reference and compute missing outputs in a recovery
+sandbox that can make read-classified calls only. A completed key replays
+validated outputs after a current authorization check, without running code
+or needing provider access. If no allowed recovery can produce outputs, the
+confirmed receipt stays and the step fails without another write. A second
+step instance that meets an active owner waits within its deadline.
+
+## The receipts page
+
+Open the project receipts page to list receipts filtered by run, step, and
+state, newest first. Each run step links to its receipts. **Run details** for
+a keyed step shows **Operation recorded**, **Already recorded**, or **Outcome
+unknown**, with receipt links for authorized operators.
+
+Retention defaults to 30 days for receipt detail and successful output
+replay. Your project data retention can shorten it. Compact key fingerprints
+and terminal-state tombstones stay for the project lifetime. After results
+expire, the same key shows **Operation recorded, result expired** and cannot
+send again. Unknown and reserved or sending states stay blocked until you
+reconcile them. Projects have a finite receipt quota with prospective
+admission failure. The app surfaces utilization. The server never evicts an
+unresolved or completed fence to make room. The starting lifetime cap is
+100,000 keys per project, with one mutation per key.
+
+## Operator recovery
+
+On **Outcome unknown**, the step pauses for review within the run deadline.
+While you resolve it, the step waits and its timeout is paused. The review
+shows the attempt, operation reference, connection, send time, and evidence.
+
+An authorized project operator with publish-level permission can record one
+of two outcomes. Both need browser sign-in, an ETag, idempotency, audit, and
+the same MFA step-up as other protected writes. A stale revision fails with
+a conflict and the current status.
+
+| Resolution | When to use it | What happens next |
+| --- | --- | --- |
+| Applied | Provider evidence verifies the write and its reference | Only read-side completion may run |
+| No effect verified | Evidence rules out a late effect, the old dispatcher is fenced, and delivery has quiesced | A new attempt may run under current approval and remaining budget, or a deliberate new run can reuse the same key |
+
+An expired run stays terminal. Its receipt stays reviewable. A cancel or
+timeout does not authorize a second send. When evidence is inconclusive,
+leave the key blocked. This contract gives you one mediated send by default
+and a visible unknown state. It does not promise distributed exactly-once
+execution.
+
+## Export, import, and reconciliation
+
+Native project exports include the function library. When a project has
+receipt state or keyed steps, the export also writes
+`receipts.protected.json`. It holds the deduplication secret and receipts.
+Keep the archive and its sidecar together on encrypted, access-controlled
+storage. Restore clears lease owners, turns `sending` into `outcome_unknown`,
+preserves an earlier reconciliation block, and leaves the function beta off.
+
+An ordinary portable import disables functions. Keyed steps or missing
+receipt history trigger a write block until you reconcile the move:
+
+1. Open project settings for the imported project.
+2. Verify the prior provider operations outside Runbook.
+3. Choose **Reconcile imported receipts** and record your reason. The action
+   stores the admin, reason, and time, and needs the same MFA step-up as
+   other protected writes.
+
+Until then, write-enabled function and agent steps in that project stay
+blocked. Imports with no keyed work are not blocked. Backup and restore keep
+the same rule. See [Backups](/operating/backups/) and [Archives and
+retention](/operating/retention/).
+
+On the Cloudflare edition, function imports return HTTP 501 with code
+`edition.unsupported`. See [Functions in the app](/operating/functions/).
+
+<Aside type="note" title="Draft tests">
+A draft test run creates no production receipt and reserves no production
+key. The test result shows any blocked write and the receipt it would
+require. See [Test runs](/operating/functions/#test-runs).
+</Aside>
+
+## Next
+
+- [Function steps](/language/functions/) covers keys, retries, and the SDK
+  calls.
+- [Functions in the app](/operating/functions/) covers the library, publish
+  review, and Git sync.

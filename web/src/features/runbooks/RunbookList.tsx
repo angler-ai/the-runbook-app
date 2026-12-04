@@ -14,6 +14,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../ui/primitives/dropdown-menu';
+import { DataTable, type DataTableProps } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { displayTitle, rowHasRunData, runHealth, uniqueTags, type RunbookRow } from './catalog';
 
@@ -44,6 +45,7 @@ export interface RunbookListProps {
   /** Navigate on a menu choice (dropdown items cannot be links). */
   onNavigate(href: string): void;
   canWrite: boolean;
+  cursor?: DataTableProps['cursor'];
   /** Fixed "now" for tests and the gallery. */
   now?: number;
   className?: string;
@@ -66,7 +68,7 @@ function onListKeyDown(list: HTMLElement, event: KeyboardEvent) {
   if (target.closest('input, textarea, select, [role="menu"]')) return;
   const links = [...list.querySelectorAll<HTMLElement>('[data-row-link]')];
   if (links.length === 0) return;
-  const current = links.findIndex((link) => link.closest('li')?.contains(target));
+  const current = links.findIndex((link) => link.closest('tr')?.contains(target));
   let next = current;
   if (event.key === 'ArrowDown' || event.key === 'j')
     next = Math.min(links.length - 1, current + 1);
@@ -80,6 +82,7 @@ function onListKeyDown(list: HTMLElement, event: KeyboardEvent) {
 
 export function RunbookList({
   rows,
+  cursor,
   links,
   renderLink,
   onStartRun,
@@ -88,7 +91,7 @@ export function RunbookList({
   now,
   className,
 }: RunbookListProps) {
-  const listRef = useRef<HTMLUListElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   // A listener rather than onKeyDown: the list itself is not a control, its
   // rows' links are; this only moves focus between them.
   useEffect(() => {
@@ -99,39 +102,23 @@ export function RunbookList({
     return () => list.removeEventListener('keydown', handler);
   }, []);
   return (
-    <div
-      className={cn('overflow-hidden rounded-lg border border-border bg-surface', className)}
-      data-slot="runbook-list"
-    >
-      {/* Column heads, desktop only (each row labels its own values for readers). */}
-      <div
-        aria-hidden="true"
-        className="hidden grid-cols-[minmax(0,1fr)_7.5rem_11rem_9.5rem] gap-4 border-b border-border bg-surface-raised px-4 py-2 font-mono text-[10px] font-medium tracking-[0.12em] text-fg-muted uppercase md:grid"
-      >
-        <span>Runbook</span>
-        <span>Version</span>
-        <span>Last run</span>
-        <span className="text-right">Actions</span>
-      </div>
-      <ul ref={listRef} aria-label="Runbooks" className="divide-y divide-border">
-        {rows.map((row) => (
-          <RunbookListRow
-            key={row.runbook_id}
-            row={row}
-            links={links}
-            renderLink={renderLink}
-            onStartRun={onStartRun}
-            onNavigate={onNavigate}
-            canWrite={canWrite}
-            now={now}
-          />
-        ))}
-      </ul>
+    <div className="min-w-0" ref={listRef} data-slot="runbook-list">
+      <DataTable
+        label="Runbooks"
+        unsortable={['Actions']}
+        searchable={false}
+        cursor={cursor}
+        columns={['Runbook', 'Version', 'Last run', 'Actions']}
+        className={className}
+        rows={rows.map((row) =>
+          runbookRow({ row, links, renderLink, onStartRun, onNavigate, canWrite, now }),
+        )}
+      />
     </div>
   );
 }
 
-function RunbookListRow({
+function runbookRow({
   row,
   links,
   renderLink,
@@ -148,19 +135,19 @@ function RunbookListRow({
   const active = row.active_runs ?? 0;
   const lastRun = row.last_run;
 
-  return (
-    <li
-      data-slot="runbook-row"
-      className="group relative grid gap-x-4 gap-y-2 px-4 py-3.5 transition-colors duration-[120ms] hover:bg-hover focus-within:bg-hover md:grid-cols-[minmax(0,1fr)_7.5rem_11rem_9.5rem] md:items-center"
-    >
-      {/* Shelf's selection rail, here coloured by the last run's outcome. */}
-      <span
-        aria-hidden="true"
-        className={cn('absolute top-4 bottom-4 left-0 w-[3px] rounded-r-sm', HEALTH_RAIL[health])}
-      />
-
-      {/* Identity */}
-      <div className="min-w-0">
+  return {
+    id: row.runbook_id,
+    values: [
+      `${title} ${row.slug} ${tags.join(' ')} ${row.description ?? ''}`,
+      row.latest_version,
+      lastRun?.created_at_ms,
+    ],
+    cells: [
+      <div className="relative min-w-40 pl-2" data-slot="runbook-row">
+        <span
+          aria-hidden="true"
+          className={cn('absolute inset-y-1 left-0 w-[3px] rounded-r-sm', HEALTH_RAIL[health])}
+        />
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
           {renderLink({
             href: links.open(row),
@@ -204,9 +191,7 @@ function RunbookListRow({
             ))}
           </ul>
         ) : null}
-      </div>
-
-      {/* Version */}
+      </div>,
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <span className="sr-only">Version: </span>
         {row.latest_version != null ? (
@@ -227,9 +212,7 @@ function RunbookListRow({
             draft ahead
           </span>
         ) : null}
-      </div>
-
-      {/* Last run and activity */}
+      </div>,
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span className="sr-only">Last run: </span>
         {!runData ? (
@@ -261,9 +244,7 @@ function RunbookListRow({
             {active >= 100 ? '100+' : active} active
           </span>
         ) : null}
-      </div>
-
-      {/* Actions */}
+      </div>,
       <div className="flex items-center gap-1 md:justify-end">
         <Button
           variant="secondary"
@@ -307,7 +288,7 @@ function RunbookListRow({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
-    </li>
-  );
+      </div>,
+    ],
+  };
 }

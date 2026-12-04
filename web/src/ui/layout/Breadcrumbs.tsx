@@ -14,11 +14,17 @@ export interface BreadcrumbsProps {
   items: BreadcrumbItem[];
   renderLink?: (props: { href: string; className: string; children: ReactNode }) => ReactNode;
   className?: string;
+  showAncestorsOnMobile?: boolean;
 }
 
 const linkClass = 'rounded-sm hover:text-fg';
 
-export function Breadcrumbs({ items, renderLink, className }: BreadcrumbsProps) {
+export function Breadcrumbs({
+  items,
+  renderLink,
+  className,
+  showAncestorsOnMobile = false,
+}: BreadcrumbsProps) {
   return (
     <nav aria-label="Breadcrumb" className={cn('min-w-0', className)}>
       <ol className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
@@ -27,12 +33,23 @@ export function Breadcrumbs({ items, renderLink, className }: BreadcrumbsProps) 
           return (
             <Fragment key={`${index}-${item.label}`}>
               {index > 0 ? (
-                <li aria-hidden="true" className="hidden shrink-0 items-center sm:flex">
+                <li
+                  aria-hidden="true"
+                  className={cn(
+                    'shrink-0 items-center',
+                    showAncestorsOnMobile ? 'flex' : 'hidden sm:flex',
+                  )}
+                >
                   <ChevronRight className="size-3.5 text-border-input" />
                 </li>
               ) : null}
               <li
-                className={cn('min-w-0 truncate', last ? 'font-medium text-fg' : 'hidden sm:block')}
+                className={cn(
+                  'min-w-0 truncate',
+                  last
+                    ? cn('font-medium text-fg', showAncestorsOnMobile && 'shrink-0')
+                    : !showAncestorsOnMobile && 'hidden sm:block',
+                )}
               >
                 {last || !item.href ? (
                   <span aria-current={last ? 'page' : undefined}>{item.label}</span>

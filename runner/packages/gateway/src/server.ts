@@ -13,6 +13,12 @@ function validMaterial(release: MaterialPush): boolean {
   const fields = release.material?.fields;
   if (!fields || !object(fields)) return false;
   const oauth = release.material.mcp_oauth;
+  if (release.credential_type === 'google-identity' && release.binding.type === 'google-identity' &&
+      release.step_run_id !== `test:${release.release_id}`) {
+    return !oauth && Object.keys(fields).length === 0 &&
+      (release.delivery === 'proxy' && Array.isArray(release.binding.hosts) ||
+        release.delivery === 'mcp' && typeof release.binding.url === 'string');
+  }
   if (!oauth) return Object.values(fields).length > 0 &&
     Object.values(fields).every((value) => typeof value === 'string' && value.length > 0 && !isCredentialPlaceholder(value));
   return release.delivery === 'mcp' && Object.keys(fields).length === 0 &&

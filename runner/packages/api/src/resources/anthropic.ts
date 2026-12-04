@@ -25,6 +25,7 @@ import { reconcile, settle } from '../ledger/settle.ts';
 import { sharedWith, validateEgress, type AgentConfig } from './agents.ts';
 import { environmentKeyProblem, environmentPin, SHARED_WITH_NO_PROJECT } from './environments.ts';
 import { allowsCredential, credentialLabels } from './gateway.ts';
+import { verifyModelProfile } from './profile-verification.ts';
 import { stepVaults } from './anthropic-vaults.ts';
 import { agentVaultServers, checkVaultSelection, vaultEnvCredentials } from './anthropic-vault-selection.ts';
 
@@ -70,6 +71,7 @@ interface ProfileRow {
   endpoint: string | null;
   project_id: string | null;
   workspace_id: string | null;
+  verification: string;
 }
 
 interface SessionRow {
@@ -186,7 +188,8 @@ export function anthropicResources(options: Options): Route[] {
     // The default profile is the agent's first; the step may pick another allowed one.
     const { rows: profiles } = await pool.query<ProfileRow>(
       `SELECT p.id, p.name, p.model, p.options, p.sharing, v.id AS provider_id, v.type AS provider_type,
-         v.sharing AS provider_sharing, v.credential_id, v.endpoint, v.project_id, v.workspace_id
+         v.sharing AS provider_sharing, v.credential_id, v.endpoint, v.project_id, v.workspace_id,
+         concat(p.updated_at::text, '|', v.updated_at::text) AS verification
        FROM profiles p JOIN providers v ON v.id = p.provider_id
        WHERE p.id = ANY($1::text[]) ORDER BY array_position($1::text[], p.id)`, [config.profiles ?? []]);
     const usable = profiles.filter((row) => sharedWith(row.sharing, claims.project_id) &&
@@ -310,6 +313,8 @@ export function anthropicResources(options: Options): Route[] {
       environment: { image: decision ? null : pinned.image_digest, has_setup: !decision && Boolean(environment.setup) },
     };
     return {
+      profile_verification: selected.verification,
+      profile_id: selected.id,
       step,
       agent: {
         agent_id: claims.agent_id, version_id: claims.agent_version, name: agent.name,
@@ -538,6 +543,14 @@ export function anthropicResources(options: Options): Route[] {
 
   return [
     { method: 'POST', path: '/internal/anthropic/step', callers, handle: async (ctx) => ({ body: await stepView(ctx) }) },
+    { method: 'POST', path: '/internal/anthropic/model/verified', callers,
+      async handle(ctx) {
+        const verification = isRecord(ctx.body) ? ctx.body.verification : undefined;
+        if (typeof verification !== 'string' || verification.length > 256) invalid('profile verification');
+        const { profile_id } = await stepView(ctx);
+        await verifyModelProfile(pool, profile_id, verification);
+        return { status: 204 };
+      } },
     { method: 'PUT', path: '/internal/anthropic/agents/{agent_version_id}', callers,
       async handle(ctx) {
         const body = isRecord(ctx.body) ? ctx.body : {};

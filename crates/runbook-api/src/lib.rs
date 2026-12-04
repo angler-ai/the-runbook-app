@@ -8,6 +8,8 @@ pub mod discovery;
 pub mod docs;
 pub mod evidence;
 pub mod execution_access;
+pub mod function_edition;
+mod function_runner;
 pub mod grants;
 pub mod http;
 pub mod invitations;

@@ -44,6 +44,13 @@ pub const FORMAT: &str = "runbook-project-archive";
 /// after the version 1 tables. Version 1 archives still decode (no memory).
 pub const SCHEMA_VERSION: u32 = 2;
 /// The oldest schema version [`decode`] accepts.
+mod functions;
+pub(crate) use functions::snapshot_function_pins;
+pub use functions::{
+    PortableFunctionLibrary, ProtectedReceiptBackup, archived_function_pins,
+    needs_receipt_reconciliation,
+};
+
 pub const SCHEMA_VERSION_V1: u32 = 1;
 pub const MANIFEST: &str = "manifest.json";
 pub const BLOB_DIR: &str = "blobs/";
@@ -293,6 +300,7 @@ pub struct DirectorySlice {
 /// The catalog, run and blob rows an execution-store adapter owns.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct StoreRows {
+    pub functions: Option<PortableFunctionLibrary>,
     pub runbooks: Vec<RunbookRow>,
     pub versions: Vec<VersionRow>,
     pub drafts: Vec<DraftRevision>,
@@ -742,6 +750,17 @@ pub fn encode(data: &ProjectData, created_at_ms: i64) -> Result<Archive, Portabl
         });
         archive.files.insert((*path).into(), bytes);
     }
+    if let Some(library) = &r.functions {
+        let path = functions::FILE;
+        let (bytes, records) = ndjson([library])?;
+        files.push(FileEntry {
+            path: path.into(),
+            records: Some(records),
+            bytes: bytes.len() as u64,
+            sha256: sha256_hex(&bytes),
+        });
+        archive.files.insert(path.into(), bytes);
+    }
     for (digest, bytes) in blob_files {
         let path = format!("{BLOB_DIR}{digest}");
         files.push(FileEntry {
@@ -808,6 +827,18 @@ fn is_digest(text: &str) -> bool {
 /// scope on every scoped row, event continuity and canonical order. Any
 /// failure rejects the whole archive before a target is touched.
 pub fn decode(archive: &Archive) -> Result<(Manifest, ProjectData), PortableError> {
+    decode_for(archive, false)
+}
+
+/// Native imports accept the optional PostgreSQL function library.
+pub fn decode_native(archive: &Archive) -> Result<(Manifest, ProjectData), PortableError> {
+    decode_for(archive, true)
+}
+
+fn decode_for(
+    archive: &Archive,
+    functions_enabled: bool,
+) -> Result<(Manifest, ProjectData), PortableError> {
     let manifest: Manifest = serde_json::from_slice(
         archive
             .files
@@ -844,7 +875,14 @@ pub fn decode(archive: &Archive) -> Result<(Manifest, ProjectData), PortableErro
     {
         return Err(PortableError::at("archive.invalid_manifest", MANIFEST));
     }
-    let blob_entries = &manifest.files[table_count..];
+    let has_functions = manifest
+        .files
+        .get(table_count)
+        .is_some_and(|entry| entry.path == functions::FILE);
+    if has_functions && !functions_enabled {
+        return Err(PortableError::archive("archive.functions_unsupported"));
+    }
+    let blob_entries = &manifest.files[table_count + usize::from(has_functions)..];
     let mut previous: Option<&str> = None;
     for entry in blob_entries {
         let digest = entry
@@ -990,11 +1028,20 @@ pub fn decode(archive: &Archive) -> Result<(Manifest, ProjectData), PortableErro
     } else {
         vec![]
     };
+    let functions = if has_functions {
+        let rows: Vec<PortableFunctionLibrary> = rows!(table_count);
+        let [library] = <[_; 1]>::try_from(rows)
+            .map_err(|_| PortableError::archive("archive.invalid_function_library"))?;
+        Some(library)
+    } else {
+        None
+    };
     let data = ProjectData {
         scope,
         directory,
         variables: variables.into_iter().next(),
         rows: StoreRows {
+            functions,
             memory,
             runbooks: rows!(7),
             versions: rows!(8),
@@ -1156,6 +1203,11 @@ pub fn validate(data: &ProjectData) -> Result<(), PortableError> {
     unique(d.project_members.iter().map(|m| &m.user_id))?;
     unique(d.team_members.iter().map(|m| (&m.team_id, &m.user_id)))?;
     let r = &data.rows;
+    if let Some(library) = &r.functions {
+        library.validate()?;
+    }
+    archived_function_pins(r)?;
+
     // T0: upload and archive blobs join the format with UP1/ARC1 (D42/D53);
     // until then an archive naming them is refused, never half-imported.
     if r.blobs
@@ -1234,6 +1286,7 @@ pub fn validate(data: &ProjectData) -> Result<(), PortableError> {
         directory: data.directory.clone(),
         variables: data.variables.clone(),
         rows: StoreRows {
+            functions: None,
             runbooks: r.runbooks.clone(),
             versions: r.versions.clone(),
             drafts: r.drafts.clone(),

@@ -1,3 +1,4 @@
+import { DataTable } from '../../ui/lists/DataTable';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -61,7 +62,7 @@ import {
   bindsToGroup,
   useRunnerNavigate,
   useRunnerRoot,
-  type RunnerRoot,
+  useProjectTableScope,
 } from './roots';
 
 /** `linked`: the server's credential is in a linked Console vault (Anthropic runner only). */
@@ -221,7 +222,7 @@ function ConnectionStatusPill({ credential, id }: { credential?: Credential; id?
   );
 }
 
-export function shareLabel(connection: Connection, projects: Project[]) {
+export function shareLabel(connection: { sharing: Share }, projects: Project[]) {
   const scope = connection.sharing.projects;
   return scope === 'all'
     ? 'All projects'
@@ -233,170 +234,13 @@ export function shareLabel(connection: Connection, projects: Project[]) {
       : 'Private';
 }
 
-function ConnectionCard({
-  connection,
-  credential,
-  projects,
-  shared = [],
-  unused = false,
-}: {
-  connection: Connection;
-  credential?: Credential;
-  projects: Project[];
-  /** Other runners this connection also serves. */
-  shared?: RunnerRoot[];
-  /** Reaches no runner. */
-  unused?: boolean;
-}) {
-  const Icon =
-    presets.find((item) => item.url && connection.url.startsWith(item.url))?.icon ?? Cable;
-  const auth =
-    credential?.type === 'mcp-oauth'
-      ? 'OAuth'
-      : credential?.type === 'api-key'
-        ? 'API key'
-        : connection.credential_id
-          ? 'Bearer token'
-          : connection.storage === 'anthropic_vault'
-            ? 'Linked Console vault'
-            : 'None';
-  return (
-    <RunnerLink
-      to={`/runner/connections/${encodeURIComponent(connection.id)}`}
-      className={
-        panel +
-        ' group grid gap-4 transition-colors hover:border-border-strong hover:bg-surface-raised'
-      }
-    >
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-border bg-bg text-accent">
-          <Icon className="size-5" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate font-semibold">{connection.name}</h2>
-          <p className="truncate text-xs text-fg-muted">{connection.url}</p>
-          <SharedBadge with={shared} />
-          <UnusedBadge unused={unused} />
-        </div>
-        <ArrowRight
-          className="size-4 shrink-0 text-fg-muted transition-transform group-hover:translate-x-0.5"
-          aria-hidden
-        />
-      </div>
-      <div className="grid justify-items-start gap-2">
-        <ConnectionStatusPill credential={credential} id={connection.credential_id} />
-        {credential?.oauth_status?.connected_account && (
-          <p className="text-sm break-words">{connectionStatus(credential)}</p>
-        )}
-        {credential?.oauth_status?.grant_expires_at && (
-          <p className="text-xs text-fg-muted">
-            Expires {new Date(credential.oauth_status.grant_expires_at).toLocaleDateString()}
-          </p>
-        )}
-      </div>
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border pt-3 text-xs">
-        <div>
-          <dt className="text-fg-muted">Sign-in</dt>
-          <dd className="mt-0.5 font-medium">{auth}</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">Tools</dt>
-          <dd className="mt-0.5 font-medium">
-            {connection.pinned_snapshot_id
-              ? (connection.pinned_tool_count ?? 'Pinned')
-              : 'Not pinned'}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">Label</dt>
-          <dd className="mt-0.5 font-medium">{sentenceCase(credential?.label ?? 'Per tool')}</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">Shared with</dt>
-          <dd className="mt-0.5 font-medium">{shareLabel(connection, projects)}</dd>
-        </div>
-      </dl>
-    </RunnerLink>
-  );
-}
-
-function HostConnectionCard({
-  credential,
-  projects,
-  shared = [],
-  unused = false,
-}: {
-  credential: Credential;
-  projects: Project[];
-  shared?: RunnerRoot[];
-  unused?: boolean;
-}) {
-  const hostShare = credential.sharing.projects;
-  const sharedProjects =
-    hostShare === 'all'
-      ? 'All projects'
-      : Array.isArray(hostShare) && hostShare.length
-        ? projects
-            .filter((project) => hostShare.includes(project.id))
-            .map((project) => project.title)
-            .join(', ') || 'Selected projects'
-        : 'Private';
-  return (
-    <RunnerLink
-      to={`/runner/connections/host-${encodeURIComponent(credential.id)}`}
-      className={panel + ' group grid gap-4 transition-colors hover:bg-surface-raised'}
-    >
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-border bg-bg text-accent">
-          <ShieldCheck className="size-5" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate font-semibold">{credential.name}</h2>
-          <p className="truncate text-xs text-fg-muted">{destination(credential)}</p>
-          <SharedBadge with={shared} />
-          <UnusedBadge unused={unused} />
-        </div>
-        <ArrowRight
-          className="size-4 shrink-0 text-fg-muted transition-transform group-hover:translate-x-0.5"
-          aria-hidden
-        />
-      </div>
-      <div>
-        <StatusPill
-          status={credential.status === 'active' ? 'succeeded' : 'waiting'}
-          label={connectionStatus(credential)}
-        />
-      </div>
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border pt-3 text-xs">
-        <div>
-          <dt className="text-fg-muted">Sign-in</dt>
-          <dd className="mt-0.5 font-medium">
-            {credential.type === 'secret' ? 'Secret' : 'API key'}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">Delivery</dt>
-          <dd className="mt-0.5 font-medium">Proxy</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">Label</dt>
-          <dd className="mt-0.5 font-medium">{sentenceCase(credential.label)}</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">Shared with</dt>
-          <dd className="mt-0.5 font-medium">{sharedProjects}</dd>
-        </div>
-      </dl>
-    </RunnerLink>
-  );
-}
-
 type Props = { status: RunnerStatus; org: string; editable: boolean; projects: Project[] };
 
 export function Connections({ status, editable, projects }: Props) {
   const query = useRunnerQuery<Items<Connection>>(status, '/mcp-servers');
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials');
-  const incomplete = credentials.isPending || Boolean(credentials.error);
+  const { project, filter } = useProjectTableScope();
+  const inProject = (item: { sharing: Share }) => !project || sharedWith(item.sharing, project.id);
   const { root, roots } = useRunnerRoot();
   // Several runners: the systems this runner's group can use, marked when shared
   // or unused (shown under the first runner).
@@ -410,10 +254,13 @@ export function Connections({ status, editable, projects }: Props) {
     );
   const hosts =
     credentials.data?.items.filter(
-      (item) => (item.type === 'api-key' || item.type === 'secret') && placeHost(item).shown,
+      (item) =>
+        (item.type === 'api-key' || item.type === 'secret') &&
+        placeHost(item).shown &&
+        inProject(item),
     ) ?? [];
   const connections = (query.data?.items ?? []).filter(
-    (connection) => placeConnection(connection).shown,
+    (connection) => placeConnection(connection).shown && inProject(connection),
   );
   const action = (
     <Button asChild>
@@ -445,46 +292,105 @@ export function Connections({ status, editable, projects }: Props) {
           </Button>
         </Problem>
       )}
-      {query.isPending ? (
-        <p role="status">Loading connections…</p>
-      ) : connections.length || hosts.length ? (
-        <>
-          {editable && <div className="flex sm:justify-end">{action}</div>}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {connections.map((connection) => (
-              <ConnectionCard
-                key={connection.id}
-                connection={connection}
-                projects={projects}
-                shared={placeConnection(connection).shared}
-                unused={placeConnection(connection).unused}
-                credential={credentials.data?.items.find(
-                  (item) => item.id === connection.credential_id,
-                )}
-              />
-            ))}
-            {hosts.map((credential) => (
-              <HostConnectionCard
-                key={credential.id}
-                credential={credential}
-                projects={projects}
-                shared={placeHost(credential).shared}
-                unused={placeHost(credential).unused}
-              />
-            ))}
-          </div>
-        </>
-      ) : (
-        query.data &&
-        !incomplete && (
+      {editable && <div className="flex sm:justify-end">{action}</div>}
+      <DataTable
+        label="Connections"
+        filters={filter}
+        filterColumns={['Sign-in']}
+        loading={query.isPending}
+        columns={['Name', 'Destination', 'Status', 'Sign-in', 'Label', 'Shared with']}
+        emptyState={
           <EmptyState
             icon={Cable}
             title="No connected systems"
-            description="Connect an MCP server to review its tools and share them with your projects."
-            action={editable ? action : undefined}
+            description="Share a connection with this project to use it here."
           />
-        )
-      )}
+        }
+        rows={[
+          ...connections.map((connection) => {
+            const credential = credentials.data?.items.find(
+              (item) => item.id === connection.credential_id,
+            );
+            const { shared, unused } = placeConnection(connection);
+            return {
+              id: connection.id,
+              values: [
+                connection.name,
+                connection.url,
+                connectionStatus(credential, connection.credential_id),
+              ],
+              cells: [
+                <div className="grid min-w-28 gap-1">
+                  <RunnerLink
+                    className={textLink}
+                    to={`/runner/connections/${encodeURIComponent(connection.id)}`}
+                  >
+                    {connection.name}
+                  </RunnerLink>
+                  <SharedBadge with={shared} />
+                  <UnusedBadge unused={unused} />
+                </div>,
+                <span className="break-all">{connection.url}</span>,
+                <div className="grid gap-1">
+                  <ConnectionStatusPill credential={credential} id={connection.credential_id} />
+                  {credential?.oauth_status?.connected_account && (
+                    <span>{connectionStatus(credential)}</span>
+                  )}
+                  {credential?.oauth_status?.grant_expires_at && (
+                    <span className="text-xs text-fg-muted">
+                      Expires{' '}
+                      {new Date(credential.oauth_status.grant_expires_at).toLocaleDateString()}
+                    </span>
+                  )}
+                  {connection.pinned_snapshot_id && (
+                    <span className="text-xs text-fg-muted">
+                      {connection.pinned_tool_count ?? 'Pinned'} tools
+                    </span>
+                  )}
+                </div>,
+                credential?.type === 'mcp-oauth'
+                  ? 'OAuth'
+                  : credential?.type === 'api-key'
+                    ? 'API key'
+                    : connection.credential_id
+                      ? 'Bearer token'
+                      : connection.storage === 'anthropic_vault'
+                        ? 'Linked Console vault'
+                        : 'None',
+                sentenceCase(credential?.label ?? 'Per tool'),
+                shareLabel(connection, projects),
+              ],
+            };
+          }),
+          ...hosts.map((credential) => {
+            const { shared, unused } = placeHost(credential);
+            return {
+              id: `host-${credential.id}`,
+              values: [credential.name],
+              cells: [
+                <div className="grid min-w-28 gap-1">
+                  <RunnerLink
+                    className={textLink}
+                    to={`/runner/connections/host-${encodeURIComponent(credential.id)}`}
+                  >
+                    {credential.name}
+                  </RunnerLink>
+                  <SharedBadge with={shared} />
+                  <UnusedBadge unused={unused} />
+                </div>,
+                <span className="break-all">{destination(credential)}</span>,
+                <StatusPill
+                  status={credential.status === 'active' ? 'succeeded' : 'waiting'}
+                  label={connectionStatus(credential)}
+                />,
+                credential.type === 'secret' ? 'Secret' : 'API key',
+                sentenceCase(credential.label),
+                shareLabel(credential, projects),
+              ],
+            };
+          }),
+        ]}
+      />
     </div>
   );
 }
@@ -733,7 +639,7 @@ function StartConnection({ status, org, projects }: Props) {
           )}
           {signsIn && bindsToGroup(root, scoped) && (
             <fieldset className="grid gap-2 rounded-md border border-border p-3">
-              <legend className="px-1 text-sm font-medium">Runners</legend>
+              <legend className="px-1 text-sm font-medium">Runner groups</legend>
               <p className="text-sm text-fg-muted">Used by {root!.title}.</p>
               {(storage === 'anthropic_vault' ? [] : others).map((other) => (
                 <label className="flex gap-2 text-sm" key={other.key}>

@@ -5,7 +5,7 @@ import type http from 'node:http';
 import type { RunnerProcess } from '@runbook/runner-shared/contracts/internal';
 import { createJsonServer, HttpError, type Route, type RouteContext } from '@runbook/runner-shared/http';
 import { VaultError } from './errors.ts';
-import { approveCredentialProposal, writeCredentialMetadata } from './credential-metadata.ts';
+import { approveCredentialProposal, canAdministerGoogle, credentialAdmin, writeCredentialMetadata } from './credential-metadata.ts';
 import { handleSeal } from './routes/seal.ts';
 import { anthropicEnvironmentKey } from './routes/anthropic-environment-key.ts';
 import { anthropicVaultRoutes } from './routes/anthropic-vaults.ts';
@@ -63,6 +63,24 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
           callers: ['worker', 'anthropic'],
           handle: async (ctx) => ({ body: await releases.release(ctx.body as never, workerRunner(ctx)) }),
         },
+        {
+          method: 'POST', path: '/internal/egress/check', callers: ['gateway'],
+          async handle({ body }) {
+            await releases.checkDispatch((body as { capability?: unknown } | null)?.capability);
+            return { status: 204 };
+          },
+        },
+        {
+          method: 'POST', path: '/internal/egress/google-token', callers: ['gateway'],
+          async handle({ body }) { return { body: await releases.googleToken(body as never) }; },
+        },
+        ...(['send', 'confirm'] as const).map((action): Route => ({
+          method: 'POST', path: `/internal/egress/receipt/${action}`, callers: ['gateway'],
+          async handle({ body }) {
+            const result = await releases.exchange(action, body as never);
+            return result === undefined ? { status: 204 } : { body: result };
+          },
+        })),
         {
           method: 'POST',
           path: '/internal/anthropic/provider-key',
@@ -131,8 +149,14 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
           callers: ['api'],
           async handle(ctx) {
             const credential_id = ctx.params.credential_id!;
-            const actor = await credentialOperator(ctx, `/runner/v1/credentials/${credential_id}/test`);
-            return { body: await releases.test({ credential_id }, actor) };
+            const claims = await asserted(ctx, `/runner/v1/credentials/${credential_id}/test`);
+            if (!credentialAdmin(claims)) {
+              const credential = await vault.secrets.credential(credential_id);
+              if (!canAdministerGoogle(claims, credential.type, credential.sharing)) {
+                throw new HttpError(403, 'auth.denied', 'credential operation refused');
+              }
+            }
+            return { body: await releases.test({ credential_id }, { kind: 'user', id: claims.user_id }) };
           },
         },
       ]

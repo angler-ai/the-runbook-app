@@ -36,7 +36,17 @@ export interface BuilderDirectory {
   skills: string[];
 }
 
+export interface BuilderFunctions {
+  readOnly: boolean;
+  project?: string;
+  draftKey?: string;
+  publishedVersion?: number;
+  reviewUpdate?: () => void;
+  saveStep?: () => void;
+}
+
 export interface BuilderApi {
+  functions?: BuilderFunctions;
   source: string;
   model: BuilderModel;
   document: Document;

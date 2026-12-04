@@ -30,7 +30,7 @@ locals {
     api               = concat(["worker", "gateway", "sandbox-ctl"], sort(tolist(local.runner_anthropic_roles)))
     worker            = ["api"]
     sandbox-ctl       = concat(["worker"], contains(local.runner_anthropic_roles, "anthropic") ? ["anthropic"] : [])
-    vault             = concat(["api", "worker", "sandbox-ctl"], sort(tolist(local.runner_anthropic_roles)))
+    vault             = concat(["api", "worker", "sandbox-ctl", "gateway"], sort(tolist(local.runner_anthropic_roles)))
     gateway           = concat(["vault", "worker", "sandbox-ctl"], contains(local.runner_anthropic_roles, "anthropic") ? ["anthropic"] : [])
     anthropic         = contains(local.runner_anthropic_roles, "anthropic-sandbox") ? ["anthropic-sandbox"] : []
     anthropic-sandbox = []
@@ -89,6 +89,7 @@ locals {
       RUNNER_DB_ROLE_PREFIX          = try(var.runner_install.role_prefix, "")
       RUNNER_SANDBOX_IMAGE           = var.runner_sandbox_image
       RUNNER_SANDBOX_APPROVED_IMAGES = join(",", local.sandbox_images)
+      RUNNER_FUNCTION_IMAGES         = var.runner_function_images
       RUNNER_RETENTION_LIVE_DAYS     = var.runner_retention_live_days
       RUNNER_RETENTION_ARCHIVE_DAYS  = var.runner_retention_archive_days
       RUNNER_RETENTION_ARCHIVE_STORE = var.runner_enabled ? "gs://${google_storage_bucket.runner_archives[0].name}" : ""
@@ -117,6 +118,8 @@ locals {
       RUNNER_KEK_GCP_KEY    = local.runner_vault_key_id == null ? "" : local.runner_vault_key_id
       }, local.runner_vertex_enabled && length(local.runner_vertex_targets) > 0 ? {
       RUNNER_VERTEX_TARGETS = jsonencode(local.runner_vertex_targets)
+      } : {}, length(local.runner_google_identity_targets) > 0 ? {
+      RUNNER_GOOGLE_IDENTITY_TARGETS = jsonencode(local.runner_google_bindings)
     } : {})
     gateway = {}
     # Each session's platform comes from its provider; the deployed platform
@@ -238,6 +241,7 @@ resource "kubernetes_manifest" "runner" {
     google_storage_bucket_iam_member.runner_archive_api,
     google_service_account_iam_member.runner_workload_identity,
     google_service_account_iam_member.runner_vertex_minter,
+    google_service_account_iam_member.runner_google_identity_minter,
     google_project_iam_member.runner_vertex,
     google_dns_record_set.runner_claude_googleapis,
     kubernetes_manifest.runner_anthropic_egress,
@@ -298,7 +302,7 @@ resource "kubernetes_manifest" "runner" {
               }
             } }
           ]
-          }, local.runner_google_api_host_aliases, contains(local.runner_anthropic_google_roles, each.key) && var.runner_google_api_dns == "pods" ? {
+          }, local.runner_google_api_host_aliases, length(local.runner_claude_host_aliases) > 0 && contains(local.runner_anthropic_upstream_roles, each.key) ? {
           hostAliases = concat(local.runner_google_api_host_aliases.hostAliases, local.runner_claude_host_aliases)
         } : {})
       }

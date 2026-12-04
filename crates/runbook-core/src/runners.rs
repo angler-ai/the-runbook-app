@@ -190,6 +190,12 @@ pub struct NewRunner {
     pub claim: SecretHash,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ReadyProtocols {
+    pub decision_since: Option<i64>,
+    pub function_since: Option<i64>,
+}
+
 /// The registry's storage. Times are the host's epoch milliseconds.
 pub trait RunnerStore {
     /// Store a bootstrap token for `org`'s runner at `url`; earlier unused
@@ -325,7 +331,7 @@ pub trait RunnerStore {
         project: Option<&ProjectId>,
         after: Option<(i64, &StepRunId)>,
         limit: u64,
-        decision_since: Option<i64>,
+        protocols: ReadyProtocols,
     ) -> impl Future<Output = Result<Vec<ReadyStepView>, RunnerError>>;
 }
 
@@ -438,7 +444,7 @@ impl RunnerStore for Unsupported {
         _: Option<&ProjectId>,
         _: Option<(i64, &StepRunId)>,
         _: u64,
-        _: Option<i64>,
+        _: ReadyProtocols,
     ) -> Result<Vec<ReadyStepView>, RunnerError> {
         Err(RunnerError::Unsupported)
     }

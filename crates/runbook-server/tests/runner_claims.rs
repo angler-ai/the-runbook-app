@@ -789,3 +789,584 @@ async fn anthropic_step_read_survives_vault_lookup_error() {
     })
     .await;
 }
+
+/// Run the real listener and vault receipt client against an HTTP fixture
+/// backed by the same PostgreSQL database as the execution.
+async fn receipt_gateway(
+    f: &Fixture,
+    reg: &Registered,
+    step: &str,
+    claim: &Value,
+    binding: &Value,
+    mode: &str,
+) -> Value {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let stdin = json!({"baseUrl":base,"issuer":f.config.origin,"releaseToken":reg.release,"claimToken":reg.claim,
+        "runner":reg.runner,"group":reg.group,"step":step,"claim":claim,"binding":binding,"mode":mode});
+    let output = tokio::task::spawn_blocking(move || {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("node")
+            .args([
+                "--conditions=development",
+                "packages/gateway/test/fixtures/postgres-receipt.ts",
+            ])
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runner"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(
+        output.status.success(),
+        "{mode}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL and a trusted Node 26 validator (RUNBOOK_FUNCTION_NODE26)"]
+async fn function_publish_review_requires_current_runtime_and_environment_pins() {
+    use runbook_api::{Credential, Request, ResolvedSession, router::Router};
+    use runbook_core::{
+        auth_links::{AuthLinkStore, LinkRequest},
+        catalog::TenantScope,
+        directory::{DirectoryCommit, DirectoryMutation, DirectoryStore},
+        function_store::{FunctionPolicy, FunctionStore},
+    };
+    use runbook_server::backends::{PostgresBackends, router_config};
+    use runbook_store_postgres::{PostgresDirectory, PostgresExecutionStore};
+
+    let Some(node) = std::env::var_os("RUNBOOK_FUNCTION_NODE26").filter(|path| !path.is_empty())
+    else {
+        eprintln!(
+            "Skipping function publish review: set RUNBOOK_FUNCTION_NODE26 to a trusted Node 26 executable"
+        );
+        return;
+    };
+    let release = std::process::Command::new(node)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(release.status.success());
+    let release = String::from_utf8(release.stdout).unwrap();
+    let release = release.trim().trim_start_matches('v');
+    with_fixture(async |f| {
+        let reg = f.register_runner(URL).await;
+        f.allow_project(&reg).await;
+        let scope = TenantScope {org_id:f.org.clone(),project_id:f.project.clone()};
+        let store = PostgresExecutionStore::new(f.config.database.clone(), scope);
+        store.set_function_policy(0, FunctionPolicy {
+            enabled:true, group_id:Some(reg.group.clone()), ..Default::default()
+        }).await.unwrap();
+        let email = "function-review@example.test";
+        let directory = PostgresDirectory::new(f.config.database.clone());
+        let revision = directory.snapshot(&f.org).await.unwrap().revision;
+        directory.commit(DirectoryCommit {org_id:f.org.clone(),expected_revision:revision,
+            mutations:vec![DirectoryMutation::BindVerifiedEmail {user_id:f.user.clone(),email:email.into()}],
+        }).await.unwrap();
+        directory.link_identity(&f.org, LinkRequest {
+            auth_user_id:"author".into(), verified_email:email.into(), user_id:f.user.clone(),
+            name:"Author".into(), invitation:None, now_ms:now_ms(),
+        }).await.unwrap();
+        let router = Router::new(
+            PostgresBackends::new(&f.config, std::sync::Arc::new(tokio::sync::Semaphore::new(1)), None),
+            router_config(&f.config),
+        );
+        sync(f, &reg, agent(f, &reg, "v1", 1.0)).await;
+        let gateway = std::env::var_os("RUNBOOK_TEST_GATEWAY_RECEIPTS").is_some();
+        let digest = std::env::var("RUNNER_TEST_FUNCTION_NODE_IMAGE").ok().filter(|_| gateway)
+            .and_then(|image| image.rsplit_once('@').map(|(_, digest)| digest.to_owned()))
+            .unwrap_or_else(|| format!("sha256:{}", "b".repeat(64)));
+        let binding = json!({
+            "hosts":["slack.com"],"header_name":"authorization","header_format":"Bearer {}",
+            "request_policy":{"version":1,"max_requests":4,"routes":[{
+                "effect":"destructive","id":"destructive","method":"POST","path":"/api/chat.postMessage",
+                "parameters":{"text":{"type":"string","max_length":100}},
+                "body":{"channel":"incident-channel","thread_ts":"1234.5","reply_broadcast":false,"text":{"$parameter":"text"}},
+            }]}
+        });
+        let write_binding = binding.clone();
+        let binding_hash = runbook_core::git_sync::git_digest(json!({"binding":binding,"type":"api-key"}).to_string().as_bytes());
+        let reply_script = r#"
+import { readFileSync } from 'node:fs';
+import { request, record_receipt } from '/runbook-trusted/function/runbook-http.mjs';
+const { operation } = JSON.parse(readFileSync(0, 'utf8'));
+let ref = operation.provider_ref;
+if (!ref) {
+  const response = await request('mutate','POST','https://slack.com/api/chat.postMessage',{json:{text:'checked'}});
+  const body = response.json();
+  if (response.status !== 200 || !body.ok) throw Error('provider did not confirm');
+  ref = `incident-channel:${body.ts}`;
+  await record_receipt(response.exchange_id, ref);
+}
+console.log(JSON.stringify({outputs:{message_ref:ref}}));
+"#;
+        let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"native-function","title":"Native function"},
+            "spec":{
+                "inputs":{"request_id":{"type":"string","default":"normal"}},
+                "triggers":{"webhook":[{"id":"alert","payload":{"request_id":{"type":"string","required":true}},
+                    "inputs":{"request_id":"${{ payload.request_id }}"},"dedupe":"${{ payload.request_id }}"}]},
+                "steps":[{"id":"measure","environment":"tools","run":{"runtime":"node@26","script":"console.log(JSON.stringify({outputs:{}}));"}},
+                {"id":"investigate","actor":"agent","agent":{"name":"deploy-checker","max_cost_usd":0.5}},
+                {"id":"gate","approval":{"prompt":"Apply the change?","options":["ship","hold"],
+                "approves":["ship"],"approvers":{"users":[f.user]}}},
+                {"id":"check","environment":"tools","idempotency_key":"reply-${{ inputs.request_id }}",
+                    "connections":["inspect","mutate"],"destructive":true,
+                    "outputs":{"message_ref":{"type":"string"}},
+                    "run":{"runtime":"node@26","script":reply_script}}]}});
+        let created = f.call("POST", &format!("/v1/projects/{}/runbooks", f.project), &f.token,
+            json!({"source":source.to_string()})).await;
+        assert_eq!(created.status,201,"{}",created.body);
+        assert_eq!(created.body["diagnostics"],json!([]));
+        let id = created.body["runbook_id"].as_str().unwrap();
+        let etag = created.headers["etag"].clone();
+        let prepare = format!("/v1/runbooks/{id}/publish-review");
+        let confirm = format!("{prepare}/confirm");
+        let beat = async |version, variant: &str, status: &str| {
+            let image = if variant == "b" { digest.clone() } else { format!("sha256:{}",variant.repeat(64)) };
+            let pin = json!({"environment_id":"tools-node","environment_version":version,
+                "profile":"node@26","release":release,"image_digest":image});
+            let environments = if status == "retired" { json!([]) } else { json!([pin]) };
+            let catalog_status = if status == "narrowed" { "available" } else { status };
+            let binding = |name: &str, digest: &str, effect: &str| json!({
+                "pin":{"connection_id":name,"fingerprint":digest.repeat(64),"privilege":effect,"permits_mutation":effect!="read"},
+                "rules":{"request_policy":{"routes":[{"id":effect,"effect":effect}]}}
+            });
+            let response = f.call("POST", &format!("/v1/runner-installs/{}/heartbeat",reg.install), &reg.directory,
+                json!({"groups":[],"runners":[{"id":reg.runner,"status":"ready","capacity":1,"running":0,
+                    "functions":{"protocol_version":1,"environments":environments,"catalog":[{"pin":pin,"name":"tools","status":catalog_status}],
+                        "bindings":{(f.project.as_str()):{"inspect":binding("credential-inspect", "d", "read"),
+                            "mutate":if status == "narrowed" { binding("credential-mutate", "f", "read") }
+                                else { json!({"pin":{"connection_id":"credential-mutate","fingerprint":binding_hash,
+                                    "privilege":"destructive","permits_mutation":true},"rules":write_binding}) }}}}}]})).await;
+            assert_eq!(response.status,204,"{}",response.body);
+        };
+        let missing = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        assert_eq!(missing.status,200,"{}",missing.body);
+        assert!(missing.body["review_token"].is_null());
+        assert!(missing.body["blockers"].as_array().unwrap().iter().any(|blocker| blocker["code"] == "spec.function_runner_unavailable"));
+
+        beat(1,"a","retired").await;
+        let retired = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        assert!(retired.body["review_token"].is_null());
+        assert!(retired.body["blockers"].as_array().unwrap().iter().all(|blocker| blocker["code"] == "spec.function_image_retired"));
+
+        let confirm_with = async |token: &Value, n:i64| {
+            router.handle(Request {
+                method:"POST".into(), path:confirm.clone(), query:Default::default(),
+                credential:Some(Credential::Session(ResolvedSession {
+                    auth_user_id:"author".into(), email:email.into(), email_verified:true, name:None,
+                    picture_url:None, session_id:"function-review-session".into(), expires_at_ms:now_ms()+60_000,
+                    mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false), principal:None, scopes:None,
+                })),
+                idempotency_key:Some(format!("confirm-{n}")), body:json!({"review_token":token}),
+                request_id:format!("req_{n:026}"), new_id:format!("{n:026}"), if_match:Some(etag.clone()),
+                client_ip:None,
+            }).await
+        };
+        beat(1,"a","available").await;
+        let reviewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
+        beat(1,"b","available").await;
+        let stale = confirm_with(&reviewed.body["review_token"], 920).await;
+        assert_eq!((stale.status,stale.body["code"].as_str()), (409,Some("function.review_stale")));
+
+        let reviewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
+        beat(2,"b","available").await;
+        let stale = confirm_with(&reviewed.body["review_token"], 921).await;
+        assert_eq!((stale.status,stale.body["code"].as_str()), (409,Some("function.review_stale")));
+
+        let reviewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
+        let published = confirm_with(&reviewed.body["review_token"], 922).await;
+        assert_eq!(published.status,201,"{}",published.body);
+        let renewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        let comparison = &renewed.body["functions"][1];
+        assert_eq!(comparison["before"]["connections"]["inspect"]["rules"]["request_policy"]["routes"][0]["id"], "read");
+        assert_eq!(comparison["before"]["connections"], comparison["after"]["connections"]);
+
+        let find_step = |view: Value, node: &str| {
+            view["steps"].as_array().unwrap().iter().find(|step| step["path"] == node)
+                .unwrap_or_else(|| panic!("missing {node}: {view}"))["id"].as_str().unwrap().to_owned()
+        };
+        let native_claim = async |step: &str, name: &str| {
+            f.call("POST", &format!("/v1/step-runs/{step}/claim"), &reg.claim,
+                json!({"session_id":name,"actor":{"kind":"agent","agent_name":name},"function_protocol_version":1})).await
+        };
+        let report_success = async |step: &str, claim: &Value, function: bool, outputs: Value| {
+            let mut body = json!({"step_run_id":step,"claim":claim,"status":"succeeded","outputs":outputs,"logs":[],"evidence":[]});
+            if function {
+                body["function"] = json!({"protocol_version":1,"exit_code":0});
+            }
+            f.call("POST", &format!("/v1/step-runs/{step}/report"), &reg.claim, body).await
+        };
+        let choose = async |exe: &str, option: &str| {
+            for (node, function) in [("measure", true), ("investigate", false)] {
+                let sr = find_step(execution(f, exe).await, node);
+                let claimed = native_claim(&sr, node).await;
+                assert_eq!(claimed.status,200,"{}",claimed.body);
+                let reported = report_success(&sr,&claimed.body,function,json!({})).await;
+                assert_eq!(reported.status,200,"{}",reported.body);
+            }
+            let gate = find_step(execution(f, exe).await, "gate");
+            let decision = f.call("POST", &format!("/v1/step-runs/{gate}/decisions"), &f.token,
+                json!({"option":option})).await;
+            assert_eq!(decision.status, 200, "{}", decision.body);
+            find_step(execution(f, exe).await, "check")
+        };
+        let webhook = async |key: &str| {
+            let reply = f.call("POST", &format!("/v1/projects/{}/runbooks/native-function/triggers/alert", f.project),
+                &f.token, json!({"request_id":key})).await;
+            assert!(matches!(reply.status,200 | 201),"{}",reply.body);
+            f.drain().await;
+            reply.body["execution"]["id"].as_str().unwrap().to_owned()
+        };
+        let exe = webhook("normal").await;
+        assert_eq!(webhook("normal").await, exe);
+        let step = choose(&exe, "ship").await;
+        let run_view = execution(f, &exe).await;
+        assert_eq!(run_view["steps"][3]["function"]["environment"], json!({
+            "environment_id":"tools-node","environment_version":2,"profile":"node@26",
+            "release":release,"image_digest":digest
+        }));
+        let old_runner = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
+            json!({"session_id":"old","actor":{"kind":"agent","agent_name":"old-worker"}})).await;
+        assert_eq!(old_runner.code(),"claim.function_protocol_required");
+        let new_runner = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
+            json!({"session_id":"new","actor":{"kind":"agent","agent_name":"new-worker"},"function_protocol_version":1})).await;
+        assert_eq!(new_runner.status,200,"{}",new_runner.body);
+        let artifact = f.call("GET",&format!("/v1/step-runs/{step}/function-artifact?claim_id={}&generation={}",
+            new_runner.body["id"].as_str().unwrap(),new_runner.body["generation"]),&reg.claim, Value::Null).await;
+        assert_eq!(artifact.status,200,"{}",artifact.body);
+        assert_eq!(artifact.body["source"],reply_script);
+        assert!(artifact.body["operation"]["reference"].is_string());
+        let send_path = format!("/v1/step-runs/{step}/function-receipt/send");
+        let send_body = json!({"claim":new_runner.body,"connection":"mutate","route":"destructive",
+            "request_fingerprint":"a".repeat(64)});
+        beat(2, "b", "narrowed").await;
+        let narrowed = f.call("POST", &send_path, &reg.release, send_body.clone()).await;
+        assert_eq!(narrowed.code(), "function.binding_changed", "{}", narrowed.body);
+        beat(2, "b", "available").await;
+        let sent = f.call("POST", &send_path, &reg.release, send_body).await;
+        assert_eq!(sent.status, 200, "{}", sent.body);
+        let confirm_path = format!("/v1/step-runs/{step}/function-receipt/confirm");
+        let confirmation = json!({"claim":new_runner.body,"exchange_id":sent.body["exchange_id"],"provider_ref":"test-operation"});
+        let recorded = f.call("POST", &confirm_path, &reg.release, confirmation.clone()).await;
+        assert_eq!(recorded.status, 200, "{}", recorded.body);
+        let replay = f.call("POST", &confirm_path, &reg.release, confirmation.clone()).await;
+        assert_eq!(replay.status, 200, "{}", replay.body);
+        let mut changed = confirmation;
+        changed["provider_ref"] = json!("unrelated-operation");
+        assert_eq!(f.call("POST", &confirm_path, &reg.release, changed).await.status, 409);
+        let report = f.call("POST", &format!("/v1/step-runs/{step}/report"), &reg.claim,
+            json!({"step_run_id":step, "claim":new_runner.body, "status":"succeeded",
+                "outputs":{},"summary":"","logs":[],"evidence":[],
+                "function":{"protocol_version":1,"exit_code":0}})).await;
+        assert_eq!(report.status,200,"{}",report.body);
+        let receipts = f.call("GET",&format!("/v1/projects/{}/function-receipts",f.project), &f.token, Value::Null).await;
+        assert_eq!(receipts.status,200,"{}",receipts.body);
+        assert_eq!(receipts.body["items"][0]["state"],"completed");
+        let second = f.start(&f.token,id).await;
+        let step = choose(&second, "ship").await;
+        let replayed = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
+            json!({"session_id":"replay","actor":{"kind":"agent","agent_name":"replay-worker"},"function_protocol_version":1})).await;
+        assert_eq!(replayed.code(),"receipt.replayed","{}",replayed.body);
+        let view = execution(f,&second).await;
+        assert_eq!(view["steps"][3]["status"],"succeeded");
+
+        let held = f.start(&f.token, id).await;
+        let step = choose(&held, "hold").await;
+        let denied = f.call("POST", &format!("/v1/step-runs/{step}/claim"), &reg.claim,
+            json!({"session_id":"held","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
+        assert_eq!(denied.code(), "claim.approval_missing", "{}", denied.body);
+
+        let release = async |step: &str, claim: &Value| {
+            let reply = f.call("POST", &format!("/v1/step-runs/{step}/release"), &reg.claim, json!({"claim":claim})).await;
+            assert_eq!(reply.status,200,"{}",reply.body);
+        };
+        let capped_exe = webhook("attempt-limit").await;
+        let capped_step = choose(&capped_exe, "ship").await;
+        let capped = native_claim(&capped_step, "capped").await;
+        assert_eq!(capped.status, 200, "{}", capped.body);
+        release(&capped_step, &capped.body).await;
+        let blocked = native_claim(&capped_step, "attempt-limit").await;
+        assert_eq!(blocked.code(), "function.attempt_limit", "{}", blocked.body);
+        let send = async |step: &str, claim: &Value| {
+            f.call("POST", &format!("/v1/step-runs/{step}/function-receipt/send"), &reg.release,
+                json!({"claim":claim,"connection":"mutate","route":"destructive",
+                    "request_fingerprint":"a".repeat(64)})).await
+        };
+        for (index, applied) in [true, false].into_iter().enumerate() {
+            let crash_exe = webhook(if applied { "ambiguous" } else { "verified-absent" }).await;
+            let crash_step = choose(&crash_exe,"ship").await;
+            let first = native_claim(&crash_step, "forward").await;
+            assert_eq!(first.status,200,"{}",first.body);
+            assert_eq!(send(&crash_step, &first.body).await.status, 200);
+            let failure = json!({"step_run_id":crash_step,"claim":first.body,"status":"failed",
+                "outputs":{},"logs":[],"evidence":[],"function":{"protocol_version":1,"failure":"process_exit"}});
+            let reported = f.call("POST",&format!("/v1/step-runs/{crash_step}/report"),&reg.claim,failure).await;
+            assert_eq!(reported.code(),"receipt.outcome_unknown","{}",reported.body);
+            let refused = native_claim(&crash_step,"retry-after-send").await;
+            assert_eq!(refused.code(),"receipt.outcome_unknown","{}",refused.body);
+            let listing = format!("/v1/projects/{}/function-receipts", f.project);
+            let list = f.call("GET",&format!("{listing}?execution_id={crash_exe}&step_run_id={crash_step}&state=outcome_unknown&limit=1"),&f.token,Value::Null).await;
+            assert_eq!(list.status, 200, "{}", list.body);
+            assert!(list.body["next_cursor"].is_null());
+            let unknown = &list.body["items"][0];
+            assert_eq!(unknown["step_run_id"], crash_step);
+            assert_eq!(unknown["state"], "outcome_unknown");
+            assert_eq!(execution(f, &crash_exe).await["steps"][3]["status"], "waiting");
+
+            if applied {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    runbook_model::function::DEFAULT_FUNCTION_TIMEOUT_MS + 50,
+                )).await;
+                f.drain().await;
+                assert_eq!(execution(f, &crash_exe).await["steps"][3]["status"], "waiting");
+            }
+
+            let resolve = |n, etag: &str| Request {
+                method:"POST".into(),path:format!("{listing}/{}/resolve", unknown["id"].as_str().unwrap()),
+                query:Default::default(),credential:Some(Credential::Session(ResolvedSession {
+                    auth_user_id:"author".into(),email:email.into(),email_verified:true,name:None,picture_url:None,
+                    session_id:"function-review-session".into(),expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
+                    mfa_enrolled:Some(false),principal:None,scopes:None,
+                })),idempotency_key:Some(format!("operator-confirmation-{index}")),
+                body:if applied {
+                    json!({"action":"applied","reason":"Verified channel and timestamp against the provider history.","provider_ref":"incident-channel:1234.6"})
+                } else {
+                    json!({"action":"no_effect_verified","reason":"Provider verified that the first write had no effect."})
+                },
+                request_id:format!("req_{n:026}"),new_id:format!("{n:026}"),if_match:Some(etag.into()),client_ip:None,
+            };
+            assert_eq!(router.handle(resolve(940 + index * 2,"\"receipt-1\"")).await.status,412);
+            let recorded = router.handle(resolve(941 + index * 2,unknown["etag"].as_str().unwrap())).await;
+            assert_eq!(recorded.status,200,"{}",recorded.body);
+            let recovered = native_claim(&crash_step,"operator-recovery").await;
+            assert_eq!(recovered.status,200,"{}",recovered.body);
+            let receipt_state = {
+                use runbook_core::ExecutionStore;
+                store.load(&crash_exe.parse().unwrap()).await.unwrap()
+            };
+            assert!(receipt_state.events.iter().any(|event| matches!(&event.event,
+                runbook_engine::Event::FunctionRecoveryClaimed { claim_id, .. }
+                    if recovered.body["id"] == claim_id.as_str()
+            )));
+            let resend = send(&crash_step, &recovered.body).await;
+            if applied {
+                assert_eq!(resend.status, 409, "{}", resend.body);
+            } else {
+                assert_eq!(resend.status, 200, "{}", resend.body);
+                assert_eq!(send(&crash_step, &recovered.body).await.status, 409);
+                let confirmation = f.call("POST", &format!("/v1/step-runs/{crash_step}/function-receipt/confirm"), &reg.release,
+                    json!({"claim":recovered.body,"exchange_id":resend.body["exchange_id"],"provider_ref":"incident-channel:1234.6"})).await;
+                assert_eq!(confirmation.status, 200, "{}", confirmation.body);
+            }
+            let recovered_report = report_success(&crash_step,&recovered.body,true,json!({"message_ref":"incident-channel:1234.6"})).await;
+            assert_eq!(recovered_report.status,200,"{}",recovered_report.body);
+            assert_eq!(execution(f, &crash_exe).await["steps"][3]["status"], "succeeded");
+        }
+
+        if gateway {
+            let confirmed_exe = webhook("confirmed").await;
+            let confirmed_step = choose(&confirmed_exe,"ship").await;
+            let writer = native_claim(&confirmed_step,"writer").await;
+            assert_eq!(writer.status,200,"{}",writer.body);
+            let wrote = receipt_gateway(f,&reg,&confirmed_step,&writer.body,&binding,"confirmed").await;
+            assert_eq!(wrote["sent"],1);
+            release(&confirmed_step,&writer.body).await;
+            let recovering = native_claim(&confirmed_step,"recover-confirmed").await;
+            assert_eq!(recovering.status,200,"{}",recovering.body);
+            let replay = receipt_gateway(f,&reg,&confirmed_step,&recovering.body,&binding,"recovery").await;
+            assert_eq!(replay["sent"],0);
+            assert_eq!(replay["outputs"],wrote["outputs"]);
+            assert_eq!(report_success(&confirmed_step,&recovering.body,true,replay["outputs"].clone()).await.status,200);
+        }
+
+        let test = async |body: Value, n: i64| router.handle(Request {
+            method:"POST".into(), path:format!("/v1/projects/{}/function-tests", f.project), query:Default::default(),
+            credential:Some(Credential::Session(ResolvedSession {
+                auth_user_id:"author".into(), email:email.into(), email_verified:true, name:None,
+                picture_url:None, session_id:"function-review-session".into(), expires_at_ms:now_ms()+60_000,
+                mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false), principal:None, scopes:None,
+            })),
+            idempotency_key:Some(format!("test-{n}")), body, request_id:format!("req_{n:026}"),
+            new_id:format!("{n:026}"), if_match:None, client_ip:None,
+        }).await;
+        let mut draft = json!({"source":"console.log(JSON.stringify({outputs:{}}));",
+            "runtime":"node@26","environment":"tools","inputs":{},"preview":true,
+            "contract":{"inputs":{},"outputs":{},"connections":["inspect","mutate"]},
+            "connections":{"inspect":"d".repeat(64),"mutate":binding_hash}});
+        let preview = test(draft.clone(), 923).await;
+        assert_eq!(preview.status, 200, "{}", preview.body);
+        assert_eq!(preview.body["eligible_connections"], json!(["inspect"]));
+        assert_eq!(preview.body["excluded_connections"], json!(["mutate"]));
+        draft["connections"]["inspect"] = json!("c".repeat(64));
+        draft["preview"] = json!(false);
+        let stale = test(draft.clone(), 924).await;
+        assert_eq!((stale.status,stale.body["code"].as_str()), (409,Some("function.binding_changed")));
+
+        // Use the same auth tables as the browser session service.
+        let sql = f.sql().await;
+        let auth = sql.client();
+        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0000_init.sql")).await.unwrap();
+        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0001_oauth_provider.sql")).await.unwrap();
+        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0002_mfa.sql")).await.unwrap();
+        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0004_mfa_reset_generation.sql")).await.unwrap();
+        auth.execute(r#"INSERT INTO auth."user"(id,name,email,email_verified) VALUES ('author','Author',$1,true)"#,
+            &[&email]).await.unwrap();
+        auth.execute("INSERT INTO auth.session(id,user_id,token,expires_at,updated_at) VALUES ('function-review-session','author','fixture-session', now()+interval '1 minute',now())",
+            &[]).await.unwrap();
+
+        draft["connections"]["inspect"] = json!("d".repeat(64));
+        let queued = test(draft.clone(), 926).await;
+        assert_eq!(queued.status, 202, "{}", queued.body);
+        let test_step = queued.body["id"].as_str().unwrap();
+        let ready = f.call("GET", &format!("/v1/runner-installs/{}/ready?group={}&function_protocol_version=1", reg.install,reg.group),
+            &reg.directory, Value::Null).await;
+        assert!(ready.body["items"].as_array().unwrap().iter().any(|item| item["step_run_id"] == test_step));
+        let claimed = f.call("POST", &format!("/v1/step-runs/{test_step}/claim"), &reg.claim,
+            json!({"session_id":"draft","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
+        assert_eq!(claimed.status,200,"{}",claimed.body);
+        let run = Run { reg, exe, check:step };
+        let issued = grant(f, &run, test_step, &claimed.body, json!({})).await;
+        assert_eq!(issued.status,200,"{}",issued.body);
+        let jwt = issued.body["grant"].as_str().unwrap();
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1).unwrap()).unwrap()).unwrap();
+        assert_eq!(claims["function"]["purpose"]["kind"],"draft_test");
+        assert!(claims.get("reach").is_none(), "function purpose carries draft read-only reach");
+        assert!(claims.get("operation").is_none());
+        assert_eq!(claims["connections"], json!(["credential-inspect"]));
+        if gateway {
+            assert_eq!(receipt_gateway(f,&run.reg,test_step,&claimed.body,&binding,"draft").await["draft"],true);
+        }
+        let denied = f.call("POST", &format!("/v1/step-runs/{test_step}/function-receipt/send"),
+            &run.reg.release, json!({"claim":claimed.body})).await;
+        assert_eq!(denied.status,403,"{}",denied.body);
+        let finished = f.call("POST", &format!("/v1/step-runs/{test_step}/report"), &run.reg.claim,
+            json!({"claim":claimed.body,"step_run_id":test_step,"status":"succeeded",
+                "outputs":{},"logs":[],"evidence":[],"function":{"protocol_version":1,"exit_code":0},"cost":{"compute_usd":0.001}})).await;
+        assert_eq!(finished.status,200,"{}",finished.body);
+        let saved = store.function_test_result(&f.user,test_step).await.unwrap();
+        assert_eq!(saved["cost"]["compute_usd"],0.001);
+        drop(sql);
+        store.set_function_policy(1, FunctionPolicy::default()).await.unwrap();
+        let disabled = test(draft, 925).await;
+        assert_eq!((disabled.status,disabled.body["code"].as_str()), (409,Some("function.beta_disabled")));
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn function_authoring_without_a_runner_and_keyed_agent_review() {
+    use runbook_api::{Credential, Request, ResolvedSession, router::Router};
+    use runbook_core::{
+        auth_links::{AuthLinkStore, LinkRequest},
+        catalog::TenantScope,
+        directory::{DirectoryCommit, DirectoryMutation, DirectoryStore},
+        function_store::{FunctionPolicy, FunctionStore},
+    };
+    use runbook_server::backends::{PostgresBackends, router_config};
+    use runbook_store_postgres::{PostgresDirectory, PostgresExecutionStore};
+
+    if std::env::var_os("RUNBOOK_FUNCTION_NODE26").is_none() {
+        eprintln!("Skipping function authoring: RUNBOOK_FUNCTION_NODE26 is unset");
+        return;
+    }
+    with_fixture(async |f| {
+        let scope = TenantScope { org_id: f.org.clone(), project_id: f.project.clone() };
+        let store = PostgresExecutionStore::new(f.config.database.clone(), scope);
+        store.set_function_policy(0, FunctionPolicy { enabled:true, ..Default::default() }).await.unwrap();
+        let script = "/* runbook-function:v1\ninputs: {}\noutputs: {}\nconnections: []\n*/\nconsole.log(JSON.stringify({outputs:{}}));";
+        let library = format!("/v1/projects/{}/functions",f.project);
+        let uploaded = f.call("POST",&library,&f.token,json!({"path":"functions/check.ts","source":script})).await;
+        assert_eq!(uploaded.status,201,"{}",uploaded.body);
+        let fetched = f.call("GET",&format!("{library}/check"),&f.token,Value::Null).await;
+        assert_eq!(fetched.body["source"],script);
+
+        let yaml = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"without-runner","title":"Without runner"},
+            "spec":{"functions":{"check":"./functions/check.ts"},
+                "steps":[{"id":"check","run":{"function":"check","runtime":"node@26"}}]}});
+        let create = async |source: Value| f.call("POST",&format!("/v1/projects/{}/runbooks",f.project),&f.token,
+            json!({"source":source.to_string()})).await;
+        let draft = create(yaml).await;
+        assert_eq!(draft.status,201,"{}",draft.body);
+        assert_eq!(draft.body["diagnostics"],json!([]));
+        let review = async |draft: &runner_fixture::Reply| {
+            let id = draft.body["runbook_id"].as_str().unwrap();
+            f.request("POST",&format!("/v1/runbooks/{id}/publish-review"),Some(&f.token),
+                &[("if-match",&draft.headers["etag"])],json!({})).await
+        };
+        let blocked = review(&draft).await;
+        assert_eq!(blocked.body["blockers"][0]["next_action"],"attach_native_runner");
+        assert!(blocked.body["review_token"].is_null());
+
+        let email = "no-runner@example.test";
+        let directory = PostgresDirectory::new(f.config.database.clone());
+        let revision = directory.snapshot(&f.org).await.unwrap().revision;
+        directory.commit(DirectoryCommit { org_id:f.org.clone(),expected_revision:revision,
+            mutations:vec![DirectoryMutation::BindVerifiedEmail {user_id:f.user.clone(),email:email.into()}],
+        }).await.unwrap();
+        directory.link_identity(&f.org, LinkRequest { auth_user_id:"author".into(), verified_email:email.into(),
+            user_id:f.user.clone(),name:"Author".into(),invitation:None,now_ms:now_ms() }).await.unwrap();
+        let router = Router::new(
+            PostgresBackends::new(&f.config, std::sync::Arc::new(tokio::sync::Semaphore::new(1)), None),
+            router_config(&f.config),
+        );
+        let test = router.handle(Request {
+            method:"POST".into(),path:format!("/v1/projects/{}/function-tests",f.project),query:Default::default(),
+            credential:Some(Credential::Session(ResolvedSession {
+                auth_user_id:"author".into(),email:email.into(),email_verified:true,name:None,picture_url:None,
+                session_id:"no-runner-authoring".into(),expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
+                mfa_enrolled:Some(false),principal:None,scopes:None,
+            })),
+            idempotency_key:Some("test-without-runner".into()),if_match:None,client_ip:None,
+            request_id:"req_00000000000000000000000973".into(),new_id:"00000000000000000000000973".into(),
+            body:json!({"source":script,"path":"functions/check.ts","runtime":"node@26","inputs":{},"connections":{},"preview":true}),
+        }).await;
+        assert_eq!(test.body["code"],"spec.function_runner_unavailable","{}",test.body);
+
+        let reg = f.register_runner(URL).await;
+        f.allow_project(&reg).await;
+        sync(f,&reg,agent(f,&reg,"v1",1.0)).await;
+        let keyed = create(json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"opaque-agent","title":"Opaque agent"},
+            "spec":{"steps":[{"id":"write","actor":"agent","agent":{"name":"deploy-checker"},
+                "connections":["github-write"],"idempotency_key":"change"}]}})).await;
+        assert_eq!(keyed.status,201,"{}",keyed.body);
+        let refused = review(&keyed).await;
+        let diagnostics = refused.body["blockers"].as_array().unwrap();
+        assert!(diagnostics.iter().any(|item| item["code"] == "spec.keyed_agent_unavailable"
+            && item["message"].as_str().is_some_and(|message| message.contains("receipt gate"))));
+        assert!(refused.body["review_token"].is_null());
+    }).await;
+}

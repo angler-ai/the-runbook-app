@@ -53,6 +53,8 @@ pub struct StepProjection {
 /// R0-4: what the runner's ready listing needs about a step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepRunnerProjection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<runbook_model::function::FunctionExecutionPin>,
     pub agent_id: String,
     /// When the step last became open (epoch ms).
     pub ready_at_ms: i64,

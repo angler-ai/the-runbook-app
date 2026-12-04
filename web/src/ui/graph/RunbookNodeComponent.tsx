@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  Code,
   CircleStop,
   Clock,
   Folder,
@@ -54,6 +55,7 @@ const KIND_ICONS: Record<OutlineNodeKind, Icon> = {
 
 /** The icon for a step: checks and signal waits get their own. */
 export function KindIcon({ node, className }: { node: OutlineNode; className?: string }) {
+  if (node.function) return <Code className={className} aria-hidden="true" />;
   if (node.kind === 'task' && node.check)
     return <CircleCheck className={className} aria-hidden="true" />;
   if (node.kind === 'wait' && node.wait?.kind === 'signal')
@@ -64,6 +66,7 @@ export function KindIcon({ node, className }: { node: OutlineNode; className?: s
 
 /** The kind word on the card (checks read "Check"). */
 export function kindWord(node: OutlineNode): string {
+  if (node.function) return 'Function step';
   if (node.kind === 'task' && node.check) return 'Check';
   return KIND_LABELS[node.kind] ?? node.kind;
 }

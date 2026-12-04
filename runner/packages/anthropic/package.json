@@ -1,6 +1,6 @@
 {
   "name": "@runbook/runner-anthropic",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -20,7 +20,7 @@
   "dependencies": {
     "@anthropic-ai/google-cloud-sdk": "1.1.4",
     "@anthropic-ai/sdk": "1.16.0",
-    "@runbook/runner-shared": "0.2.3",
+    "@runbook/runner-shared": "0.2.4",
     "ajv": "8.20.0",
     "google-auth-library": "11.3.4"
   }

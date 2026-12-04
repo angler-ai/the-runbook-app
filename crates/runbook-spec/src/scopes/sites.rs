@@ -14,6 +14,7 @@ pub(super) enum Expected {
     Timestamp,
     Variable,
     Field,
+    FunctionInput,
 }
 pub(super) fn node_sites<'a>(
     node: &'a Node,
@@ -28,6 +29,13 @@ pub(super) fn node_sites<'a>(
     }
     match &node.kind {
         NodeKind::Task(t) => {
+            if let Some(key) = &t.idempotency_key {
+                visit(
+                    pointer(p, "idempotency_key"),
+                    SourceValue::Text(key),
+                    Expected::String,
+                )?;
+            }
             if let Some(Assignee::Expression(s)) = &t.assignee {
                 visit(
                     pointer(p, "assignee"),
@@ -62,7 +70,14 @@ pub(super) fn node_sites<'a>(
                 visit(
                     pointer(&pointer(p, "with"), name),
                     SourceValue::Json(v),
-                    Expected::Any,
+                    if t.function
+                        .as_ref()
+                        .is_some_and(|step| step.inputs.is_some())
+                    {
+                        Expected::FunctionInput
+                    } else {
+                        Expected::Any
+                    },
                 )?;
             }
             for (i, s) in t.checklist.iter().enumerate() {
@@ -299,7 +314,12 @@ pub(super) fn discover(ir: &NormalizedRunbook) -> Result<Discovery> {
     let mut pending: Vec<_> = ir.steps.iter().chain(&ir.finally).collect();
     while let Some(node) = pending.pop() {
         match &node.kind {
-            NodeKind::Task(t) => schemas.push(&t.outputs),
+            NodeKind::Task(t) => {
+                schemas.push(&t.outputs);
+                if let Some(inputs) = t.function.as_ref().and_then(|step| step.inputs.as_ref()) {
+                    schemas.push(inputs);
+                }
+            }
             NodeKind::Call(c) => schemas.push(&c.outputs),
             _ => {}
         }

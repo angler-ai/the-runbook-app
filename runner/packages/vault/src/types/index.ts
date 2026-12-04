@@ -10,6 +10,8 @@ import { VaultError } from '../errors.ts';
 import { apiKey } from './api-key.ts';
 import { mcpBearer } from './mcp-bearer.ts';
 import { modelProvider } from './model-provider.ts';
+import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
+import { googleIdentity } from './google-identity.ts';
 import { secret } from './secret.ts';
 import { canonicalGroups, record, type Groups } from './common.ts';
 
@@ -32,7 +34,7 @@ const mcpOAuth: CredentialTypeImpl = {
   binding: (config, groups) => oauthBinding(record(config), canonicalGroups(groups)),
 };
 
-const TYPES = new Map<string, CredentialTypeImpl>([apiKey, secret, modelProvider, mcpBearer, mcpOAuth].map((t) => [t.type, t]));
+const TYPES = new Map<string, CredentialTypeImpl>([apiKey, secret, modelProvider, mcpBearer, mcpOAuth, googleIdentity].map((t) => [t.type, t]));
 
 export function registerType(impl: CredentialTypeImpl): void {
   TYPES.set(impl.type, impl);
@@ -45,8 +47,24 @@ export function typeImpl(type: string): CredentialTypeImpl {
 }
 
 export function credentialBinding(type: string, config: unknown, groups: Groups): Record<string, unknown> {
-  const binding = typeImpl(type).binding(config, groups);
-  const source = record(config).secret_source;
+  const c = record(config);
+  let binding = typeImpl(type).binding(config, groups);
+  if ((type === 'secret' || type === 'api-key') && c.request_policy !== undefined) {
+    const header = type === 'secret' ? c.header_name ?? 'authorization' : binding.header_name;
+    const format = type === 'secret' ? c.header_format ?? 'Bearer {}' : binding.header_format;
+    if (typeof header !== 'string' || !/^[a-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(header) ||
+        /^(host|connection|proxy-.*|content-.*|transfer-encoding|upgrade|accept.*|te|trailer|keep-alive|range|if-range|cookie|x-forwarded-.*|x-(?:http-)?method(?:-override)?|x-original-url|x-rewrite-url)$/i.test(header) ||
+        typeof format !== 'string' || format.length > 128 || format.split('{}').length !== 2 || /[\r\n]/.test(format)) {
+      throw new VaultError(400, 'credential.invalid', 'invalid request policy authentication header');
+    }
+    if (!Array.isArray(binding.hosts) || !binding.hosts.length ||
+        binding.hosts.some((host) => typeof host !== 'string' || host.includes(':') || !host.includes('.') ||
+          new URL(`https://${host}`).hostname !== host)) throw new VaultError(400, 'credential.invalid', 'invalid request policy host');
+    binding = { ...binding, header_name: header, header_format: format, request_policy: parseRequestPolicy(c.request_policy) };
+  } else if (type === 'secret' && (c.header_name !== undefined || c.header_format !== undefined)) {
+    throw new VaultError(400, 'credential.invalid', 'secret authentication header requires a request policy');
+  }
+  const source = c.secret_source;
   if (source === undefined) return binding;
   if (type !== 'api-key' && type !== 'secret' && type !== 'model-provider' && type !== 'mcp-bearer') {
     throw new VaultError(400, 'credential.invalid', 'Secret Manager is unavailable for this credential type');

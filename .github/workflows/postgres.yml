@@ -56,6 +56,9 @@ jobs:
         with:
           node-version: '26.8.1'
           package-manager-cache: false
+      - name: Configure trusted function validators
+        run: |
+          echo "RUNBOOK_FUNCTION_NODE26=$(command -v node)" >> "$GITHUB_ENV"
       - name: Build the auth service bundle
         working-directory: auth
         run: npm ci --ignore-scripts && npm run build

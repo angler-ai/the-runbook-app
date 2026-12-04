@@ -803,3 +803,184 @@ Fix: republish the runbook.
 A compiled snapshot is larger than the server stores.
 
 Fix: split the runbook.
+
+# Function steps and operation receipts
+
+## spec.function_step_conflict
+A function step includes an incompatible task key, control node or handoff policy.
+
+Fix: keep the function in its own step. Remove the field named in the diagnostic.
+
+## spec.function_path
+A function alias points to an invalid source path.
+
+Fix: use a normalized project-relative path ending in `.py` or `.ts`. Remove traversal segments.
+
+## spec.function_alias_invalid
+A function alias is empty, uses an expression or exceeds the name limit.
+
+Fix: use a literal alias of at most 128 UTF-8 bytes without control characters.
+
+## spec.function_alias_limit
+The runbook declares more than 32 function aliases.
+
+Fix: remove unused aliases or split the runbook.
+
+## spec.function_alias_unresolved
+The step refers to an undeclared alias.
+
+Fix: add that alias to `spec.functions` or select a declared alias.
+
+## spec.function_ambiguous
+More than one library function matches the reference.
+
+Fix: use the exact uploaded provenance path for the intended version.
+
+## spec.function_unresolved
+The project library has no function matching the reference.
+
+Fix: upload the function to the project or correct its path or basename.
+
+## spec.function_runtime
+The runtime selector is unsupported.
+
+Fix: select `python`, `python@3.12`, `python@3.13`, `node`, `node@24` or `node@26`.
+
+## spec.function_runtime_required
+The inline script has no runtime selector.
+
+Fix: declare `run.runtime` for the script's language.
+
+## spec.function_runtime_family
+The runtime family disagrees with the library file's extension.
+
+Fix: select a Python runtime for `.py` or a Node runtime for `.ts`.
+
+## spec.function_source_choice
+The step gives both source choices or omits both.
+
+Fix: supply exactly one of `run.script` and `run.function`.
+
+## spec.function_script_empty
+The inline script contains no code.
+
+Fix: add source to `run.script` or use a project function alias.
+
+## spec.function_source_limit
+The source exceeds the size limit for its source type.
+
+Fix: keep inline source within 32 KiB or a library file within 128 KiB of UTF-8.
+
+## spec.function_environment
+The Environment name is empty, invalid or an expression.
+
+Fix: use a literal runner Environment name.
+
+## spec.function_retry_policy
+The effective retry policy is broader than the function retry rules.
+
+Fix: allow at most three attempts. To enable retries, set `on: [transient]`
+on the step itself, including when it inherits `max_attempts`.
+
+## spec.function_timeout
+The function's explicit timeout is greater than five minutes.
+
+Fix: lower the timeout or split the work across steps.
+
+## spec.function_connections
+The step has too many connections, repeated names, or a selection outside
+the library contract.
+
+Fix: choose up to eight distinct connections allowed by the function contract.
+
+## spec.function_review_required
+The runbook requires function-aware publication review.
+
+Fix: use the PostgreSQL project's review and publish flow.
+
+## spec.function_admission_required
+The runbook requires function-aware run admission.
+
+Fix: start the run on PostgreSQL with the function policy and reviewed runner available.
+
+## spec.function_runner_unavailable
+A function step has no reviewed execution pin.
+
+Fix: attach an eligible runner that serves the selected runtime and Environment,
+then prepare a fresh review.
+
+## spec.function_review_pin
+The execution facts differ from the reviewed pin.
+
+Fix: refresh the review to obtain current runtime, Environment and connection facts.
+
+## spec.function_contract_mismatch
+The step's declarations differ from the library contract, or the source
+bytes and stored contract disagree.
+
+Fix: align any step declarations with the function contract. If the stored
+contract disagrees with the source, validate and upload the intended source.
+
+## spec.function_runtime_incompatible
+The selected runtime profile cannot validate the pinned library version.
+
+Fix: choose an accepted profile or update and revalidate the function source.
+
+## spec.function_source_mismatch
+The library bytes are too large or their digest differs from the recorded digest.
+
+Fix: restore the exact reviewed bytes or upload the intended source and review it again.
+
+## spec.function_validator_unavailable
+The required syntax validator or exact source is unavailable.
+
+Fix: configure a trusted validator for the reviewed runtime release and
+make the source bytes available before trying again.
+
+## spec.function_syntax
+The selected interpreter rejected the source.
+
+Fix: correct the syntax at the reported script line and column.
+
+## spec.function_typescript_strip_only
+The TypeScript uses syntax that requires code generation.
+
+Fix: use erasable type syntax and ordinary JavaScript for runtime constructs.
+
+## spec.function_contract_header
+A library file is missing the leading function contract or its header is invalid.
+
+Fix: start Python with a literal module docstring or TypeScript with an
+opening block comment. Begin the header with `runbook-function:v1`.
+
+## spec.function_contract_key
+The contract header has an unrecognized key or an invalid declaration.
+
+Fix: check the typed declarations and use the supported top-level keys
+`inputs`, `outputs` and `connections`.
+
+## spec.function_contract_required
+The library contract omits a required field.
+
+Fix: declare `inputs`, `outputs` and `connections` explicitly, with empty maps
+or lists as needed.
+
+## spec.operation_key_required
+A selected function connection permits external mutation and the step has no operation key.
+
+Fix: give the step a stable `idempotency_key` for the intended operation.
+
+## spec.function_destructive_required
+The function selects a destructive connection without marking the step destructive.
+
+Fix: mark the step `destructive: true` and require qualifying approval on its path.
+
+## spec.operation_key_requires_agent_or_function
+A step uses an operation key without a function or agent target.
+
+Fix: use the key on a function or agent step.
+
+## spec.operation_key_invalid
+An operation key is empty, too long or contains control characters.
+
+Fix: use a literal or expression that produces 1–128 UTF-8 bytes without control characters.

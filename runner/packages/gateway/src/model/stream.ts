@@ -167,7 +167,7 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
   settle(request: SettleRequest): Promise<void>;
   invoke(call: LanguageModelV4CallOptions, activity: () => void, observe: (model: string | undefined, usage: LanguageModelV4Usage) => void, dispatched: () => void, respond: (status: number) => void):
     PromiseLike<{ stream: ReadableStream<LanguageModelV4StreamPart> }>;
-  finished(): void;
+  finished(): void | Promise<void>;
   secrets: string[];
 }) {
   const call = input.request;
@@ -350,7 +350,7 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
         if (!failed && finish && !signal.aborted) {
           if (!price) send('error', 'model.unpriced_served_model');
           else {
-            deps.finished();
+            await deps.finished();
             for (const part of parts) send('part', part.data);
             send('part', finish);
           }

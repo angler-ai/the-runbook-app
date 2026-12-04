@@ -67,10 +67,10 @@ run "trace_export_iam" {
   assert {
     condition = (
       google_project_iam_member.core_trace[0].role == "roles/cloudtrace.agent" &&
-      toset(keys(google_project_iam_member.runner_trace)) == toset(["api", "worker", "gateway", "vault", "sandbox-ctl"]) &&
+      toset(keys(google_project_iam_member.runner_trace)) == toset(["api", "worker", "vault", "sandbox-ctl"]) &&
       alltrue([for member in google_project_iam_member.runner_trace : member.role == "roles/cloudtrace.agent"])
     )
-    error_message = "Only the core and five runtime runner identities receive the trace role."
+    error_message = "Only the core and four trusted runner identities receive the trace role. The gateway has no Google identity."
   }
   assert {
     condition = (

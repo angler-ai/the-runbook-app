@@ -62,7 +62,7 @@ describe('the shell breadcrumbs', () => {
     expect(
       shellBreadcrumbs('/runner/rg_claude/credentials', project, runbooks, undefined, runners),
     ).toEqual([
-      { label: 'Anthropic (Google Cloud)', href: '/runner/rg_claude/overview' },
+      { label: 'Anthropic (Google Cloud)', href: '/runner/rg_claude/overview?project=prod' },
       { label: 'Credentials' },
     ]);
     expect(
@@ -74,7 +74,7 @@ describe('the shell breadcrumbs', () => {
         runners,
       ),
     ).toEqual([
-      { label: 'Runbook Runner', href: '/runner/rg_native/overview' },
+      { label: 'Runbook Runner', href: '/runner/rg_native/overview?project=prod' },
       { label: 'Agents' },
     ]);
     // Before the status loads, and for older addresses.

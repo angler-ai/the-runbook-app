@@ -34,6 +34,16 @@ pub struct PreparedPublication {
     pub snapshot: Vec<u8>,
     pub pins: SelectedPins,
     pub warnings: Vec<Diagnostic>,
+    pub function_policy_revision: Option<u64>,
+    pub function_review: Option<FunctionReviewFence>,
+}
+
+/// The baseline and authorized heads read by direct review. Storage uses
+/// these alongside the compiled execution pins in the publication transaction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionReviewFence {
+    pub previous_version: Option<VersionId>,
+    pub heads: Vec<runbook_model::function::FunctionVersionPin>,
 }
 
 fn wire(diagnostic: runbook_spec::Diagnostic) -> Diagnostic {
@@ -76,6 +86,16 @@ pub fn prepare(
 ) -> Result<PreparedPublication, Vec<Diagnostic>> {
     let spec = runbook_spec::parse(source).map_err(wire_all)?;
     let compiled = runbook_spec::compile(&spec, context).map_err(wire_all)?;
+    prepare_compiled(slug, source, compiled, version_id)
+}
+
+/// Apply publication policy to a compiled artifact before storing its snapshot.
+pub fn prepare_compiled(
+    slug: &str,
+    source: &str,
+    compiled: runbook_spec::CompiledRunbook,
+    version_id: VersionId,
+) -> Result<PreparedPublication, Vec<Diagnostic>> {
     let mut policy = runbook_spec::validate_policy(&compiled);
     let (approval_errors, approval_warnings) =
         runbook_spec::publication_approval_diagnostics(compiled.ir());
@@ -95,6 +115,8 @@ pub fn prepare(
     let snapshot = compiled.snapshot_bytes().to_vec();
     Ok(PreparedPublication {
         version_id,
+        function_policy_revision: None,
+        function_review: None,
         semantic_hash: *compiled.hash(),
         warnings: wire_all(approval_warnings),
         snapshot_digest: Sha256::digest(&snapshot).into(),

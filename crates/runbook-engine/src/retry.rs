@@ -13,6 +13,8 @@ pub struct AttemptRecord {
     /// stands for (PRD §6: `failed` covers a timeout), not an actor report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub function_transient: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryTimer {
@@ -63,12 +65,20 @@ pub(crate) fn failure_action_for(
         return Ok(FailureAction::Handoff);
     }
     // LANG9: `retry.on` retries only failures of those types.
-    let retryable = task.retry.on.is_empty()
-        || task.retry.on.contains(&if attempt.timed_out {
-            runbook_spec::ir::FailureType::Timeout
-        } else {
-            runbook_spec::ir::FailureType::Failed
-        });
+    let retryable = if task.function.is_some() {
+        attempt.function_transient
+            && task
+                .retry
+                .on
+                .contains(&runbook_spec::ir::FailureType::Transient)
+    } else {
+        task.retry.on.is_empty()
+            || task.retry.on.contains(&if attempt.timed_out {
+                runbook_spec::ir::FailureType::Timeout
+            } else {
+                runbook_spec::ir::FailureType::Failed
+            })
+    };
     if retryable && step.attempt < task.retry.max_attempts {
         let delay = i64::try_from(task.retry.backoff.as_ref().map_or(0, |d| d.millis))
             .map_err(|_| EngineError::new("retry.deadline_overflow"))?;
@@ -76,7 +86,9 @@ pub(crate) fn failure_action_for(
             .at_ms
             .checked_add(delay)
             .ok_or(EngineError::new("retry.deadline_overflow"))?;
-        return Ok(FailureAction::RetryAt(at));
+        if task.function.is_none() || step.deadline_at_ms.is_none_or(|deadline| at < deadline) {
+            return Ok(FailureAction::RetryAt(at));
+        }
     }
     Ok(if node.on_failure == FailurePolicy::Handoff {
         FailureAction::Handoff
@@ -132,6 +144,12 @@ pub(crate) fn rearm(
     {
         return Ok(());
     }
+    if state
+        .node(&state.steps[index].step_id)
+        .is_some_and(|node| matches!(&node.kind, NodeKind::Task(task) if task.function.is_some()))
+    {
+        return Ok(());
+    }
     let timeout = state
         .node(&state.steps[index].step_id)
         .and_then(|node| match node.kind {
@@ -183,6 +201,7 @@ pub(crate) fn time_out(
             logs: vec![],
         },
         timed_out: true,
+        function_transient: false,
     }));
     recover(state, index)
 }

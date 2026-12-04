@@ -1,9 +1,11 @@
+import { filterChip } from '../../ui/lists/DataTable';
 // Settings › Runner has one root per runner (design §6.7): each runner group
 // gets its own nested pages at /runner/{key}/{page}, keyed by the group ID.
-import { createContext, useContext, type ComponentProps } from 'react';
+import { createContext, useContext, useState, type ComponentProps } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { runnerQueryOptions, type Items, type RunnerStatus } from './api';
+import type { ProjectView } from '../../api/hooks';
 import { runnerDisplayName } from './presentation';
 
 type Group = RunnerStatus['groups'][number];
@@ -47,6 +49,8 @@ export function runnerRoots(status: RunnerStatus, providerTypes?: readonly strin
 interface RootContext {
   root: RunnerRoot;
   roots: RunnerRoot[];
+  project?: ProjectView;
+  admin?: boolean;
 }
 export const RunnerRootContext = createContext<RootContext | undefined>(undefined);
 
@@ -69,10 +73,33 @@ export function useRunnerRoot() {
   return {
     root,
     roots,
+    project: context?.project,
+    admin: Boolean(context?.admin),
     /** Several runners: pages show only the current runner's items. */
     scoped: Boolean(root && roots.length > 1),
     href: (path: string) => runnerHref(root?.key, path),
     others: roots.filter((item) => item.key !== root?.key),
+  };
+}
+
+/** The all-projects view is opt-in for each project-scoped runner list. */
+export function useProjectTableScope() {
+  const { project, admin } = useRunnerRoot();
+  const [allProjects, setAllProjects] = useState(false);
+  const all = admin && allProjects;
+  return {
+    project: all ? undefined : project,
+    filter:
+      admin && project ? (
+        <button
+          type="button"
+          className={filterChip}
+          aria-pressed={all}
+          onClick={() => setAllProjects(!all)}
+        >
+          All projects
+        </button>
+      ) : undefined,
   };
 }
 
@@ -87,18 +114,30 @@ export function RunnerLink({
   search?: Record<string, string | undefined>;
   hash?: string;
 }) {
-  const { href } = useRunnerRoot();
+  const { href, project } = useRunnerRoot();
   // Root paths are concrete (no `$` params), so the typed route union is bypassed.
-  return <Link {...props} to={href(to) as '/'} search={search as never} hash={hash} />;
+  return (
+    <Link
+      {...props}
+      to={href(to) as '/'}
+      search={{ project: project?.slug, ...search } as never}
+      hash={hash}
+    />
+  );
 }
 
 export function useRunnerNavigate() {
   const navigate = useNavigate();
-  const { href } = useRunnerRoot();
+  const { href, project } = useRunnerRoot();
   return (
     path: string,
     options: { search?: Record<string, string | undefined>; replace?: boolean; hash?: string } = {},
-  ) => navigate({ to: href(path) as '/', search: options.search as never, ...options });
+  ) =>
+    navigate({
+      to: href(path) as '/',
+      ...options,
+      search: { project: project?.slug, ...options.search } as never,
+    });
 }
 
 /**

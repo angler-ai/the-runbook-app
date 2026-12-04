@@ -8,8 +8,9 @@ locals {
   runner_processes = var.runner_enabled ? setunion(
     toset(["api", "worker", "sandbox-ctl", "vault", "gateway"]), local.runner_anthropic_roles
   ) : toset([])
-  runner_anthropic_google_cloud = local.runner_anthropic_enabled && var.runner_anthropic.platform == "google-cloud"
-  runner_anthropic_google_roles = local.runner_anthropic_google_cloud ? local.runner_anthropic_roles : toset([])
+  runner_anthropic_upstream_roles = local.runner_anthropic_enabled ? setunion(local.runner_anthropic_roles, toset(["vault"])) : toset([])
+  runner_anthropic_google_cloud   = local.runner_anthropic_enabled && var.runner_anthropic.platform == "google-cloud"
+  runner_anthropic_google_roles   = local.runner_anthropic_google_cloud ? local.runner_anthropic_roles : toset([])
   runner_anthropic_platform_env = merge({ RUNNER_ANTHROPIC_PLATFORM = var.runner_anthropic.platform },
   local.runner_anthropic_google_cloud ? { RUNNER_ANTHROPIC_GOOGLE_PROJECT = var.runner_anthropic.project } : {})
 }
@@ -139,6 +140,7 @@ output "runner_vault_kms_key" {
 # each `roles/claude.user` on the Claude project and bound to its own
 # Kubernetes service account only. The sandbox worker's identity can't read
 # the coordinator's process secret (each identity reads only its own).
+# The vault uses its existing Google identity for Anthropic vault calls.
 locals {
   runner_anthropic_gsa_names = {
     anthropic           = "runbook-anthropic"
@@ -155,11 +157,11 @@ resource "google_service_account" "runner_anthropic" {
 }
 
 resource "google_project_iam_member" "runner_anthropic" {
-  for_each = local.runner_anthropic_google_roles
+  for_each = local.runner_anthropic_google_cloud ? local.runner_anthropic_upstream_roles : toset([])
 
   project = var.runner_anthropic.project
   role    = "roles/claude.user"
-  member  = "serviceAccount:${google_service_account.runner_anthropic[each.key].email}"
+  member  = "serviceAccount:${each.key == "vault" ? google_service_account.runner[each.key].email : google_service_account.runner_anthropic[each.key].email}"
 }
 
 resource "google_service_account_iam_member" "runner_anthropic_workload_identity" {

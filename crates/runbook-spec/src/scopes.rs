@@ -646,9 +646,44 @@ impl CheckedScopes {
                 .roots
                 .clone();
             let mut items = None;
+            let function_inputs = match &node.kind {
+                NodeKind::Task(task) => {
+                    let inputs = task.function.as_ref().and_then(|step| step.inputs.as_ref());
+                    if let Some(inputs) = inputs {
+                        let DataType::Object { properties } = &inputs.kind else {
+                            return Err(error(
+                                "spec.invalid_schema",
+                                &format!("{}/run/inputs", node.source_path),
+                            ));
+                        };
+                        for (name, decl) in properties {
+                            if decl.required
+                                && matches!(decl.default, crate::schema::DefaultValue::Missing)
+                                && !task.parameters.contains_key(name)
+                            {
+                                return Err(error(
+                                    "data.required",
+                                    &pointer(&pointer(&node.source_path, "with"), name),
+                                ));
+                            }
+                        }
+                        Some(properties)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
             sites::node_sites(node, |p, v, e| {
                 let name = p.rsplit('/').next().unwrap();
-                let schema = if e == Expected::Field {
+                let schema = if e == Expected::FunctionInput {
+                    let name = name.replace("~1", "/").replace("~0", "~");
+                    Some(
+                        function_inputs
+                            .and_then(|properties| properties.get(&name))
+                            .ok_or_else(|| error("data.unknown_field", &p))?,
+                    )
+                } else if e == Expected::Field {
                     match &ir.fields.kind {
                         DataType::Object { properties } => Some(
                             properties
@@ -667,7 +702,12 @@ impl CheckedScopes {
                             .clone(),
                     )
                 } else if let Some(s) = schema {
-                    Some(field(candidate.data(s, &p, false)?, true))
+                    let ty = if e == Expected::FunctionInput {
+                        candidate.function_input(s, &p)?
+                    } else {
+                        candidate.data(s, &p, false)?
+                    };
+                    Some(field(ty, true))
                 } else {
                     None
                 };

@@ -1,4 +1,12 @@
-import { proposalShown, useProposalGroups, useRunnerRoot } from '../runner/roots';
+import { selectClasses } from '../runner/runnerForms';
+import { DataTable, useTablePreference } from '../../ui/lists/DataTable';
+import type { ReactNode } from 'react';
+import {
+  proposalShown,
+  useProjectTableScope,
+  useProposalGroups,
+  useRunnerRoot,
+} from '../runner/roots';
 import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { GitPullRequest } from 'lucide-react';
@@ -15,7 +23,7 @@ import {
   type Row,
   type RunnerStatus,
 } from '../runner/api';
-import { panel, resourceName, sentenceCase } from '../runner/presentation';
+import { resourceName, sentenceCase } from '../runner/presentation';
 import { Diff } from './AgentVersions';
 
 export interface Proposal {
@@ -62,6 +70,8 @@ export function ProposalList({
   decide,
   before,
   nameOf,
+  filters,
+  loading,
 }: {
   items: Proposal[];
   canDecide: boolean;
@@ -70,130 +80,176 @@ export function ProposalList({
   before?: (item: Proposal) => Row | undefined;
   /** A person's display name for a user ID. */
   nameOf?: (id: string) => string;
+  filters?: ReactNode;
+  loading?: boolean;
 }) {
   const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<string>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
   // People show by name; an agent or other proposer by its id.
   const who = (id?: string) => (id?.startsWith('usr_') && nameOf ? nameOf(id) : id);
-  if (!items.length)
-    return (
-      <EmptyState
-        icon={GitPullRequest}
-        title="No proposals"
-        description="Agent-proposed configuration changes will appear here for review."
-      />
-    );
+  const [proposalStatus, setProposalStatus] = useTablePreference<string>('proposals.status', '');
   return (
-    <div className="grid gap-3">
-      {items.map((item) => {
-        const projectCredential = item.kind === 'credential.change' && Boolean(item.project_id);
-        const unrestricted = projectCredential && item.diff.operation !== 'revoke';
-        const canReview = projectCredential ? canReviewProjectCredentials : canDecide;
-        return (
-          <section key={item.id} className={panel}>
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h3 className="font-semibold">
-                  {item.kind === 'group.projects'
-                    ? 'Change group project access'
-                    : item.kind === 'agent.change'
-                      ? item.diff.method === 'DELETE'
-                        ? 'Archive agent'
-                        : item.diff.method === 'POST'
-                          ? 'Pause agent'
-                          : item.target_id
-                            ? 'Change agent'
-                            : 'Create agent'
-                      : item.kind === 'credential.change'
-                        ? item.diff.operation === 'revoke'
-                          ? 'Revoke credential'
-                          : 'Change credential'
-                        : item.diff.method === 'DELETE'
-                          ? 'Delete runner catalog entry'
-                          : 'Change runner catalog'}
-                </h3>
-                {(item.kind === 'group.projects' ||
-                  item.diff.method === 'DELETE' ||
-                  item.diff.method === 'POST' ||
-                  item.diff.operation === 'revoke') &&
-                  item.target_id && <p className="mt-1 text-xs text-fg-muted">{item.target_id}</p>}
-                {item.kind === 'catalog.change' && typeof item.diff.resource === 'string' && (
-                  <p className="mt-1 text-xs text-fg-muted">{resourceName(item.diff.resource)}</p>
-                )}
-              </div>
-              <StatusPill
-                status={
-                  item.status === 'open'
-                    ? 'waiting'
-                    : item.status === 'approved'
-                      ? 'succeeded'
-                      : 'cancelled'
-                }
-                label={sentenceCase(item.status)}
-              />
-            </div>
-            <p className="my-2 text-sm text-fg-muted">
-              Proposed by{' '}
-              {who(
-                typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id,
-              ) ?? 'unknown'}
-              {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
-              {item.expires_at && ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
-            </p>
-            {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
-            <Diff before={before?.(item)} after={proposalChange(item)} />
-            {unrestricted && (
-              <p className="mt-2 text-sm text-warn">
-                This exposes the real secret value to the agent. It can send the value anywhere the
-                sandbox can reach.
-              </p>
-            )}
-            {unrestricted && canReview && item.status === 'open' && (
-              <label className="mt-2 flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={Boolean(acks[item.id])}
-                  onChange={(event) => setAcks({ ...acks, [item.id]: event.target.checked })}
-                />
-                I acknowledge unrestricted networking for this credential.
-              </label>
-            )}
-            {canReview && item.status === 'open' && (
-              <div className="mt-3 flex gap-2">
-                {(['approve', 'reject'] as const).map((action) => (
-                  <Button
-                    key={action}
-                    variant={action === 'approve' ? 'primary' : 'secondary'}
-                    disabled={
-                      Boolean(pending) || (action === 'approve' && unrestricted && !acks[item.id])
-                    }
-                    onClick={async () => {
-                      setPending(item.id);
-                      setFeedback(undefined);
-                      try {
-                        if (action === 'approve' && unrestricted)
-                          await decide(item.id, action, true);
-                        else await decide(item.id, action);
-                        setFeedback({
-                          error: false,
-                          text: action === 'approve' ? 'Proposal approved.' : 'Proposal rejected.',
-                        });
-                      } catch (error) {
-                        setFeedback({ error: true, text: runnerError(error) });
-                      } finally {
-                        setPending(undefined);
-                      }
-                    }}
-                  >
-                    {action === 'approve' ? 'Approve' : 'Reject'}
-                  </Button>
+    <div className="grid min-w-0 gap-3">
+      <DataTable
+        label="Proposals"
+        columns={['Proposal', 'Status', 'Proposed by', 'Review']}
+        loading={loading}
+        filters={
+          <>
+            {filters}
+            <label className="flex items-center gap-2 text-sm">
+              Status
+              <select
+                className={selectClasses}
+                value={proposalStatus}
+                onChange={(event) => setProposalStatus(event.target.value)}
+              >
+                <option value="">All statuses</option>
+                {['open', 'approved', 'rejected', 'expired'].map((value) => (
+                  <option key={value} value={value}>
+                    {sentenceCase(value)}
+                  </option>
                 ))}
-              </div>
-            )}
-          </section>
-        );
-      })}
+              </select>
+            </label>
+          </>
+        }
+        emptyState={
+          <EmptyState
+            icon={GitPullRequest}
+            title="No proposals"
+            description="Agent-proposed configuration changes will appear here for review."
+          />
+        }
+        rows={items
+          .filter((item) => !proposalStatus || item.status === proposalStatus)
+          .map((item) => {
+            const projectCredential = item.kind === 'credential.change' && Boolean(item.project_id);
+            const unrestricted = projectCredential && item.diff.operation !== 'revoke';
+            const canReview = projectCredential ? canReviewProjectCredentials : canDecide;
+            const title =
+              item.kind === 'group.projects'
+                ? 'Change group project access'
+                : item.kind === 'agent.change'
+                  ? item.diff.method === 'DELETE'
+                    ? 'Archive agent'
+                    : item.diff.method === 'POST'
+                      ? 'Pause agent'
+                      : item.target_id
+                        ? 'Change agent'
+                        : 'Create agent'
+                  : item.kind === 'credential.change'
+                    ? item.diff.operation === 'revoke'
+                      ? 'Revoke credential'
+                      : 'Change credential'
+                    : item.diff.method === 'DELETE'
+                      ? 'Delete runner catalog entry'
+                      : 'Change runner catalog';
+            const proposer =
+              who(typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id) ??
+              'unknown';
+            return {
+              id: item.id,
+              values: [title, item.status, proposer],
+              cells: [
+                <span className="font-medium">{title}</span>,
+                <StatusPill
+                  status={
+                    item.status === 'open'
+                      ? 'waiting'
+                      : item.status === 'approved'
+                        ? 'succeeded'
+                        : 'cancelled'
+                  }
+                  label={sentenceCase(item.status)}
+                />,
+                proposer,
+                <details className="min-w-40">
+                  <summary className="cursor-pointer text-accent">
+                    Review {title.toLowerCase()}
+                  </summary>
+                  <div className="mt-2 grid gap-2">
+                    {(item.kind === 'group.projects' ||
+                      item.diff.method === 'DELETE' ||
+                      item.diff.method === 'POST' ||
+                      item.diff.operation === 'revoke') &&
+                      item.target_id && (
+                        <p className="mt-1 text-xs text-fg-muted">{item.target_id}</p>
+                      )}
+                    {item.kind === 'catalog.change' && typeof item.diff.resource === 'string' && (
+                      <p className="mt-1 text-xs text-fg-muted">
+                        {resourceName(item.diff.resource)}
+                      </p>
+                    )}
+                    <p className="my-2 text-sm text-fg-muted">
+                      Proposed by {proposer}
+                      {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
+                      {item.expires_at &&
+                        ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
+                    </p>
+                    {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
+                    <Diff before={before?.(item)} after={proposalChange(item)} />
+                    {unrestricted && (
+                      <p className="mt-2 text-sm text-warn">
+                        This exposes the real secret value to the agent. It can send the value
+                        anywhere the sandbox can reach.
+                      </p>
+                    )}
+                    {unrestricted && canReview && item.status === 'open' && (
+                      <label className="mt-2 flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(acks[item.id])}
+                          onChange={(event) =>
+                            setAcks({ ...acks, [item.id]: event.target.checked })
+                          }
+                        />
+                        I acknowledge unrestricted networking for this credential.
+                      </label>
+                    )}
+                    {canReview && item.status === 'open' && (
+                      <div className="mt-3 flex gap-2">
+                        {(['approve', 'reject'] as const).map((action) => (
+                          <Button
+                            key={action}
+                            variant={action === 'approve' ? 'primary' : 'secondary'}
+                            disabled={
+                              Boolean(pending) ||
+                              (action === 'approve' && unrestricted && !acks[item.id])
+                            }
+                            onClick={async () => {
+                              setPending(item.id);
+                              setFeedback(undefined);
+                              try {
+                                if (action === 'approve' && unrestricted)
+                                  await decide(item.id, action, true);
+                                else await decide(item.id, action);
+                                setFeedback({
+                                  error: false,
+                                  text:
+                                    action === 'approve'
+                                      ? 'Proposal approved.'
+                                      : 'Proposal rejected.',
+                                });
+                              } catch (error) {
+                                setFeedback({ error: true, text: runnerError(error) });
+                              } finally {
+                                setPending(undefined);
+                              }
+                            }}
+                          >
+                            {action === 'approve' ? 'Approve' : 'Reject'}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </details>,
+              ],
+            };
+          })}
+      />
       {feedback && (
         <p
           role={feedback.error ? 'alert' : 'status'}
@@ -223,10 +279,12 @@ export function Proposals({
   const { nameOf } = useDirectoryNames();
   const mutation = useRunnerMutation(status);
   const { root, roots } = useRunnerRoot();
+  const scope = useProjectTableScope();
+  const projectId = project ?? scope.project?.id;
   const groupOf = useProposalGroups(status, query.data?.items);
   const items = (query.data?.items ?? []).filter(
     (item) =>
-      (!project || (item.kind === 'agent.change' && item.diff.project_id === project)) &&
+      (!projectId || (item.project_id ?? item.diff.project_id) === projectId) &&
       // Several runners: agent proposals for this runner's agents; others apply to all.
       proposalShown(groupOf(item), root, roots),
   );
@@ -252,6 +310,8 @@ export function Proposals({
   return (
     <ProposalList
       items={items}
+      filters={project ? undefined : scope.filter}
+      loading={query.isPending}
       nameOf={nameOf}
       before={
         before ??

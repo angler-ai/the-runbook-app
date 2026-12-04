@@ -290,7 +290,16 @@ function readStep(
 
   switch (kind) {
     case 'task': {
-      node.actor = actorOf(step.actor) ?? ctx.defaultActor;
+      const run = obj(step.run);
+      if (run) {
+        node.function = {
+          runtime: str(run.runtime) ?? 'Default runtime',
+          alias: str(run.function),
+          environment: str(step.environment),
+        };
+      } else {
+        node.actor = actorOf(step.actor) ?? ctx.defaultActor;
+      }
       if (step.check === true) node.check = true;
       const instructions = step.instructions;
       const text =
@@ -311,8 +320,12 @@ function readStep(
       if (strings(step.checklist).length) node.checklist = strings(step.checklist);
       const outputs = outputsOf(step.outputs);
       if (outputs?.length) node.outputs = outputs;
-      const who = { agent: 'Agent', human: 'Human', any: 'Anyone' }[node.actor];
-      node.hint = node.check ? `${who} · check` : who;
+      if (node.actor) {
+        const who = { agent: 'Agent', human: 'Human', any: 'Anyone' }[node.actor];
+        node.hint = node.check ? `${who} · check` : who;
+      } else {
+        node.hint = node.function?.alias;
+      }
       break;
     }
     case 'group': {

@@ -363,7 +363,7 @@ async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, cu
       if (!identifier(row.credential_id)) invalid();
       const { rows: [credential] } = await client.query<{ type: string; bound_url: string; storage: string }>(
         `SELECT type, binding->>'url' AS bound_url, storage FROM credentials WHERE id = $1 AND org_id = $2
-          AND type IN ('mcp-bearer', 'mcp-oauth') AND status <> 'revoked'`, [row.credential_id, orgId],
+          AND (type IN ('mcp-bearer', 'mcp-oauth') OR (type = 'google-identity' AND delivery ? 'mcp')) AND status <> 'revoked'`, [row.credential_id, orgId],
       );
       if (!credential) invalid();
       // A server and its credential are stored in the same place: Runbook's vault, or an Anthropic vault.
@@ -373,7 +373,7 @@ async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, cu
       } catch {
         invalid();
       }
-      if (credential.bound_url !== endpoint) invalid();
+      if (credential.bound_url !== endpoint || (credential.type === 'google-identity' && row.transport !== 'streamable-http')) invalid();
     }
     if ('url' in change) change.url = endpoint;
     if (row.transport !== 'streamable-http' && row.transport !== 'sse') invalid();
@@ -472,7 +472,7 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
       return validateToolList({ tools: vaulted.anthropic_tools }, serverId);
     }
     const oauth = source.credential_id && (await pool.query(
-      "SELECT id FROM credentials WHERE type = 'mcp-oauth' AND id = $1", [source.credential_id],
+      "SELECT id FROM credentials WHERE type IN ('mcp-oauth', 'google-identity') AND id = $1", [source.credential_id],
     )).rowCount;
     if (oauth && !assertion) denied();
     const path = oauth ? `/internal/mcp/${serverId}/oauth-discover` : '/internal/mcp/discover';
@@ -525,7 +525,7 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
       const read = catalog === 'profiles'
         ? `SELECT profiles.*, CASE WHEN profiles.verified_at >= profiles.updated_at
              AND profiles.verified_at >= providers.updated_at
-             AND (providers.attached_binding_id IS NOT NULL OR profile_credential.status = 'active')
+             AND (providers.attached_binding_id IS NOT NULL OR providers.type = 'anthropic-google-cloud' OR profile_credential.status = 'active')
              THEN profiles.verified_at END AS verified_at
            FROM profiles JOIN providers ON providers.id = profiles.provider_id
            LEFT JOIN credentials profile_credential ON profile_credential.id = providers.credential_id`

@@ -1,3 +1,4 @@
+import { pinnedImage, validRuntime } from '@runbook/runner-shared/contracts/function';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type {
@@ -86,11 +87,15 @@ function variables(value: unknown, field: 'env' | 'credential_env') {
 export function environmentConfig(input: unknown, prior = defaults): EnvironmentConfig & { name?: string; description?: string } {
   const change = object(input);
   const next = { ...prior, ...change };
-  if (Object.keys(change).some((key) => key !== 'name' && key !== 'description' && !Object.hasOwn(defaults, key) &&
+  if (Object.keys(change).some((key) => key !== 'name' && key !== 'description' && key !== 'function_runtime' && !Object.hasOwn(defaults, key) &&
       !(ANTHROPIC_KEYS as readonly string[]).includes(key))) invalid('configuration');
   if ('name' in change && (!text(change.name, 128) || !change.name.trim() || [...change.name].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127))) invalid('name');
   if ('description' in change && !text(change.description, 2048)) invalid('description');
   if (next.image !== null && !text(next.image, 512)) invalid('image');
+  if (next.function_runtime == null) delete next.function_runtime;
+  else if (!validRuntime(next.function_runtime) || typeof next.image !== 'string' || !pinnedImage.test(next.image)) {
+    invalid('function_runtime', 'requires a supported interpreter and a digest-pinned image');
+  }
   if (next.setup !== null && (!text(next.setup, 65_536) || findSecretShapedValues(next.setup).length)) invalid('setup', 'must be a script without secrets');
   if (!int(next.setup_timeout_s, 1, 600)) invalid('setup_timeout_s', 'must be between 1 and 600');
   if (!int(next.timeout_s, 1, 86_400)) invalid('timeout_s', 'must be between 1 and 86400');

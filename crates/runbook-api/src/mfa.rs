@@ -705,6 +705,18 @@ async fn update<B: Backends>(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn function_operator_writes_require_step_up() {
+        for (method, path) in [
+            ("PUT", "/v1/projects/p/function-policy"),
+            ("POST", "/v1/projects/p/function-policy/reconcile-receipts"),
+            ("POST", "/v1/runbooks/rb/publish-review/confirm"),
+            ("POST", "/v1/projects/p/function-receipts/id/resolve"),
+        ] {
+            assert!(super::sensitive(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
     fn runner_decisions_do_not_enter_destructive_approval_step_up() {
         for action in ["decide", "abstain"] {
             let path = format!("/v1/runner/decisions/clm_{:026}/{action}", 1);

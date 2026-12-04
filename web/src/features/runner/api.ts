@@ -123,6 +123,9 @@ export function runnerError(error: unknown) {
   if (error instanceof ApiError) {
     const reason = error.body.error as { code?: string; message?: string } | undefined;
     const code = reason?.code ?? error.code;
+    const requestId = error.requestId ? ` Request ID: ${error.requestId}.` : '';
+    if (error.status === 502 && code === 'anthropic.vault_unavailable')
+      return `The runner could not reach Anthropic’s vault service. Check the runner’s network and Anthropic provider credentials.${requestId}`;
     if (Object.hasOwn(VAULT_ERROR_MESSAGES, code)) return VAULT_ERROR_MESSAGES[code]!;
     if (code === 'runner.oauth_clock_skew')
       return 'The vault’s signed authorization is outside the accepted time window. Check the vault and Runbook clocks.';
@@ -141,7 +144,7 @@ export function runnerError(error: unknown) {
         return error.errors.map(({ path, message }) => `${path}: ${message}`).join(' ');
       return reason?.message ?? 'The runner rejected this request.';
     }
-    return `The runner could not complete this operation.${error.requestId ? ` Request ID: ${error.requestId}.` : ''}`;
+    return `The runner could not complete this operation.${requestId}`;
   }
   if (error instanceof TypeError)
     return 'Could not reach the runner. Check your connection and try again.';

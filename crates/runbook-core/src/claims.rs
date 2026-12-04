@@ -251,6 +251,23 @@ pub async fn claim_step<S: SessionStore>(
     {
         return Ok(saved);
     }
+    let (write, response) =
+        prepare_claim_step(&mut work, principal, step_run_id, request, claim_id)?;
+    match work
+        .commit_replay(vec![write], replay, &operation, &response)
+        .await?
+    {
+        crate::CommitResult::Committed(_) => Ok(response),
+        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+    }
+}
+pub(crate) fn prepare_claim_step<S: SessionStore>(
+    work: &mut ActorWork<S>,
+    principal: &ActorPrincipal,
+    step_run_id: &StepRunId,
+    request: &ClaimRequest,
+    claim_id: ClaimId,
+) -> Result<(ClaimWrite, ClaimRef), ActorError> {
     // R0-4: set only by `grants::runner_claim`, after its group and
     // ceiling checks: the agent version this claim pins.
     let runner_pin = work.runner_pin.take();
@@ -269,6 +286,9 @@ pub async fn claim_step<S: SessionStore>(
     let runbook_spec::ir::NodeKind::Task(task) = &node.kind else {
         return Err(ActorError::rejected("step.not_task"));
     };
+    if task.function.is_some() && (!work.function_claim || request.take_over) {
+        return Err(ActorError::rejected("claim.wrong_runner"));
+    }
     let declared = request
         .actor
         .as_ref()
@@ -374,14 +394,19 @@ pub async fn claim_step<S: SessionStore>(
     // R0-4: a step aimed at a runner agent is claimed by a runner of its
     // agent's group (or taken over by a person); any other step never by
     // a runner.
-    let runner_step = matches!(
-        step.runner.target,
-        Some(runbook_engine::AgentTargetRef::Runner { .. })
-    ) || (step.runner.target.is_none()
-        && matches!(
-            task.agent_target,
-            Some(runbook_spec::ir::AgentTarget::Runner { .. })
-        ));
+    let runner_step = task.function.is_some()
+        || matches!(
+            step.runner.target,
+            Some(
+                runbook_engine::AgentTargetRef::Runner { .. }
+                    | runbook_engine::AgentTargetRef::Function { .. }
+            )
+        )
+        || (step.runner.target.is_none()
+            && matches!(
+                task.agent_target,
+                Some(runbook_spec::ir::AgentTarget::Runner { .. })
+            ));
     // After a handoff the person it was handed to continues a runner step
     // (checked against the handoff's recipients above).
     let person_continues = runner_step && step.human_continuation && runner_pin.is_none();
@@ -448,13 +473,7 @@ pub async fn claim_step<S: SessionStore>(
         id: claim_id,
         generation: generation.try_into().expect("claim generation is nonzero"),
     };
-    match work
-        .commit_replay(vec![write], replay, &operation, &response)
-        .await?
-    {
-        crate::CommitResult::Committed(_) => Ok(response),
-        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
-    }
+    Ok((write, response))
 }
 
 pub async fn release_claim<S: SessionStore>(
@@ -581,7 +600,25 @@ pub async fn report_step_logged<S: SessionStore>(
     if let Some(saved) = work.replayed::<()>(principal, replay, &operation).await? {
         return Ok(saved);
     }
-    let current = fence(&work, principal, &request.step_run_id, &request.claim)?;
+    let write = prepare_report_step(&mut work, principal, request, files, appended_logs, false)?;
+    match work
+        .commit_replay(vec![write], replay, &operation, &())
+        .await?
+    {
+        crate::CommitResult::Committed(_) => Ok(()),
+        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+    }
+}
+
+pub(crate) fn prepare_report_step<S: SessionStore>(
+    work: &mut ActorWork<S>,
+    principal: &ActorPrincipal,
+    request: &ReportRequest,
+    files: Vec<runbook_model::EvidenceFileRef>,
+    appended_logs: bool,
+    transient: bool,
+) -> Result<ClaimWrite, ActorError> {
+    let current = fence(work, principal, &request.step_run_id, &request.claim)?;
     // PRD §17 per-step limits; the stored report is reloaded with every
     // later operation on the run (F9).
     let output_bytes = serde_json::to_vec(&request.outputs)
@@ -621,7 +658,17 @@ pub async fn report_step_logged<S: SessionStore>(
             code: error.code(),
             errors: error.errors().to_vec(),
         })?;
-    work.append(validated.into_event(), principal.actor.clone())?;
+    let event = match validated.into_event() {
+        Event::StepReported {
+            step_run_id,
+            report,
+        } if transient => Event::FunctionTransientReported {
+            step_run_id,
+            report,
+        },
+        event => event,
+    };
+    work.append(event, principal.actor.clone())?;
     if let Some(Some(cost)) = cost {
         work.append(
             Event::StepCostReported {
@@ -643,13 +690,7 @@ pub async fn report_step_logged<S: SessionStore>(
         released: true,
         ..current
     };
-    match work
-        .commit_replay(vec![write], replay, &operation, &())
-        .await?
-    {
-        crate::CommitResult::Committed(_) => Ok(()),
-        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
-    }
+    Ok(write)
 }
 
 /// Record the final ledger total for a runner claim after it leaves the step.
@@ -680,6 +721,11 @@ pub async fn record_task_cost<S: SessionStore>(
                     // identifies it until a replacement claim overwrites that row.
                     || (id.is_none() && current_owner == Some(&envelope.actor))
             }
+            Event::FunctionRecoveryClaimed {
+                step_run_id: step,
+                claim_id: id,
+                ..
+            } => step == step_run_id && id == claim_id,
             _ => false,
         }
     });

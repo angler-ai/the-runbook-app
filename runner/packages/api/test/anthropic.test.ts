@@ -133,6 +133,20 @@ describe.skipIf(!hasTestDatabase)('anthropic internal routes', () => {
     }
   });
 
+  it('records verification for the exact profile used by a successful session', async () => {
+    const view = (await step()).body as View & { profile_verification: string };
+    const body = { step_run_id: 'sr_1', claim_id: 'cl_1', capability: 'fixture',
+      profile: view.step.profile, verification: view.profile_verification };
+    const mark = () => call('POST', '/internal/anthropic/model/verified', {}, body);
+    await expect(mark()).resolves.toMatchObject({ status: 204 });
+    const pool = db.pool('api');
+    expect((await pool.query("SELECT verified_at FROM profiles WHERE name = 'standard'")).rows)
+      .toEqual([{ verified_at: expect.any(Date) }]);
+    await pool.query("UPDATE providers SET updated_at = clock_timestamp() + interval '1 second' WHERE id = 'prov'");
+    try { await expect(mark()).rejects.toMatchObject({ status: 409 }); }
+    finally { await pool.query("UPDATE providers SET updated_at = clock_timestamp() WHERE id = 'prov'"); }
+  });
+
   it('step_view_includes_mapping_after_sync', async () => {
     now = 500_000;
     const before = (await step()).body as View;

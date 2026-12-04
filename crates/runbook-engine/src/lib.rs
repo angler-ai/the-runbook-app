@@ -75,6 +75,7 @@ pub use report::{
 };
 
 mod data;
+pub use data::function_arguments;
 mod trigger;
 pub use data::{
     DataChanged, ExecutionOutputs, InitialData, MAX_OUTPUTS_BYTES, OUTPUTS_TOO_LARGE, StartContext,

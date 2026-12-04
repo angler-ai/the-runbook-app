@@ -14,7 +14,6 @@ import {
   ControlButton,
   Controls,
   MiniMap,
-  Panel,
   useReactFlow,
   useStore,
   type EdgeTypes,
@@ -488,98 +487,95 @@ function GraphCanvas(props: RunbookGraphProps) {
             Go to step details
           </button>
         ) : null}
-        <div className="relative min-w-0 flex-1">
-          <ReactFlow
-            nodes={drawn}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            style={FLOW_THEME}
-            minZoom={0.2}
-            maxZoom={1.5}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            nodesFocusable={false}
-            edgesFocusable={false}
-            elementsSelectable={false}
-            // Also gives nodes pointer events (they are neither draggable nor
-            // React Flow-selectable): a click anywhere on a card selects it.
-            onNodeClick={(event, n) => {
-              // UI-4: only a click on a step's card selects it. A slot is not a
-              // step, and a click in a menu the card opened (a portal) reaches
-              // here through React's tree although it happened elsewhere.
-              if (n.type !== 'runbookNode') return;
-              const target = event.target as globalThis.Node | null;
-              if (target && !(event.currentTarget as HTMLElement).contains(target)) return;
-              select(n.id);
-            }}
-            onPaneClick={() => selected && select(undefined)}
-            {...(saved?.viewport ? { defaultViewport: saved.viewport } : {})}
-            onMoveEnd={(_, viewport) => {
-              if (viewKey) rememberGraphView(viewKey, { viewport });
-            }}
-            proOptions={{ hideAttribution: true }}
-            aria-label={`Graph of ${outline.title}`}
-          >
-            <Background gap={16} size={1} />
-            <Controls showInteractive={false} fitViewOptions={GRAPH_FIT_VIEW_OPTIONS}>
-              <ControlButton
-                onClick={() => toTop()}
-                title="Back to the top"
-                aria-label="Back to the top"
-              >
-                <ArrowUpToLine aria-hidden="true" />
-              </ControlButton>
-              {nodes.length > MINIMAP_THRESHOLD ? (
-                // Folded away at first: open, it covers the bottom-right
-                // cards of the first view. The choice is remembered.
+        <div className="flex min-w-0 flex-1 flex-col">
+          {outline.stepBudget != null && (
+            <div
+              data-slot="step-budget-badge"
+              className="flex shrink-0 items-center justify-end gap-1.5 border-b border-border bg-surface-raised px-3 py-1.5 text-2xs text-fg-muted"
+            >
+              <span>Step budget:</span>
+              <span className="font-mono font-medium text-fg">{outline.stepBudget} max</span>
+            </div>
+          )}
+          <div className="relative min-h-0 flex-1">
+            <ReactFlow
+              nodes={drawn}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              style={FLOW_THEME}
+              minZoom={0.2}
+              maxZoom={1.5}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              nodesFocusable={false}
+              edgesFocusable={false}
+              elementsSelectable={false}
+              // Also gives nodes pointer events (they are neither draggable nor
+              // React Flow-selectable): a click anywhere on a card selects it.
+              onNodeClick={(event, n) => {
+                // UI-4: only a click on a step's card selects it. A slot is not a
+                // step, and a click in a menu the card opened (a portal) reaches
+                // here through React's tree although it happened elsewhere.
+                if (n.type !== 'runbookNode') return;
+                const target = event.target as globalThis.Node | null;
+                if (target && !(event.currentTarget as HTMLElement).contains(target)) return;
+                select(n.id);
+              }}
+              onPaneClick={() => selected && select(undefined)}
+              {...(saved?.viewport ? { defaultViewport: saved.viewport } : {})}
+              onMoveEnd={(_, viewport) => {
+                if (viewKey) rememberGraphView(viewKey, { viewport });
+              }}
+              proOptions={{ hideAttribution: true }}
+              aria-label={`Graph of ${outline.title}`}
+            >
+              <Background gap={16} size={1} />
+              <Controls showInteractive={false} fitViewOptions={GRAPH_FIT_VIEW_OPTIONS}>
                 <ControlButton
-                  onClick={() => {
-                    setShowMap((shown) => {
-                      saveMinimap(!shown);
-                      return !shown;
-                    });
-                  }}
-                  title={showMap ? 'Hide the overview map' : 'Show the overview map'}
-                  aria-label={showMap ? 'Hide the overview map' : 'Show the overview map'}
-                  aria-pressed={showMap}
-                  className="max-sm:hidden!"
+                  onClick={() => toTop()}
+                  title="Back to the top"
+                  aria-label="Back to the top"
                 >
-                  <MapIcon aria-hidden="true" />
+                  <ArrowUpToLine aria-hidden="true" />
                 </ControlButton>
-              ) : null}
-            </Controls>
-            {nodes.length > MINIMAP_THRESHOLD && showMap && (
-              <MiniMap
-                pannable
-                zoomable
-                position="bottom-right"
-                nodeColor={(n) =>
-                  n.type === 'slotNode'
-                    ? 'transparent'
-                    : minimapColor(n as RunbookGraphNode, overlay)
-                }
-                nodeStrokeWidth={0}
-                nodeBorderRadius={4}
-                ariaLabel="Overview of the whole graph"
-                className="hidden! rounded-md border border-border sm:block!"
-              />
-            )}
-
-            {/* Step budget badge. Not on a phone: floating there, it covered
-                the first step's status (the run header already counts steps). */}
-            {outline.stepBudget != null && (
-              <Panel position="top-right" className="m-3 hidden sm:block">
-                <div
-                  data-slot="step-budget-badge"
-                  className="px-2.5 py-1 bg-surface-raised border border-border rounded-md text-2xs font-mono font-medium text-fg shadow-card flex items-center gap-1.5"
-                >
-                  <span className="font-sans text-fg-muted font-normal">Step budget:</span>
-                  <span>{outline.stepBudget} max</span>
-                </div>
-              </Panel>
-            )}
-          </ReactFlow>
+                {nodes.length > MINIMAP_THRESHOLD ? (
+                  // Folded away at first: open, it covers the bottom-right
+                  // cards of the first view. The choice is remembered.
+                  <ControlButton
+                    onClick={() => {
+                      setShowMap((shown) => {
+                        saveMinimap(!shown);
+                        return !shown;
+                      });
+                    }}
+                    title={showMap ? 'Hide the overview map' : 'Show the overview map'}
+                    aria-label={showMap ? 'Hide the overview map' : 'Show the overview map'}
+                    aria-pressed={showMap}
+                    className="max-sm:hidden!"
+                  >
+                    <MapIcon aria-hidden="true" />
+                  </ControlButton>
+                ) : null}
+              </Controls>
+              {nodes.length > MINIMAP_THRESHOLD && showMap && (
+                <MiniMap
+                  pannable
+                  zoomable
+                  position="bottom-right"
+                  nodeColor={(n) =>
+                    n.type === 'slotNode'
+                      ? 'transparent'
+                      : minimapColor(n as RunbookGraphNode, overlay)
+                  }
+                  nodeStrokeWidth={0}
+                  nodeBorderRadius={4}
+                  ariaLabel="Overview of the whole graph"
+                  className="hidden! rounded-md border border-border sm:block!"
+                />
+              )}
+            </ReactFlow>
+          </div>
         </div>
         {selectedNode ? (
           renderDetails ? (

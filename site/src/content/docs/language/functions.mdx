@@ -1,0 +1,364 @@
+---
+title: Function steps
+description: Run Python or TypeScript in a step, inline or from the project function library, with typed inputs and outputs.
+sidebar:
+  order: 5
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A function step runs one Python or TypeScript file per attempt in a runner
+sandbox. It has typed inputs and outputs, so later steps read its result the
+same way they read an agent step result. Use it for a fixed calculation, a
+format conversion, or a bounded HTTPS call that should not go through a
+model.
+
+Function steps are available only on the self-hosted PostgreSQL edition. On
+the Cloudflare edition, the library and publish routes return
+`edition.unsupported`. See [Functions in the app](/operating/functions/).
+
+## Inline code or a project function
+
+You write code in one of two places:
+
+| Form | YAML | Use it for |
+| --- | --- | --- |
+| Inline code | `run.script` | A small transformation that only this step needs |
+| Project function | `run.function` | A file you reuse across runbooks, stored in the [function library](/operating/functions/) |
+
+A step uses exactly one of `run.script` and `run.function`. It keeps the
+ordinary task keys: `if`, `with`, `outputs`, `connections`, `timeout`,
+`retry`, and `destructive`. Do not set `actor`, `agent`, skills, or human
+assignment fields on a function step. Function steps can sit in nested,
+loop, and cleanup positions wherever a task can.
+
+Inline code requires `run.runtime`. A library step reads its language from
+the file extension. You can still set `run.runtime` on a library step to
+pick a version in that family. An extension and runtime family that disagree
+are refused at publish (`spec.function_runtime_family`).
+
+Declare the library alias once under `spec.functions`, then name it in the
+step:
+
+```yaml
+spec:
+  functions:
+    normalize: ./functions/normalize.ts
+  steps:
+    - id: normalize
+      with: { count: "${{ inputs.count }}" }
+      run: { function: normalize, runtime: node@26 }
+```
+
+The path is a source convention. A web or CLI publish never reads your
+filesystem. The server resolves an exact uploaded provenance reference first,
+then the unique function with that file name. It refuses an ambiguous or
+missing name with a path-specific diagnostic. Use a normalized relative
+`.py` or `.ts` path with no traversal, drive prefix, or URL. One UTF-8 file
+per function. The two extensions share one project name namespace, so a
+batch cannot add both `normalize.py` and `normalize.ts`.
+
+## The contract header
+
+A library file carries its own contract at the top of the file. Inline code
+carries its contract in YAML instead: `run.inputs` on the step and the step
+`outputs`. Both use the same closed declaration schema as [runbook
+data](/language/data/).
+
+In Python, the first statement is a literal module docstring. Its first line
+is exactly `runbook-function:v1`. The YAML mapping below it declares
+`inputs`, `outputs`, and `connections`:
+
+```python
+"""runbook-function:v1
+inputs:
+  count: { type: integer, required: true }
+outputs:
+  count: { type: integer, required: true }
+connections: []
+"""
+```
+
+In TypeScript, the file opens with a block comment that starts with
+`/* runbook-function:v1` and ends with `*/`. The same three keys sit below
+the marker:
+
+```typescript
+/* runbook-function:v1
+inputs:
+  count: { type: integer, required: true }
+outputs:
+  count: { type: integer, required: true }
+connections: []
+*/
+```
+
+Write the empty map or list when a side is empty. Do not omit the keys. Safe
+YAML parsing and the closed schema check the header on save and on publish.
+The version digest covers the header and the code together. For a library
+step you can omit the YAML declarations, or repeat them exactly as a
+compile-time assertion. An exact match is checked. A different declaration
+fails before execution.
+
+Inputs pass as JSON data. The compiler never interpolates labels, inputs, or
+secrets into source. Unknown fields, missing required values, and mismatched
+types fail before the sandbox starts.
+
+## Runtime and inputs over stdin and stdout
+
+Both languages use JSON over stdin and stdout, with the same exit codes.
+
+- Stdin is one UTF-8 JSON object: `{"inputs": {...}, "operation": null}`.
+  For a keyed step, `operation` carries an opaque stable reference. In
+  recovery it also carries the recorded provider reference. See [Operation
+  receipts](/operating/receipts/).
+- Stdout is exactly one JSON object on success: `{"outputs": {...}}`.
+  Reserve stdout for the result. Send logs to stderr.
+- Exit `0` means success. Exit `75` with the failure envelope
+  `{"error":{"code":"transient","message":"..."}}` asks for a retry, subject
+  to your retry policy and the receipt check. Every other exit, schema
+  error, or limit breach fails the step.
+
+This inline example clamps a count to zero or above:
+
+```yaml
+apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: { id: normalize-count, title: Normalize a count }
+spec:
+  inputs:
+    count: { type: integer, required: true }
+  steps:
+    - id: normalize
+      title: Normalize a count
+      timeout: 10s
+      with: { count: "${{ inputs.count }}" }
+      run:
+        runtime: python@3.13
+        inputs:
+          count: { type: integer, required: true }
+        script: |
+          import json
+          import sys
+
+          request = json.load(sys.stdin)
+          count = request["inputs"]["count"]
+          print(json.dumps({"outputs": {"count": max(0, count)}}))
+      outputs:
+        count: { type: integer, required: true }
+  outputs:
+    count: "${{ steps.normalize.outputs.count }}"
+```
+
+The same logic as a TypeScript library file:
+
+```typescript
+/* runbook-function:v1
+inputs:
+  count: { type: integer, required: true }
+outputs:
+  count: { type: integer, required: true }
+connections: []
+*/
+import { readFileSync } from "node:fs";
+
+const { inputs } = JSON.parse(readFileSync(0, "utf8")) as {
+  inputs: { count: number };
+};
+console.log(JSON.stringify({ outputs: { count: Math.max(0, inputs.count) } }));
+```
+
+## Runtimes and environments
+
+Built-in runtimes are `python@3.12`, `python@3.13`, `node@24`, and
+`node@26`. Write `python` or `node` to use the configured default. The
+defaults are Python 3.12 and Node 26. Publishing pins the exact runtime
+release and image digest, so a later default change does not alter a
+published runbook.
+
+An optional step-level `environment: name` selects a runner Environment by
+name. The environment takes the place of the built-in image and must
+advertise a matching runtime. It never changes the language. See [Custom
+sandboxes for functions](/runner/environments/#custom-images-for-function-steps)
+for bring-your-own images. Lockfile builds and `runbook function serve` are
+planned for 0.2.5 and are not available in this release.
+
+The self-hosted installation ships compile-only validators with no runner
+needed. Python uses a `py_compile` equivalent. TypeScript strips types with
+Node `module.stripTypeScriptTypes` in `strip` mode, then syntax-checks the
+result. The validator never loads dependencies, runs your code, or reads
+credentials. You can use erasable TypeScript syntax and `import type`.
+Enums, namespaces with runtime code, parameter properties, and import
+aliases that need code generation are refused.
+
+## Connections and the SDK
+
+Declare connections on the step. Leave the list out or set it empty for no
+network access. For a library function, the step can only select names the
+pinned version contract allows. Each binding is reviewed with its name,
+type, label, delivery, and exact destinations. See
+[Credentials](/runner/credentials/).
+
+Both SDKs talk to the same gateway. The gateway enforces every connection,
+egress, and quota rule even if code bypasses the SDK.
+
+Python imports `runbook_http`. The calls are synchronous:
+
+```python
+response = runbook_http.request(connection, method, url, options)
+runbook_http.record_receipt(exchange_id, provider_ref)
+```
+
+TypeScript imports from the trusted path. The calls return promises:
+
+```typescript
+import { request, record_receipt } from "/runbook-trusted/function/runbook-http.mjs";
+
+const response = await request(connection, method, url, options);
+await record_receipt(exchange_id, provider_ref);
+```
+
+- `request(connection, method, url, options)` sends a bounded HTTPS request
+  through a declared connection. Pass optional allowed headers and a body or
+  `json`. It returns the status, safe headers, and bounded body. For an
+  admitted write it also returns an opaque `exchange_id`. It returns non-2xx
+  responses for you to handle. It raises a typed error for a policy denial or
+  transport failure. It follows no redirects and retries nothing.
+- `record_receipt(exchange_id, provider_ref)` confirms a write after you
+  check the upstream response. Pass a provider reference of at most 512
+  bytes. Wait for confirmation before you return outputs.
+
+## Worked example: a read-only query through a connection
+
+This Python function reads a deployed query and a bounded result through two
+`read` connections. It needs no idempotency key and no receipt.
+
+```python
+"""runbook-function:v1
+inputs:
+  group_key: { type: string, required: true }
+  measurement_at: { type: datetime, required: true }
+outputs:
+  evidence: { type: object, required: true }
+connections: [measurement-sql, measurement-query]
+"""
+import json
+import sys
+
+import runbook_http
+
+request = json.load(sys.stdin)
+inputs = request["inputs"]
+
+sql_reply = runbook_http.request(
+    "measurement-sql", "GET",
+    "https://storage.googleapis.com/approved/query.sql",
+)
+query = runbook_http.request(
+    "measurement-query", "POST",
+    "https://bigquery.googleapis.com/bigquery/v2/projects/billing/jobs",
+    {"json": {"query": sql_reply.body.decode(), "useLegacySql": False}},
+)
+result = query.json()
+evidence = {
+    "group_key": inputs["group_key"],
+    "measurement_at": inputs["measurement_at"],
+    "job_ref": result.get("jobReference", {}).get("jobId", ""),
+}
+print(json.dumps({"outputs": {"evidence": evidence}}))
+```
+
+The gateway still checks the connection binding, the request policy, and
+provider limits. If the query cannot finish in the step deadline, report
+incomplete evidence in your outputs instead of extending the call.
+
+## Worked example: a keyed write
+
+A step that can write needs a stable `idempotency_key`. The key names one
+external operation. Evaluate it once before the first claim. Use 1 to 128
+UTF-8 bytes with no control characters, and never use the attempt number.
+One mutation per key. See [Operation receipts](/operating/receipts/) for the
+full lifecycle.
+
+```yaml
+    - id: reply
+      if: "${{ steps.review.outputs.decision == 'post' }}"
+      timeout: 1m
+      connections: [digest-records, incident-replies]
+      idempotency_key: "reply-${{ inputs.request_id }}"
+      retry: { max_attempts: 2, backoff: 5s, "on": [transient] }
+      with:
+        request_id: "${{ inputs.request_id }}"
+        digest_ref: "${{ steps.investigate.outputs.digest_ref }}"
+        summary: "${{ steps.investigate.outputs.summary }}"
+      run: { function: reply, runtime: node@26 }
+```
+
+Automatic retries need an explicit `on: [transient]` and a nonzero retry
+budget. The first execution counts as an attempt. A broad inherited retry
+setting that would retry every failure is refused unless the step narrows
+it.
+
+The TypeScript function checks the provider response, then records the
+receipt before it returns outputs:
+
+```typescript
+/* runbook-function:v1
+inputs:
+  request_id: { type: string, required: true }
+  digest_ref: { type: string, required: true }
+  summary: { type: text, required: true }
+outputs:
+  message_ref: { type: string, required: true }
+connections: [digest-records, incident-replies]
+*/
+import { readFileSync } from "node:fs";
+import { request, record_receipt } from "/runbook-trusted/function/runbook-http.mjs";
+
+const { inputs } = JSON.parse(readFileSync(0, "utf8")) as {
+  inputs: { request_id: string; digest_ref: string; summary: string };
+};
+const posted = await request("incident-replies", "POST",
+  "https://slack.com/api/chat.postMessage",
+  { json: { channel: "incidents", text: inputs.summary } });
+const body = posted.json() as { ok: boolean; ts?: string; channel?: string };
+if (!body.ok || !body.ts || !posted.exchange_id) {
+  throw new Error("reply not confirmed");
+}
+await record_receipt(posted.exchange_id, `${body.channel}:${body.ts}`);
+console.log(JSON.stringify({ outputs: { message_ref: body.ts } }));
+```
+
+If the response is lost after the send, the receipt stays outcome unknown
+until an operator resolves it. The step does not send again on its own.
+
+## Limits
+
+These are hard ceilings. An operator can lower any value.
+
+| Resource | Ceiling |
+| --- | --- |
+| Inline source | 32 KiB |
+| Library version | 128 KiB, one file |
+| Aliases per runbook, functions per project | 32, 100 |
+| Stored library bodies per project | 100 MiB |
+| Attempt resources | 1 vCPU, 512 MiB, 32 processes, 32 MiB scratch |
+| Step time | 30 second default sandbox timeout, 5 minutes total with retries, 3 attempts max |
+| Data | 64 KiB stdin, 64 KiB stdout, 32 KiB stored stderr |
+| Egress per attempt | 8 connections, 32 requests, 256 KiB per request, 1 MiB per response, 4 MiB total, 15 seconds per call |
+| Admission | 2 sandboxes per project, 8 per organization, 1,000 admissions and 5,000 vCPU-seconds per project per day |
+
+<Aside type="note" title="No runner yet">
+You can write, validate, and review function steps with no runner attached.
+Publishing a runnable version and running a draft test need an eligible
+native runner. See [No-runner behavior](/operating/functions/#when-there-is-no-runner).
+</Aside>
+
+## Next
+
+- [Functions in the app](/operating/functions/) covers the library, publish
+  review, test runs, and Git sync.
+- [Operation receipts](/operating/receipts/) covers keyed writes and operator
+  recovery.
+- [Google identity](/runner/google-identity/) and [Request
+  policy](/runner/request-policy/) cover mediated HTTPS.

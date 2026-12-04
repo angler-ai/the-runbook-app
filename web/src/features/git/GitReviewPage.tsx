@@ -1,3 +1,8 @@
+import {
+  GitFunctionDependencies,
+  type GitDependencies,
+} from '../functions/GitFunctionDependencies';
+import { useFunctionsAvailable } from '../functions/api';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
@@ -16,6 +21,7 @@ export function GitReviewPage() {
 
 function Review({ project, batch }: { project: string; batch: string }) {
   const client = useQueryClient();
+  const functionsAvailable = useFunctionsAvailable();
   const path = { p: project, batch };
   const queryKey = queryKeys.gitReview(project, batch);
   const review = useQuery({
@@ -25,7 +31,10 @@ function Review({ project, batch }: { project: string; batch: string }) {
         params: { path },
         cache: 'no-store',
       });
-      return { view: data!, etag: response.headers.get('etag') };
+      return {
+        view: data! as Schemas['GitReviewView'] & { dependencies?: GitDependencies },
+        etag: response.headers.get('etag'),
+      };
     },
   });
   const [reason, setReason] = useState('');
@@ -72,11 +81,13 @@ function Review({ project, batch }: { project: string; batch: string }) {
     summary?.state === 'pending' &&
     !(decide.error instanceof ApiError && decide.error.status === 403);
   const disabled = !data?.etag || review.isFetching || review.isError || decide.isPending;
+  const blockers = data?.view.blockers ?? [];
   const resubmit =
     summary?.supersede_cause === 'catalog_changed' || summary?.supersede_cause === 'policy_changed';
 
   function submit(decision: Decision['decision']) {
-    if (!mayDecide || disabled || !data?.etag) return;
+    if (!mayDecide || disabled || !data?.etag || (decision === 'approve' && blockers.length))
+      return;
     decide.mutate({
       etag: data.etag,
       body: { decision, reason: decision === 'reject' ? reason.trim() : null },
@@ -162,6 +173,28 @@ function Review({ project, batch }: { project: string; batch: string }) {
                 <code>--retry-batch {batch}</code>.
               </p>
             ) : null}
+            {blockers.length > 0 && (
+              <section aria-label="Publication blocked" className="grid gap-2">
+                <h2 className="font-semibold">Publication blocked</h2>
+                <ul className="list-disc pl-5">
+                  {blockers.map((blocker, index) => (
+                    <li key={index}>
+                      {blocker.file && (
+                        <code className="mr-2">
+                          {blocker.file}
+                          {blocker.path}
+                        </code>
+                      )}
+                      {blocker.message}
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  After resolving the blockers, submit the same folder and commit with{' '}
+                  <code>--retry-batch {batch}</code> to review the new pins.
+                </p>
+              </section>
+            )}
             <section aria-labelledby="git-review-items" className="grid gap-2">
               <h2 id="git-review-items" className="font-semibold">
                 Changes in this push
@@ -177,6 +210,9 @@ function Review({ project, batch }: { project: string; batch: string }) {
                 />
               ))}
             </section>
+            {functionsAvailable && data.view.dependencies && !data.view.bodies_expired && (
+              <GitFunctionDependencies project={project} dependencies={data.view.dependencies} />
+            )}
             {mayDecide ? (
               <section
                 aria-labelledby="git-decision"
@@ -200,7 +236,10 @@ function Review({ project, batch }: { project: string; batch: string }) {
                   />
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <Button disabled={disabled} onClick={() => submit('approve')}>
+                  <Button
+                    disabled={disabled || blockers.length > 0}
+                    onClick={() => submit('approve')}
+                  >
                     Approve and publish
                   </Button>
                   <Button

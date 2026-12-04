@@ -1,3 +1,4 @@
+import { FUNCTION_LIMITS } from '@runbook/runner-shared/contracts/function';
 import { inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 import { createHash, randomUUID } from 'node:crypto';
 import type { EnvironmentBudgets } from '@runbook/runner-shared/contracts/environments';
@@ -47,7 +48,16 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
         if (caller === 'anthropic' && claims.runner_id !== runnerId) {
           throw new HttpError(403, 'ledger.runner_denied', 'the capability belongs to another runner');
         }
-        await attributeLegacySlots(pool, orgId, requireDefaultEnvironment);
+        const fnHold = request.function_hold;
+        if (claims.function && request.kind !== 'compute') {
+          throw new HttpError(403, 'ledger.kind_denied', 'function claims have compute usage only');
+        }
+        if (claims.function && (!fnHold || !Number.isFinite(fnHold.vcpu_seconds) || !Number.isFinite(fnHold.gib_seconds) ||
+          fnHold.vcpu_seconds <= 0 || fnHold.vcpu_seconds > 310 || fnHold.gib_seconds <= 0 || fnHold.gib_seconds > 155) ||
+          (!claims.function && fnHold !== undefined)) {
+          throw new HttpError(400, 'ledger.invalid_request', 'invalid function compute allowance');
+        }
+        if (!claims.function) await attributeLegacySlots(pool, orgId, requireDefaultEnvironment);
         let budgetContext: Parameters<typeof budgetBlock>[0] | undefined;
         try {
           const result = await withTransaction(pool, async (client) => {
@@ -55,27 +65,48 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
             const { rows: [context] } = await client.query<ContextRow>(
               `SELECT s.id AS slot_id, s.execution_id, s.max_cost_usd, p.time_zone, p.org_cost_per_day_usd, p.org_cost_per_month_usd,
                  p.project_limits, p.run_max_cost_usd, current_version.config->'limits' AS agent_limits, v.config->'limits' AS pinned_agent_limits,
-                 pinned.config->'budgets' AS pinned_environment_budgets, e.name AS environment_name,
+                 COALESCE(fn_pin.config->'budgets',pinned.config->'budgets') AS pinned_environment_budgets, e.name AS environment_name,
                  g.cost_per_day_usd, g.cost_per_month_usd,s.environment_id,ev.config->'budgets' AS environment_budgets,
                  p.alert_threshold_percent AS org_alert_threshold,g.alert_threshold_percent AS group_alert_threshold
                FROM slots s JOIN groups g ON g.group_id = s.group_id
-               JOIN agent_versions v ON v.id = $6 AND v.agent_id = s.agent_id
-               JOIN agents a ON a.id = s.agent_id JOIN agent_versions current_version ON current_version.id = a.current_version_id
+               LEFT JOIN agent_versions v ON v.id = $6 AND v.agent_id = s.agent_id
+               LEFT JOIN agents a ON a.id = s.agent_id LEFT JOIN agent_versions current_version ON current_version.id = a.current_version_id
                CROSS JOIN policy p
                LEFT JOIN environments e ON e.id=s.environment_id
                LEFT JOIN environment_versions pinned ON pinned.environment_id=e.id AND pinned.id=COALESCE(
                  v.config->>'environment_version_id', (SELECT id FROM environment_versions WHERE environment_id=e.id AND version=1))
+                 AND NOT $9::boolean
+               LEFT JOIN environment_versions fn_pin ON fn_pin.environment_id=e.id AND fn_pin.version=$10::int
                LEFT JOIN LATERAL (
                  SELECT config FROM environment_versions WHERE environment_id=s.environment_id ORDER BY version DESC LIMIT 1
                ) ev ON true
                WHERE s.step_run_id = $1 AND s.runner_id = $2 AND s.group_id = $3 AND s.project_id = $4 AND s.agent_id = $5
                  AND s.released_at IS NULL AND s.metering_closed_at IS NULL AND s.expires_at > now()
                  AND s.claim_id = $7 AND s.claim_generation = $8
-                 AND (s.agent_version_id IS NULL OR s.agent_version_id=$6) FOR UPDATE OF s`,
-              [claims.sub, claims.runner_id, claims.group_id, claims.project_id, claims.agent_id, claims.agent_version, claims.claim_id, claims.generation],
+                 AND (s.agent_version_id IS NULL OR s.agent_version_id=$6)
+                 AND ($9::boolean OR (v.id IS NOT NULL AND current_version.id IS NOT NULL)) FOR UPDATE OF s`,
+              [claims.sub, claims.runner_id, claims.group_id, claims.project_id, claims.agent_id, claims.agent_version, claims.claim_id, claims.generation,
+                Boolean(claims.function), claims.function?.execution.environment.environment_version ?? null],
             );
             if (!context?.execution_id || context.max_cost_usd === null) {
               throw new HttpError(403, 'ledger.slot_unavailable', 'active reservation context unavailable');
+            }
+            if (claims.function) {
+              // Serialized with other budget reservations. A claim generation
+              // has one compute hold, even if create is retried after a crash.
+              const { rows: [usage] } = await client.query<{ starts: number; seconds: number; duplicate: boolean }>(
+                `SELECT count(*)::int AS starts,
+                   coalesce(sum(CASE WHEN u.vcpu_seconds > 0 THEN u.vcpu_seconds
+                     WHEN r.status='reserved' THEN r.function_vcpu_seconds ELSE 0 END),0)::double precision AS seconds,
+                   coalesce(bool_or(r.slot_id=$2),false) AS duplicate
+                 FROM ledger_reservations r JOIN slots s ON s.id=r.slot_id
+                 LEFT JOIN usage_events u ON u.reservation_id=r.id
+                 WHERE s.project_id=$1 AND s.agent_id='function' AND r.kind='compute'
+                   AND (r.created_at >= date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR r.slot_id=$2)`,
+                [claims.project_id, context.slot_id]);
+              if (usage!.duplicate || usage!.starts >= 1000 || usage!.seconds + fnHold!.vcpu_seconds > 5000) {
+                return { level: 'function_quota' } as const;
+              }
             }
             budgetContext = {
               orgId, groupId: claims.group_id, projectId: claims.project_id, agentId: claims.agent_id,
@@ -92,11 +123,14 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
               return tryReserve(client, budgetContext!, request.amount_usd, request.kind, new Date(), request.minimum_usd, request.headroom_usd);
             });
             if (reservation instanceof CapExceeded) return reservation;
-            await client.query('UPDATE ledger_reservations SET capability_hash = $2, decision_lease_id = $3, slot_id = $4 WHERE id = $1',
-              [reservation.reservation_id, createHash('sha256').update(request.capability).digest(), claims.reach === 'read' ? claims.claim_id : null, context.slot_id]);
+            await client.query(`UPDATE ledger_reservations SET capability_hash = $2, decision_lease_id = $3, slot_id = $4,
+              function_vcpu_seconds = $5, function_gib_seconds = $6 WHERE id = $1`,
+              [reservation.reservation_id, createHash('sha256').update(request.capability).digest(),
+                claims.reach === 'read' ? claims.claim_id : null, context.slot_id, fnHold?.vcpu_seconds ?? null, fnHold?.gib_seconds ?? null]);
             return reservation;
           });
           if (result instanceof CapExceeded) throw result;
+          if ('level' in result) return { status: 402, body: result };
           return { body: result };
         } catch (error) {
           if (error instanceof CapExceeded) {
@@ -128,10 +162,13 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
         if (typeof capability !== 'string') throw new HttpError(401, 'capability.invalid', 'the step capability is invalid');
         const claims = await verifier.verifyCapability(capability);
         const { rows: [row] } = await pool.query<{ compute_rate: Record<string, unknown>; timeout_s: unknown }>(
+          claims.function ? `SELECT g.compute_rate, $2::int AS timeout_s FROM groups g
+             WHERE g.group_id=$1 AND (g.all_projects OR g.projects ? $3)` :
           `SELECT g.compute_rate, v.config->'limits'->'timeout_s' AS timeout_s FROM groups g
            JOIN agents a ON a.group_id = g.group_id JOIN agent_versions v ON v.agent_id = a.id
            WHERE g.group_id = $1 AND a.id = $2 AND a.project_id = $3 AND v.id = $4 AND a.status = 'active'`,
-          [claims.group_id, claims.agent_id, claims.project_id, claims.agent_version],
+          claims.function ? [claims.group_id, FUNCTION_LIMITS.timeoutMs / 1000, claims.project_id] :
+            [claims.group_id, claims.agent_id, claims.project_id, claims.agent_version],
         );
         const remaining = claims.step_deadline_ms == null ? Infinity : claims.step_deadline_ms - Date.now();
         if (remaining <= 0 || !row || typeof row.timeout_s !== 'number') throw new HttpError(403, 'ledger.compute_unavailable', 'compute context unavailable');

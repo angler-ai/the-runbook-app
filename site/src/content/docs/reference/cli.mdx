@@ -50,6 +50,7 @@ These work with every command.
 - [`versions`](#runbook-versions): List a runbook's published versions or read one
 - [`mcp`](#runbook-mcp): Model Context Protocol server
 - [`skill`](#runbook-skill): Manage and install agent skills
+- [`function`](#runbook-function): Manage project functions
 - [`sync`](#runbook-sync): Sync a repository folder of runbooks with a project (push from CI, pull to start)
 - [`version`](#runbook-version): Show this CLI's release and the server's release and schema
 
@@ -3521,6 +3522,106 @@ runbook skill install [OPTIONS]
 - `--skill <SKILL>`: Specific skill name to install (default: all project skills)
 - `--therunbook`: Install the bundled therunbook agent skill itself (embedded in binary)
 - `--force`: Allow overwriting non-empty target directory
+- `--json`: Output response as JSON
+
+## `runbook function`
+
+Manage project functions
+
+```text
+runbook function <COMMAND>
+```
+
+**Commands**
+
+- [`push`](#runbook-function-push): Upload a .py or .ts file as a project function
+- [`list`](#runbook-function-list): List the current project function versions
+- [`get`](#runbook-function-get): Read a project function's source
+- [`versions`](#runbook-function-versions): List immutable versions of a project function
+- [`usage`](#runbook-function-usage): List runbook versions that use a project function
+
+### `runbook function push`
+
+Upload a .py or .ts file as a project function
+
+```text
+runbook function push <FILE> [OPTIONS]
+```
+
+**Arguments**
+
+- `FILE`: Local .py or .ts file Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+
+### `runbook function list`
+
+List the current project function versions
+
+```text
+runbook function list [OPTIONS]
+```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+
+### `runbook function get`
+
+Read a project function's source
+
+```text
+runbook function get <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `NAME`: Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+- `--version <VERSION>`: Read an immutable version
+
+### `runbook function versions`
+
+List immutable versions of a project function
+
+```text
+runbook function versions <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `NAME`: Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+- `--before <BEFORE>`: Read versions older than this number
+- `--limit <LIMIT>`: Page size (default: 50)
+
+### `runbook function usage`
+
+List runbook versions that use a project function
+
+```text
+runbook function usage <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `NAME`: Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
 - `--json`: Output response as JSON
 
 ## `runbook sync`

@@ -1,18 +1,10 @@
+import { DataTable, useTablePreference } from '../../ui/lists/DataTable';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from '@tanstack/react-router';
 import { Brain, BookOpen, Folder, Lock, Plus, Search, X } from 'lucide-react';
 import { useMe, useRunbooks } from '../../api/hooks';
 import { formatRelativeTime } from '../../lib/format';
-import {
-  EmptyState,
-  ErrorState,
-  ListPaneHeading,
-  ListPaneItem,
-  ListPaneItems,
-  PageHeader,
-  Skeleton,
-  SplitPane,
-} from '../../ui/layout';
+import { EmptyState, ErrorState, PageHeader, Skeleton, SplitPane } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
 import {
@@ -61,10 +53,13 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
   const hasWriteScope = me.data?.credential?.scopes.includes('runbooks:write') ?? false;
   const canMutate = Boolean(hasWriteScope && isPerson);
 
-  const [searchInput, setSearchInput] = useState('');
+  const [searchInput, setSearchInput] = useTablePreference<string>('memory.query', '');
   const debouncedSearch = useDebounced(searchInput, 250);
-  const [statusFilter, setStatusFilter] = useState<MemoryStatus>('active');
-  const [runbookFilter, setRunbookFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useTablePreference<MemoryStatus>(
+    'memory.status',
+    'active',
+  );
+  const [runbookFilter, setRunbookFilter] = useTablePreference<string>('memory.runbook', 'all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -294,63 +289,47 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
         <SplitPane
           ariaLabel="Project memory list and details"
           fillViewport
-          leftWidth="md:w-80 lg:w-96"
+          leftWidth="md:w-1/2 lg:w-3/5"
           leftClassName="p-3 sm:p-4"
           left={
-            <section aria-labelledby="memory-list-heading">
-              <ListPaneHeading
-                id="memory-list-heading"
-                title="Entries"
-                count={filteredEntries.length}
-                more={Boolean(memoryQuery.hasNextPage)}
-              />
-              <ListPaneItems label="Memory entries">
-                {filteredEntries.map((entry) => {
-                  const writer = formatMemoryWriter(entry.last_writer, entry.source, nameOf);
-                  const displayTitle =
-                    entry.title || entry.body_markdown.split('\n')[0] || entry.id;
-                  return (
-                    <ListPaneItem
-                      key={entry.id}
-                      selected={selectedEntry?.id === entry.id}
-                      onSelect={() => setSelectedId(entry.id)}
-                      title={displayTitle}
-                      trailing={
-                        <>
-                          {statusBadge(entry)}
-                          {entry.locked ? (
-                            <Lock className="size-3 text-fg-muted" aria-label="Locked" />
-                          ) : null}
-                        </>
-                      }
-                      detail={
-                        <span className="flex items-center gap-1.5">
-                          {scopeBadge(entry)}
-                          <span className="truncate">By {writer.label}</span>
-                          {entry.updated_at ? (
-                            <span className="shrink-0">
-                              · {formatRelativeTime(entry.updated_at)}
-                            </span>
-                          ) : null}
-                        </span>
-                      }
-                    />
-                  );
-                })}
-              </ListPaneItems>
-
-              {memoryQuery.hasNextPage ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void memoryQuery.fetchNextPage()}
-                  disabled={memoryQuery.isFetchingNextPage}
-                  className="mt-2 w-full"
-                >
-                  {memoryQuery.isFetchingNextPage ? 'Loading more…' : 'Load more'}
-                </Button>
-              ) : null}
-            </section>
+            <DataTable
+              label="Memory entries"
+              searchable={false}
+              columns={['Entry', 'Status', 'Scope', 'Writer', 'Updated']}
+              cursor={{
+                hasMore: Boolean(memoryQuery.hasNextPage),
+                loading: memoryQuery.isFetchingNextPage,
+                loadMore: () => void memoryQuery.fetchNextPage(),
+              }}
+              rows={filteredEntries.map((entry) => {
+                const title = entry.title || entry.body_markdown.split('\n')[0] || entry.id;
+                const writer = formatMemoryWriter(entry.last_writer, entry.source, nameOf);
+                return {
+                  id: entry.id,
+                  values: [title, entry.status, entry.scope.kind, writer.label, entry.updated_at],
+                  cells: [
+                    <Button
+                      variant="link"
+                      size="inline"
+                      className="min-w-24 whitespace-normal text-left"
+                      aria-pressed={selectedEntry?.id === entry.id}
+                      onClick={() => setSelectedId(entry.id)}
+                    >
+                      {title}
+                    </Button>,
+                    <span className="flex items-center gap-1">
+                      {statusBadge(entry)}
+                      {entry.locked && (
+                        <Lock className="size-3 text-fg-muted" aria-label="Locked" />
+                      )}
+                    </span>,
+                    scopeBadge(entry),
+                    writer.label,
+                    entry.updated_at ? formatRelativeTime(entry.updated_at) : '—',
+                  ],
+                };
+              })}
+            />
           }
           right={
             selectedEntry ? (

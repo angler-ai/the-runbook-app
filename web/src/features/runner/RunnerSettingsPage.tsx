@@ -1,8 +1,9 @@
-import { Link, Navigate, useLocation, useMatch, useNavigate } from '@tanstack/react-router';
+import { Navigate, useLocation, useMatch } from '@tanstack/react-router';
 import { useMe } from '../../api/hooks';
 import { PageHeader } from '../../ui/layout';
 import { Proposals } from '../agents/Proposals';
 import { useOrgContext } from '../context/OrgContext';
+import { pickProject, useLastProject } from '../context/currentProject';
 import { runnerError, useRunnerQuery, useRunnerStatus, type Items } from './api';
 import { Audit } from './Audit';
 import { Models } from './Models';
@@ -15,8 +16,8 @@ import { Budgets } from './Budgets';
 import { EnvironmentPage, Environments } from './Environments';
 import { Vaults } from './Vaults';
 import { SetupCard } from './presentation';
-import { Problem, selectClasses, textLink } from './runnerForms';
-import { RunnerLink, RunnerRootContext, runnerRoots, type RunnerRoot } from './roots';
+import { Problem, textLink } from './runnerForms';
+import { RunnerLink, RunnerRootContext, runnerRoots } from './roots';
 
 const pages = [
   ['overview', 'Overview', 'Runner health, workload and setup.'],
@@ -31,83 +32,11 @@ const pages = [
   ['proposals', 'Proposals', 'Review changes proposed by agents.'],
   ['vaults', 'Vaults', 'Manage the Anthropic vaults that hold credentials for each project.'],
 ] as const;
-type Page = (typeof pages)[number][0];
-
-function sectionsFor(kind: RunnerRoot['kind']) {
-  return [
-    ['Monitoring', ['overview', 'budgets', 'audit']],
-    ['Agents', ['agents', 'proposals']],
-    [
-      'Integrations',
-      kind === 'anthropic'
-        ? ['connections', 'credentials', 'vaults']
-        : ['connections', 'credentials'],
-    ],
-    ['Configuration', ['models', 'environments', 'policy']],
-  ] as const satisfies readonly (readonly [string, readonly Page[]])[];
-}
-
-function labelFor(id: string) {
-  return pages.find(([page]) => page === id)?.[1];
-}
-
-/** The current runner's pages and an overview link for each other runner. */
-function RunnerNav({ roots, current, page }: { roots: RunnerRoot[]; current: string; page: Page }) {
-  return (
-    <nav aria-label="Runner pages" className="hidden w-52 shrink-0 sm:block">
-      <div className="grid gap-5">
-        {roots.map((root) =>
-          root.key !== current ? (
-            <Link
-              key={root.key}
-              to="/runner/$runner/overview"
-              params={{ runner: root.key }}
-              className="rounded-md px-2 py-1.5 text-sm font-medium text-fg-muted hover:bg-surface-raised hover:text-fg"
-            >
-              {root.title}
-            </Link>
-          ) : (
-            <div role="group" aria-label={root.title} key={root.key} className="grid gap-4">
-              <p aria-hidden="true" className="px-2 text-sm font-semibold text-fg">
-                {root.title}
-              </p>
-              {sectionsFor(root.kind).map(([section, ids]) => (
-                <div role="group" aria-label={section} key={section} className="grid gap-0.5">
-                  <p
-                    aria-hidden="true"
-                    className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted"
-                  >
-                    {section}
-                  </p>
-                  {ids.map((id) => {
-                    const active = id === page;
-                    return (
-                      <Link
-                        key={id}
-                        to={`/runner/$runner/${id}`}
-                        params={{ runner: root.key }}
-                        aria-current={active ? 'page' : undefined}
-                        className={`rounded-md px-2 py-1.5 text-sm font-medium ${active ? 'bg-accent-subtle text-accent' : 'text-fg hover:bg-surface-raised'}`}
-                      >
-                        {labelFor(id)}
-                      </Link>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          ),
-        )}
-      </div>
-    </nav>
-  );
-}
-
 export function RunnerSettingsPage() {
-  const navigate = useNavigate();
   const me = useMe();
   const { projects, isLoading: projectsLoading } = useOrgContext();
   const org = me.data?.org.id;
+  const remembered = useLastProject(org);
   const query = useRunnerStatus(org);
   const status = query.data;
   // The match, not the location: while a lazy route loads, the location is
@@ -139,6 +68,13 @@ export function RunnerSettingsPage() {
     agent?: string;
     connection?: string;
   };
+  const current = pickProject({
+    projects,
+    route: agentProject ?? project,
+    execution: undefined,
+    remembered,
+  });
+  const search = { ...match.search, project: current?.slug };
   const providers = useRunnerQuery<Items<{ type: string }>>(status, '/providers');
   const segment = pathname.split('/')[runner ? 3 : 2];
   const [page, pageTitle, description] = pages.find(([id]) => id === segment) ?? pages[0];
@@ -164,6 +100,7 @@ export function RunnerSettingsPage() {
       </Problem>
     );
   if (!status?.install_id || status.status === 'none') return <SetupCard admin={admin} />;
+  if (projectsLoading) return <p role="status">Loading workspace projects…</p>;
   const roots = runnerRoots(
     status,
     providers.data?.items.map(({ type }) => type),
@@ -178,14 +115,27 @@ export function RunnerSettingsPage() {
     return (
       <Navigate
         to={`/runner/${encodeURIComponent(roots[0].key)}/${rest || 'overview'}` as '/'}
-        search={match.search as never}
+        search={search as never}
         hash={hash}
         replace
       />
     );
   }
   if (!root) return <Problem>No runner group is registered for this installation.</Problem>;
-  const scoped = roots.length > 1;
+  if (current && (project !== current.slug || (agentProject && !agentId))) {
+    return (
+      <Navigate
+        to={
+          (agentProject && !agentId
+            ? `/runner/${encodeURIComponent(root.key)}/agents`
+            : pathname) as '/'
+        }
+        search={search as never}
+        hash={hash}
+        replace
+      />
+    );
+  }
   const title = pageTitle;
   const content = () => {
     // Agents show cached details while the runner is offline.
@@ -199,7 +149,7 @@ export function RunnerSettingsPage() {
             projects={projects}
             projectsLoading={projectsLoading}
             editable={editable}
-            setupProject={project}
+            setupProject={current?.slug}
             setupAgent={agent}
             setupConnection={setupConnection}
           />
@@ -244,7 +194,7 @@ export function RunnerSettingsPage() {
           <AgentsSection
             status={status}
             projects={projects}
-            project={agentProject}
+            project={current?.slug}
             agent={agentId}
           />
         );
@@ -274,7 +224,7 @@ export function RunnerSettingsPage() {
     }
   };
   return (
-    <RunnerRootContext.Provider value={{ root, roots }}>
+    <RunnerRootContext.Provider value={{ root, roots, project: current, admin }}>
       <div className="min-w-0">
         <PageHeader
           eyebrow={root.title}
@@ -291,69 +241,43 @@ export function RunnerSettingsPage() {
           }
           description={description}
         />
-        <label className="mb-4 grid gap-1 text-xs font-medium text-fg-muted sm:hidden">
-          Runner page
-          <select
-            className={selectClasses}
-            value={`${root.key}/${page}`}
-            onChange={(event) => {
-              const [key, choice] = event.target.value.split('/');
-              void navigate({
-                to: `/runner/${encodeURIComponent(key!)}/${choice}` as '/',
-              });
-            }}
-          >
-            {roots.flatMap((item) =>
-              sectionsFor(item.kind).map(([section, ids]) => (
-                <optgroup
-                  label={scoped ? `${item.title}: ${section}` : section}
-                  key={`${item.key}/${section}`}
-                >
-                  {ids.map((id) => (
-                    <option key={id} value={`${item.key}/${id}`}>
-                      {labelFor(id)}
-                    </option>
-                  ))}
-                </optgroup>
-              )),
-            )}
-          </select>
-        </label>
-        <div className="flex min-w-0 gap-6">
-          <RunnerNav roots={roots} current={root.key} page={page} />
-          <div className="min-w-0 flex-1">
-            {environment && (
-              <RunnerLink
-                to="/runner/environments"
-                className={textLink + ' mb-4 inline-block text-sm'}
-              >
-                All environments
+        {['models', 'environments', 'policy'].includes(page) && (
+          <p className="mb-4 text-sm text-fg-muted">
+            Organization-wide settings apply to all projects.
+          </p>
+        )}
+        <div className="min-w-0">
+          {environment && (
+            <RunnerLink
+              to="/runner/environments"
+              className={textLink + ' mb-4 inline-block text-sm'}
+            >
+              All environments
+            </RunnerLink>
+          )}
+          {status.status === 'offline' && page !== 'overview' && page !== 'agents' && (
+            <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
+              Runner offline. {title} details are unavailable until it reconnects.{' '}
+              <RunnerLink className={textLink} to="/runner/overview" hash="runner-heartbeat">
+                View last heartbeat
               </RunnerLink>
-            )}
-            {status.status === 'offline' && page !== 'overview' && page !== 'agents' && (
-              <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
-                Runner offline. {title} details are unavailable until it reconnects.{' '}
-                <RunnerLink className={textLink} to="/runner/overview" hash="runner-heartbeat">
-                  View last heartbeat
-                </RunnerLink>
+            </p>
+          )}
+          {status.status === 'online' &&
+            !editable &&
+            page !== 'agents' &&
+            !(
+              projectWrite &&
+              (page === 'proposals' || (page === 'credentials' && root.kind === 'anthropic'))
+            ) && (
+              <p
+                className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
+                role="status"
+              >
+                View only. A runner administrator can change access.
               </p>
             )}
-            {status.status === 'online' &&
-              !editable &&
-              page !== 'agents' &&
-              !(
-                projectWrite &&
-                (page === 'proposals' || (page === 'credentials' && root.kind === 'anthropic'))
-              ) && (
-                <p
-                  className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
-                  role="status"
-                >
-                  View only. A runner administrator can change access.
-                </p>
-              )}
-            {content()}
-          </div>
+          {content()}
         </div>
       </div>
     </RunnerRootContext.Provider>

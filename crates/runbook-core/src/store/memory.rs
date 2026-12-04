@@ -5,6 +5,10 @@ use crate::work_queue::{LeaseRecord, WorkId};
 mod actor_replay;
 mod archives;
 mod credentials;
+mod functions;
+mod operation_receipts;
+
+pub(crate) use functions::MemoryFunctions;
 mod io;
 mod memory_entries;
 mod pending;
@@ -30,6 +34,8 @@ struct Database {
     owners: BTreeMap<ExecutionId, TenantScope>,
     catalog: CatalogData,
     git: memory_git::GitData,
+    receipts: operation_receipts::MemoryReceipts,
+
     work_leases: BTreeMap<(TenantScope, WorkId), LeaseRecord>,
     starts: BTreeMap<ExecutionId, crate::start::StartRecord>,
     credential_families:
@@ -233,6 +239,18 @@ impl MemoryExecutionStore {
         let previous = db.runs.get(&batch.execution_id);
         if previous.map_or(0, |run| run.revision) != batch.expected_sequence {
             return Ok(CommitResult::Conflict);
+        }
+        if batch.claims.iter().any(|claim| {
+            claim.action == crate::ClaimAction::Claim
+                && batch.projection.steps.iter().any(|step| {
+                    step.step_run_id == claim.step_run_id
+                        && step
+                            .runner
+                            .as_ref()
+                            .is_some_and(|runner| runner.function.is_some())
+                })
+        }) {
+            return Err(StoreError::InvalidBatch("function.admission_unavailable"));
         }
         let sequence = batch.validate()?;
         if batch.events.is_empty() && previous.is_none_or(|r| r.projection != batch.projection) {
@@ -523,6 +541,20 @@ impl CatalogStore for MemoryExecutionStore {
             .catalog
             .resolve_version(&self.scope, id, selector)
     }
+    async fn archive_function_library(
+        &self,
+        pins: &[runbook_model::function::FunctionVersionPin],
+    ) -> Result<Option<crate::portable::PortableFunctionLibrary>, StoreError> {
+        self.database
+            .borrow()
+            .catalog
+            .functions
+            .get(&self.scope)
+            .ok_or(StoreError::NotFound)?
+            .archived_library(pins)
+            .map(Some)
+    }
+
     async fn version_record(
         &self,
         runbook_id: &runbook_model::RunbookId,
@@ -1047,6 +1079,7 @@ mod memory_git {
         batches: BTreeMap<GitBatchId, Batch>,
         items: BTreeMap<GitBatchId, Vec<Item>>,
         snapshots: BTreeMap<(GitBatchId, GitItemId), Vec<u8>>,
+        dependencies: BTreeMap<GitBatchId, GitDependencies>,
         proposals: BTreeMap<GitProposalId, Proposal>,
         intents: IntentMap,
         replay: BTreeMap<ReplayKey, (String, Receipt)>,
@@ -1072,7 +1105,7 @@ mod memory_git {
     }
 
     pub struct MemoryAuthoringCatalog {
-        store: MemoryExecutionStore,
+        pub(super) store: MemoryExecutionStore,
         directory: MemoryDirectory,
     }
 
@@ -1485,6 +1518,32 @@ mod memory_git {
             }))
         }
 
+        fn dependency_heads_changed(
+            db: &Database,
+            scope: &TenantScope,
+            candidates: &GitDependencies,
+        ) -> bool {
+            let function_state = db.catalog.functions.get(scope);
+            if candidates.function_policy_revision.is_some_and(|revision| {
+                function_state.is_none_or(|f| !f.policy.enabled || f.policy.revision != revision)
+            }) {
+                return true;
+            }
+            let skills = db.catalog.latest_skills(scope);
+            candidates.functions.values().any(|candidate| {
+                function_state
+                    .and_then(|f| f.head(&candidate.entry.name))
+                    .map(|v| &v.entry.version)
+                    != candidate.expected_head.as_ref()
+            }) || candidates.skills.values().any(|candidate| {
+                skills
+                    .iter()
+                    .find(|skill| skill.name == candidate.version.name)
+                    .map(|v| v.hash)
+                    != candidate.expected_head
+            })
+        }
+
         fn promote(
             &mut self,
             db: &mut Database,
@@ -1492,6 +1551,36 @@ mod memory_git {
             batch: &Batch,
             now: i64,
         ) -> Result<(), StoreError> {
+            let candidates = self.dependencies.get(&batch.batch_id);
+            if let Some(candidates) = candidates {
+                if Self::dependency_heads_changed(db, scope, candidates) {
+                    return Err(StoreError::InvalidBatch("git_sync.dependency_head_changed"));
+                }
+                for candidate in candidates.functions.values() {
+                    let mut candidate = candidate.clone();
+                    candidate.origin = crate::function_store::FunctionOrigin::Git {
+                        batch_id: batch.batch_id.clone(),
+                        commit: batch.commit_sha.clone(),
+                    };
+                    db.catalog
+                        .functions
+                        .entry(scope.clone())
+                        .or_default()
+                        .install(candidate, now)?;
+                }
+                for candidate in candidates.skills.values() {
+                    for bytes in candidate.files.values() {
+                        let key = snapshot_key(crate::portable::sha256(bytes));
+                        db.blobs.entry((scope.clone(), key)).or_insert_with(|| {
+                            bytes
+                                .chunks(crate::blob::BLOB_CHUNK_BYTES)
+                                .map(<[u8]>::to_vec)
+                                .collect()
+                        });
+                    }
+                    db.catalog.promote_skill(scope, candidate.version.clone());
+                }
+            }
             let items = self
                 .items
                 .get_mut(&batch.batch_id)
@@ -1505,7 +1594,7 @@ mod memory_git {
                     continue;
                 }
                 let source = item.source_ref.clone().ok_or(StoreError::NotFound)?;
-                let p = item
+                let mut p = item
                     .prepared(source.clone())
                     .map_err(|_| StoreError::Backend("git_sync.invalid_item"))?;
                 let bytes = self
@@ -1517,6 +1606,8 @@ mod memory_git {
                 {
                     return Err(StoreError::Backend("git_sync.invalid_snapshot"));
                 }
+                p.snapshot = bytes.clone();
+                p.function_policy_revision = candidates.and_then(|c| c.function_policy_revision);
                 if item.action == GitSyncAction::Create {
                     db.catalog.create_runbook(
                         scope,
@@ -1637,9 +1728,15 @@ mod memory_git {
                     .get(id)
                     .filter(|p| &p.runbook_id == runbook)
                     .ok_or(GitStoreError::NotFound)?;
+                let proposal = p.view(&record.slug);
+                let body = ProposalBody::decode(
+                    p.source_ref.clone().ok_or(GitStoreError::BodiesExpired)?,
+                    &proposal.source_digest,
+                )?;
                 Ok(GitProposalWork {
-                    proposal: p.view(&record.slug),
-                    source: p.source_ref.clone().ok_or(GitStoreError::BodiesExpired)?,
+                    proposal,
+                    source: body.source,
+                    dependencies: body.dependencies,
                 })
             })
         }
@@ -1659,7 +1756,12 @@ mod memory_git {
                             .get(&proposal.proposal_id)
                             .and_then(|p| p.source_ref.clone())
                             .ok_or(GitStoreError::BodiesExpired)?;
-                        Ok(GitProposalWork { proposal, source })
+                        let body = ProposalBody::decode(source, &proposal.source_digest)?;
+                        Ok(GitProposalWork {
+                            proposal,
+                            source: body.source,
+                            dependencies: body.dependencies,
+                        })
                     })
                     .collect::<GitResult<_>>()?;
                 Ok(DirectoryPage {
@@ -1673,6 +1775,35 @@ mod memory_git {
             context: GitMutationContext,
             replay: RequestReplay,
             command: GitProjectCommand,
+        ) -> GitResult<GitCommitResult> {
+            self.commit_git_in(context, replay, command, None).await
+        }
+        async fn commit_git_dependencies(
+            &self,
+            context: GitMutationContext,
+            mut replay: RequestReplay,
+            mut command: GitProjectCommand,
+            dependencies: GitDependencies,
+        ) -> GitResult<GitCommitResult> {
+            dependencies.bind(&mut command, &mut replay)?;
+            self.commit_git_in(context, replay, command, Some(dependencies))
+                .await
+        }
+        async fn git_review_dependencies(
+            &self,
+            id: &GitBatchId,
+        ) -> GitResult<Option<GitDependencies>> {
+            self.git_read(|_, g, _| Ok(g.dependencies.get(id).cloned()))
+        }
+    }
+
+    impl MemoryAuthoringCatalog {
+        async fn commit_git_in(
+            &self,
+            context: GitMutationContext,
+            replay: RequestReplay,
+            command: GitProjectCommand,
+            candidates: Option<GitDependencies>,
         ) -> GitResult<GitCommitResult> {
             let scope = &self.store.scope;
             let variables = if command.may_check_review_dependencies() {
@@ -1708,10 +1839,18 @@ mod memory_git {
                         .transpose()
                         .map_err(rollback)?;
                     let dependencies_changed = |batch: &Batch| {
-                        let dependencies = ReviewDependencies::new(
-                            variables.clone().unwrap_or_default(),
-                            db.catalog.latest_skills(scope),
-                        )?;
+                        let mut skills = db.catalog.latest_skills(scope);
+                        if let Some(candidates) = git.dependencies.get(&batch.batch_id) {
+                            if GitProject::dependency_heads_changed(db, scope, candidates) {
+                                return Ok(true);
+                            }
+                            for candidate in candidates.skills.values() {
+                                skills.retain(|skill| skill.name != candidate.version.name);
+                                skills.push(candidate.version.clone());
+                            }
+                        }
+                        let dependencies =
+                            ReviewDependencies::new(variables.clone().unwrap_or_default(), skills)?;
                         for item in git.items[&batch.batch_id]
                             .iter()
                             .filter(|item| item.action != GitSyncAction::Archive)
@@ -1753,6 +1892,16 @@ mod memory_git {
                         }
                     };
                     if let Effect::Promote(batch) = &m.effect
+                        && git
+                            .dependencies
+                            .get(&batch.batch_id)
+                            .is_some_and(|candidate| !candidate.blockers.is_empty())
+                    {
+                        return Err(rollback(GitStoreError::Conflict(
+                            "function.git_review_requires_pins",
+                        )));
+                    }
+                    if let Effect::Promote(batch) = &m.effect
                         && dependencies_changed(batch).map_err(rollback)?
                     {
                         m = Mutation::stale_decision(
@@ -1767,6 +1916,32 @@ mod memory_git {
                     match m.effect {
                         Effect::None => {}
                         Effect::Stage(batch, plan) => {
+                            if let Some(candidates) = candidates {
+                                candidates.validate_plan(&plan).map_err(rollback)?;
+                                if GitProject::dependency_heads_changed(db, scope, &candidates) {
+                                    return Err(rollback(GitStoreError::Conflict(
+                                        "git_sync.dependency_head_changed",
+                                    )));
+                                }
+                                git.dependencies.insert(batch.batch_id.clone(), candidates);
+                            } else if batch
+                                .manifest_ref
+                                .as_ref()
+                                .is_some_and(|m| m.dependency_digest.is_some())
+                                || plan
+                                    .items
+                                    .iter()
+                                    .filter_map(|i| i.publication.as_ref())
+                                    .any(|p| {
+                                        runbook_spec::parse(&p.source)
+                                            .is_ok_and(|s| s.function_feature_path().is_some())
+                                    })
+                            {
+                                return Err(rollback(GitStoreError::Invalid(
+                                    "git_sync.dependencies_required",
+                                )));
+                            }
+
                             let mut items = Vec::new();
                             for item in &plan.items {
                                 if let Some(p) = &item.publication {
@@ -1803,7 +1978,7 @@ mod memory_git {
                                 .iter_mut()
                                 .find(|p| p.proposal_id == id)
                                 .ok_or(StoreError::NotFound)?;
-                            p.source_ref = Some(source);
+                            p.source_ref = Some(source.encode().map_err(rollback)?);
                         }
                     }
                     for p in m.proposals {
@@ -1866,6 +2041,7 @@ mod memory_git {
                     b.bodies_expire_at_ms = None;
                     b.manifest_ref = None;
                     b.baseline_ref = None;
+                    g.dependencies.remove(&b.batch_id);
                     if let Some(items) = g.items.get_mut(&b.batch_id) {
                         for item in items {
                             g.snapshots

@@ -1,3 +1,4 @@
+import { RunFunctionDetails } from '../functions/RunFunctionDetails';
 // UI-3: the graph's side panel during a run: the selected step's run
 // (state, who did it, when, summary, outputs, evidence, log, checklist,
 // approval votes, a strict assignee, a take-over) and what this person may
@@ -21,6 +22,7 @@ import type { DirectoryNames } from '../context/names';
 
 export interface RunStepPanelProps {
   executionId: string;
+  projectId?: string;
   node: OutlineNode;
   record: RunRecord | undefined;
   run: NodeOverlay | undefined;
@@ -120,6 +122,7 @@ const FAILURE_TYPES: Record<string, string> = {
 
 function RunDetails({
   executionId,
+  children,
   record,
   run,
   me,
@@ -128,7 +131,10 @@ function RunDetails({
   names,
   childStatus,
   runPaused = false,
-}: Omit<RunStepPanelProps, 'node' | 'onClose' | 'callHref' | 'record'> & { record: RunRecord }) {
+}: Omit<RunStepPanelProps, 'node' | 'onClose' | 'callHref' | 'record'> & {
+  record: RunRecord;
+  children?: ReactNode;
+}) {
   const { section, step } = record;
   const logs = useLogView(section, documentAt);
   const checklist = step?.checklist ?? [];
@@ -307,6 +313,8 @@ function RunDetails({
         </>
       ) : null}
 
+      {children}
+
       {/* Only tasks write logs (their actor appends them). */}
       {(section.kind ?? 'task') === 'task' && section.status !== 'pending' ? (
         <div className="mt-4">
@@ -353,7 +361,16 @@ export function RunStepPanel(props: RunStepPanelProps) {
       className="absolute inset-y-0 right-0 z-10 sm:w-[380px] md:static md:z-auto"
     >
       {record ? (
-        <RunDetails {...props} record={record} />
+        <RunDetails {...props} record={record}>
+          {node.function && (
+            <RunFunctionDetails
+              target={node.function}
+              project={props.projectId}
+              section={record.section}
+              step={record.step}
+            />
+          )}
+        </RunDetails>
       ) : (
         <p className="text-sm text-fg-muted">
           {run?.dimmed ? (run.note ?? 'This step did not run.') : 'This step has not started yet.'}

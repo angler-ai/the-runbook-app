@@ -11,12 +11,13 @@
 //! `RUNBOOK_TOKEN_<PROJECT>` when set (a service token is per project),
 //! else `RUNBOOK_TOKEN`.
 use crate::agent::Env;
-use crate::api::{ApiClient, Request};
+use crate::api::{ApiClient, ApiError, Request};
 use crate::cliutil::{Exit, OK, USAGE, api_failed_json, print_json, usage};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+mod dependencies;
 mod proposals;
 
 #[derive(Subcommand, Debug)]
@@ -118,27 +119,35 @@ fn project_ref(given: Option<&str>) -> Exit<String> {
     Ok(p.to_owned())
 }
 
-/// The runbook sources directly in `dir`, sorted by name.
-fn sources(dir: &Path) -> Exit<Vec<(String, String)>> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| usage(format!("cannot read '{}': {e}", dir.display())))?;
-    let mut files = vec![];
-    for entry in entries {
-        let path = entry
-            .map_err(|e| usage(format!("cannot read '{}': {e}", dir.display())))?
-            .path();
-        let yaml = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e == "yaml" || e == "yml");
-        if path.is_file() && yaml {
-            let source = std::fs::read_to_string(&path)
-                .map_err(|e| usage(format!("cannot read '{}': {e}", path.display())))?;
-            files.push((path.to_string_lossy().into_owned(), source));
-        }
+/// Read regular files without following a symlink at the final component.
+pub(crate) fn read_regular_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    files.sort();
-    Ok(files)
+    if !std::fs::symlink_metadata(path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("expected a regular file".into());
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err("expected a regular file within the source byte limit".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > limit {
+        return Err("source byte limit exceeded".into());
+    }
+    Ok(bytes)
 }
 
 /// The project folders under `dir` (`--each-project`), sorted.
@@ -225,9 +234,46 @@ fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
         } else {
             None
         };
-        let files = match &checkout {
-            Some(checkout) => checkout.local_sources().map_err(usage)?,
-            None => sources(dir)?,
+        let tree = match &checkout {
+            Some(checkout) => dependencies::Tree::Git(
+                checkout,
+                commit
+                    .as_deref()
+                    .ok_or_else(|| usage("target-bearing sync requires a commit SHA"))?,
+            ),
+            None => dependencies::Tree::Local(dir, env.store.as_ref()),
+        };
+        let (files, function_files) = tree.sources().map_err(usage)?;
+        let references = dependencies::ReferenceManifest::collect(&files);
+        let client = project_client(env, project)?;
+        let manifest = if references.needs_discovery() || function_files {
+            let capability = match client.send(&Request {
+                method: "GET",
+                path: "/v1/meta",
+                ..Default::default()
+            }) {
+                Ok(reply) => reply.body["capabilities"]["functions"].as_bool(),
+                Err(ApiError::Problem { status: 404, .. }) => None,
+                Err(error) => return Err(api_failed_json(error, a.json)),
+            };
+            match capability {
+                Some(true) if references.needs_discovery() => {
+                    Some(references.manifest(&tree, &files).map_err(usage)?)
+                }
+                Some(false) if references.uses_functions || function_files => {
+                    return Err(usage(
+                        "Function steps and files require the self-hosted PostgreSQL edition.",
+                    ));
+                }
+                None if references.uses_functions => {
+                    return Err(usage(
+                        "Function sync requires an upgraded self-hosted PostgreSQL server with Git dependency support.",
+                    ));
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
         let mut body = json!({
             "files": files.iter().map(|(path, source)| json!({"path": path, "source": source})).collect::<Vec<_>>(),
@@ -243,7 +289,9 @@ fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
         if let Some(retry) = &a.retry_batch {
             body["retry_batch_id"] = json!(retry);
         }
-        let client = project_client(env, project)?;
+        if let Some(manifest) = manifest {
+            body["dependencies"] = json!(manifest);
+        }
         if let Some(checkout) = &checkout {
             body["target"] = json!(checkout.target);
             if a.reconcile_proposals {
@@ -336,6 +384,49 @@ fn print_result(project: &str, reply: &Value, host: &str) {
             ""
         }
     );
+    if dry && let Some(blockers) = reply["blockers"].as_array() {
+        println!("  Validation passed");
+        println!(
+            "  Publication eligibility: {}",
+            if blockers.is_empty() {
+                "eligible"
+            } else {
+                "blocked"
+            }
+        );
+        for blocker in blockers {
+            println!(
+                "    {} {} {} {}",
+                blocker["code"].as_str().unwrap_or(""),
+                blocker["file"].as_str().unwrap_or(""),
+                blocker["path"].as_str().unwrap_or(""),
+                blocker["next_action"].as_str().unwrap_or("")
+            );
+        }
+    }
+    if let Some(dependencies) = reply["dependencies"].as_object() {
+        for (kind, items) in dependencies {
+            for item in items.as_array().into_iter().flatten() {
+                let next = if kind == "functions" {
+                    &item["version"]["digest"]
+                } else {
+                    &item["digest"]
+                };
+                let base = if kind == "functions" {
+                    &item["previous_head"]["digest"]
+                } else {
+                    &item["previous_head"]
+                };
+                println!(
+                    "  {} {}: {} -> {}",
+                    kind.trim_end_matches('s'),
+                    item["path"].as_str().unwrap_or(""),
+                    base.as_str().unwrap_or("(new)"),
+                    next.as_str().unwrap_or("")
+                );
+            }
+        }
+    }
     for r in runbooks {
         let version = r["runbook_version"]
             .as_u64()

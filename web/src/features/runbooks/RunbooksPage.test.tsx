@@ -13,7 +13,10 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import type { RunbookRow } from './catalog';
 
-afterEach(() => tokenStore.clear());
+afterEach(() => {
+  tokenStore.clear();
+  localStorage.clear();
+});
 
 const NOW = Date.now();
 
@@ -154,7 +157,7 @@ function renderList(
   return router;
 }
 
-const rowOf = (name: string) => screen.getByRole('link', { name }).closest('li') as HTMLElement;
+const rowOf = (name: string) => screen.getByRole('link', { name }).closest('tr') as HTMLElement;
 
 describe('runbooks list (UI-1)', () => {
   it('shows each runbook with its last run, version, draft marker, origin and tags', async () => {

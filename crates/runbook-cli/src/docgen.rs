@@ -57,6 +57,7 @@ fn key_exists(pointer: &str) -> bool {
                 | "spec.unsupported_feature"
                 | "spec.agents_dispatch_removed"
                 | "spec.retired_key"
+                | "spec.function_step_conflict"
         ),
         _ => true,
     }
@@ -316,6 +317,8 @@ mod tests {
         assert!(find(&tree, "spec.agents.dispatch").is_none());
         assert!(find(&tree, "spec.steps[].agent.runner").is_none());
         assert!(find(&tree, "spec.steps[].agent.name").is_some());
+        assert!(find(&tree, "spec.steps[].run.script").is_some());
+        assert!(find(&tree, "spec.steps[].run.steps").is_none());
     }
 
     #[test]

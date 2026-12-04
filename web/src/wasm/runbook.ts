@@ -20,10 +20,27 @@ export type CompileDirectory = {
   variables?: Record<string, unknown>;
 };
 
+export type FunctionRuntimeProfile = 'python@3.12' | 'python@3.13' | 'node@24' | 'node@26';
+
+// Match runbook_spec::functions::FunctionLibraryEntry. Contract projections
+// come from the server. Raw interpreter source never enters the compiler context.
+export type CompileFunctionFacts = {
+  defaults?: { python?: FunctionRuntimeProfile; node?: FunctionRuntimeProfile };
+  library?: {
+    name: string;
+    reference?: string | null;
+    family: 'python' | 'node';
+    version: { function_id: string; version: number; digest: string };
+    contract: { inputs: unknown; outputs: unknown; connections: string[] };
+    profiles: FunctionRuntimeProfile[];
+  }[];
+};
+
 export type CompileRequest = {
   source: string;
   /** Read by `validate` only; `outline` and `describe` need just the source. */
   context?: CompileDirectory;
+  functions?: CompileFunctionFacts;
 };
 
 export type OutlineResult = { outline: Outline | null; diagnostics: Diagnostic[] };

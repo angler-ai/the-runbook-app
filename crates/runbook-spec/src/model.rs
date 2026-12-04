@@ -39,6 +39,18 @@ impl Spec {
         &self.spec.steps
     }
 
+    /// Path of the first function feature field in a task or alias declaration.
+    /// Edition guards can use this even when the rest of the runbook is invalid.
+    pub fn function_feature_path(&self) -> Option<String> {
+        crate::capabilities::function_feature_path(self)
+    }
+
+    /// Raw function alias declarations, for dependency collection without
+    /// accessing the author's filesystem. Normalization checks their shape.
+    pub fn function_references(&self) -> Option<&Map<String, Value>> {
+        self.source_json["spec"]["functions"].as_object()
+    }
+
     /// Complete JSON-compatible source, including extensions and unknown keys.
     pub fn source_json(&self) -> &Value {
         &self.source_json

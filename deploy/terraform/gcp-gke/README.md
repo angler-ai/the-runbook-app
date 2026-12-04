@@ -259,7 +259,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.2.3"
+image              = "ghcr.io/angler-ai/runbook:0.2.4"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -332,7 +332,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: bootstrap
-          image: ghcr.io/angler-ai/runbook:0.2.3
+          image: ghcr.io/angler-ai/runbook:0.2.4
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -376,7 +376,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.3"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.4"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -449,7 +449,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.2.3`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.2.4`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:
@@ -561,6 +561,33 @@ runner_connection_presets = [{
 }]
 ```
 
+### Google identity connections
+
+For PostgreSQL v0.2.4 native runners, add a unique `RUNNER_TOKEN_GATEWAY_VAULT`
+to the gateway and vault startup secrets. Terraform supplies the internal
+`VAULT_URL` in the gateway pod. The gateway uses this peer for live function
+claim checks, receipt transitions and Google token minting.
+
+Declare each target under `runner_google_identity_targets` with `mode`
+(`id_token` or `access_token`) and `bindings`. Each binding names a Runbook
+`project_id` and native `group_id`. For access tokens, supply an exact
+`host` and OAuth `scopes`. For ID tokens, supply an `audience` and either an
+exact HTTPS `host` or a streamable HTTP MCP `url`. Configure the credential
+with the corresponding email from `runner_google_identity_accounts` and
+grant that target the provider permissions needed by those routes. The
+vault's Kubernetes service account uses its existing Workload Identity
+binding, with token mint permissions scoped to individual target accounts.
+
+HTTPS credentials also need a reviewed `request_policy` with `version: 1`,
+a `max_requests` budget per attempt, and closed `routes`. Each route has an
+`id`, `method`, anchored `path` and `effect` of `read`, `write`, or
+`destructive`. Body templates insert typed parameters through
+`{"$parameter":"name"}` nodes. `ceilings` maps JSON pointers to decimal
+limits. `remember` records a tuple of response fields for a subsequent route
+whose `require_observed` names that tuple. Optional
+`max_requests_per_minute` lowers the per-project, per-connection budget in
+each gateway process.
+
 ### Optional Anthropic Runner
 
 To enable the Anthropic Runner on an enrolled installation, set `runner_anthropic` in
@@ -570,8 +597,9 @@ Exchange the core-issued single-use join token during enrollment and put the
 returned group-scoped `CORE_CLAIM_TOKEN` in the coordinator's process secret.
 
 For `platform = "claude-api"`, enable GKE FQDN Network Policy before enabling
-the Anthropic Runner. The `FQDNNetworkPolicy` CRD allows HTTPS to
-`api.anthropic.com`. Set `enable_fqdn_network_policy = true` in a separate
+the Anthropic Runner. The `FQDNNetworkPolicy` CRD allows the coordinator,
+retention job, vault, and optional sandbox worker to reach `api.anthropic.com`
+over HTTPS. Set `enable_fqdn_network_policy = true` in a separate
 cluster apply when the module manages the cluster. For an existing cluster,
 enable the feature through GKE. This cluster update may restart Autopilot nodes.
 See [GKE FQDN network policies](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/fqdn-network-policies).
@@ -614,13 +642,15 @@ retention window is `off`.
 
 `google-cloud` (Claude on Google Cloud, Anthropic managed) requires `project`
 and `workspace_id`. It uses no Claude API key or environment key. The
-coordinator and the self-hosted sandbox worker each get their own Google
-service account (`runbook-anthropic`, `runbook-anthropic-sandbox`), each with
-`roles/claude.user` in the selected Claude project, bound through Workload
-Identity to that process's Kubernetes service account only, so neither can
-read the other's process secret. This platform has no FQDN network policy
-prerequisite. Standard NetworkPolicy allows TCP 443 to the private Google API
-VIP (`199.36.153.8/30`) and access to the GKE metadata server for tokens.
+coordinator (`runbook-anthropic`) and optional self-hosted sandbox worker
+(`runbook-anthropic-sandbox`) have separate Google service accounts bound to
+their respective Kubernetes service accounts through Workload Identity. The
+retention job uses the coordinator’s identity. Terraform grants these identities
+and the existing vault identity (`runbook-runner-vault`) `roles/claude.user`
+in the selected Claude project. The vault uses this role to manage Anthropic
+vaults and their credentials. Standard NetworkPolicy lets these workloads
+reach the private Google API VIP (`199.36.153.8/30`) on TCP 443 and the GKE
+metadata server for tokens. This platform has no FQDN network policy prerequisite.
 The private VIP serves `claude.googleapis.com`. The restricted VIP rejects
 the Claude API. Ensure the node subnet has Private Google Access and a route
 to the private VIP.
@@ -628,7 +658,7 @@ to the private VIP.
 With `runner_google_api_dns = "vpc"`, the VPC's private `googleapis.com` zone
 maps `claude.googleapis.com` to the private VIP and other Google APIs to the
 restricted VIP. With `"pods"`, host aliases for the Claude API are scoped to
-the coordinator, retention job, and optional self-hosted sandbox worker.
+the coordinator, retention job, vault, and optional self-hosted sandbox worker.
 The `google-cloud` HTTPS rule allows the private VIP, which serves all Google
 APIs including Claude and gives the pods the same practical reach as the v0.2.1
 FQDN rule, which resolved Claude to shared Google front ends.
@@ -637,8 +667,8 @@ FQDN rule, which resolved Claude to shared Google front ends.
 workspace and the whole Managed Agents API there. So the sandbox worker's
 identity can call any Managed Agents endpoint in that project, not only its
 environments' work queues (a Console environment key reaches one queue). Use
-a dedicated Claude project for the Anthropic Runner. Both processes are set
-to `google-cloud` and that project (`RUNNER_ANTHROPIC_PLATFORM`,
+a dedicated Claude project for the Anthropic Runner. The coordinator and
+sandbox worker are set to `google-cloud` and that project (`RUNNER_ANTHROPIC_PLATFORM`,
 `RUNNER_ANTHROPIC_GOOGLE_PROJECT`), so they refuse Claude API providers and
 Google Cloud providers in another project.
 
@@ -730,3 +760,25 @@ disable only the runner inside a disposable install, its database and users
 stay on the instance. Google can retain the Private Service Access
 connection and its underlying network and allocation for four days after
 Cloud SQL deletion.
+
+### Recovering the Google identity custom role
+
+The Google provider attempts to undelete a soft-deleted role during creation.
+Its stable role ID is `runbookGoogleAccess` followed by the first eight
+hex digits of the SHA-256 of `name_prefix`. If creation fails while the role
+is recoverable, use the role ID from the Terraform plan:
+
+```sh
+gcloud iam roles undelete "$ROLE_ID" --project="$PROJECT_ID"
+```
+
+If the role is absent from this workspace's state, import it before applying
+again:
+
+```sh
+terraform import 'google_project_iam_custom_role.runner_google_access_token[0]' "projects/$PROJECT_ID/roles/$ROLE_ID"
+```
+
+IAM allows undeletion for seven days. After that, wait until IAM releases the
+role ID, which can take up to 44 days from deletion. Review the plan before
+applying. [Google Cloud custom role lifecycle](https://docs.cloud.google.com/iam/docs/creating-custom-roles#deleting_custom_roles)

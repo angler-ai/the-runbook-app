@@ -23,8 +23,15 @@ it.skipIf(!available)('clones a local Git repository through the sandbox gateway
   const image = process.env.RUNNER_TEST_SANDBOX_IMAGE ?? 'runbook-sandbox:1';
   const host = 'git.example';
   const store = new MaterialStore();
-  const exp = Math.floor(Date.now() / 1000) + 60;
-  const claims = { kind: 'capability', sub: id, claim_id: 'claim', generation: 1, runner_id: 'runner', exp } as GrantClaims;
+  const iat = Math.floor(Date.now() / 1000);
+  const exp = iat + 60;
+  const claims: GrantClaims = {
+    iss: 'https://core.example', aud: 'runner:runner', kind: 'capability',
+    sub: id, claim_id: 'claim', generation: 1, runner_id: 'runner', group_id: 'group',
+    agent_id: 'agent', agent_version: '1', project_id: 'project', destructive: false,
+    network: [host], connections: ['git'], model_profile: null, max_tokens: null,
+    timeout_ms: null, step_deadline_ms: null, iat, exp, jti: 'git-fixture',
+  };
   const layer = { [host]: 'read' as const };
   const policy = { layers: [layer, layer, layer], credentialLabels: { git: 'read' as const }, destructive: false };
   const backend = new DockerSandboxBackend(docker, image, id + '-gateway');

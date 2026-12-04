@@ -1,0 +1,155 @@
+---
+title: How it fits together
+description: Every component in The Runbook, what it does, and how the pieces relate.
+sidebar:
+  order: 0
+---
+
+import Flow from '../../../components/Flow.astro';
+import Sequence from '../../../components/Sequence.astro';
+
+This page names every component in The Runbook and shows how they relate. Each name is in bold. Use these names in the app, the docs, and support. The [glossary](#glossary) at the end lists the names to avoid.
+
+<Flow
+  steps={[
+    { title: 'Organization', text: 'People, projects, runners', tone: 'system' },
+    { title: 'Project', text: 'Runbooks, skills, agents', tone: 'system' },
+    { title: 'Runbook', text: 'YAML spec, published as versions', tone: 'current' },
+    { title: 'Run', text: 'One pass through a version', tone: 'agent' },
+    { title: 'Step', text: 'Done by a person, an agent, or the engine', tone: 'human' },
+  ]}
+  caption="From an organization to a single step. Each level holds the next one."
+/>
+
+## Organization and projects
+
+- **Organization** is the top level. It holds people, projects, and runners, and it sets organization-wide policy and budgets. See [Sign-in and roles](/operating/sign-in/).
+- **Project** is a workspace inside an organization. It holds runbooks, skills, functions, agents scoped to it, and its members. Most work happens in one project.
+- **Member** is a person who belongs to an organization. A member gets a project role in each project they join.
+- **Team** is a named group of members. Runbooks name teams as approvers and assignees, and the server resolves the team when you publish.
+- **Role** is what a person may do. Organization roles are owner, admin, and member. Project roles are admin, editor, operator, and viewer. See [Permissions and tokens](/security/permissions/).
+- **Scope** is what a token may do, such as `runbooks:read` or `executions:start`. A token works only when both its role and its scopes allow the action. See [Permissions and tokens](/security/permissions/).
+- **Token** is a credential for the API, the CLI, or MCP. Kinds include personal access tokens, agent tokens, service tokens, and execution pairs. See [Permissions and tokens](/security/permissions/).
+
+## Runbooks and runs
+
+- **Runbook** is a procedure written as one YAML file. It declares inputs, steps, and outputs. See [Runbooks, runs and steps](/concepts/runs-and-steps/).
+- **Version** is one published copy of a runbook. Publishing checks the file, resolves names, and pins them. A version is numbered and does not change after publish. A run keeps the version it started with.
+- **Draft** is a saved runbook that is not published yet. The server checks it on every save. Only a publish creates a version.
+- **Run** is one pass through a published version with a set of inputs. The product calls it a run. Its ID starts with `exe_`. See [Runbooks, runs and steps](/concepts/runs-and-steps/).
+- **Step** is one unit of work in a run. In a run, one step instance is a **step run** with an ID that starts with `sr_`. A person, an agent, or the engine does the step.
+- **Agent step** is a step with `actor: agent`. A runner agent or an external agent claims it, does the work, and reports. See [People, agents and anyone](/concepts/people-and-agents/).
+- **Human task** is a step with `actor: human`. A person claims it and reports. A step with `actor: any` may go to a person or an agent.
+- **Approval** is a step that asks named approvers to pick one option. Later steps read the choice. See [Approvals and destructive steps](/concepts/approvals/).
+- **Check** is a task with `check: true`. It records a verdict of pass, warn, or fail in addition to its status. See [The runbook language](/language/overview/).
+- **Control flow** covers the steps that shape the run without doing outside work: groups, parallel branches, `if`, switch, foreach, loop, wait, set, and end. See [Control flow](/language/control-flow/).
+- **Call** is a step that runs another runbook as a child run and waits for it. See [Control flow](/language/control-flow/).
+- **Function step** is new in v0.2.4. It runs one Python or TypeScript file per attempt, with typed inputs and outputs, in a runner sandbox. Use inline code for a small transformation, or a project function to reuse a file. A step with no connections has no network access. See [Function steps](/language/functions/), [Functions in the app](/operating/functions/), and [Operation receipts](/operating/receipts/).
+- **Trigger** starts runs on its own. A **webhook trigger** starts a run when a request arrives. A **schedule** starts runs on a cron expression. See the trigger keys in the [Key reference](/reference/keys/).
+- **Inputs** are values given when a run starts. They are fixed for the life of the run. **Outputs** are values a step or a run produces for later steps. See [Inputs, outputs, fields and variables](/language/data/).
+- **Skill** is a folder of instructions and files that teaches an agent how to do a task. You upload it to a project and attach it to steps. Publish pins the version. See [Skills](/concepts/skills/).
+- **Memory** is what people and agents learn on a runbook, saved for later runs. Agents propose entries, and people accept or reject them. See [Memory](/concepts/memory/).
+- **Git sync** keeps runbooks in a Git repository. CI pushes YAML for review, and people approve it before publish. A **proposal** is a change made in the app that waits to go back to Git as a pull request. A **pending review** is a pushed batch that waits for approval. See [Keep runbooks in Git](/operating/git-sync/).
+
+## Runners and agents
+
+<Flow
+  steps={[
+    { title: 'Runner group', text: 'One kind, serves projects', tone: 'system' },
+    { title: 'Instance', text: 'One joined runner process', tone: 'system' },
+    { title: 'Agent', text: 'Named config in a project', tone: 'agent' },
+    { title: 'Profile', text: 'Provider plus model', tone: 'agent' },
+    { title: 'Sandbox', text: 'Runs code for one step', tone: 'current' },
+  ]}
+  caption="How an agent step reaches running code. The group decides which runner does the work."
+/>
+
+- **Runbook Runner** is the first runner. It runs the agent loop in its own worker and its own sandboxes, on infrastructure you manage. See [The runner](/runner/).
+- **Anthropic Runner** is the second runner. It starts one Claude Managed Agents session per step and keeps approvals, credentials, budgets, and audit in Runbook. See [Anthropic Runner](/runner/anthropic/).
+- **Runner group** is a set of runner processes of one kind that serve the same projects. An agent picks its runner by its group. A group has one kind, native or anthropic.
+- **Instance** is one joined runner process in a group. For example, the `gke` instance of the Runbook Runner, or the `anthropic` coordinator instance. The runner Overview table lists instances.
+- **API** is the runner process that serves the runner API, heartbeats, and directory sync.
+- **Worker** is the Runbook Runner process that claims steps and runs the agent loop.
+- **Sandbox controller** (sandbox-ctl) is the process that starts and stops sandboxes for the worker.
+- **Vault** is the runner process that holds credential values and releases them to the gateway for live work only.
+- **Gateway** is the runner process that carries model and MCP calls and adds credentials at the bound destination.
+- **Coordinator** is the Anthropic Runner process that talks to Managed Agents. It claims steps and follows sessions. The **sandbox worker** runs built-in tools for self-hosted Anthropic environments.
+- **Agent** is a named configuration in a project: instructions, tools, limits, and allowed profiles. A runbook step targets an agent by name. See [Runner agents](/runner/agents/).
+- **Agent version** is one saved copy of an agent configuration. Each save creates a new version, and each claim records the version it used.
+- **Profile** is one model choice for an agent: a provider, a model, and options such as effort and token limits. See [Models](/runner/models/).
+- **Provider** is a model provider configuration: destination, sign-in, models, and prices. The Anthropic Runner uses `anthropic-api` or `anthropic-google-cloud`. See [Models](/runner/models/).
+- **Model** is one named model offered by a provider, with its price per million tokens.
+- **Environment** is a versioned sandbox setup: an image, a setup script, and variables. Publishing an agent pins an environment version. See [Environments](/runner/environments/).
+- **Sandbox** is one isolated workspace the sandbox controller starts for a step, so agent code runs apart from the runner host.
+- **Connection** is one upstream MCP server an agent may call, with its tools pinned to a snapshot. People also call it an MCP server. The canonical name in the app is connection. See [Credentials](/runner/credentials/).
+- **Credential** is a stored secret bound to destinations, such as an API key or an MCP token. The gateway adds it only at its bound hosts. See [Credentials](/runner/credentials/).
+- **Runbook vault** is the vault store in the Runbook Runner, described above as the vault process. **Anthropic vaults** are named vaults in your Claude provider workspace, where the Anthropic Runner may store a credential instead. See [Runner security](/runner/security/).
+- **Policy** is the set of caps and rules for a runner: budgets, allowed hosts, and limits that apply across agents. See [Limits and budgets](/runner/limits/).
+- **Budgets** are spend and concurrency caps at organization, group, environment, project, agent, run, and step scope. The scheduler reserves room before work starts. See [Budgets](/runner/budgets/).
+- **Proposal** (runner) is a change an agent credential asks for, such as a new agent or a wider limit, that a project admin must approve in the browser. See [Runner agents](/runner/agents/).
+- **Audit** is the record of who did what. Runs record every action as an event. Runner pages add an audit view of agent and credential changes. See [Redaction and the audit trail](/security/audit/).
+
+### What happens when an agent step runs
+
+<Sequence
+  actors={['Core server', 'Worker', 'Sandbox', 'Gateway', 'Model']}
+  messages={[
+    { from: 0, to: 1, label: 'step ready', note: 'worker claims it under a lease' },
+    { from: 1, to: 2, label: 'start sandbox', note: 'pinned environment version' },
+    { from: 1, to: 4, label: 'prompt plus tools', note: 'profile picks provider and model' },
+    { from: 4, to: 3, label: 'tool call', note: 'connection or HTTPS' },
+    { from: 3, to: 3, label: 'adds credential at bound host' },
+    { from: 1, to: 0, label: 'report', note: 'outputs, verdict, evidence, cost' },
+  ]}
+  caption="One agent step, from claim to report. The Anthropic Runner replaces the worker with the coordinator and the model call with a Managed Agents session."
+/>
+
+## Integrations
+
+- **Slack** posts run updates and lets approvers decide from Slack. See [Slack and email](/operating/slack/).
+- **Webhooks** (outbound) send run and runner events to your endpoints, such as `agent.work_available` and `execution.completed`. This is separate from a webhook trigger, which starts runs. See [Webhooks](/webhooks/).
+- **MCP server** is how MCP clients call Runbook. Use `runbook mcp serve` over stdio, or `/mcp` on your server. The same server gives agents the `search_docs` tool below. See the [MCP reference](/reference/mcp/).
+- **CLI** is the `runbook` command. Agents with a shell use it for the same work as MCP. See the [CLI reference](/reference/cli/).
+- **Docs for agents** are the machine-readable docs. `llms.txt` is the page index at the docs root. The MCP tool `search_docs` finds pages in this server release, and `read_doc` reads one by path. See [Agents](/agents/).
+
+## Glossary
+
+| Canonical term | What it is | Do not use | Where it shows |
+| --- | --- | --- | --- |
+| Organization | Top level: people, projects, runners | Workspace, tenant | Organization settings |
+| Project | Workspace for one team's runbooks | Workspace | Project switcher, URLs |
+| Member | A person in an organization | User (for a member) | Members pages |
+| Role | What a person may do | Permission (alone) | Settings, invitations |
+| Scope | What a token may do | Permission | Token and consent pages |
+| Token | A credential for API, CLI, or MCP | Key (for a Runbook token) | Tokens pages |
+| Runbook | A YAML procedure spec | Workflow, playbook | Runbooks list, editor |
+| Version | One published, pinned copy | Release | Runbook history |
+| Draft | A saved, unpublished runbook | Unpublished version | Editor |
+| Run | One pass through a version (`exe_`) | Execution | Runs list, run page |
+| Step run | One step instance in a run (`sr_`) | Task instance | Run page |
+| Agent step | A step for a runner or external agent | Bot step | Runbook YAML, run page |
+| Human task | A step for a person | Manual step | Runbook YAML, inbox |
+| Approval | A decision step with approvers | Gate (alone) | Run page, inbox |
+| Check | A task that records a verdict | Verification step | Runbook YAML |
+| Function step | New in v0.2.4. One Python or TypeScript file per attempt | Script step, action | Runbook editor, Functions |
+| Trigger | A webhook trigger or a schedule that starts runs | Automation | Runbook YAML, settings |
+| Skill | A folder that teaches an agent a task | Plugin | Skills pages |
+| Memory | Facts saved for later runs | Knowledge base | Memory pages |
+| Proposal | A change that waits for a person to approve | Pending change | Agents, Proposals, Git status |
+| Runbook Runner | The first runner (native kind) | Runbook runner, native runner | Runners side nav |
+| Anthropic Runner | The second runner (anthropic kind) | Claude runner | Runners side nav |
+| Runner group | Processes of one kind serving projects | Pool | Runner Overview, CLI |
+| Instance | One joined runner process (`gke`, `anthropic`) | Runner (for one process) | Runner Overview table |
+| Agent | A named project configuration a step targets | Bot | Agents pages |
+| Agent version | One saved copy of an agent config | Agent release | Agent Versions tab |
+| Profile | A provider plus model choice for an agent | Model profile is fine in YAML help | Agent editor, Models |
+| Provider | A model provider configuration | Model provider in prose is fine | Models pages |
+| Environment | A versioned sandbox setup | Sandbox config | Environments pages |
+| Sandbox | One isolated workspace for a step | Container (in user text) | Run page, transcript |
+| Connection | One upstream MCP server for agents | MCP server (in app labels) | Connections pages |
+| Credential | A stored secret bound to destinations | Secret (for the record itself) | Credentials pages |
+| Vault | The store that holds credential values | Key store | Runner Overview, security |
+| Policy | Runner caps and rules | Settings (alone) | Policy pages |
+| Budget | A spend or concurrency cap | Limit (alone) | Budgets pages |
+
+Two notes on this table. First, **run** is the product word. Code, IDs, and scopes still say execution (`exe_`, `executions:read`, `spec.execution`), and that stays. Docs and app labels say run. Second, **agent** has two senses. A runner agent is the named project configuration above. An external agent is any outside program, such as Claude Code, that claims steps with the CLI or MCP. Say external agent when you mean the second one. See [Agents](/agents/).

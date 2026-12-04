@@ -1,3 +1,5 @@
+import { useState, type ReactNode } from 'react';
+import { filterChip } from '../../ui/lists/DataTable';
 import { useQueries } from '@tanstack/react-query';
 import { Bot } from 'lucide-react';
 import { AgentsPage } from '../agents/AgentsPage';
@@ -12,10 +14,10 @@ import {
   type Items,
   type RunnerStatus,
 } from './api';
-import { groupServes, projectAllowed, Rows, RunnerOffNote, sentenceCase } from './presentation';
+import { groupServes, Rows, RunnerOffNote, sentenceCase } from './presentation';
 import type { Connection, Environment, Project } from './resources';
-import { Problem, selectClasses, textLink } from './runnerForms';
-import { placement, RunnerLink, UnusedBadge, useRunnerNavigate, useRunnerRoot } from './roots';
+import { Problem, textLink } from './runnerForms';
+import { placement, RunnerLink, UnusedBadge, useRunnerRoot } from './roots';
 
 /**
  * The Runner's Agents page: every agent across the allowed projects, or one
@@ -32,45 +34,34 @@ export function AgentsSection({
   project?: string;
   agent?: string;
 }) {
-  const navigate = useRunnerNavigate();
-  const allowed = projects.filter((item) => projectAllowed(status, item.id));
-  const picker = (
-    <label className="grid w-full gap-1 text-sm sm:max-w-xs">
-      <span className="font-medium">Project</span>
-      <select
-        className={selectClasses}
-        value={project ?? ''}
-        onChange={(event) =>
-          void navigate(
-            event.target.value ? `/runner/agents/${event.target.value}` : '/runner/agents',
-          )
-        }
-      >
-        <option value="">All projects</option>
-        {allowed.map((item) => (
-          <option key={item.id} value={item.slug}>
-            {item.title}
-          </option>
-        ))}
-      </select>
-    </label>
+  const { admin } = useRunnerRoot();
+  const [allProjects, setAllProjects] = useState(false);
+  const all = admin && allProjects && !agent;
+  const filter = admin && !agent && (
+    <button
+      type="button"
+      aria-pressed={all}
+      className={filterChip}
+      onClick={() => setAllProjects(!all)}
+    >
+      All projects
+    </button>
   );
-  // One project: its agents, with the picker beside New agent. An agent's
-  // own page has a link back instead of the picker.
-  if (project) return <AgentsPage toolbar={agent ? undefined : picker} />;
-  return (
-    <div className="grid gap-4">
-      {picker}
-      <p className="text-sm text-fg-muted">
-        Choose a project to create an agent or review its proposals.
-      </p>
-      {/* Every project, so agents on a runner turned off for theirs show a warning. */}
-      <OrgAgents status={status} projects={projects} />
-    </div>
-  );
+  if (all) return <OrgAgents status={status} projects={projects} filters={filter} />;
+  if (!project)
+    return <Problem>Choose a project in the workspace switcher to see its agents.</Problem>;
+  return <AgentsPage projectRef={project} toolbar={filter} />;
 }
 
-export function OrgAgents({ status, projects }: { status: RunnerStatus; projects: Project[] }) {
+export function OrgAgents({
+  status,
+  projects,
+  filters,
+}: {
+  status: RunnerStatus;
+  projects: Project[];
+  filters?: ReactNode;
+}) {
   const { root, roots, href } = useRunnerRoot();
   // Several runners: this runner's agents; an agent of no runner shows under the first.
   const placed = (agent: Agent) => placement(({ key }) => key === agent.group_id, root, roots);
@@ -104,6 +95,7 @@ export function OrgAgents({ status, projects }: { status: RunnerStatus; projects
           .reduce((sum, item) => sum + Number(item.cost_usd), 0);
         return {
           id: agent.id,
+          values: [agent.name, project.title, sentenceCase(agent.status), null, null, total],
           cells: [
             <div className="grid justify-items-start gap-1">
               <RunnerLink className={textLink} to={`/runner/agents/${project.slug}/${agent.id}`}>
@@ -133,10 +125,12 @@ export function OrgAgents({ status, projects }: { status: RunnerStatus; projects
   return (
     <div className="grid gap-3">
       <Problem>{failure && runnerError(failure)}</Problem>
+      {!rows.length && filters}
       {rows.length ? (
         <Rows
           label="Organization agents"
-          stackOnMobile
+          table={{ filterColumns: ['Status'] }}
+          filters={filters}
           columns={['Agent', 'Project', 'Status', 'Environment', 'Connections', 'Today’s spend']}
           rows={rows}
         />

@@ -401,6 +401,7 @@ run "runner" {
         { name: 'RUNNER_RETENTION_ARCHIVE_STORE', value: 'gs://runbook-plan-fixture-rb-archives' },
         { name: 'RUNNER_SANDBOX_IMAGE', value: `ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}` },
         { name: 'RUNNER_SANDBOX_APPROVED_IMAGES', value: `ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}` },
+        { name: 'RUNNER_FUNCTION_IMAGES', value: '[]' },
         { name: 'RUNNER_DECISION_GATEWAY_URL', value: 'http://runner-gateway.runbook-runner.svc.cluster.local:8092' },
         { name: 'RUNNER_GKE_WORKER_URL', value: 'http://runner-worker.runbook-runner.svc.cluster.local:8094' },
         { name: 'RUNNER_INSTALL_WORKER_CAPACITY', value: '1' });
@@ -410,6 +411,19 @@ run "runner" {
       const fromApi = structuredClone(gatewayIngress[0]);
       fromApi.from[0].pod_selector[0].match_labels['runbook.dev/process'] = 'api';
       gatewayIngress.unshift(fromApi);
+      // The gateway asks the vault to mint tokens for approved identities.
+      const gateway = expected['kubernetes_network_policy_v1.runner["gateway"]'].spec[0];
+      const vault = expected['kubernetes_network_policy_v1.runner["vault"]'].spec[0];
+      const fromGateway = structuredClone(vault.ingress[0]);
+      fromGateway.from[0].pod_selector[0].match_labels['runbook.dev/process'] = 'gateway';
+      vault.ingress.splice(1, 0, fromGateway);
+      const toVault = structuredClone(gateway.egress[0]);
+      toVault.to[0].pod_selector[0].match_labels['runbook.dev/process'] = 'vault';
+      toVault.ports[0].port = '8091';
+      gateway.egress.splice(1, 0, toVault);
+      const gatewayEnv = expected['kubernetes_manifest.runner["gateway"]'].manifest.spec.template.spec.containers[0].env;
+      gatewayEnv.splice(gatewayEnv.findIndex((item) => item.value === undefined), 0,
+        { name: 'VAULT_URL', value: 'http://runner-vault.runbook-runner.svc.cluster.local:8091' });
       const vaultEnv = expected['kubernetes_manifest.runner["vault"]'].manifest.spec.template.spec.containers[0].env;
       vaultEnv.push({ name: 'RUNNER_DB_POOL_SIZE', value: '4' });
       vaultEnv.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
@@ -435,6 +449,23 @@ run "runner" {
       const scheduler = prior.find(({ expression }) => expression.includes('schedulerName'));
       scheduler.expression = scheduler.expression.replace("== 'default-scheduler'",
         "in ['default-scheduler', 'gke.io/optimize-utilization-scheduler']");
+      expected['kubernetes_limit_range_v1.sandbox[0]'].spec[0].limit[0].min.memory = '512Mi';
+      // Compare all legacy admission rules after unwrapping their function
+      // predicate, and check that the new branch has its own stage and limits.
+      const functionPod = "(has(object.metadata.labels) && 'runbook.dev/function' in object.metadata.labels && object.metadata.labels['runbook.dev/function'] == 'true')";
+      const agentPrefix = `${functionPod} || (`;
+      const functionPrefix = `!${functionPod} || (`;
+      const switchGuard = `request.operation == 'CREATE' || (${functionPod}) == (has(oldObject.metadata.labels) && 'runbook.dev/function' in oldObject.metadata.labels && oldObject.metadata.labels['runbook.dev/function'] == 'true')`;
+      const current = actual['kubernetes_manifest.sandbox_policy[0]'].manifest.spec;
+      assert.equal(current.validations.filter(({ expression }) => expression === switchGuard).length, 1);
+      const functionRules = current.validations.filter(({ expression }) => expression.startsWith(functionPrefix));
+      assert.ok(functionRules.some(({ expression }) => expression.includes("c.name == 'function-stage'")));
+      assert.ok(functionRules.some(({ expression }) => expression.includes("quantity('512Mi')")));
+      current.validations = current.validations
+        .filter(({ expression }) => expression !== switchGuard && !expression.startsWith(functionPrefix))
+        .map((rule) => rule.expression.startsWith(agentPrefix)
+          ? { ...rule, expression: rule.expression.slice(agentPrefix.length, -1) }
+          : rule);
     }
     assert.deepEqual(actual, expected);
   }
@@ -647,7 +678,7 @@ run "vertex_${enabled}" {
   assert.equal(resources['google_dns_managed_zone.runner_googleapis[0]'].visibility, 'private');
   const network = readFileSync(join(tfDir, 'runner-network.tf'), 'utf8');
   assert.match(network, /"199\.36\.153\.4\/30"\s*=\s*443/);
-  assert.match(network, /for_each\s*=\s*contains\(local\.runner_google_identities, each\.key\) \? merge\(local\.runner_google_cidrs/);
+  assert.match(network, /for_each\s*=\s*merge\(\s*contains\(local\.runner_google_identities, each\.key\) \? merge\(local\.runner_google_cidrs/);
   assert.match(iam, /runner_google_identities\s*=.*toset\(\["api", "vault", "bootstrap"\]\)/);
 });
 

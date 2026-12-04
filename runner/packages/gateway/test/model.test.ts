@@ -122,8 +122,16 @@ it('reserves the full prompt through release renewal and scans only substantial 
   const route = modelRoute({ role: 'gateway', listen: { host: '', port: 0 }, urls: { api: 'http://fixture' },
     inboundTokens: {}, outboundTokens: {} }, { verifyCapability: async () => claims }, store, await loadRedaction(), true);
   const reserves: number[] = [];
+  const verified: unknown[] = [];
+  let completedVerification = false;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-    if (url.endsWith('/model/profile')) return Response.json({ ...profile, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 20 });
+    if (url.endsWith('/model/profile')) return Response.json({ ...profile, verification: 'profile-revision', cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 20 });
+    if (url.endsWith('/model/verified')) {
+      verified.push(JSON.parse(String(init.body)));
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      completedVerification = true;
+      return new Response(null, { status: 204 });
+    }
     if (url.endsWith('/ledger/reserve')) {
       const { amount_usd } = JSON.parse(String(init.body));
       reserves.push(amount_usd);
@@ -151,6 +159,8 @@ it('reserves the full prompt through release renewal and scans only substantial 
   try {
     const initial = await call();
     expect(initial).toContain(text);
+    expect(completedVerification).toBe(true);
+    expect(verified).toEqual([{ capability: 'cap', profile: 'default', verification: 'profile-revision' }]);
     expect(initial).not.toContain('secret_in_model_output');
     store.delete(first.release_id);
     store.put({ ...first, release_id: 'renewed' });
@@ -161,6 +171,7 @@ it('reserves the full prompt through release renewal and scans only substantial 
     const blocked = await call();
     expect(blocked).toContain('secret_in_model_output');
     expect(blocked).not.toContain(secret);
+    expect(verified).toHaveLength(2);
   } finally {
     upstream.mockRestore();
     vi.unstubAllGlobals();

@@ -351,3 +351,19 @@ it('stops when the minimal failed report is refused too', async () => {
   expect(report).toHaveBeenCalledTimes(2);
   expect(f.calls).toContain('slot.release');
 });
+
+it('releases an ambiguous function claim for operator resolution without sending a fallback report', async () => {
+  const { deps, calls } = fixture();
+  const report = vi.fn(async () => { throw new CoreError(409, 'receipt.outcome_unknown'); });
+  deps.report = report;
+  deps.execute = async (ctx) => {
+    ctx.registerSandbox('sandbox');
+    ctx.sandboxStarted();
+    return { status: 'failed', evidence: [], logs: [], outputs: {},
+      function: { protocol_version: 1, failure: 'process_exit' } };
+  };
+  expect(await runClaim({ step_run_id: 'step', slot_id: 'slot', kind: 'function' },
+    deps, new AbortController().signal)).toBe(false);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(calls.slice(-3)).toEqual(['sandbox.destroy', 'core.release', 'slot.release']);
+});

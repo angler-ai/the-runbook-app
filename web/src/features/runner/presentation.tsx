@@ -1,3 +1,4 @@
+import { DataTable, type DataTableProps } from '../../ui/lists/DataTable';
 import { useQuery } from '@tanstack/react-query';
 import { fromBase64Url } from './encoding';
 import type { ReactNode } from 'react';
@@ -11,7 +12,7 @@ export function projectAllowed(status: RunnerStatus | undefined, projectId?: str
   return Boolean(
     projectId &&
     status?.install_id &&
-    status.groups.some((group) => group.projects.includes(projectId)),
+    status.groups.some((group) => group.all_projects || group.projects.includes(projectId)),
   );
 }
 
@@ -110,12 +111,26 @@ export function Rows({
   columns,
   rows,
   stackOnMobile = false,
+  table,
+  filters,
 }: {
   label: string;
   columns: string[];
-  rows: { id: string; cells: ReactNode[] }[];
+  rows: DataTableProps['rows'];
+  table?: true | Omit<DataTableProps, 'rows' | 'columns' | 'label' | 'filters'>;
+  filters?: ReactNode;
   stackOnMobile?: boolean;
 }) {
+  if (table || filters)
+    return (
+      <DataTable
+        label={label}
+        columns={columns}
+        rows={rows}
+        filters={filters}
+        {...(table === true ? {} : table)}
+      />
+    );
   if (!rows.length) return <p className="text-fg-muted">Nothing to show yet.</p>;
   return (
     <div className="overflow-x-auto rounded-lg border border-border bg-surface">

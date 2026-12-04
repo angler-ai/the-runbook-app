@@ -1,3 +1,4 @@
+import { FunctionPolicy } from '../functions/FunctionPolicy';
 import { GitStatusSection } from '../git/GitStatusSection';
 import { useMemo, useState } from 'react';
 import { useParams } from '@tanstack/react-router';
@@ -155,6 +156,11 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           />
         </section>
         <GitStatusSection key={currentProject.id} project={currentProject.id} />
+        <FunctionPolicy
+          key={currentProject.id}
+          project={currentProject.id}
+          canManage={canManage && hasProjectAdminScope}
+        />
         <div className="rounded-lg border border-border bg-surface p-6">
           <SlackSection projectRef={currentProject.slug} />
         </div>

@@ -128,3 +128,20 @@ fn oversized_input_is_refused_before_parsing() {
         serde_json::from_slice(&runbook_web_wasm::call(b"outline", &vec![b' '; limit])).unwrap();
     assert_eq!(out["error"]["code"], "abi.invalid_input");
 }
+
+#[test]
+fn function_validation_and_outline_use_the_shared_compiler() {
+    let source = "metadata: {id: inline}\nspec:\n  steps:\n    - id: transform\n      environment: tools\n      run: {runtime: 'python@3.13', script: pass, inputs: {n: {type: integer}}}\n      with: {n: wrong}\n";
+    let request = serde_json::json!({"source": source}).to_string();
+    let result: serde_json::Value =
+        serde_json::from_slice(&runbook_web_wasm::call(b"validate", request.as_bytes())).unwrap();
+    assert_eq!(result["ok"]["diagnostics"][0]["code"], "data.type_error");
+    let result: serde_json::Value =
+        serde_json::from_slice(&runbook_web_wasm::call(b"outline", request.as_bytes())).unwrap();
+    let task = &result["ok"]["outline"]["steps"][0];
+    assert!(task["actor"].is_null());
+    assert_eq!(
+        task["function"],
+        serde_json::json!({"runtime":"python@3.13","environment":"tools"})
+    );
+}

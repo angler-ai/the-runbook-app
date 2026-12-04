@@ -198,6 +198,10 @@ are read-only; when you run runbooks, use the tools and commands above.
 
 | MCP tool | CLI command | Notes |
 | --- | --- | --- |
+| `list_functions` | `runbook function list --project <p> --json` | Latest project function versions. |
+| `get_function` | `runbook function get <name> --project <p> [--version <n>] --json` | Source and version metadata. The MCP result includes the ETag for updates. |
+| `list_function_versions` | `runbook function versions <name> --project <p> [--before <n>] --json` | Immutable versions, newest first. |
+| `push_function` | `runbook function push <file> --project <p> --json` | Save Python or TypeScript source to the library. MCP accepts bounded source and requires the head ETag for updates. |
 | `list_skills` | `runbook skill list --project <p> --all --json` | Every skill version with its hash, files and runbook usages (`runbook_id`, `step_ids`). Without `--all` the CLI reads one page (`--limit`, `--cursor`). |
 | `get_skill` | `runbook skill pull <name>[@version] --project <p> --json` | MCP reads one version by its hash; the CLI writes the files to a folder. |
 
@@ -343,3 +347,21 @@ The CLI reads a hidden prompt or stdin, seals the value locally and sends only
 the sealed blob. Pass `--pin <fingerprint>` to require a trusted ingest-key
 fingerprint from the vault operator. When metadata creation produced a
 proposal, approve it first and use the resulting credential ID.
+
+## Project functions
+
+The PostgreSQL project function library is available through the CLI.
+
+- `runbook function push <file> [--project <p>] [--json]` uploads a UTF-8 `.py` or `.ts` file. The filename stem sets the library name. The CLI reads the current head for conditional updates and sends an idempotency key.
+- `runbook function list [--project <p>] [--json]` lists current project functions.
+- `runbook function get <name> [--version <n>] [--project <p>] [--json]` reads the current or selected version. The default output is exact source.
+- `runbook function versions <name> [--before <n>] [--limit <n>] [--project <p>] [--json]` lists one page of immutable versions. Use the response's `next_before` value with `--before` to continue.
+- `runbook function usage <name> [--project <p>] [--json]` lists the runbook versions and steps that use a function.
+
+On a capable PostgreSQL server, `runbook sync push` submits local function and skill dependencies in the same request as the runbooks. A dry run reports validation separately from publication blockers. A blocked push can be staged for review and retried with `--retry-batch` after the runner and pins are available. Registered Git targets read files from the submitted commit. Cloudflare supports YAML-only sync and resolves skills from the project library.
+
+Native agent steps with `idempotency_key` are blocked in v0.2.4. The native
+agent directory cannot prove that all configured tool and network mutations
+go through the receipt gate. Put the mutation in a function step with an
+`idempotency_key` and a reviewed write connection. The function SDK records
+the gateway exchange ID and provider reference after the provider confirms.

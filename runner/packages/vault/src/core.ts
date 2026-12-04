@@ -13,6 +13,7 @@ import {
 import { hasGrantPolicy } from '@runbook/runner-shared/capability';
 import { CoreError, coreJson } from '@runbook/runner-shared/core-client';
 import { JwksCache, JwtError, verifyJwt } from '@runbook/runner-shared/jwt';
+import type { BeginExchange, ConfirmExchange } from '@runbook/runner-shared/gateway-operation';
 import { VaultError } from './errors.ts';
 
 /** The longest a grant may still have to run: one lease plus clock skew. */
@@ -104,6 +105,22 @@ export class CoreGrants {
     } catch (e) {
       if (e instanceof JwtError) throw new VaultError(502, 'release.invalid_grant', 'the core returned a grant that does not verify');
       throw e;
+    }
+  }
+
+  /** Core owns the durable transition. Never retry an uncertain send acknowledgement. */
+  async exchange(claim: GrantClaims, action: 'send' | 'confirm', data: BeginExchange | ConfirmExchange) {
+    try {
+      return await coreJson<{ exchange_id: string } | undefined>(
+        { baseUrl: this.o.baseUrl, token: this.o.releaseToken, fetch: this.o.fetch },
+        'POST', `/v1/step-runs/${encodeURIComponent(claim.sub)}/function-receipt/${action}`,
+        { claim: { id: claim.claim_id, generation: claim.generation }, ...data },
+      );
+    } catch (error) {
+      if (error instanceof CoreError && error.status >= 400 && error.status < 500) {
+        throw new VaultError(403, 'receipt.denied', 'the operation receipt is unavailable');
+      }
+      throw new VaultError(503, 'receipt.unavailable', 'the operation receipt is unavailable');
     }
   }
 

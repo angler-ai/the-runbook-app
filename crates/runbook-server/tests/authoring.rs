@@ -1299,3 +1299,302 @@ async fn sync_dry_run_needs_only_read_access() {
 
 #[path = "authoring/git_sync.rs"]
 mod git_sync;
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn function_routes_scope_reads_and_keep_draft_test_admission_browser_only() {
+    use runbook_api::router::Router;
+    use runbook_core::function_store::{FunctionPolicy, FunctionStore};
+    use runbook_server::{
+        backends::{PostgresBackends, router_config},
+        config::ServerConfig,
+    };
+
+    with_api(async |api, db| {
+        let config =
+            ServerConfig::new(db.config().clone(), "https://runbook.test", "127.0.0.1:0").unwrap();
+        let router = Router::new(
+            PostgresBackends::new(
+                &config,
+                std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+                None,
+            ),
+            router_config(&config),
+        );
+        let home = project(1);
+        let library = format!("/v1/projects/{home}/functions");
+        let store = api.factory.scoped(TenantScope {
+            org_id: org(),
+            project_id: home.clone(),
+        });
+        store
+            .set_function_policy(
+                0,
+                FunctionPolicy {
+                    enabled: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let list = router
+            .handle(req("GET", &library, Value::Null, 901, 1, None, None))
+            .await;
+        assert_eq!(list.status, 200, "{}", list.body);
+        assert_eq!(list.body, json!({"items":[]}));
+        let foreign = router
+            .handle(req("GET", &library, Value::Null, 902, 3, None, None))
+            .await;
+        assert_eq!(foreign.status, 403, "{}", foreign.body);
+        for who in [1, 2] {
+            let test = router
+                .handle(req(
+                    "POST",
+                    &format!("/v1/projects/{home}/function-tests"),
+                    json!({}),
+                    904,
+                    who,
+                    Some("test"),
+                    None,
+                ))
+                .await;
+            assert_eq!(test.status, 403, "{}", test.body);
+            assert_eq!(test.body["code"], "auth.browser_session_required");
+        }
+        let settings = router
+            .handle(req(
+                "PUT",
+                &format!("/v1/projects/{home}/function-policy"),
+                json!({}),
+                905,
+                1,
+                None,
+                Some("\"function-policy-1\""),
+            ))
+            .await;
+        assert_eq!(settings.body["code"], "auth.browser_session_required");
+        let invalid = router
+            .handle(req(
+                "POST",
+                &library,
+                json!({"path":"demo.ts","source":"export const x = 1;"}),
+                906,
+                2,
+                Some("upload"),
+                None,
+            ))
+            .await;
+        assert_eq!(invalid.status, 422, "{}", invalid.body);
+        assert_eq!(invalid.body["code"], "spec.function_contract_header");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn git_sync_local_skill_dry_run_and_dependency_only_publication() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use runbook_core::{
+        authoring::hex,
+        git_sync::{GitMutationContext, GitPolicyStore},
+        skills::{SkillFile, build_bundle},
+    };
+
+    with_api(async |api, _| {
+        api.factory
+            .set_git_policy(
+                &org(),
+                GitMutationContext {
+                    directory_revision: api.directory.snapshot(&org()).await.unwrap().revision,
+                    actor: GitActor {
+                        kind: "human".into(),
+                        id: "fixture".into(),
+                    },
+                    now_ms: 1,
+                },
+                0,
+                GitPublishMode::Off,
+            )
+            .await
+            .unwrap();
+        let store = api.factory.scoped(TenantScope {
+            org_id: org(),
+            project_id: project(1),
+        });
+        let api = api.with_function_registry(runbook_core::runners::no_install());
+        let path = format!("/v1/projects/{}/sync", project(1));
+        let yaml = source("demo")
+            .replace("  steps:", "  skills: {check: ./skills/check}\n  steps:")
+            .replace(
+                "      title: Do work",
+                "      title: Do work\n      skill: check",
+            );
+        let push = async |n, body: &str, dry_run| {
+            let skill = SkillFile {
+                path: "SKILL.md".into(),
+                content: format!("---\nname: check\ndescription: Check\n---\n{body}\n")
+                    .into_bytes(),
+            };
+            let digest = hex(&build_bundle(std::slice::from_ref(&skill), 1000)
+                .unwrap()
+                .hash);
+            let body = json!({
+                "files":[{"path":"demo.yaml","source":yaml}],
+                "dependencies":[{"kind":"skill","path":"skills/check","digest":digest,
+                    "files":[{"path":skill.path,"content":STANDARD.encode(skill.content)}]}],
+                "dry_run":dry_run,
+            });
+            api.handle_git(&req(
+                "POST",
+                &path,
+                body,
+                n,
+                1,
+                Some(&format!("git-{n}")),
+                None,
+            ))
+            .await
+        };
+        let dry = push(910, "first", true).await;
+        assert_eq!(dry.status, 200, "{}", dry.body);
+        assert_eq!(dry.body["runbooks"][0]["action"], "create");
+        assert_eq!(dry.body["blockers"], json!([]));
+        assert!(store.catalog().latest_skills().await.unwrap().is_empty());
+        assert!(store.catalog_runbooks().await.unwrap().is_empty());
+
+        let first = push(911, "first", false).await;
+        assert_eq!(first.status, 200, "{}", first.body);
+        assert_eq!(first.body["runbooks"][0]["runbook_version"], 1);
+        let before = store
+            .catalog()
+            .latest_skills()
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+
+        let dry = push(912, "second", true).await;
+        assert_eq!(dry.body["runbooks"][0]["action"], "update", "{}", dry.body);
+        assert_eq!(
+            dry.body["dependencies"]["skills"][0]["previous_head"],
+            hex(&before.hash)
+        );
+        assert_eq!(
+            store.catalog().latest_skills().await.unwrap()[0].hash,
+            before.hash
+        );
+
+        let edited = push(913, "second", false).await;
+        assert_eq!(edited.status, 200, "{}", edited.body);
+        assert_eq!(edited.body["runbooks"][0]["runbook_version"], 2);
+        assert_ne!(
+            store.catalog().latest_skills().await.unwrap()[0].hash,
+            before.hash
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn git_stages_function_source_without_a_runner_even_when_auto_publish_is_enabled() {
+    use runbook_core::function_store::{FunctionPolicy, FunctionStore};
+
+    if std::env::var_os("RUNBOOK_FUNCTION_NODE26").is_none() {
+        eprintln!("Skipping Git function staging: RUNBOOK_FUNCTION_NODE26 is unset");
+        return;
+    }
+    with_api(async |api, _| {
+        use runbook_core::git_sync::{GitMutationContext, GitPolicyStore};
+        api.factory.set_git_policy(&org(), GitMutationContext {
+            directory_revision: api.directory.snapshot(&org()).await.unwrap().revision,
+            actor: GitActor { kind: "human".into(), id: "fixture".into() },
+            now_ms: 1,
+        }, 0, GitPublishMode::Off).await.unwrap();
+        let scope = TenantScope { org_id: org(), project_id: project(1) };
+        let store = api.factory.scoped(scope.clone());
+        store.set_function_policy(0, FunctionPolicy { enabled: true, ..Default::default() }).await.unwrap();
+        let api = api.with_function_registry(runbook_core::runners::no_install());
+        let yaml = json!({
+            "apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"example","title":"Example"},
+            "spec":{"steps":[{"id":"check","run":{"runtime":"node@26","script":"console.log(JSON.stringify({outputs:{}}));"}}]}
+        }).to_string();
+        let push = api.handle_git(&req("POST", &format!("/v1/projects/{}/sync",scope.project_id),
+            json!({"files":[{"path":"example.yaml","source":yaml}],"dependencies":[]}),
+            952, 1, Some("stage-unrunnable-function"), None)).await;
+        assert_eq!(push.status, 200, "{}", push.body);
+        assert_eq!(push.body["state"], "pending");
+        let batch = push.body["batch_id"].as_str().unwrap();
+        let review = api.handle_git(&req("GET", &format!("/v1/projects/{}/git/reviews/{batch}",scope.project_id),
+            Value::Null, 953, 1, None, None)).await;
+        assert_eq!(review.status, 200, "{}", review.body);
+        assert_eq!(review.body["blockers"][0]["next_action"], "attach_native_runner");
+        let principal = api.credentials.find_by_hash(&secret_hash(&token(1))).await.unwrap().unwrap();
+        let mut approve = req("POST", &format!("/v1/projects/{}/git/reviews/{batch}/decision",scope.project_id),
+            json!({"decision":"approve","reason":null}),954,1,Some("approve-unrunnable-function"),review.etag.as_deref());
+        approve.credential = Some(runbook_api::Credential::Session(runbook_api::ResolvedSession {
+            auth_user_id:"git-reviewer".into(),email:"git-review@example.test".into(),email_verified:true,name:None,picture_url:None,
+            session_id:"git-review-session".into(),expires_at_ms:i64::MAX,mfa_verified_at:None,mfa_method:None,
+            mfa_enrolled:None,principal:Some(Box::new(principal)),scopes:None,
+        }));
+        let blocked = api.handle_git(&approve).await;
+        assert_eq!(blocked.status,409,"{}",blocked.body);
+        assert_eq!(blocked.body["code"],"function.git_review_requires_pins");
+        assert!(store.catalog_runbooks().await.unwrap().is_empty());
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn git_proposal_persists_exact_dependency_bytes_without_moving_library_heads() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use runbook_core::git_sync::{GitMutationContext, GitPolicyStore};
+
+    with_api(async |api, _| {
+        api.factory.set_git_policy(&org(), GitMutationContext {
+            directory_revision: api.directory.snapshot(&org()).await.unwrap().revision,
+            actor: GitActor { kind: "human".into(), id: "fixture".into() },
+            now_ms: 1,
+        }, 0, GitPublishMode::Off).await.unwrap();
+        let api = api.with_function_registry(runbook_core::runners::no_install());
+        let project = project(1);
+        let initial = source("demo");
+        let staged = api.handle_git(&req("POST", &format!("/v1/projects/{project}/sync"),
+            json!({"files":[{"path":"demo.yaml","source":initial}],"commit_sha":"c".repeat(40),
+                "target":{"repository_key":"github.com/example/runbooks","branch":"main","folder":"runbooks/app"}}),
+            960, 1, Some("publish-baseline"), None)).await;
+        assert_eq!(staged.status, 200, "{}", staged.body);
+        let rb = staged.body["runbooks"][0]["runbook_id"].as_str().unwrap();
+        let version = api.handle(req("GET", &format!("/v1/runbooks/{rb}/versions/1"),
+            Value::Null, 961, 1, None, None)).await;
+        let proposed = initial.replace("  steps:", "  skills: {check: ./skills/check}\n  steps:")
+            .replace("      title: Do work", "      title: Do work\n      skill: check");
+        let attachments = json!([
+            {"path":"skills/check/SKILL.md","base_digest":"a".repeat(64),
+                "content":STANDARD.encode("---\nname: check\ndescription: Check\n---\nCheck this.\n")},
+            {"path":"skills/check/assets/binary","base_digest":null,"content":STANDARD.encode([0, 255, 10])}
+        ]);
+        let path = format!("/v1/runbooks/{rb}/git/proposals");
+        let submit = |dependencies: Value, n| req("POST", &path, json!({
+            "source":{"kind":"managed","source":proposed},"summary":"Attach a skill",
+            "dependencies":dependencies,
+        }), n, 1, Some(if n == 962 { "invalid-attachment" } else { "valid-attachment" }),
+            version.etag.as_deref());
+        let mut invalid = attachments.clone();
+        invalid[1]["path"] = json!("skills/check/../outside");
+        assert_eq!(api.handle_git(&submit(invalid, 962)).await.status, 422);
+        let mut missing = attachments.clone();
+        missing[1].as_object_mut().unwrap().remove("base_digest");
+        assert_eq!(api.handle_git(&submit(missing, 965)).await.status, 422);
+        let proposal = api.handle_git(&submit(attachments.clone(), 963)).await;
+        assert_eq!(proposal.status, 201, "{}", proposal.body);
+        let id = proposal.body["proposal_id"].as_str().unwrap();
+        let work = api.handle_git(&req("GET", &format!("{path}/{id}"), Value::Null, 964, 1, None, None)).await;
+        assert_eq!(work.status, 200, "{}", work.body);
+        assert_eq!(work.body["source"], proposed);
+        assert_eq!(work.body["dependencies"], attachments);
+        let store = api.factory.scoped(TenantScope {org_id:org(), project_id:project});
+        assert!(store.catalog().latest_skills().await.unwrap().is_empty());
+    }).await;
+}

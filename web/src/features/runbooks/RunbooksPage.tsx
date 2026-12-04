@@ -43,6 +43,7 @@ import {
   type SortKey,
 } from './catalog';
 import { useRunbookCatalog } from './hooks';
+import { useTablePreference } from '../../ui/lists/DataTable';
 import { RunbookList, type RunbookLinks } from './RunbookList';
 import { RunbooksEmpty } from './RunbooksEmpty';
 
@@ -100,11 +101,11 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
   const project = resolveProject(projectRef);
   const { canWrite } = editorPermissions(useMe().data?.credential.scopes);
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useTablePreference<string>('runbooks.query', '');
   const [q, flushQ] = useDebounced(search.trim(), 250);
-  const [tags, setTags] = useState<string[]>([]);
-  const [health, setHealth] = useState<HealthFilter>('all');
-  const [sort, setSort] = useState<SortKey>('recent');
+  const [tags, setTags] = useTablePreference<string[]>('runbooks.tags', []);
+  const [health, setHealth] = useTablePreference<HealthFilter>('runbooks.health', 'all');
+  const [sort, setSort] = useTablePreference<SortKey>('runbooks.sort', 'recent');
   const searchRef = useRef<HTMLInputElement>(null);
   const countsNoteId = useId();
 
@@ -401,6 +402,11 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
               ) : (
                 <RunbookList
                   rows={visible}
+                  cursor={{
+                    hasMore,
+                    loading: catalog.isFetchingNextPage,
+                    loadMore: () => void catalog.fetchNextPage(),
+                  }}
                   links={links}
                   canWrite={canWrite}
                   onNavigate={(href) => void navigate({ to: href })}
@@ -427,7 +433,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
                     · ↑↓ to move, Enter to open, / to search
                   </span>
                 </p>
-                {hasMore ? (
+                {hasMore && !visible.length ? (
                   <Button
                     variant="secondary"
                     size="sm"

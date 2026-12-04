@@ -58,9 +58,14 @@ export const INTERNAL_ROUTES: readonly InternalRoute[] = [
   { process: 'api', method: 'POST', path: '/internal/transcripts', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/ledger/reserve', callers: ['gateway', 'sandbox-ctl', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/ledger/settle', callers: ['gateway', 'sandbox-ctl', 'anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/functions/catalog', callers: ['sandbox-ctl'] },
+  { process: 'api', method: 'POST', path: '/internal/functions/environment', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/compute/rates', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/sandboxes/{sandbox_id}/meter', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/compute/probe-alert', callers: ['sandbox-ctl'] },
+  { process: 'sandbox-ctl', method: 'GET', path: '/internal/functions/capabilities', callers: ['worker'] },
+  { process: 'sandbox-ctl', method: 'POST', path: '/internal/functions', callers: ['worker'] },
+  { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/function', callers: ['worker'] },
   { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes', callers: ['worker', 'anthropic'] },
   { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/renew', callers: ['worker', 'anthropic'] },
   { process: 'sandbox-ctl', method: 'POST', path: '/internal/sandboxes/{id}/exec', callers: ['worker', 'anthropic'] },
@@ -69,6 +74,7 @@ export const INTERNAL_ROUTES: readonly InternalRoute[] = [
   { process: 'sandbox-ctl', method: 'DELETE', path: '/internal/sandboxes/{id}', callers: ['worker', 'anthropic'] },
   // The Anthropic Runner (design §5.3). `anthropic` acts for the install's Anthropic runner.
   { process: 'api', method: 'POST', path: '/internal/anthropic/step', callers: ['anthropic'] },
+  { process: 'api', method: 'POST', path: '/internal/anthropic/model/verified', callers: ['anthropic'] },
   { process: 'api', method: 'PUT', path: '/internal/anthropic/agents/{agent_version_id}', callers: ['anthropic'] },
   { process: 'api', method: 'PUT', path: '/internal/anthropic/environments/{environment_version_id}', callers: ['anthropic'] },
   { process: 'api', method: 'GET', path: '/internal/anthropic/environments/pending', callers: ['anthropic'] },
@@ -122,6 +128,8 @@ export interface EgressPolicy {
   destructive: boolean;
   layers: readonly Record<string, 'read' | 'write'>[];
   credentialLabels: Record<string, Label>;
+  bindingHashes?: Record<string, string>;
+  connectionNames?: Record<string, string>;
   /** Credentials whose real value may go into the sandbox environment (a `secret` with `env_value` on the agent's binding). */
   envValues?: string[];
 }
@@ -237,6 +245,7 @@ export interface MaterialPush {
   step_run_id: string;
   credential_id: string;
   delivery: Delivery;
+  credential_type?: string;
   /** The credential's destination binding (canonical form; see binding.ts). */
   binding: Record<string, unknown>;
   material: ReleaseMaterial;
@@ -269,6 +278,7 @@ export interface SandboxListenerRequest {
   capability: string;
   sandbox_id: string;
   listen_host?: string;
+  function_egress?: { host: string; label: 'read' | 'write' }[] | null;
 }
 export interface SandboxListenerResponse {
   proxy_url: string;
@@ -285,7 +295,7 @@ export interface AdmissionRequest {
   free_slots: number;
 }
 export interface AdmissionResponse {
-  items: { step_run_id: string; slot_id: string; kind?: 'step' | 'decision' }[];
+  items: { step_run_id: string; slot_id: string; kind?: 'step' | 'decision' | 'function' }[];
 }
 export interface ReserveRequest {
   minimum_usd?: number;
@@ -293,6 +303,7 @@ export interface ReserveRequest {
   capability: string;
   amount_usd: number;
   kind: 'model' | 'compute';
+  function_hold?: { vcpu_seconds: number; gib_seconds: number };
 }
 export interface ReserveResponse {
   amount_usd?: number;

@@ -1,0 +1,249 @@
+---
+title: Functions in the app
+description: The project function library, publish review, draft test runs, Git sync, and what happens with no runner attached.
+sidebar:
+  order: 12
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The project function library holds reusable Python and TypeScript files for
+[function steps](/language/functions/). It sits next to Runbooks and Skills
+in the project. Publishing a runbook pins the exact function version,
+runtime, and image digest, so a later library edit never changes a published
+runbook.
+
+This page covers the self-hosted PostgreSQL edition. On the Cloudflare
+edition, function library, policy, test, usage, artifact, and receipt routes
+return HTTP 501 with code `edition.unsupported`. The same code rejects a
+publish whose source contains a function step or a step idempotency key, and
+a Google identity connection change.
+
+## Turn functions on
+
+Open **Project settings, then Functions**. A project admin can:
+
+1. Enable the beta for the project.
+2. Attach a native runner group for execution. You can enable authoring
+   before you attach a group.
+3. Set **Who can publish functions**. The default is **Project admins**.
+   The other choice is **Project editors and admins with publish access**.
+
+Saving settings needs an admin browser session. Changing the policy needs
+the same MFA step-up as other protected writes. Authoring write access lets
+you save library versions. It does not grant runbook publish rights. A saved
+version is available for review and pinning. It has no effect on published
+runbooks.
+
+Disabling the beta blocks new admissions, invalidates pending reviews, and
+stops active function leases. Published versions stay visible and fail
+closed with a reason until you restore an eligible runner and policy.
+
+## The Functions pages
+
+Open **Functions** in the project navigation, right after **Skills**. The
+list shows name, runtime, latest version, used-by count, last change,
+author, and status. Status reads **Not used** or **Used by N published
+runbooks**. The count covers distinct visible published runbooks that pin
+any version. Open a function to see its editor and history.
+
+Choose **New function**, then Python or TypeScript. You get a working starter
+template with that language contract header. See [The contract
+header](/language/functions/#the-contract-header).
+
+In the empty state, the page explains that a function is reusable Python or
+TypeScript with typed inputs and outputs.
+
+### Edit a function
+
+The editor uses a wide code pane and a narrow details pane. The side panel
+shows typed inputs and outputs, allowed project connections with their
+labels, the runtime family, the selected or default runtime version, and the
+effective limits where available. The panel edits the source header and
+points to invalid fields. Derived values clear while the header is invalid.
+
+- **Save version** and Cmd or Ctrl plus S run the same save. Every save
+  creates an immutable version. Identical bytes at the current head are a
+  no-op and return the current version and digest.
+- The editor guards route changes, version switches, and page unload while
+  you have unsaved changes. It keeps your draft if validation fails or the
+  head moves.
+- Older versions open read-only. Start a new draft from an older version to
+  reuse its source.
+- Diagnostics show which runtime lines pass, so you can pick a compatible
+  version even when the code needs a newer release than the default.
+
+Version history shows author, time, and **Used by** links to the exact
+published runbook versions that pin each version. Links filter by runbook
+read permission. Compare two versions in a side-by-side diff, including
+contract changes.
+
+In the runbook editor, a **Function step** offers **Inline code** or a
+project function. It shows the function name and resolved version inline.
+Selecting it opens the function in a pane beside the runbook. A published
+step opens its pin by default. **Update available** shows the newer version
+and opens its diff before you create an update in the draft. An inline test
+runs that one script with sample values for its declared inputs.
+
+## Publish review
+
+Choose **Review and publish** to see the exact change set:
+
+- Code and contract diffs.
+- The exact function version, runtime release and digest, and environment
+  version.
+- Deprecation warnings.
+- Added, removed, or changed connections, labels, and policy rules. The
+  review shows these even when the YAML is unchanged.
+
+A fresh publish resolves the current library head. Updating an existing pin
+goes through the diff and a fresh review. If the library head, runtime or
+environment resolution, policy, or binding changes after the review opens,
+the review goes stale. Refresh the diff before you publish. Confirming the
+review needs the same MFA step-up as other protected writes. Publishing
+alone runs nothing.
+
+Function-bearing publication needs a first-party human who satisfies the
+project rule. That includes numbered versions, imported snapshots you make
+runnable, and Git promotion. CLI publishers can prepare and inspect a
+review. The decision happens in the web UI. After you publish, **Run
+details** shows function version, runtime release and digest, environment
+version, attempts, compute, and redacted logs. For a keyed step it shows
+**Operation recorded**, **Already recorded**, or **Outcome unknown**, with
+receipt links for authorized operators. See [Operation
+receipts](/operating/receipts/).
+
+## Test runs
+
+Choose **Test run** to execute the current draft, including unsaved changes,
+in a real native sandbox. The schema generates a sample input form with a
+JSON editing option. The app keeps the last sample for that draft in browser
+memory for your session, scoped to you and the project. It clears the sample
+at sign-out and revalidates it after edits.
+
+The result shows validated outputs, redacted logs, duration, exit status or
+a pre-execution denial, and a **Receipts** section:
+
+- **No receipt required** for pure reads without a key.
+- Any blocked write, with the receipt it would require in a published run.
+  The outcome reads unavailable when a write was blocked.
+
+A test creates no production receipt, reserves no production key, and
+reports no simulated provider success.
+
+Rules for tests:
+
+- Browser only. Agents, API tokens, the CLI, MCP, and executable runbook
+  previews cannot start a draft test.
+- The app needs first-party browser sign-in with CSRF protection, project
+  authoring write access, the enabled beta, and a dedicated test claim with
+  a short expiry.
+- Only approved `read` routes are eligible. The app blocks every `write` and
+  `destructive` connection, including for publishers. It shows excluded
+  connections before start and refuses their use at the gateway.
+- Tests count against ordinary sandbox compute, start, and concurrency
+  quotas. The server audits actor, project, draft digest, policy, eligible
+  connection IDs, outcome, and compute. It keeps raw sample inputs out of
+  audit events.
+
+## When there is no runner
+
+With no execution runner, on PostgreSQL you can still create, edit, version,
+validate, diff, and review functions and runbooks. Draft runbooks with
+function steps save and validate. The review shows static diagnostics
+apart from execution eligibility.
+
+**Test run** needs an eligible native runner that serves every required pin.
+So does publishing a runnable function-bearing version, including Git
+promotion and import. Without one:
+
+- **Test run** is disabled with a specific recovery action. Choose **Attach
+  a runner** when there is none. Reconnect the group, or install and approve
+  the missing image, as the message directs. The server rechecks
+  availability at admission.
+- Publishing stays blocked until the runner returns. A missing or ineligible
+  group returns `spec.function_runner_unavailable` at publish, with a
+  recovery action. Already published versions stay visible.
+- A brief outage after publication shows **Waiting for native runner** in
+  the step, within the step and run deadlines.
+
+The Anthropic Runner cannot claim standalone functions. An idempotency-keyed
+agent with external writes also needs the mediated native path in this
+release. In a mixed install, function work goes to the selected native
+group. An agent in the same run keeps its existing runner assignment.
+
+## The CLI
+
+The CLI works against the same scoped API as the app.
+
+```sh
+runbook function push ./functions/normalize.ts --project operations
+runbook function list --project operations
+runbook function versions normalize --project operations
+runbook function get normalize --version 2 --project operations
+runbook function usage normalize --project operations
+```
+
+- `runbook function push` creates the entry or saves a new immutable
+  version. The file name stem sets the default function name. Identical
+  bytes at the head are a no-op. The CLI validates the embedded contract and
+  language syntax before the head moves.
+- `runbook function list` lists the current project versions.
+- `runbook function get` prints source. It defaults to the latest version.
+  Add `--json` for the structured view with version metadata.
+- `runbook function versions` lists immutable versions. Use `--before` and
+  `--limit` to page.
+- `runbook function usage` lists the runbook versions and steps that use the
+  function.
+
+MCP offers `push_function`, `list_functions`, `get_function`, and
+`list_function_versions` on the same scoped API. See the [CLI
+reference](/reference/cli/) and [MCP reference](/reference/mcp/).
+
+## Git sync and proposals
+
+[Git sync](/operating/git-sync/) carries function files with the runbooks
+that reference them. The CLI parses each runbook, collects local function
+references and skill directory targets from nested and cleanup steps, and
+sends canonical relative paths, kind, contents, and digests once per
+distinct path.
+
+- A dry run validates and reports dependency diffs in memory, with no
+  writes. It reports runner and image availability as publication blockers,
+  apart from the validation result.
+- A real push records immutable private candidates, expected library heads,
+  and bindings with the source. The review shows each dependency diff and
+  every affected runbook, including shared-file consumers.
+- Approving moves staged dependency heads, records version and provenance,
+  pins them, promotes runbooks, and writes audit in one catalog transaction.
+  A dependency-only change can create a numbered version when its pin
+  changes. Rejection or failure leaves public heads and runbooks intact.
+- Function-bearing batches need the project function publisher decision,
+  even when your organization allows Git auto-publish. Skill-only updates
+  follow the existing Git approval mode. A CI token can submit a batch. It
+  cannot approve it.
+- **Propose change** shows attached function edits with the YAML. The CLI
+  checks each path against the protected branch tree, then commits all
+  changed paths together through the existing branch and pull request flow.
+  A proposal upload updates no public library head.
+- `sync pull` keeps its published YAML export behavior. Unrelated files
+  outside the batch are ignored.
+
+On Cloudflare, the CLI checks the edition capability before it collects
+dependencies. It rejects a batch with a `.py` or `.ts` function file, a
+function reference, or a function step, with the self-hosted PostgreSQL
+requirement. The API rejects the same content before it stages anything.
+
+<Aside type="note" title="Edition boundary">
+Function steps, the library, draft tests, Google identity, idempotency
+keys, and receipts are self-hosted PostgreSQL features in this release. Keep
+YAML-only sync on Cloudflare as before.
+</Aside>
+
+## Next
+
+- [Function steps](/language/functions/) covers YAML, the contract header,
+  runtimes, and the SDK.
+- [Operation receipts](/operating/receipts/) covers keyed writes, waiting
+  steps, and operator recovery.
+- [Keep runbooks in Git](/operating/git-sync/) covers the base sync flow.

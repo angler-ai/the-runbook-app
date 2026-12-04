@@ -1132,3 +1132,72 @@ async fn git_approval_revalidates_dependencies() {
     })
     .await;
 }
+
+shared_cases!(
+    functions::library_replay_and_pin_retention,
+    functions::fenced_receipt_and_completion
+);
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn function_git_candidates_promote_together() {
+    use runbook_core::{
+        directory::DirectoryStore,
+        git_sync::{GitMutationContext, GitSyncFactory},
+    };
+    use runbook_store_conformance::{directory::user, functions};
+    with_factory(async |f| {
+        let dir = f.fresh_directory();
+        seed_directory(&dir).await;
+        let scope = scope(1);
+        let revision = dir.snapshot(&scope.org_id).await.unwrap().revision;
+        let factory = runbook_store_postgres::PostgresAuthoring::new(f.config.clone());
+        functions::git_candidates_promote_together(
+            &factory.git_scoped(scope),
+            GitMutationContext {
+                directory_revision: revision,
+                actor: runbook_model::GitActor {
+                    kind: "human".into(),
+                    id: user(1).to_string(),
+                },
+                now_ms: 10,
+            },
+            || factory.fail_before_replay(),
+        )
+        .await;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn function_head_cas_and_replay_are_serialized() {
+    use runbook_core::function_store::FunctionStore;
+    use runbook_store_conformance::functions::{replay, upload};
+    with_factory(async |f| {
+        let a = f.fresh_store(scope(1)).await;
+        let b = f.fresh_store(scope(1)).await;
+        let first = upload(1, 1, None);
+        let ra = replay("same-upload", 1);
+        let (left, right) = tokio::join!(
+            a.put_function(first.clone(), &ra),
+            b.put_function(first.clone(), &ra)
+        );
+        assert_eq!(left?, right?);
+        let bar = upload(2, 2, Some(first.entry.version.clone()));
+        let baz = upload(2, 3, Some(first.entry.version.clone()));
+        let rb = replay("bar-upload", 2);
+        let rc = replay("baz-upload", 3);
+        let (left, right) = tokio::join!(a.put_function(bar, &rb), b.put_function(baz, &rc));
+        assert!(left.is_ok() ^ right.is_ok());
+        assert_eq!(
+            left.err().or_else(|| right.err()),
+            Some(StoreError::InvalidBatch("function.head_changed"))
+        );
+        assert_eq!(a.put_function(first.clone(), &ra).await?.entry, first.entry);
+        assert_eq!(a.function_heads().await?[0].entry.version.version, 2);
+        Ok(())
+    })
+    .await;
+}

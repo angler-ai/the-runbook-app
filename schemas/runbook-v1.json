@@ -67,6 +67,17 @@
         "vars": { "$ref": "#/$defs/dataMap" },
         "defaults": { "$ref": "#/$defs/defaults" },
         "skills": { "$ref": "#/$defs/skills" },
+        "functions": {
+          "description": "PostgreSQL only. Maps aliases to normalized project-relative Python or TypeScript paths.",
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": { "$ref": "#/$defs/functionSelectorName" },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 4098,
+            "pattern": "^(?:\\./)?(?:(?!\\.{1,2}/)[^/\\\\:?#%\\u0000-\\u001f\\u007f-\\u009f]+/)*(?!\\.{1,2}\\.(?:py|ts)$)[^/\\\\:?#%\\u0000-\\u001f\\u007f-\\u009f]+\\.(?:py|ts)$"
+          }
+        },
         "agents": { "$ref": "#/$defs/agents" },
         "steps": { "$ref": "#/$defs/body" },
         "finally": { "$ref": "#/$defs/body" },
@@ -123,7 +134,13 @@
       "type": "object",
       "properties": {
         "max_attempts": { "$ref": "#/$defs/positiveU32" },
-        "backoff": { "$ref": "#/$defs/duration" }
+        "backoff": { "$ref": "#/$defs/duration" },
+        "on": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["timeout", "failed", "call_failed"] }
+        }
       },
       "patternProperties": { "^x-": true },
       "additionalProperties": false
@@ -283,6 +300,7 @@
       "allOf": [{ "$ref": "#/$defs/nodeCommon" }],
       "oneOf": [
         { "$ref": "#/$defs/task" },
+        { "$ref": "#/$defs/functionTask" },
         {
           "required": ["steps"],
           "properties": {
@@ -330,7 +348,7 @@
           { "required": ["foreach"] }, { "required": ["loop"] },
           { "required": ["switch"] }, { "required": ["wait"] },
           { "required": ["approval"] }, { "required": ["set"] },
-          { "required": ["end"] }, { "required": ["call"] }
+          { "required": ["end"] }, { "required": ["call"] }, { "required": ["run"] }
         ]
       },
       "properties": {
@@ -352,13 +370,88 @@
         "outputs": { "$ref": "#/$defs/declarations" },
         "evidence": { "$ref": "#/$defs/evidence" },
         "agent": { "$ref": "#/$defs/agent" },
+        "idempotency_key": { "$ref": "#/$defs/operationKey" },
         "connections": {
           "description": "The credentials (by name) this step may use: a narrowing of its runner agent's.",
           "$ref": "#/$defs/strings"
         }
       },
       "if": { "required": ["assignment"], "properties": { "assignment": { "const": "strict" } } },
-      "then": { "required": ["assignee"] }
+      "then": { "required": ["assignee"] },
+      "dependentSchemas": {
+        "idempotency_key": { "properties": { "actor": { "const": "agent" } } }
+      }
+    },
+    "functionName": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f]).*\\S.*$"
+    },
+    "functionSelectorName": {
+      "$ref": "#/$defs/functionName",
+      "not": { "pattern": "\\$\\{\\{" }
+    },
+    "operationKey": {
+      "description": "PostgreSQL only. A literal key or a template evaluated before receipt lookup. Evaluated keys must be 1–128 UTF-8 bytes and contain no control characters.",
+      "type": "string",
+      "anyOf": [
+        { "pattern": "\\$\\{\\{" },
+        { "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$" }
+      ]
+    },
+    "functionTask": {
+      "description": "PostgreSQL only. Runs inline source or an immutable project function version.",
+      "required": ["run"],
+      "not": { "required": ["due_after"] },
+      "properties": {
+        "run": { "$ref": "#/$defs/functionRun" },
+        "environment": { "$ref": "#/$defs/functionSelectorName" },
+        "idempotency_key": { "$ref": "#/$defs/operationKey" },
+        "with": { "$ref": "#/$defs/dataMap" },
+        "outputs": { "$ref": "#/$defs/declarations" },
+        "connections": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/functionName" }
+        },
+        "destructive": { "type": "boolean" },
+        "on_failure": { "enum": ["fail", "continue"] },
+        "labels": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_./-]{0,62}$" },
+          "additionalProperties": { "type": "string", "maxLength": 256 }
+        },
+        "retry": {
+          "description": "More than one effective attempt requires on: [transient] on the step, including when max_attempts is inherited.",
+          "type": "object",
+          "properties": {
+            "max_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "backoff": { "$ref": "#/$defs/duration" },
+            "on": { "const": ["transient"] }
+          },
+          "if": { "required": ["max_attempts"], "properties": { "max_attempts": { "minimum": 2 } } },
+          "then": { "required": ["on"] },
+          "patternProperties": { "^x-": true },
+          "additionalProperties": false
+        }
+      }
+    },
+    "functionRun": {
+      "type": "object",
+      "properties": {
+        "runtime": { "enum": ["python", "python@3.12", "python@3.13", "node", "node@24", "node@26"] },
+        "script": { "type": "string", "pattern": "\\S", "maxLength": 32768 },
+        "function": { "$ref": "#/$defs/functionSelectorName" },
+        "inputs": { "$ref": "#/$defs/declarations" }
+      },
+      "oneOf": [
+        { "required": ["runtime", "script"], "not": { "required": ["function"] } },
+        { "required": ["function"], "not": { "required": ["script"] } }
+      ],
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
     },
     "instructions": {
       "oneOf": [

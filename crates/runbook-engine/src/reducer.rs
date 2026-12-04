@@ -72,6 +72,9 @@ pub fn apply(
             | Event::StepAssigneeResolved { .. }
             | Event::StepBlockedNotificationQueued { .. }
             | Event::AgentTargetResolved { .. }
+            | Event::FunctionSendStarted { .. }
+            | Event::FunctionSendConfirmed { .. }
+            | Event::FunctionOutcomeUnknown { .. }
             | Event::DecisionLeaseEnded { .. }
     ) && envelope.actor != ActorRef::System
     {
@@ -80,14 +83,16 @@ pub fn apply(
     if matches!(
         envelope.event,
         Event::StepReported { .. }
+            | Event::FunctionTransientReported { .. }
             | Event::ChecklistUpdated { .. }
             | Event::ApprovalVoted { .. }
             | Event::SignalReceived { .. }
     ) {
         crate::authorize_at_deadline(state, envelope.at_ms)?;
     }
-    if let Event::StepReported { step_run_id, .. } | Event::ChecklistUpdated { step_run_id, .. } =
-        &envelope.event
+    if let Event::StepReported { step_run_id, .. }
+    | Event::FunctionTransientReported { step_run_id, .. }
+    | Event::ChecklistUpdated { step_run_id, .. } = &envelope.event
     {
         let index = state.step_index(step_run_id)?;
         if state.steps[index]
@@ -896,7 +901,70 @@ pub fn apply(
         Event::StepCostReported {
             step_run_id, cost, ..
         } => crate::runner::cost_reported(&mut next, state, step_run_id, cost)?,
+        Event::FunctionSendStarted { step_run_id } => {
+            let index = state.step_index(step_run_id)?;
+            crate::authorize_at_deadline(state, envelope.at_ms)?;
+            let step = &mut next.steps[index];
+            if step.status != StepStatus::Claimed
+                || step
+                    .deadline_at_ms
+                    .is_some_and(|deadline| deadline <= envelope.at_ms)
+            {
+                return Err(EngineError::new("step.deadline_exceeded"));
+            }
+            step.function_send_deadline_at_ms = step.deadline_at_ms.take();
+        }
+        Event::FunctionSendConfirmed { step_run_id } => {
+            let index = state.step_index(step_run_id)?;
+            let step = &mut next.steps[index];
+            if step.status != StepStatus::Claimed {
+                return Err(EngineError::new("step.not_claimed"));
+            }
+            if let Some(deadline) = step.function_send_deadline_at_ms.take() {
+                step.deadline_at_ms = Some(deadline);
+            }
+        }
+        Event::FunctionOutcomeUnknown { step_run_id } => {
+            let index = state.step_index(step_run_id)?;
+            let step = &mut next.steps[index];
+            if !matches!(step.status, StepStatus::Claimed | StepStatus::Ready) {
+                return Err(EngineError::new("step.not_claimable"));
+            }
+            step.status = StepStatus::Waiting;
+            step.actor = None;
+            step.deadline_at_ms = None;
+            step.function_send_deadline_at_ms = None;
+            step.runner.waiting_reason = Some("receipt.outcome_unknown".into());
+            crate::runner::claim_ended(&mut next, index);
+        }
+        Event::FunctionReceiptResolved { step_run_id } => {
+            if !matches!(envelope.actor, ActorRef::Human { .. }) {
+                return Err(EngineError::new("event.human_actor_required"));
+            }
+            let index = state.step_index(step_run_id)?;
+            let step = &mut next.steps[index];
+            if step.status != StepStatus::Waiting
+                || step.runner.waiting_reason.as_deref() != Some("receipt.outcome_unknown")
+            {
+                return Err(EngineError::new("receipt.invalid_transition"));
+            }
+            step.status = StepStatus::Ready;
+            step.runner.waiting_reason = None;
+            step.agent_notified_attempt = None;
+            step.opened_at_ms = Some(envelope.at_ms);
+            let timeout = state
+                .node(&state.steps[index].step_id)
+                .and_then(|node| node.timeout.as_ref());
+            next.steps[index].deadline_at_ms = timeout
+                .map(|duration| crate::deadline::add(envelope.at_ms, duration.millis))
+                .transpose()?;
+        }
         Event::StepClaimed {
+            step_run_id,
+            agent_version_id,
+            ..
+        }
+        | Event::FunctionRecoveryClaimed {
             step_run_id,
             agent_version_id,
             ..
@@ -986,6 +1054,10 @@ pub fn apply(
         Event::StepReported {
             step_run_id,
             report,
+        }
+        | Event::FunctionTransientReported {
+            step_run_id,
+            report,
         } => {
             if !crate::deadline::open(state) {
                 return Err(EngineError::new("execution.not_running"));
@@ -996,6 +1068,14 @@ pub fn apply(
                 StepStatus::Ready | StepStatus::Claimed
             ) {
                 return Err(EngineError::new("step.not_reportable"));
+            }
+            let transient = matches!(envelope.event, Event::FunctionTransientReported { .. });
+            if transient && (report.status != ReportStatus::Failed
+                || !state.node(&state.steps[index].step_id).is_some_and(|n| {
+                    matches!(&n.kind, runbook_spec::ir::NodeKind::Task(task) if task.function.is_some())
+                }))
+            {
+                return Err(EngineError::new("step.invalid_function_failure"));
             }
             let report = crate::report::validate_work(
                 state
@@ -1024,6 +1104,7 @@ pub fn apply(
                     at_ms: envelope.at_ms,
                     report: report.clone(),
                     timed_out: false,
+                    function_transient: transient,
                 }));
             step.verdict = report.verdict;
             step.outputs = report.outputs;

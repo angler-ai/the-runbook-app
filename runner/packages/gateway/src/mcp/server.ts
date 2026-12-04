@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '@runbook/runner-shared/binding';
+import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
+import type { Exchanges } from '../egress/receipts.ts';
+import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { mintGoogleToken, vaultDispatch } from '../egress/route.ts';
 import { fetchWithTrace, identifier, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -17,6 +23,7 @@ interface ServerSnapshot {
   url: string;
   transport: 'streamable-http' | 'sse';
   credential_id?: string;
+  credential_name?: string;
   oauth?: boolean;
   tools: PinnedTool[];
 }
@@ -27,7 +34,7 @@ interface StepSnapshot {
   servers: ServerSnapshot[];
 }
 
-export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, redaction: Redaction): Route {
+export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, redaction: Redaction, exchangesFor?: (id: string) => Exchanges | undefined): Route {
   return {
     method: 'ALL', path: '/mcp/{step_run_id}', callers: ['worker', 'anthropic'],
     async handle({ params, body, request, runnerId, caller }): ReturnType<Route['handle']> {
@@ -42,6 +49,8 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
       }
       if (claims.sub !== params.step_run_id || !store.active(claims)) throw new HttpError(403, 'mcp.step_denied', 'step unavailable');
 
+      const context = gatewayClaim(claims);
+      if (context.function || (context.keyed && caller === 'anthropic')) throw new HttpError(403, 'mcp.tool_unavailable', 'tool unavailable');
       if (Array.isArray(body)) throw new HttpError(400, 'mcp.batch_unsupported', 'send one MCP request');
       const server = new Server({ name: 'runbook-gateway', version: '1' }, { capabilities: { tools: {} } });
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
@@ -59,13 +68,19 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
         });
         if (!response.ok) throw new Error('snapshot unavailable');
         const policy = await response.json() as StepSnapshot;
-        if (claims.reach !== 'read') return policy;
+        if (!context.readOnly) return context.keyed ? {
+          ...policy, servers: policy.servers.flatMap((entry) => {
+            const capable = entry.credential_name && entry.transport === 'streamable-http';
+            const tools = entry.tools.filter(({ label }) => label === 'read' || capable);
+            return tools.length ? [{ ...entry, tools }] : [];
+          }),
+        } : policy;
         return {
           destructive: false,
           credentialLabels: Object.fromEntries(Object.entries(policy.credentialLabels)
-            .filter(([id, label]) => label === 'read' && claims.connections?.includes(id))),
+            .filter(([id, label]) => label === 'read' && (claims.connections === null || claims.connections.includes(id)))),
           servers: policy.servers.flatMap((entry) => {
-            if (entry.credential_id && (!claims.connections?.includes(entry.credential_id) ||
+            if (entry.credential_id && ((claims.connections !== null && !claims.connections.includes(entry.credential_id)) ||
                 policy.credentialLabels[entry.credential_id] !== 'read')) return [];
             const tools = entry.tools.filter(({ label }) => label === 'read');
             return tools.length ? [{ ...entry, tools }] : [];
@@ -85,6 +100,7 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
         const observedSecrets: string[] = [...secrets];
         const upstream = await connectUpstream(entry.url, entry.transport, async () => {
           const current = await verifier.verifyCapability(token);
+          if (context.keyed) await vaultDispatch(config, 'check', token);
           if (current.runner_id !== authenticatedRunner || !store.active(current)) throw new Error('MCP claim unavailable');
           const release = entry.credential_id ? store.forStep(current).find((candidate) =>
             candidate.delivery === 'mcp' && candidate.credential_id === entry.credential_id) : undefined;
@@ -93,13 +109,27 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
             throw new Error('MCP release unavailable');
           }
           const oauth = release?.material.mcp_oauth;
-          const deadline = AbortSignal.timeout(Math.max(0, current.exp * 1000 - Date.now()));
+          let mint: Awaited<ReturnType<typeof mintGoogleToken>> | undefined;
+          if (release?.credential_type === 'google-identity') {
+            if (caller === 'anthropic' || entry.transport !== 'streamable-http' || release.binding.url !== entry.url) {
+              throw new Error('MCP credential unavailable');
+            }
+            const live = await snapshot();
+            if (!live.servers.some((server) => server.id === entry.id && server.url === entry.url && server.credential_id === entry.credential_id)) {
+              throw new Error('MCP credential unavailable');
+            }
+            mint = await mintGoogleToken(config, token, release);
+            observedSecrets.push(mint.token);
+          }
+          const deadline = AbortSignal.timeout(Math.max(0, Math.min(current.exp * 1000, current.step_deadline_ms ?? Infinity,
+            mint?.expiresAt ?? Infinity, mint ? Date.now() + 15_000 : Infinity) - Date.now()));
           for (const secret of materialValues(release?.material)) {
             if (!secrets.has(secret)) observedSecrets.push(secret);
             secrets.add(secret);
           }
           return {
-            headers: upstreamHeaders(entry.url, release && { url: release.binding.url, token: release.material.mcp_oauth?.access_token ?? release.material.fields.token }),
+            headers: upstreamHeaders(entry.url, release && { url: release.binding.url, token: mint?.token ?? release.material.mcp_oauth?.access_token ?? release.material.fields.token }),
+            ...(mint && { attached: mint.token }),
             ...(oauth && release && {
               oauth: { release_id: release.release_id, token_version: oauth.token_version },
               accepted: () => store.noteOAuthUse(release),
@@ -134,7 +164,7 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
           const pinned = await snapshot();
           const matches = pinned.servers.flatMap((entry) => entry.tools
             .filter(({ tool }) => `${entry.id}__${tool.name}` === call.name)
-            .map(({ tool }) => ({ entry, name: tool.name })));
+            .map(({ tool, label }) => ({ entry, name: tool.name, label })));
           const match = matches[0];
           if (!match || matches.length !== 1) throw new Error('tool unavailable');
           const server = identifier(match.entry.id);
@@ -153,9 +183,31 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
           const result = await withTools(match.entry, pinned, async (tools, secrets) => {
             const key = call._meta?.['runbook/idempotency-key'];
             const idempotency = typeof key === 'string' && key.length <= 512 && key.startsWith(`${claims.sub}:`) ? key : undefined;
-            const raw = await tools.call(match.name, args, idempotency);
+            let exchange: string | undefined;
+            const exchanges = context.keyed && match.label !== 'read' ? exchangesFor?.(sandboxIdForClaim(claims)) : undefined;
+            if (context.keyed && match.label !== 'read' && (context.readOnly || !exchanges || !match.entry.credential_name)) {
+              throw new Error('tool unavailable');
+            }
+            const beforeSend = exchanges ? async () => {
+              const live = await snapshot();
+              if (!live.servers.some((server) => server.id === match.entry.id && server.url === match.entry.url &&
+                  server.credential_id === match.entry.credential_id &&
+                  server.tools.some(({ tool, label }) => tool.name === match.name && label === match.label))) throw new Error('tool unavailable');
+              exchange = await exchanges.begin({
+                connection: match.entry.credential_name!, route: call.name,
+                request_fingerprint: createHash('sha256').update(canonicalJson({ url: match.entry.url, tool: match.name, args })).digest('hex'),
+              });
+            } : undefined;
+            const raw = await tools.call(match.name, args, context.keyed ? undefined : idempotency, beforeSend);
             // Redact decoded values before serialization so JSON escaping cannot hide secrets.
-            return redactValue(raw, (value) => redaction.redact(value, secrets)) as CallToolResult;
+            const safe = redactValue(raw, (value) => redaction.redact(value, secrets)) as CallToolResult;
+            // An upstream server cannot manufacture the gateway's exchange header.
+            if (safe._meta) delete safe._meta['runbook/exchange-id'];
+            if (exchange && exchanges) {
+              exchanges.observe(exchange);
+              safe._meta = { ...safe._meta, 'runbook/exchange-id': exchange };
+            }
+            return safe;
           });
           record.result_bytes = Buffer.byteLength(JSON.stringify(result));
           if (result.isError) record.error = 'tool_failed';
@@ -224,6 +276,7 @@ export function discoveryRoute(store: MaterialStore, redaction: Redaction): Rout
           if (release) secrets.push(...materialValues(release.material));
           return {
             headers: upstreamHeaders(input.url!, release && { url: release.binding.url, token: release.material.mcp_oauth?.access_token ?? release.material.fields.token }),
+            ...(release?.credential_type === 'google-identity' && { attached: release.material.fields.token }),
             ...(release && { signal: store.signal(release) }),
           };
         });

@@ -42,6 +42,8 @@ pub fn verify_vault_statement(public: &str, signature: &str, fields: &[&str]) ->
 
 /// JWT `typ` of a release or capability grant.
 pub const GRANT_TYP: &str = "rb-grant+jwt";
+/// JWT `typ` of a signed direct function publication review.
+pub const FUNCTION_REVIEW_TYP: &str = "rb-function-review+jwt";
 /// JWT `typ` of a user assertion forwarded through the runner proxy.
 pub const USER_TYP: &str = "rb-user+jwt";
 /// The only accepted algorithm.
@@ -80,7 +82,7 @@ impl KeyPurpose {
         }
     }
     fn accepts(self, typ: &str) -> bool {
-        self.typ() == typ
+        self.typ() == typ || (self == Self::UserAssertion && typ == FUNCTION_REVIEW_TYP)
     }
 }
 
@@ -363,6 +365,10 @@ pub struct GrantClaims {
     pub group_id: String,
     pub agent_id: String,
     pub agent_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<runbook_model::function::FunctionClaimCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<runbook_model::function::FunctionOperation>,
     pub project_id: String,
     pub destructive: bool,
     /// Decision grants cap every tool, host and credential at read.

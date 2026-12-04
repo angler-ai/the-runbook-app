@@ -196,6 +196,17 @@ function Overview({
       return data as { source: string };
     },
   });
+  const historical = useQuery({
+    queryKey: ['runbooks', runbookId, 'versions', search.version, 'source'],
+    enabled: search.tab === 'source' && Boolean(search.version),
+    queryFn: async () => {
+      const { data } = await api.GET('/v1/runbooks/{rb}/versions/{version}', {
+        params: { path: { rb: runbookId, version: search.version! } },
+      });
+      return data;
+    },
+  });
+  const historicalSource = search.tab === 'source' && search.version ? historical : undefined;
   // Nothing published yet: the draft is all there is to show.
   const draft = useQuery({
     ...draftQueryOptions(runbookId),
@@ -310,11 +321,17 @@ function Overview({
         </TabsContent>
         <TabsContent value="source">
           <SourceTab
-            source={source}
-            error={sourceError}
-            onRetry={retrySource}
-            version={latest}
-            loading={latest != null ? published.isLoading : draft.isLoading}
+            source={historicalSource ? historicalSource.data?.source : source}
+            error={historicalSource ? historicalSource.error : sourceError}
+            onRetry={historicalSource ? () => void historicalSource.refetch() : retrySource}
+            version={historicalSource ? (historicalSource.data?.runbook_version ?? null) : latest}
+            loading={
+              historicalSource
+                ? historicalSource.isLoading
+                : latest != null
+                  ? published.isLoading
+                  : draft.isLoading
+            }
             editHref={`/p/${projectRef}/runbooks/${row.runbook_id}/editor`}
           />
         </TabsContent>

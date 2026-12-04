@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { loadRedaction, redactValue } from '@runbook/runner-shared/redact';
+import { FUNCTION_LIMITS, FUNCTION_PROTOCOL, FUNCTION_RESOURCES, GKE_FUNCTION_RESOURCES, pinnedImage, sourceDigest,
+  validProcessInput, validRuntime, wellFormedUtf8, type FunctionRuntime, type FunctionSandboxRequest } from '@runbook/runner-shared/contracts/function';
 import { fetchWithTrace, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 import { randomUUID } from 'node:crypto';
 import { CREDENTIAL_PLACEHOLDER_PREFIX, isCredentialFile, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
@@ -29,6 +33,7 @@ export interface RunningSandbox {
   stopped?: number;
   stoppedAt?: number;
   timer: NodeJS.Timeout;
+  function?: { runtime: FunctionRuntime; stdin?: string; deadline: number; signal: AbortSignal };
   setup?: { script: string; timeout: number; state: 'pending' | 'running' | 'done' | 'failed' };
 }
 
@@ -65,7 +70,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       // Revoke the listener even if the pod API cannot delete the sandbox.
       const [removal, listener] = await Promise.allSettled([
         backend.destroy(id, network),
-        deleteListener(id, entry.capability),
+        entry.function && !entry.sandbox.listener.proxy_url ? Promise.resolve() : deleteListener(id, entry.capability),
       ]);
       if (removal.status === 'rejected' && entry.stopped === undefined) throw removal.reason;
       clearTimeout(entry.timer);
@@ -103,6 +108,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
 
   async function withSandbox<T>(ctx: RouteContext, operation: (sandbox: DockerSandbox, signal?: AbortSignal) => Promise<T>) {
     const entry = await forRoute(ctx, true);
+    if (entry.function) throw missing();
     if (entry.setup && entry.setup.state !== 'done') throw new HttpError(409, 'sandbox.setup_required', 'sandbox setup is incomplete');
     try {
       return await operation(entry.sandbox, options.kubernetes ? ctx.request?.signal : undefined);
@@ -123,6 +129,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     handle: ({ body, request }) => inSpan('sandbox.create', async () => {
       const input = body as { capability?: unknown; size?: SandboxSize; image?: unknown } | undefined;
       let { claims, capability } = await verify(undefined, input?.capability);
+      if (claims.function) throw missing();
       const environment = options.environments ? await compute.environment(capability) : undefined;
       const image = environment?.image ?? backend.image;
       if (!input?.size || !Object.hasOwn(SIZES, input.size) || input.image !== image ||
@@ -262,6 +269,11 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       const entry = await forRoute(ctx, true);
       const { sandbox } = entry;
       const fresh = await verify(sandbox.id, ctx.request?.headers['x-runbook-capability']);
+      if (!isDeepStrictEqual(entry.claims.function, fresh.claims.function) || !isDeepStrictEqual(entry.claims.operation, fresh.claims.operation)) throw gone();
+      if (entry.function && !sandbox.listener.proxy_url) {
+        Object.assign(entry, fresh);
+        return { status: 204 };
+      }
       const reply = await gateway('POST', `/${sandbox.id}/renew`, { capability: fresh.capability });
       if (reply.status === 404) {
         await destroy(entry).catch(() => undefined);
@@ -276,6 +288,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     method: 'POST', path: '/internal/sandboxes/{id}/setup', callers,
     async handle(ctx) {
       const entry = await forRoute(ctx, true);
+      if (entry.function) throw missing();
       const setup = entry.setup;
       if (!setup || setup.state !== 'pending') throw new HttpError(409, 'sandbox.setup_unavailable', 'sandbox setup unavailable');
       setup.state = 'running';
@@ -326,6 +339,162 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       const entry = await forRoute(ctx);
       await inSpan('sandbox.destroy', () => destroy(entry));
       return { status: 204 };
+    },
+  }, {
+    method: 'GET', path: '/internal/functions/capabilities', callers: ['worker'],
+    async handle() {
+      const installed = (await compute.functionCatalog()).slice(0, 128);
+      const catalog = await Promise.all(installed.map(async ({ image, runtime: _runtime, timeout_s: _timeout, egress: _egress, vcpu: _vcpu, ...entry }) => {
+        if (entry.status === 'retired' || !(backend instanceof DockerSandboxBackend)) return entry;
+        const approved = await backend.requireLocalImage(image).then(() => true, () => false);
+        return approved ? entry : { ...entry, status: 'missing' as const };
+      }));
+      return { body: { protocol_version: FUNCTION_PROTOCOL, catalog, environments: catalog
+        .filter(({ status }) => status === 'available' || status === 'deprecated').map(({ pin }) => pin) } };
+    },
+  }, {
+    method: 'POST', path: '/internal/functions', callers: ['worker'], maxBodyBytes: 1024 * 1024,
+    async handle({ request, body, runnerId }) {
+      const input = body as Partial<FunctionSandboxRequest> | undefined;
+      let { claims, capability } = await verify(undefined, input?.capability);
+      const fn = claims.function;
+      if (!fn || (runnerId && claims.runner_id !== runnerId)) throw missing();
+      if (typeof input?.source !== 'string' || !wellFormedUtf8(input.source) ||
+          Buffer.byteLength(input.source) > FUNCTION_LIMITS.source || sourceDigest(input.source) !== fn.code_digest ||
+          typeof input.stdin !== 'string' || Buffer.byteLength(input.stdin) > FUNCTION_LIMITS.stdin) {
+        throw new HttpError(422, 'sandbox.function_invalid', 'invalid function input or artifact digest');
+      }
+      let processInput: unknown;
+      try { processInput = JSON.parse(input.stdin); } catch { /* Invalid JSON below. */ }
+      if (!validProcessInput(processInput) ||
+        !isDeepStrictEqual((processInput as { operation: unknown }).operation, claims.operation ?? null)) {
+        throw new HttpError(422, 'sandbox.function_invalid', 'invalid function input');
+      }
+      const timeout = () => new HttpError(408, 'sandbox.exec_timeout', 'function deadline elapsed');
+      const startWall = Date.now();
+      const absolute = Math.min(fn.deadline_ms, startWall + Math.min(FUNCTION_LIMITS.timeoutMs,
+        claims.timeout_ms ?? FUNCTION_LIMITS.defaultTimeoutMs));
+      if (absolute <= startWall) throw timeout();
+      const id = sandboxIdForClaim(claims);
+      if (live.has(id) || creating.has(id)) throw new HttpError(409, 'sandbox.exists', 'sandbox already exists');
+      const creation = new AbortController();
+      const deadline = AbortSignal.timeout(absolute - startWall);
+      const signal = AbortSignal.any([creation.signal, deadline, ...(request?.signal ? [request.signal] : [])]);
+      creating.set(id, creation);
+      let network: SandboxNetwork | undefined;
+      let listenerRequested = false;
+      let hold: ComputeHold | undefined;
+      let entry: RunningSandbox | undefined;
+      let started: number | undefined;
+      let resources: DockerSandbox['resources'];
+      try {
+        const environment = await compute.functionEnvironment(capability);
+        const { image, runtime } = environment;
+        const pin = fn.execution.environment;
+        if (!pinnedImage.test(image) || !image.endsWith(`@${pin.image_digest}`) || !validRuntime(runtime) ||
+          runtime.profile !== pin.profile || runtime.release !== pin.release) throw unavailable();
+        if (backend instanceof DockerSandboxBackend) await backend.requireLocalImage(image);
+        const rates = await compute.rates(capability);
+        const runDeadline = Math.min(absolute, startWall + environment.timeout_s * 1000, startWall + rates.timeout_s * 1000);
+        const allowance = runDeadline - Date.now();
+        if (allowance <= 0) throw timeout();
+        const bounded = AbortSignal.any([signal, AbortSignal.timeout(allowance)]);
+        if (![0.5, 1].includes(environment.vcpu)) throw unavailable();
+        const profile = options.kubernetes ? GKE_FUNCTION_RESOURCES : { ...FUNCTION_RESOURCES, vcpu: environment.vcpu };
+        const reservation = await compute.reserve(capability, 'small', { ...rates, timeout_s: allowance / 1000 }, profile, true);
+        if ('level' in reservation) return { status: 402, body: reservation };
+        hold = reservation;
+        bounded.throwIfAborted();
+        const hasConnections = Object.keys(fn.execution.connections).length > 0;
+        network = hasConnections || options.kubernetes ? await backend.allocateNetwork(id) : { id: 'none' };
+        const provision = async (): Promise<SandboxListenerResponse> => {
+          bounded.throwIfAborted();
+          if (claims.exp * 1000 - Date.now() < 15_000) {
+            const fresh = await refreshedGrant(config, verifier, claims);
+            if (!fresh) throw gone();
+            ({ claims, capability } = fresh);
+          }
+          if (!hasConnections) return { proxy_url: '', listener_secret: '', ca_pem: '' };
+          if (!options.kubernetes && !network!.gatewayAddress) throw unavailable();
+          listenerRequested = true;
+          const reply = await gateway('POST', '', { sandbox_id: id, capability, listen_host: network!.gatewayAddress, function_egress: environment.egress });
+          if (!reply.ok) throw unavailable();
+          const listener = await reply.json() as SandboxListenerResponse;
+          const proxy = new URL(listener.proxy_url);
+          if (proxy.protocol !== 'http:' || proxy.username || proxy.password || proxy.search || proxy.hash || proxy.pathname !== '/' ||
+            !isIPv4(proxy.hostname) || !proxy.port || !listener.listener_secret || listener.env !== undefined ||
+            (options.kubernetes ? Number(proxy.port) < 20000 || Number(proxy.port) > 29999
+              : proxy.hostname !== network!.gatewayAddress)) throw unavailable();
+          return listener;
+        };
+        const stage = { source: input.source, runtime };
+        const resourcesStarted = (admitted: NonNullable<DockerSandbox['resources']>, at: number) => {
+          resources = admitted;
+          started = Math.floor(performance.now()) - Math.max(0, Date.now() - at);
+          if (admitted.vcpu > profile.vcpu || admitted.gib > profile.gib) throw unavailable();
+        };
+        const sandbox = backend instanceof KubernetesSandboxBackend
+          ? await backend.start(id, network, 'small', provision, allowance, claims, bounded, resourcesStarted, image, stage)
+          : await backend.startFunction(id, network, image, stage, allowance, await provision(), bounded, profile);
+        started ??= Math.floor(performance.now());
+        const timer = setTimeout(() => {
+          const current = live.get(id);
+          if (current) void destroy(current).catch(() => undefined);
+        }, Math.max(0, runDeadline - Date.now())).unref();
+        entry = { sandbox, capability, claims, meter: hold, started, timer,
+          function: { runtime, stdin: input.stdin, deadline: runDeadline, signal: AbortSignal.timeout(Math.max(1, runDeadline - Date.now())) } };
+        live.set(id, entry);
+        await compute.sandbox(id, 'started', sandbox.startedAt);
+        await compute.sandbox(id, 'ready');
+        bounded.throwIfAborted();
+        return { status: 201, body: { sandbox_id: id } };
+      } catch (error) {
+        if (entry) await destroy(entry).catch(() => undefined);
+        else {
+          if (network) await backend.destroy(id, network).catch(() => undefined);
+          if (listenerRequested) await deleteListener(id, capability).catch(() => undefined);
+          if (hold) await hold.settle(started === undefined ? 0 : Math.floor(performance.now()) - started, resources).catch(() => undefined);
+        }
+        throw Date.now() >= absolute ? timeout() : error instanceof HttpError ? error : unavailable();
+      } finally {
+        creating.delete(id);
+      }
+    },
+  }, {
+    method: 'POST', path: '/internal/sandboxes/{id}/function', callers: ['worker'],
+    async handle(ctx) {
+      const entry = await forRoute(ctx, true);
+      const fn = entry.function;
+      if (!fn || !entry.claims.function || (ctx.runnerId && ctx.runnerId !== entry.claims.runner_id) || fn.stdin === undefined) throw missing();
+      const stdin = fn.stdin;
+      delete fn.stdin;
+      const timeoutMs = fn.deadline - Date.now();
+      const timedOut = () => new HttpError(408, 'sandbox.exec_timeout', 'function deadline elapsed');
+      const signal = AbortSignal.any([fn.signal, ...(ctx.request?.signal ? [ctx.request.signal] : [])]);
+      try {
+        if (timeoutMs <= 0) throw timedOut();
+        const result = await backend.runFunction(entry.sandbox, fn.runtime, stdin, timeoutMs, signal);
+        // Scrub the transport credential even if a broker error echoes it.
+        const secret = entry.sandbox.listener.listener_secret;
+        if (secret) {
+          const redaction = await loadRedaction();
+          const redact = (text: string) => redaction.redact(text, [secret]);
+          // Redact complete values to preserve JSON quoting and schema types.
+          if (result.stdout) {
+            try {
+              result.stdout = JSON.stringify(redactValue(JSON.parse(result.stdout), redact, 0, true));
+            } catch {
+              result.stdout = '';
+            }
+          }
+          result.stderr = redact(result.stderr);
+        }
+        return { body: result };
+      } catch (error) {
+        await destroy(entry).catch(() => undefined);
+        if (Date.now() >= fn.deadline) throw timedOut();
+        throw error instanceof HttpError ? error : unavailable();
+      }
     },
   }];
   return { routes, live, destroy, owns: (id: string, uid?: string) => {

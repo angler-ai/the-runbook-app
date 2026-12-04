@@ -114,6 +114,28 @@ locals {
     "size(c.volumeMounts) == (c.image == '${var.runner_sandbox_image}' ? 3 : 4) && c.volumeMounts.all(m, (m.name == 'trusted' ? c.image != '${var.runner_sandbox_image}' && m.mountPath == '/runbook-trusted' && m.readOnly : (!has(m.readOnly) || !m.readOnly)) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None')) && (c.image == '${var.runner_sandbox_image}' || c.volumeMounts.exists(m, m.name == 'trusted'))" :
     "size(c.volumeMounts) == 3 && c.volumeMounts.all(m, (!has(m.readOnly) || !m.readOnly) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None'))",
   ]
+  function_pod             = "(has(object.metadata.labels) && 'runbook.dev/function' in object.metadata.labels && object.metadata.labels['runbook.dev/function'] == 'true')"
+  function_mount_checks    = "!has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None')"
+  function_resource_checks = "size(dyn(c.resources).requests) == 3 && size(dyn(c.resources).limits) == 3 && !('claims' in dyn(c.resources)) && ['cpu','memory','ephemeral-storage'].all(k, quantity(dyn(c.resources).requests[k]).compareTo(quantity(dyn(c.resources).limits[k])) == 0) && quantity(dyn(c.resources).requests['cpu']).compareTo(quantity('500m')) == 0 && quantity(dyn(c.resources).requests['memory']).compareTo(quantity('512Mi')) == 0 && quantity(dyn(c.resources).requests['ephemeral-storage']).compareTo(quantity('1Gi')) == 0"
+  function_admission_checks = concat([
+    "object.spec.activeDeadlineSeconds <= 300",
+    "size(object.spec.containers) == 1 && has(object.spec.initContainers) && size(object.spec.initContainers) == 1 && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)",
+    "object.spec.containers.all(c, ${local.sandbox_container_checks[0]} && size(c.command) == 3 && c.command[0] == '/runbook-trusted/helper' && c.command[1] == 'function-idle' && c.command[2].matches('^[1-9][0-9]{0,5}$') && int(c.command[2]) <= 303000 && c.workingDir == '/workspace')",
+    "size(object.spec.volumes) == 3 && object.spec.volumes.all(v, has(v.emptyDir) && !has(v.hostPath) && ('sizeLimit' in dyn(v.emptyDir)))",
+    "object.spec.volumes.exists(v, v.name == 'trusted' && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('32Mi')) == 0)",
+    "object.spec.volumes.exists(v, v.name == 'scratch' && v.emptyDir.medium == 'Memory' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('32Mi')) == 0)",
+    "object.spec.volumes.exists(v, v.name == 'source' && v.emptyDir.medium == 'Memory' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('1Mi')) == 0)",
+    "object.spec.containers.all(c, size(c.volumeMounts) == 4 && c.volumeMounts.exists(m, m.name == 'scratch' && m.mountPath == '/dev/shm' && (!has(m.readOnly) || !m.readOnly)) && c.volumeMounts.exists(m, m.name == 'trusted' && m.mountPath == '/runbook-trusted' && m.readOnly) && c.volumeMounts.exists(m, m.name == 'source' && m.mountPath == '/runbook-source' && m.readOnly) && c.volumeMounts.exists(m, m.name == 'scratch' && m.mountPath == '/workspace' && (!has(m.readOnly) || !m.readOnly)) && c.volumeMounts.all(m, ${local.function_mount_checks}))",
+    "object.spec.initContainers.all(c, c.name == 'function-stage' && c.image == '${var.runner_sandbox_image}' && c.imagePullPolicy == 'IfNotPresent' && c.command == ['/runbook-trusted/helper'] && has(c.args) && size(c.args) >= 4 && size(c.args) <= 14 && c.args[0] == 'function-stage' && c.args[1] == 'kube' && c.args[2] in ['python','node'] && c.args.all(a, size(a) <= 16384) && (!has(c.workingDir) || c.workingDir == '') && !has(c.restartPolicy) && (!has(c.env) || size(c.env) == 0) && (!has(c.envFrom) || size(c.envFrom) == 0))",
+    "object.spec.initContainers.all(c, size(c.volumeMounts) == 2 && c.volumeMounts.exists(m, m.name == 'trusted' && m.mountPath == '/copy') && c.volumeMounts.exists(m, m.name == 'source' && m.mountPath == '/runbook-source') && c.volumeMounts.all(m, (!has(m.readOnly) || !m.readOnly) && ${local.function_mount_checks}))",
+    "object.spec.containers.all(c, ${local.function_resource_checks}) && object.spec.initContainers.all(c, ${local.function_resource_checks})",
+    ], [
+    for expr in slice(local.sandbox_container_checks, 2, length(local.sandbox_container_checks) - 2) :
+    "object.spec.containers.all(c, ${expr})"
+    ], [
+    for expr in slice(local.sandbox_container_checks, 3, length(local.sandbox_container_checks) - 2) :
+    "object.spec.initContainers.all(c, ${expr})"
+  ])
   sandbox_admission_checks = concat([
     "(!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0) && (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0)",
     "has(object.metadata.labels) && object.metadata.labels['runbook.dev/sandbox'] == 'true'",
@@ -138,31 +160,34 @@ locals {
     "(!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && ((t.key == 'sandbox.gke.io/runtime' && t.operator == 'Equal' && t.value == 'gvisor' && t.effect == 'NoSchedule') || (t.key == 'kubernetes.io/arch' && t.operator == 'Equal' && t.value in ['amd64','arm64'] && t.effect == 'NoSchedule') || (t.key in ['node.kubernetes.io/not-ready','node.kubernetes.io/unreachable'] && t.operator == 'Exists' && t.effect == 'NoExecute' && has(t.tolerationSeconds) && t.tolerationSeconds <= 300) || (t.key == 'node.kubernetes.io/memory-pressure' && t.operator == 'Exists' && t.effect == 'NoSchedule'))))",
     "!has(object.spec.dnsConfig) && (!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst') && !has(object.spec.hostAliases)",
     "!has(object.spec.hostname) && !has(object.spec.subdomain) && !has(object.spec.topologySpreadConstraints) && !has(object.spec.imagePullSecrets) && !has(object.spec.schedulingGates) && !has(object.spec.resourceClaims)",
-    local.custom_sandbox_images ?
-    "size(object.spec.containers) == 1 && (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) : (has(object.spec.initContainers) && size(object.spec.initContainers) == 1)) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)" :
-    "size(object.spec.containers) == 1 && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)",
-    local.custom_sandbox_images ?
-    "size(object.spec.volumes) == (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? 3 : 4) && object.spec.volumes.all(v, has(v.emptyDir) && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath)) && (object.spec.containers[0].image == '${var.runner_sandbox_image}' || object.spec.volumes.exists(v, v.name == 'trusted' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('32Mi')) == 0))" :
-    "size(object.spec.volumes) == 3 && object.spec.volumes.all(v, has(v.emptyDir) && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath))",
-    ], [
-    for expr in local.sandbox_container_checks : "object.spec.containers.all(c, ${expr})"
-    ], [
-    for field, bounds in local.sandbox_requests :
-    "object.spec.containers.all(c, isQuantity(dyn(c.resources).requests['${field}']) && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity(dyn(c.resources).limits['${field}'])) == 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[0]}')) >= 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[1]}')) <= 0)"
-    ], [
-    "object.spec.containers.all(c, quantity(dyn(c.resources).requests['memory']).asApproximateFloat() >= quantity(dyn(c.resources).requests['cpu']).asApproximateFloat() * 1073741824.0 && quantity(dyn(c.resources).requests['memory']).asApproximateFloat() <= quantity(dyn(c.resources).requests['cpu']).asApproximateFloat() * 6979321856.0)",
-    ], [
-    for name, mount in local.sandbox_mounts :
-    "object.spec.volumes.exists(v, v.name == '${name}' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('${mount[1]}')) == 0) && object.spec.containers.all(c, c.volumeMounts.exists(m, m.name == '${name}' && m.mountPath == '${mount[0]}'))"
-    ], local.custom_sandbox_images ? concat([
-      "(!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.name == 'trusted-helper' && c.image == '${var.runner_sandbox_image}' && c.imagePullPolicy == 'IfNotPresent' && c.command == ['/bin/cp', '/runbook-trusted/helper', '/copy/helper'] && (!has(c.workingDir) || c.workingDir == '') && !has(c.restartPolicy) && size(c.volumeMounts) == 1 && c.volumeMounts.all(m, m.name == 'trusted' && m.mountPath == '/copy' && (!has(m.readOnly) || !m.readOnly) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None'))))",
+    "request.operation == 'CREATE' || (${local.function_pod}) == (has(oldObject.metadata.labels) && 'runbook.dev/function' in oldObject.metadata.labels && oldObject.metadata.labels['runbook.dev/function'] == 'true')",
+    ], [for expr in concat([
+      local.custom_sandbox_images ?
+      "size(object.spec.containers) == 1 && (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) : (has(object.spec.initContainers) && size(object.spec.initContainers) == 1)) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)" :
+      "size(object.spec.containers) == 1 && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)",
+      local.custom_sandbox_images ?
+      "size(object.spec.volumes) == (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? 3 : 4) && object.spec.volumes.all(v, has(v.emptyDir) && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath)) && (object.spec.containers[0].image == '${var.runner_sandbox_image}' || object.spec.volumes.exists(v, v.name == 'trusted' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('32Mi')) == 0))" :
+      "size(object.spec.volumes) == 3 && object.spec.volumes.all(v, has(v.emptyDir) && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath))",
       ], [
-      for expr in slice(local.sandbox_container_checks, 2, length(local.sandbox_container_checks) - 1) :
-      "(!has(object.spec.initContainers) || object.spec.initContainers.all(c, ${expr}))"
+      for expr in local.sandbox_container_checks : "object.spec.containers.all(c, ${expr})"
       ], [
       for field, bounds in local.sandbox_requests :
-      "(!has(object.spec.initContainers) || object.spec.initContainers.all(c, isQuantity(dyn(c.resources).requests['${field}']) && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity(dyn(c.resources).limits['${field}'])) == 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[0]}')) >= 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[1]}')) <= 0))"
-  ]) : [])
+      "object.spec.containers.all(c, isQuantity(dyn(c.resources).requests['${field}']) && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity(dyn(c.resources).limits['${field}'])) == 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[0]}')) >= 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[1]}')) <= 0)"
+      ], [
+      "object.spec.containers.all(c, quantity(dyn(c.resources).requests['memory']).asApproximateFloat() >= quantity(dyn(c.resources).requests['cpu']).asApproximateFloat() * 1073741824.0 && quantity(dyn(c.resources).requests['memory']).asApproximateFloat() <= quantity(dyn(c.resources).requests['cpu']).asApproximateFloat() * 6979321856.0)",
+      ], [
+      for name, mount in local.sandbox_mounts :
+      "object.spec.volumes.exists(v, v.name == '${name}' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('${mount[1]}')) == 0) && object.spec.containers.all(c, c.volumeMounts.exists(m, m.name == '${name}' && m.mountPath == '${mount[0]}'))"
+      ], local.custom_sandbox_images ? concat([
+        "(!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.name == 'trusted-helper' && c.image == '${var.runner_sandbox_image}' && c.imagePullPolicy == 'IfNotPresent' && c.command == ['/bin/cp', '/runbook-trusted/helper', '/copy/helper'] && (!has(c.workingDir) || c.workingDir == '') && !has(c.restartPolicy) && size(c.volumeMounts) == 1 && c.volumeMounts.all(m, m.name == 'trusted' && m.mountPath == '/copy' && (!has(m.readOnly) || !m.readOnly) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None'))))",
+        ], [
+        for expr in slice(local.sandbox_container_checks, 2, length(local.sandbox_container_checks) - 1) :
+        "(!has(object.spec.initContainers) || object.spec.initContainers.all(c, ${expr}))"
+        ], [
+        for field, bounds in local.sandbox_requests :
+        "(!has(object.spec.initContainers) || object.spec.initContainers.all(c, isQuantity(dyn(c.resources).requests['${field}']) && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity(dyn(c.resources).limits['${field}'])) == 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[0]}')) >= 0 && quantity(dyn(c.resources).requests['${field}']).compareTo(quantity('${bounds[1]}')) <= 0))"
+    ]) : []) : "${local.function_pod} || (${expr})"],
+  [for expr in local.function_admission_checks : "!${local.function_pod} || (${expr})"])
 }
 
 resource "kubernetes_manifest" "sandbox_policy" {
@@ -219,7 +244,7 @@ resource "kubernetes_limit_range_v1" "sandbox" {
   spec {
     limit {
       type = "Container"
-      min  = local.sandbox_mins
+      min  = merge(local.sandbox_mins, { memory = "512Mi" })
       max  = local.sandbox_limits
     }
   }

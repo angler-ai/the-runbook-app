@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 
 pub mod document;
+pub mod function;
 pub mod inbox;
 pub mod memory;
 pub use document::*;
@@ -487,9 +488,20 @@ pub struct StepView {
     /// did with it. Omitted for steps open to external agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<StepRunnerView>,
+    /// Immutable function pins from this run's compiled snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<StepFunctionView>,
     /// R0-6: what the step's reports said it cost (all attempts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<StepCost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StepFunctionView {
+    pub environment: function::FunctionEnvironmentPin,
+    pub environment_name: Option<String>,
+    pub version: Option<function::FunctionVersionPin>,
+    pub source_digest: String,
 }
 
 /// R0: a runner agent's step on the run page.

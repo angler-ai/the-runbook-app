@@ -2,6 +2,7 @@
 use crate::ir::*;
 use crate::{DataSchema, DataType, DefaultValue, Diagnostic};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 fn invalid(code: &str) -> Vec<Diagnostic> {
     vec![Diagnostic {
@@ -239,6 +240,31 @@ fn node_source(n: &Node) -> Result<Value, Vec<Diagnostic>> {
     }
     match &n.kind {
         NodeKind::Task(t) => {
+            optional(&mut m, "idempotency_key", &t.idempotency_key);
+            if let Some(step) = &t.function {
+                use crate::functions::FunctionSource;
+                let mut run = object();
+                run.insert("runtime".into(), text(step.runtime.as_str()));
+                match &step.source {
+                    FunctionSource::Inline { script, .. } => {
+                        run.insert("script".into(), text(script));
+                    }
+                    FunctionSource::Library { alias, .. } => {
+                        run.insert("function".into(), text(alias));
+                    }
+                }
+                if let Some(inputs) = &step.inputs {
+                    run.insert("inputs".into(), project_source(inputs)?);
+                }
+                m.insert("run".into(), Value::Object(run));
+                m.insert("retry".into(), retry(&t.retry));
+                m.insert("with".into(), data(&t.parameters));
+                m.insert("outputs".into(), project_source(&t.outputs)?);
+                m.insert("destructive".into(), t.destructive.into());
+                m.insert("connections".into(), strings(&step.connections));
+                optional(&mut m, "environment", &step.environment);
+                return Ok(Value::Object(m));
+            }
             m.insert("actor".into(), text(actor(t.actor)));
             m.insert("retry".into(), retry(&t.retry));
             if let Some(a) = &t.assignee {
@@ -573,6 +599,17 @@ fn preflight(ir: &NormalizedRunbook) -> Result<(), Vec<Diagnostic>> {
         match &n.kind {
             NodeKind::Task(t) => {
                 schema_bound(&t.outputs)?;
+                if !crate::functions::valid_stored_step(t) {
+                    return Err(invalid("spec.invalid_ir"));
+                }
+                if let Some(step) = &t.function {
+                    if let Some(inputs) = &step.inputs {
+                        schema_bound(inputs)?;
+                    }
+                    for rules in step.binding_rules.values() {
+                        value_bound(rules, 64, &mut count)?;
+                    }
+                }
                 for v in t
                     .parameters
                     .values()
@@ -659,6 +696,12 @@ pub(crate) fn validate_ir(mut ir: NormalizedRunbook) -> Result<NormalizedRunbook
                 .collect(),
         ),
     );
+    if !ir.functions.is_empty() {
+        spec.insert(
+            "functions".into(),
+            serde_json::to_value(&ir.functions).map_err(|_| invalid("spec.invalid_ir"))?,
+        );
+    }
     if let Some(p) = &ir.agent_params {
         let mut a = object();
         a.insert("params".into(), Value::Object(p.clone()));
@@ -728,6 +771,27 @@ pub(crate) fn validate_ir(mut ir: NormalizedRunbook) -> Result<NormalizedRunbook
     let mut targets = vec![];
     crate::calls::take_targets(&mut ir, &mut targets);
     let agents = crate::agents::take_pins(&mut ir);
+    let mut function_pins = BTreeMap::new();
+    let mut take = |node: &mut Node| {
+        if let NodeKind::Task(task) = &mut node.kind
+            && let Some(step) = &mut task.function
+        {
+            let version = match &mut step.source {
+                crate::functions::FunctionSource::Library { version, .. } => version.take(),
+                _ => None,
+            };
+            function_pins.insert(
+                node.id.clone(),
+                (
+                    step.execution.take(),
+                    version,
+                    std::mem::take(&mut step.binding_rules),
+                ),
+            );
+        }
+    };
+    crate::agents::for_each_node(&mut ir.steps, &mut take);
+    crate::agents::for_each_node(&mut ir.finally, &mut take);
     if normalized != ir
         || !targets.iter().all(crate::calls::valid_target)
         || !crate::agents::valid_pins(&agents)
@@ -736,6 +800,20 @@ pub(crate) fn validate_ir(mut ir: NormalizedRunbook) -> Result<NormalizedRunbook
     }
     crate::calls::put_targets(&mut ir, &mut targets.into_iter());
     crate::agents::put_pins(&mut ir, agents);
+    let mut put = |node: &mut Node| {
+        if let NodeKind::Task(task) = &mut node.kind
+            && let Some(step) = &mut task.function
+            && let Some((execution, library, binding_rules)) = function_pins.remove(&node.id)
+        {
+            step.execution = execution;
+            step.binding_rules = binding_rules;
+            if let crate::functions::FunctionSource::Library { version, .. } = &mut step.source {
+                *version = library;
+            }
+        }
+    };
+    crate::agents::for_each_node(&mut ir.steps, &mut put);
+    crate::agents::for_each_node(&mut ir.finally, &mut put);
     ir.source_json = annotations.0;
     ir.source_yaml = annotations.1;
     Ok(ir)

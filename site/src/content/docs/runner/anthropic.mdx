@@ -49,7 +49,7 @@ You need an installation with the [runner enrolled](/runner/setup/), the organiz
    runbook runner join-token --org "$ORG_ID"
    ```
 
-   The join request gives the runner its own group and a claim token for that group only. Set `kind` to `anthropic`, use a new group ID in the format `rg_` followed by a 26-character ULID, and keep the `claim_token` for the coordinator's secret. A group has one kind. You can't add a native runner to the Anthropic group.
+   The join request gives the runner its own group and a claim token for that group only. Set `kind` to `anthropic`, use a new group ID in the format `rg_` followed by a 26-character ULID, and keep the `claim_token` for the coordinator's secret. A group has one kind. You can't add a Runbook Runner to the Anthropic group.
 
    ```sh
    curl -fsS -X POST "$CORE_URL/v1/runner-installs/$INSTALL_ID/runners" \
@@ -59,7 +59,7 @@ You need an installation with the [runner enrolled](/runner/setup/), the organiz
 
 3. **Check project access.** The new group is available to every project. To limit it, as for the first runner, run `runbook runner group projects "$GROUP_ID" --file projects.json` with `{"project_ids":["PROJECT_ID"]}`, or turn it off for some projects in [**Organization settings › Runners**](/runner/setup/#choose-which-projects-can-use-each-runner).
 
-4. **Add the API key.** Create an `api-key` credential for the Claude API key, name the Anthropic group in `groups` and share it with no project. The value `"all"` doesn't count for this group. Only the coordinator reads the key, so no agent or step can use it as a proxy or MCP credential. Runbook refuses a provider whose key is shared with a project, and refuses to share the key with one later. See [Credentials and the Anthropic Runner](/runner/credentials/#credentials-and-the-anthropic-runner).
+4. **Add the API key.** Create an `api-key` credential for the Claude API key, name the Anthropic group in `groups` and share it with no project. The value `"all"` doesn't count for this group. The coordinator uses the key for Managed Agents calls, and the vault uses it for Anthropic vault operations. Sharing it with no project prevents agents and steps from using it as a proxy or MCP credential. Runbook refuses a provider whose key is shared with a project, and refuses to share the key with one later. See [Credentials and the Anthropic Runner](/runner/credentials/#credentials-and-the-anthropic-runner).
 
    ```json title="credential.json"
    {
@@ -297,8 +297,8 @@ On Claude on Google Cloud, Managed Agents is billed through Google Cloud and the
 
 1. **Subscribe and enable the API.** Subscribe to Claude in the Google Cloud Marketplace for the Claude project, and enable the Claude service, `claude.googleapis.com`, there.
 2. **Find the workspace ID.** In the Claude Console, copy the ID of the workspace to use. It starts with `wrkspc_`.
-3. **Prepare private Google API access.** The coordinator and sandbox worker reach `claude.googleapis.com` through the private VIP (`199.36.153.8/30`) on TCP 443. This platform has no FQDN network policy prerequisite. [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
-4. **Apply Terraform with `platform = "google-cloud"`.** Set `project` to the Claude project and `workspace_id` to the workspace. Terraform creates a Google service account for the coordinator (`runbook-anthropic`) and one for the sandbox worker (`runbook-anthropic-sandbox`), grants each the Claude user role (`roles/claude.user`) on the Claude project, and binds each to its own Kubernetes service account with Workload Identity. Join the runner and add its secrets as in [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
+3. **Prepare private Google API access.** The coordinator, retention job, vault, and optional sandbox worker reach `claude.googleapis.com` through the private VIP (`199.36.153.8/30`) on TCP 443. This platform has no FQDN network policy prerequisite. [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
+4. **Apply Terraform with `platform = "google-cloud"`.** Set `project` to the Claude project and `workspace_id` to the workspace. Terraform grants the Claude user role (`roles/claude.user`) on the Claude project to the coordinator (`runbook-anthropic`), the optional sandbox worker (`runbook-anthropic-sandbox`), and the existing vault service account (`runbook-runner-vault`) through Workload Identity. The retention job shares the coordinator’s identity. Join the runner and add its secrets as in [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
 5. **Add the provider and a profile.** The provider type is `anthropic-google-cloud`, with `auth` set to `attached`, your `project_id`, your `workspace_id` and `region` set to `global`. It has no `credential_id` or `endpoint`.
 
    ```json title="provider.json"

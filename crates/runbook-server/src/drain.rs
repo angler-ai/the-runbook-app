@@ -249,6 +249,13 @@ impl Drainer {
                 break;
             }
             let store = self.store_for(scope.clone());
+            use runbook_core::operation_receipts::OperationReceiptStore;
+            if let Err(error) = store
+                .sweep_operations(u32::try_from(self.settings.batch).unwrap_or(u32::MAX))
+                .await
+            {
+                crate::log::warning("drain", &format!("receipt sweep failed: {error:?}"));
+            }
             let leases = store
                 .claim_due(self.settings.batch, self.settings.lease_ms)
                 .await
@@ -403,6 +410,29 @@ impl Drainer {
         for scope in scopes {
             let store = self.store_for(scope.clone());
             let policy = self.config.retention.policy_for(&scope.project_id);
+            let limit = u32::try_from(self.settings.batch).unwrap_or(u32::MAX);
+            let before = policy
+                .live_days
+                .map(|days| now.saturating_sub(i64::from(days) * 86_400_000));
+            let native_retention = async {
+                use runbook_core::function_store::FunctionStore;
+                store.sweep_function_draft_tests(now, before, limit).await?;
+                // Project retention determines the age of unreferenced history.
+                // A zero deletion limit still reaps expired upload replay keys.
+                match before {
+                    Some(before) => store.expire_function_versions(before, limit).await?,
+                    None => store.expire_function_versions(i64::MIN, 0).await?,
+                };
+                Ok::<_, runbook_core::StoreError>(())
+            }
+            .await;
+            if native_retention.is_err() {
+                stats.archive.failed += 1;
+                stats
+                    .archive
+                    .first_failure
+                    .get_or_insert("function.retention_failed");
+            }
             match runbook_core::archives::job::run_once(
                 &store,
                 &self.directory,

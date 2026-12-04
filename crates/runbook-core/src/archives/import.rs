@@ -42,7 +42,7 @@ pub fn to_project_data(bytes: &[u8]) -> Result<(DayManifest, ProjectData), Porta
             seen += 1;
         }
     }
-    let (_, mut data) = portable::decode(&project)?;
+    let (_, mut data) = portable::decode_native(&project)?;
     if data.scope.org_id != manifest.org_id
         || data.scope.project_id != manifest.project_id
         || !data.rows.runs.is_empty()

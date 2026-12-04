@@ -1,14 +1,16 @@
+import type { FunctionFinish } from '../contracts/function.ts';
 import { retryDelay } from '../retry.ts';
 import type { SlotOutcome } from '../contracts/internal.ts';
 import { randomUUID } from 'node:crypto';
 import { CoreError, type components, type ReportRequest } from '../core-client.ts';
 import { HEARTBEAT_MS, sleep, superviseLease, whileActive } from './lease.ts';
 
-export interface Admission { step_run_id: string; slot_id: string; kind?: 'step' | 'decision' }
+export interface Admission { step_run_id: string; slot_id: string; kind?: 'step' | 'decision' | 'function' }
 type Claim = components['schemas']['ClaimRef'];
 export type DecisionFinish = { option: string; comment: string; evidence: string[] } | { reason: string };
 export type Outcome = Omit<ReportRequest, 'claim' | 'step_run_id'> & {
   decision?: DecisionFinish;
+  function?: FunctionFinish;
 };
 
 export interface ExecutionContext {
@@ -22,7 +24,7 @@ export interface ExecutionContext {
 }
 
 export interface ClaimDependencies {
-  claim(step: string, signal: AbortSignal): Promise<Claim>;
+  claim(step: string, signal: AbortSignal, kind?: Admission['kind']): Promise<Claim>;
   heartbeat(step: string, claim: Claim, signal: AbortSignal): Promise<void>;
   capability(step: string, claim: Claim, signal: AbortSignal): Promise<{ token: string; expiresAt: number }>;
   refresh(slot: string, capability: string, signal: AbortSignal): Promise<void>;
@@ -54,6 +56,7 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
   let lost = false;
   let sandboxLost = false;
   let executed = false;
+  let outcomeUnknown = false;
   let reported: SlotOutcome | undefined;
   let stop: (() => Promise<void>) | undefined;
   const lease = new AbortController();
@@ -75,7 +78,7 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
     return false;
   }
   try {
-    const held = await deps.claim(step, signal);
+    const held = await deps.claim(step, signal, item.kind);
     claim = held;
     const refresh = async (tick: AbortSignal) => {
       const active = AbortSignal.any([tick, lease.signal]);
@@ -135,6 +138,10 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
           if (item.kind === 'decision' && error.status === 409 &&
               ['approval.not_open', 'approval.deadline_exceeded'].includes(error.code)) return true;
           if (staleClaim(error)) return false;
+          if (item.kind === 'function' && error.code === 'receipt.outcome_unknown') {
+            outcomeUnknown = true;
+            return false;
+          }
           // A task report the core refuses for good (not a stale claim, a
           // timeout or a rate limit) is replaced once by a minimal failed
           // report, so the step ends instead of holding its claim forever.
@@ -143,6 +150,7 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
             if (fellBack) return false;
             fellBack = true;
             report = { status: 'failed', summary: `report_rejected:${error.code}`, outputs: {}, evidence: [], logs: [],
+              ...(item.kind === 'function' && { function: { protocol_version: 1, failure: 'invalid_output' } }),
               ...(cost && { cost }) };
             idempotencyKey = randomUUID();
             continue;
@@ -167,8 +175,9 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
     if (capability && deps.endClaim) await deps.endClaim(capability).catch(() => undefined);
     const sandboxStopped = await destroy();
     // A missing listener ends this attempt even though its core claim may
-    // still be valid. Release it so the scheduler can start a new attempt.
-    if (claim && !lost && (!executed || (sandboxLost && !reported))) {
+    // still be valid. For an ambiguous write, release only after teardown
+    // so the step can wait for an operator without an active dispatcher.
+    if (claim && !lost && (!executed || (sandboxLost && !reported) || (outcomeUnknown && sandboxStopped))) {
       await deps.abandon(step, claim).catch(() => undefined);
     }
     if (sandboxStopped) {

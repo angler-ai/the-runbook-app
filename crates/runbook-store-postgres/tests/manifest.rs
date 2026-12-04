@@ -86,13 +86,10 @@ fn target_for_table(name: &str) -> (String, Option<String>) {
 async fn export_postgres_manifest() {
     let mut db = TestDatabase::create_from_env().await.unwrap();
     let result = AssertUnwindSafe(async {
-        let mut store = PostgresStore::connect(db.config()).await.unwrap();
-        let applied = store.migrate().await.unwrap();
-        assert_eq!(
-            applied,
-            runbook_store_postgres::SCHEMA_VERSION,
-            "expected every migration to apply"
-        );
+        // Cloudflare's parity fixture is intentionally frozen at 0053.
+        // Apply that prefix to a fresh database for a reproducible fixture.
+        let store = PostgresStore::connect(db.config()).await.unwrap();
+        apply_migration_prefix(&store, 53).await;
 
         let rows = store
             .client()
@@ -176,32 +173,10 @@ async fn export_postgres_manifest() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
 async fn git_sync_upgrades_populated_0050() {
-    use sha2::{Digest, Sha256};
-
     let mut db = TestDatabase::create_from_env().await.unwrap();
     let result = AssertUnwindSafe(async {
         let mut store = PostgresStore::connect(db.config()).await.unwrap();
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-        let mut paths: Vec<_> = dir
-            .read_dir()
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
-            .collect();
-        paths.sort();
-        for (index, path) in paths.iter().take(50).enumerate() {
-            let sql = std::fs::read_to_string(path).unwrap();
-            store.client().batch_execute(&sql).await.unwrap();
-            let checksum = format!("{:x}", Sha256::digest(sql.as_bytes()));
-            store
-                .client()
-                .execute(
-                    "INSERT INTO runbook.schema_migration (version, checksum) VALUES ($1, $2)",
-                    &[&(index as i32 + 1), &checksum],
-                )
-                .await
-                .unwrap();
-        }
+        apply_migration_prefix(&store, 50).await;
         store.client().batch_execute(
             "INSERT INTO runbook.organization (org_id, title) VALUES ('legacy', 'Legacy');
              INSERT INTO runbook.runbook
@@ -251,6 +226,72 @@ async fn git_sync_upgrades_populated_0050() {
         assert_eq!(policies[1].get::<_, String>(0), "new");
         assert_eq!(policies[1].get::<_, Option<String>>(1), None);
         assert_eq!(runbook_model::GitPublishPolicyView::default().mode, runbook_model::GitPublishMode::Required);
+    }).catch_unwind().await;
+    db.finish(result).await;
+}
+
+async fn apply_migration_prefix(store: &PostgresStore, count: usize) {
+    use sha2::{Digest, Sha256};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut paths: Vec<_> = dir
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    paths.sort();
+    for (index, path) in paths.iter().take(count).enumerate() {
+        let sql = std::fs::read_to_string(path).unwrap();
+        store.client().batch_execute(&sql).await.unwrap();
+        let checksum = format!("{:x}", Sha256::digest(sql.as_bytes()));
+        store
+            .client()
+            .execute(
+                "INSERT INTO runbook.schema_migration (version, checksum) VALUES ($1, $2)",
+                &[&(index as i32 + 1), &checksum],
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn function_storage_upgrades_populated_0053() {
+    use runbook_core::{
+        catalog::CatalogStore,
+        function_store::{FunctionPolicy, FunctionStore},
+    };
+    use runbook_store_conformance::{
+        functions::{replay, upload},
+        scope,
+    };
+    let mut db = TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let mut admin = PostgresStore::connect(db.config()).await.unwrap();
+        apply_migration_prefix(&admin,53).await;
+        let scope = scope(1);
+        let id: runbook_model::RunbookId = "rb_00000000000000000000000001".parse().unwrap();
+        admin.client().execute("INSERT INTO runbook.runbook
+            (org_id,project_id,runbook_id,slug,origin,archived,draft_source,draft_revision) VALUES ($1,$2,$3,'legacy','ui',false,$4,7)",
+            &[&scope.org_id.as_str(),&scope.project_id.as_str(),&id.as_str(),&b"previous draft".as_slice()]).await.unwrap();
+        admin.client().execute("INSERT INTO runbook.runbook_version
+            (org_id,project_id,runbook_id,version_id,number,semantic_hash,snapshot_digest,snapshot_size,source,pins)
+            VALUES ($1,$2,$3,'rbv_00000000000000000000000001',5,$4,$4,20,'legacy source','{\"skills\":{},\"users\":{},\"teams\":{}}')",
+            &[&scope.org_id.as_str(),&scope.project_id.as_str(),&id.as_str(), &[0u8;32].as_slice()]).await.unwrap();
+        assert_eq!(admin.migrate().await.unwrap(),runbook_store_postgres::SCHEMA_VERSION);
+        let store = runbook_store_postgres::PostgresExecutionStore::new(db.config().clone(),scope);
+        let version = "rbv_00000000000000000000000001".parse().unwrap();
+        let legacy = store.version_record(&id,&version).await.unwrap().unwrap();
+        assert_eq!(legacy.number.unwrap().get(),5);
+        assert_eq!(legacy.source,"legacy source");
+        let draft = store.get_draft(&id).await.unwrap().unwrap();
+        assert_eq!(draft.source,"previous draft");
+        assert_eq!(draft.revision.get(),7);
+        assert_eq!(store.function_policy().await.unwrap(),FunctionPolicy::default());
+        let candidate = upload(1,1,None);
+        let version = store.put_function(candidate.clone(),&replay("migrated",1)).await.unwrap();
+        assert_eq!(version.entry,candidate.entry);
     }).catch_unwind().await;
     db.finish(result).await;
 }

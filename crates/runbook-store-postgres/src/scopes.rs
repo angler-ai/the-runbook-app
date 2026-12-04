@@ -24,6 +24,9 @@ pub async fn tenant_scopes(config: &DatabaseConfig) -> Result<Vec<TenantScope>, 
              WHERE state = 'pending' \
              UNION SELECT org_id, project_id FROM runbook.project_event_outbox \
              UNION SELECT org_id, project_id FROM runbook.webhook_subscription \
+             UNION SELECT org_id, project_id FROM runbook.function_head \
+             UNION SELECT org_id, project_id FROM runbook.function_draft_test \
+             UNION SELECT org_id, project_id FROM runbook.operation_dedup_secret \
              ORDER BY org_id, project_id",
             &[],
         )

@@ -8,6 +8,115 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.4
+
+**Upgrade.** This release adds PostgreSQL migrations `0054_functions`,
+`0055_function_admission`, `0056_git_dependencies`,
+`0057_operation_receipts`, `0058_function_reference_indexes` and
+`0059_receipt_import_reconciliation`. All six are additive. Function steps,
+the project function library, draft test runs, the Google identity connection,
+step idempotency keys and operation receipts are available only on the
+self-hosted PostgreSQL edition. On the Cloudflare edition, function routes
+return HTTP 501 with code `edition.unsupported`, and publishing source that
+contains a function step or a step idempotency key is rejected with the same
+code. Other Cloudflare behavior is unchanged in this release. Removal of the
+Cloudflare edition is planned for 0.3.0.
+
+On GKE, the Terraform module changes what `terraform plan` shows for runner
+installs. When `runner_anthropic.platform` is `google-cloud`, the vault gets
+`roles/claude.user`. The module adds private VIP egress and a
+`claude.googleapis.com` hostAlias for the vault, adds the vault to the
+`api.anthropic.com` FQDN policy for `claude-api`, and adds runner function
+runtime images. Review the plan output before applying.
+
+Export and import now carry operation receipts. The export now includes a
+protected receipts sidecar. After importing a project that contains keyed
+work, a project admin must run **Reconcile imported receipts** before
+write-enabled function or agent steps in that project can run again. Until
+then, those steps stay blocked. Imports of projects with no keyed work are
+not blocked.
+
+- **Function steps.** A step can run Python or TypeScript with typed inputs
+  and outputs. Use inline `run.script` for a small transformation, or reuse a
+  file from the project function library with `run.function`. The library is
+  versioned. Publishing pins the exact function version, runtime and image
+  digest, so a later library edit does not change a published runbook.
+- **Function library in the app and CLI.** Project admins enable functions
+  under **Project settings, Functions** and choose who can publish them.
+  Writers edit library files in the app with Monaco, with syntax and contract
+  checks, version history, diffs and **Used by** links. From the CLI, use
+  `runbook function push`, `runbook function list`, `runbook function get`,
+  `runbook function versions` and `runbook function usage`. Git sync carries
+  `.py` and `.ts` files with the runbooks that reference them, and proposals
+  include function edits.
+- **Runtimes and packages.** Built-in runtimes are `python@3.12`,
+  `python@3.13`, `node@24` and `node@26`. The defaults are Python 3.12 and
+  Node 26. A runtime scheduled for retirement shows a notice 90 days before
+  it stops accepting new runs. Built-in images include the standard library
+  only. For
+  other packages, build a custom image in your own CI, push it to your
+  registry, approve its digest, and select it through a runner Environment.
+  Lockfile-based builds and `runbook function serve` are planned for 0.2.5.
+- **Google identity connection.** A project admin can create a Google
+  identity connection that issues access tokens with approved scopes or ID
+  tokens with a fixed audience, minted from Workload Identity at request
+  time. No service account keys are stored or uploaded. Function and agent
+  steps receive no token. The gateway adds the token at the final hop.
+- **Request policy v1.** An administrator can bind a versioned request
+  policy to an HTTPS connection used by a function or a native agent. The
+  gateway checks the method, path and fields against the policy before it
+  mints credentials or forwards the request. Requests outside the policy are
+  denied.
+- **Step idempotency keys and operation receipts.** A step can declare an
+  idempotency key so one external operation is recorded once per key. Each
+  keyed operation writes a receipt with its state and provider reference.
+  When the outcome of a write is unclear, an operator resolves it inside the
+  same run as **Applied** or **No effect verified**. While an operator
+  resolves an unclear write, the step waits and its timeout is paused. The
+  receipts page lists receipts filtered by run, step and state, newest first,
+  and each run step links to its receipts.
+- **Publish review.** **Review and publish** shows code and contract diffs,
+  the exact function version, runtime release and digest, environment
+  version, and added, removed or changed connections. If the library head,
+  runtime, environment, policy or binding changes after the review opens, the
+  review goes stale and needs a refresh before publishing.
+- **Test runs from the browser.** **Test run** executes the current draft,
+  including unsaved changes, in a real sandbox with sample inputs. Writes are
+  always blocked in test runs, including for publishers. The result shows
+  outputs, logs and any blocked write with the receipt it would require. A
+  test run creates no production receipt.
+- **No-runner behavior.** Without an eligible native runner, authors can
+  still create, edit, validate and review functions and runbooks. Test runs
+  are disabled with a recovery action, and publishing a runnable
+  function-bearing version stays blocked until a compatible runner is
+  attached. Already published versions stay visible.
+- **Runner mode navigation.** Choosing a runner switches the sidebar to
+  that runner's pages, with **Back to workspace** at the top and a runner
+  switcher. Runner pages follow the project selected in the workspace
+  switcher; org owners and admins can turn on an **All projects** filter.
+  The runner page's instance list is now titled **Instances**.
+- **Shared tables.** Long lists (runs, runbooks, functions, receipts,
+  agents, credentials, connections, proposals, audit, memory, instances) use
+  one table with search, filters, sortable columns and pagination, and
+  remember your filters per user.
+- **Budgets, profile and setup.** Budgets shared across runners are labeled
+  **Organization-wide (all runners)** or **Project (all runners)** and show
+  this runner's share; runner-only budgets are grouped separately. Model
+  profiles are now marked verified after their first successful model call
+  on both runners, and the Anthropic Runner setup checklist detects the
+  verified profile and the first succeeded step. Naming is consistent across
+  runner and workspace pages. A new **How it fits together** docs page
+  explains how the workspace, projects, runners and connections relate.
+- **Anthropic Runner on GKE with Claude on Google Cloud.** The vault now
+  receives the identity, egress and `claude.googleapis.com` hostAlias it
+  needs, so Anthropic Runner vault pages load on GKE. When the runner can't
+  reach Anthropic's vault service, the page says so instead of showing a
+  generic error, and the vault logs the reason.
+- **MFA step-up on new sensitive actions.** Changing a project's function
+  policy, confirming a publish review, resolving an operation receipt and
+  reconciling imported receipts require the same MFA step-up as other
+  protected writes.
+
 ## 0.2.3
 
 **Upgrade.** Publishing from Git now requires approval by default for every

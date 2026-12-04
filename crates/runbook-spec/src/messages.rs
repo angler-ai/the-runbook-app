@@ -83,6 +83,49 @@ pub fn message_for(code: &str, path: &str) -> String {
                 "The expression has the wrong type for where it is used.".into()
             }
         }
+        "spec.function_step_conflict" => {
+            format!("A function step cannot use the step type or field at {path}.")
+        }
+        "spec.function_path" => format!("Use a normalized relative .py or .ts path at {path}."),
+        "spec.function_alias_invalid" => format!("Use a nonempty literal alias at {path}."),
+        "spec.function_alias_limit" => "A runbook can declare up to 32 function aliases.".into(),
+        "spec.function_alias_unresolved" => {
+            format!("The alias at {path} needs a declaration in spec.functions.")
+        }
+        "spec.function_runtime" => {
+            format!("Select python, python@3.12, python@3.13, node, node@24 or node@26 at {path}.")
+        }
+        "spec.function_runtime_required" => format!("Inline source needs a runtime at {path}."),
+        "spec.function_runtime_family" => {
+            format!("The runtime at {path} must match the library file's extension.")
+        }
+        "spec.function_source_choice" => {
+            format!("Choose exactly one of script and function at {path}.")
+        }
+        "spec.function_script_empty" => format!("Add inline source at {path}."),
+        "spec.function_source_limit" => format!("Inline function source at {path} exceeds 32 KiB."),
+        "spec.function_environment" => format!("Use a literal Environment name at {path}."),
+        "spec.function_retry_policy" => format!(
+            "Function retries at {path} need an explicit on: [transient] and allow at most three attempts."
+        ),
+        "spec.function_timeout" => {
+            format!("The total function timeout at {path} cannot exceed five minutes.")
+        }
+        "spec.function_connections" => {
+            format!("Use at most eight distinct connection names at {path}.")
+        }
+        "spec.function_review_required" => {
+            "Function and receipt-keyed steps require a function-aware publication review.".into()
+        }
+        "spec.function_admission_required" => {
+            "This runbook needs function-aware run admission.".into()
+        }
+        "spec.operation_key_invalid" => format!(
+            "The operation key at {path} must be 1–128 UTF-8 bytes without control characters."
+        ),
+        "spec.operation_key_requires_agent_or_function" => {
+            format!("Only an agent or function step can define an operation key at {path}.")
+        }
         "spec.vault_invalid_name" => {
             if at_path {
                 format!(

@@ -46,7 +46,7 @@ Each step says who does it:
 
 Each process reads one JSON secret at start. The Docker Compose files (`api.env`, `worker.env`, `sandbox-ctl.env`, `vault.env`, and `gateway.env` in `deploy/runner-config/`) hold the same key names, one per line. The Compose installer creates its initial configuration.
 
-For a new installation, generate the process secret JSON files in a private directory. Supply the native runner ID and its private wake URL when you know them.
+For a new installation, generate the process secret JSON files in a private directory. Supply the Runbook Runner ID and its private wake URL when you know them.
 
 ```sh
 runbook runner secrets plan

@@ -56,6 +56,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0051_git_sync.sql"),
     include_str!("../migrations/0052_runner_group_proposals.sql"),
     include_str!("../migrations/0053_runner_group_proposal_intents.sql"),
+    include_str!("../migrations/0054_functions.sql"),
+    include_str!("../migrations/0055_function_admission.sql"),
+    include_str!("../migrations/0056_git_dependencies.sql"),
+    include_str!("../migrations/0057_operation_receipts.sql"),
+    include_str!("../migrations/0058_function_reference_indexes.sql"),
+    include_str!("../migrations/0059_receipt_import_reconciliation.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

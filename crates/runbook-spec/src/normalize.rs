@@ -1,6 +1,8 @@
 //! Typed normalization, before expression checking and publication policy.
+use crate::functions::{FunctionSource, FunctionStep, RuntimeSelector};
 use crate::ir::*;
 use crate::{Diagnostic, Spec};
+use runbook_model::function::*;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -409,7 +411,14 @@ impl Reader<'_> {
             return Ok(empty_schema());
         };
         let base = pointer(path, key);
-        crate::parse_declarations(&declarations_without_extensions(value)).map_err(|errors| {
+        let declarations = if key == "inputs" && path.ends_with("/run")
+            || key == "outputs" && map.contains_key("run")
+        {
+            crate::parse_declarations(value)
+        } else {
+            crate::parse_declarations(&declarations_without_extensions(value))
+        };
+        declarations.map_err(|errors| {
             let error = &errors[0];
             self.err(&error.code, &schema_pointer(&base, &error.path))
         })
@@ -675,11 +684,15 @@ impl Reader<'_> {
                 (None, Vec::new())
             }
         };
+        let retry = self.retry(map, path, &def.retry)?;
+        if !map.contains_key("run") && retry.on.contains(&FailureType::Transient) {
+            return Err(self.err("spec.invalid_value", &format!("{path}/retry/on")));
+        }
         Ok(Task {
             actor,
             assignee,
             assignment,
-            retry: self.retry(map, path, &def.retry)?,
+            retry,
             instructions,
             skill,
             skills,
@@ -695,8 +708,145 @@ impl Reader<'_> {
             agent_target,
             agent_limits: (!agent_limits.is_empty()).then_some(agent_limits),
             connections,
+            function: None,
+            idempotency_key: self.operation_key(map, path, actor)?,
         })
     }
+    fn operation_key(
+        &self,
+        map: &Map<String, Value>,
+        path: &str,
+        actor: Actor,
+    ) -> Result<Option<String>> {
+        let key = self.optional_string(map, "idempotency_key", path)?;
+        if let Some(key) = &key {
+            let at = pointer(path, "idempotency_key");
+            if actor != Actor::Agent {
+                return Err(self.err("spec.operation_key_requires_agent_or_function", &at));
+            }
+            if !key.contains("${{") && !crate::functions::valid_operation_key(key) {
+                return Err(self.err("spec.operation_key_invalid", &at));
+            }
+        }
+        Ok(key)
+    }
+
+    fn function_task(
+        &self,
+        map: &Map<String, Value>,
+        path: &str,
+        def: &TaskDefaults,
+    ) -> Result<Task> {
+        let run_path = pointer(path, "run");
+        let run = self.object(&map["run"], &run_path)?;
+        let selector = self
+            .optional_string(run, "runtime", &run_path)?
+            .map(|selector| {
+                RuntimeSelector::parse(&selector).ok_or_else(|| {
+                    self.err("spec.function_runtime", &pointer(&run_path, "runtime"))
+                })
+            })
+            .transpose()?;
+        let script = self.optional_string(run, "script", &run_path)?;
+        let alias = self.optional_string(run, "function", &run_path)?;
+        let (runtime, source) = match (script, alias) {
+            (Some(script), None) => {
+                let runtime = selector.ok_or_else(|| {
+                    self.err(
+                        "spec.function_runtime_required",
+                        &pointer(&run_path, "runtime"),
+                    )
+                })?;
+                if script.len() > MAX_INLINE_SOURCE_BYTES {
+                    return Err(
+                        self.err("spec.function_source_limit", &pointer(&run_path, "script"))
+                    );
+                }
+                if script.trim().is_empty() {
+                    return Err(
+                        self.err("spec.function_script_empty", &pointer(&run_path, "script"))
+                    );
+                }
+                let digest = crate::functions::source_digest(&script);
+                (runtime, FunctionSource::Inline { script, digest })
+            }
+            (None, Some(alias)) => {
+                let at = pointer(&run_path, "function");
+                let family = self.spec.source_json()["spec"]["functions"]
+                    .get(&alias)
+                    .and_then(Value::as_str)
+                    .and_then(crate::functions::function_path)
+                    .map(|(_, _, family)| family)
+                    .ok_or_else(|| self.err("spec.function_alias_unresolved", &at))?;
+                let runtime = selector.unwrap_or(RuntimeSelector::Family(family));
+                if runtime.family() != family {
+                    return Err(self.err(
+                        "spec.function_runtime_family",
+                        &pointer(&run_path, "runtime"),
+                    ));
+                }
+                (
+                    runtime,
+                    FunctionSource::Library {
+                        alias,
+                        version: None,
+                    },
+                )
+            }
+            _ => return Err(self.err("spec.function_source_choice", &run_path)),
+        };
+        let environment = self.optional_string(map, "environment", path)?;
+        if environment
+            .as_deref()
+            .is_some_and(|name| !crate::functions::valid_name(name) || name.contains("${{"))
+        {
+            return Err(self.err("spec.function_environment", &pointer(path, "environment")));
+        }
+        let mut task = self.task(
+            map,
+            path,
+            &TaskDefaults {
+                actor: Actor::Agent,
+                agent: None,
+                ..def.clone()
+            },
+        )?;
+        let connections = task.connections.take().unwrap_or_default();
+        if connections.len() > MAX_FUNCTION_CONNECTIONS
+            || !crate::functions::valid_connections(&connections)
+        {
+            return Err(self.err("spec.function_connections", &pointer(path, "connections")));
+        }
+        let retry_path = pointer(path, "retry");
+        let explicit_on = map.get("retry").and_then(|retry| retry.get("on")).is_some();
+        let transient = task.retry.on == [FailureType::Transient];
+        if task.retry.max_attempts > MAX_FUNCTION_ATTEMPTS
+            || (task.retry.max_attempts > 1 && !explicit_on)
+            || (explicit_on && !transient)
+        {
+            return Err(self.err("spec.function_retry_policy", &retry_path));
+        }
+        if task.retry.max_attempts == 1 {
+            task.retry.on.clear();
+        }
+        let inputs =
+            if run.contains_key("inputs") || matches!(source, FunctionSource::Inline { .. }) {
+                Some(self.schema(run, "inputs", &run_path)?)
+            } else {
+                None
+            };
+        task.function = Some(Box::new(FunctionStep {
+            source,
+            runtime,
+            environment,
+            inputs,
+            connections,
+            execution: None,
+            binding_rules: BTreeMap::new(),
+        }));
+        Ok(task)
+    }
+
     /// R0-3: `agent.name` (a non-empty string of at most 128 characters).
     fn agent_name(&self, map: &Map<String, Value>, path: &str) -> Result<Option<String>> {
         let name = self.optional_string(map, "name", path)?;
@@ -784,6 +934,9 @@ impl Reader<'_> {
             def.timeout = self.optional_duration(m, "timeout", "/spec/defaults")?;
             def.on_failure = self.failure(m, "/spec/defaults", def.on_failure)?;
             def.retry = self.retry(m, "/spec/defaults", &def.retry)?;
+            if def.retry.on.contains(&FailureType::Transient) {
+                return Err(self.err("spec.invalid_value", "/spec/defaults/retry/on"));
+            }
             def.followup = self.followup(m, "/spec/defaults", None)?;
             if let Some(agent) = m.get("agent") {
                 let p = "/spec/defaults/agent";
@@ -792,6 +945,19 @@ impl Reader<'_> {
                     self.agent_name(a, p)?
                         .ok_or_else(|| self.err("spec.required", &pointer(p, "name")))?,
                 );
+            }
+        }
+        let functions = self.string_map(body, "functions", "/spec")?;
+        if functions.len() > MAX_FUNCTION_ALIASES {
+            return Err(self.err("spec.function_alias_limit", "/spec/functions"));
+        }
+        for (alias, path) in &functions {
+            let at = pointer("/spec/functions", alias);
+            if !crate::functions::valid_name(alias) || alias.contains("${{") {
+                return Err(self.err("spec.function_alias_invalid", &at));
+            }
+            if crate::functions::function_path(path).is_none() {
+                return Err(self.err("spec.function_path", &at));
             }
         }
         let inputs = self.schema(body, "inputs", "/spec")?;
@@ -813,6 +979,7 @@ impl Reader<'_> {
             fields: self.fields(body)?,
             variables: self.data_map(body, "vars", "/spec")?,
             skills: self.string_map(body, "skills", "/spec")?,
+            functions,
             agent_params: self.agent_params(body)?,
             steps: self.body(self.required(body, "steps", "/spec")?, "/spec/steps", &def)?,
             finally: self.optional_body(body, "finally", "/spec", &def)?,
@@ -1123,10 +1290,35 @@ impl Reader<'_> {
         .into_iter()
         .filter(|k| map.contains_key(*k))
         .collect();
+        let function = map.contains_key("run");
+        if function && !keys.is_empty() {
+            return Err(self.err("spec.function_step_conflict", &pointer(path, keys[0])));
+        }
         if keys.len() > 1 {
             return Err(self.err("spec.control_conflict", path));
         }
         for key in map.keys() {
+            if function
+                && !key.starts_with("x-")
+                && !matches!(
+                    key.as_str(),
+                    "id" | "title"
+                        | "if"
+                        | "on_failure"
+                        | "timeout"
+                        | "labels"
+                        | "run"
+                        | "with"
+                        | "outputs"
+                        | "connections"
+                        | "retry"
+                        | "destructive"
+                        | "environment"
+                        | "idempotency_key"
+                )
+            {
+                return Err(self.err("spec.function_step_conflict", &pointer(path, key)));
+            }
             let common = matches!(
                 key.as_str(),
                 "id" | "title" | "if" | "on_failure" | "timeout" | "labels" | "due_after"
@@ -1153,6 +1345,9 @@ impl Reader<'_> {
                                 | "evidence"
                                 | "agent"
                                 | "connections"
+                                | "run"
+                                | "idempotency_key"
+                                | "environment"
                         )
                 }
                 Some("steps") => matches!(key.as_str(), "steps" | "catch" | "finally" | "catch_on"),
@@ -1165,7 +1360,7 @@ impl Reader<'_> {
                 }
                 Some(control) => key == control,
             };
-            if !common && !specific {
+            if (!common && !specific) || (key == "environment" && !function) {
                 return Err(self.err("spec.invalid_node_field", &pointer(path, key)));
             }
         }
@@ -1188,8 +1383,26 @@ impl Reader<'_> {
         let timeout = self
             .optional_duration(map, "timeout", path)?
             .or(if control.is_none() { def.timeout } else { None });
+        let timeout = if function {
+            if on_failure == FailurePolicy::Handoff {
+                return Err(self.err("spec.function_step_conflict", &pointer(path, "on_failure")));
+            }
+            if map.contains_key("timeout")
+                && timeout.is_some_and(|d| d.millis > MAX_FUNCTION_TIMEOUT_MS)
+            {
+                return Err(self.err("spec.function_timeout", &pointer(path, "timeout")));
+            }
+            Some(Duration {
+                millis: timeout.map_or(DEFAULT_FUNCTION_TIMEOUT_MS, |d| {
+                    d.millis.min(MAX_FUNCTION_TIMEOUT_MS)
+                }),
+            })
+        } else {
+            timeout
+        };
         let guard = self.optional_string(map, "if", path)?;
         let kind = match control {
+            None if function => NodeKind::Task(Box::new(self.function_task(map, path, def)?)),
             None => NodeKind::Task(Box::new(self.task(map, path, def)?)),
             Some("steps") => {
                 let catch = self.optional_body(map, "catch", path, def)?;
@@ -1385,7 +1598,7 @@ impl Reader<'_> {
         };
         let labels = self.labels(map, path)?;
         let followup = match control {
-            None => self.followup(map, path, def.followup.as_ref())?,
+            None if !function => self.followup(map, path, def.followup.as_ref())?,
             Some("wait" | "approval") => self.followup(map, path, None)?,
             _ => None,
         };
@@ -1486,7 +1699,9 @@ impl Reader<'_> {
             let Some(kind) = FailureType::parse(&name) else {
                 return Err(self.err("spec.invalid_value", &at));
             };
-            if out.contains(&kind) {
+            if out.contains(&kind)
+                || (kind == FailureType::Transient && path.ends_with("/catch_on"))
+            {
                 return Err(self.err("spec.invalid_value", &at));
             }
             out.push(kind);
@@ -1761,7 +1976,7 @@ impl Reader<'_> {
 
 // Schema diagnostics use dotted identifiers and JSON-quoted bracket components.
 // Translate that exact grammar into source JSON pointers, preserving key spelling.
-fn schema_pointer(base: &str, mut rest: &str) -> String {
+pub(crate) fn schema_pointer(base: &str, mut rest: &str) -> String {
     let mut path = base.to_owned();
     while !rest.is_empty() {
         if let Some(tail) = rest.strip_prefix('.') {

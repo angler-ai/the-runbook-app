@@ -1,8 +1,36 @@
-mock_provider "google" {}
+mock_provider "google" {
+  mock_data "google_container_cluster" {
+    defaults = {
+      endpoint              = "127.0.0.1"
+      master_version        = "1.34.1"
+      master_auth           = [{ cluster_ca_certificate = "Y2E=" }]
+      enable_autopilot      = true
+      datapath_provider     = "ADVANCED_DATAPATH"
+      secret_manager_config = [{ enabled = true }]
+    }
+  }
+}
 mock_provider "google-beta" {}
-mock_provider "kubernetes" {}
+mock_provider "kubernetes" {
+  mock_data "kubernetes_resources" {
+    defaults = { objects = [{ metadata = { name = "gvisor" } }] }
+  }
+}
 mock_provider "random" {}
 mock_provider "external" {}
+
+override_resource {
+  target = google_sql_database_instance.postgres
+  values = { private_ip_address = "10.42.0.2" }
+}
+
+override_resource {
+  target = google_service_account.runner["vault"]
+  values = {
+    name  = "projects/runbook-test-project/serviceAccounts/vault-fixture@runbook-test-project.iam.gserviceaccount.com"
+    email = "vault-fixture@runbook-test-project.iam.gserviceaccount.com"
+  }
+}
 
 variables {
   project_id             = "runbook-test-project"
@@ -87,12 +115,35 @@ run "google_cloud_requires_workspace_id" {
   expect_failures = [var.runner_anthropic]
 }
 
+run "mock_vault_dependencies" {
+  # Populate computed fields used by the vault's egress rule and IAM grant.
+  command = apply
+
+  plan_options {
+    target = [google_sql_database_instance.postgres, google_service_account.runner["vault"]]
+  }
+
+  variables {
+    create_cluster = false
+  }
+}
+
 run "google_cloud_creates_gsa_with_claude_user" {
   command = plan
+
   plan_options {
-    target = [google_project_iam_member.runner_anthropic, google_service_account_iam_member.runner_anthropic_workload_identity, google_secret_manager_secret_iam_member.runner]
+    target = [kubernetes_manifest.runner]
   }
   variables {
+    runner_google_api_dns           = "pods"
+    runner_database_bootstrap_ready = true
+    runner_install = {
+      id          = "ri_fixture"
+      org_id      = "org_fixture"
+      group_id    = "rg_fixture"
+      runner_id   = "rn_fixture"
+      role_prefix = "fixture"
+    }
     runner_anthropic = {
       enabled      = true
       platform     = "google-cloud"
@@ -123,12 +174,39 @@ run "google_cloud_creates_gsa_with_claude_user" {
         google_service_account_iam_member.runner_anthropic_workload_identity[role].member ==
         "serviceAccount:runbook-test-project.svc.id.goog[runbook-runner/${role}]"
       ]) &&
-      # Each process's secret is granted to that process's own identity (emails are unknown at plan).
+      # The coordinator and worker keep separate identities and process secrets.
       toset(keys(google_service_account.runner_anthropic)) == toset(["anthropic", "anthropic-sandbox"]) &&
       toset([for role in ["anthropic", "anthropic-sandbox"] : google_secret_manager_secret_iam_member.runner[role].secret_id]) ==
       toset(["projects/123456789/secrets/anthropic", "projects/123456789/secrets/anthropic-sandbox"])
     )
     error_message = "Phase 2 IAM must give the coordinator and the self-hosted worker their own Claude identity, each bound to its own KSA."
+  }
+
+  assert {
+    condition = (
+      toset(keys(google_project_iam_member.runner_anthropic)) == toset(["anthropic", "anthropic-sandbox", "vault"]) &&
+      google_project_iam_member.runner_anthropic["vault"].project == "claude-test-project" &&
+      google_project_iam_member.runner_anthropic["vault"].role == "roles/claude.user" &&
+      google_project_iam_member.runner_anthropic["vault"].member == "serviceAccount:vault-fixture@runbook-test-project.iam.gserviceaccount.com"
+    )
+    error_message = "Only the coordinator, self-hosted worker, and vault should get Claude user access."
+  }
+
+  assert {
+    condition = toset([
+      for alias in kubernetes_manifest.runner["vault"].manifest.spec.template.spec.hostAliases : alias.ip
+      if contains(alias.hostnames, "claude.googleapis.com")
+    ]) == toset(["199.36.153.8", "199.36.153.9", "199.36.153.10", "199.36.153.11"])
+    error_message = "In pods DNS mode the vault must resolve Claude to the private VIP."
+  }
+
+  assert {
+    condition = anytrue([
+      for rule in kubernetes_network_policy_v1.runner["vault"].spec[0].egress :
+      anytrue([for peer in rule.to : try(peer.ip_block[0].cidr == "199.36.153.8/30", false)]) &&
+      anytrue([for port in rule.ports : port.protocol == "TCP" && port.port == "443"])
+    ])
+    error_message = "The vault must be able to reach the Claude private VIP on TCP 443."
   }
 }
 
@@ -163,9 +241,9 @@ run "google_cloud_defaults_to_private_vip_without_fqdn_policy" {
       length(kubernetes_manifest.runner_anthropic_egress) == 0 &&
       google_dns_record_set.runner_claude_googleapis[0].name == "claude.googleapis.com." &&
       toset(google_dns_record_set.runner_claude_googleapis[0].rrdatas) == toset(["199.36.153.8", "199.36.153.9", "199.36.153.10", "199.36.153.11"]) &&
-      toset(keys(google_project_iam_member.runner_anthropic)) == toset(["anthropic"])
+      toset(keys(google_project_iam_member.runner_anthropic)) == toset(["anthropic", "vault"])
     )
-    error_message = "google-cloud must plan private VIP DNS and the coordinator identity without an FQDNNetworkPolicy."
+    error_message = "google-cloud must plan private VIP DNS and Claude access for the coordinator and vault without an FQDNNetworkPolicy."
   }
 }
 
@@ -173,9 +251,10 @@ run "claude_api_has_no_gsa" {
   command = plan
 
   plan_options {
-    target = [google_service_account.runner_anthropic, google_project_iam_member.runner_anthropic, google_service_account_iam_member.runner_anthropic_workload_identity]
+    target = [kubernetes_manifest.runner_anthropic_egress, google_service_account.runner_anthropic, google_project_iam_member.runner_anthropic, google_service_account_iam_member.runner_anthropic_workload_identity]
   }
   variables {
+    enable_fqdn_network_policy = true
     runner_anthropic = {
       enabled     = true
       platform    = "claude-api"
@@ -202,5 +281,15 @@ run "claude_api_has_no_gsa" {
       local.runner_anthropic_roles == toset(["anthropic"])
     )
     error_message = "Claude API must have no Anthropic GSA and keep self-hosted compute opt-in, while validating both process secrets."
+  }
+  assert {
+    condition = (
+      toset(kubernetes_manifest.runner_anthropic_egress[0].manifest.spec.podSelector.matchExpressions[0].values) ==
+      toset(["anthropic", "vault"]) &&
+      kubernetes_manifest.runner_anthropic_egress[0].manifest.spec.egress[0].matches[0].name == "api.anthropic.com" &&
+      kubernetes_manifest.runner_anthropic_egress[0].manifest.spec.egress[0].ports[0].protocol == "TCP" &&
+      kubernetes_manifest.runner_anthropic_egress[0].manifest.spec.egress[0].ports[0].port == 443
+    )
+    error_message = "Claude API must allow HTTPS to api.anthropic.com from the coordinator and vault."
   }
 }

@@ -5,8 +5,10 @@
 //! bytes in and out of linear memory. Native tests call [`call`] directly, so
 //! native and Wasm run the same code and must return the same bytes.
 use runbook_spec::authoring::{
-    CompileDirectory, MAX_SOURCE_BYTES, compile_context, validate_source, wire_diagnostics,
+    CompileDirectory, MAX_SOURCE_BYTES, compile_context, validate_source_with_functions,
+    wire_diagnostics,
 };
+use runbook_spec::functions::{FunctionCompileOptions, FunctionLibraryEntry, RuntimeDefaults};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +32,17 @@ struct Input {
     source: String,
     #[serde(default)]
     context: CompileDirectory,
+    /// Authorized contract projections. Source bytes and native toolchains
+    /// are deliberately left out of the browser validation request.
+    #[serde(default)]
+    functions: FunctionFacts,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FunctionFacts {
+    library: Vec<FunctionLibraryEntry>,
+    defaults: RuntimeDefaults,
 }
 
 /// `describe`: the runbook's identity and its start-form schemas.
@@ -53,7 +66,15 @@ pub fn call(op: &[u8], input: &[u8]) -> Vec<u8> {
                 )
             })?;
             assume_calls_resolve(&i.source, &mut context);
-            Ok(json!(validate_source(&i.source, &context)))
+            Ok(json!(validate_source_with_functions(
+                &i.source,
+                &context,
+                &FunctionCompileOptions {
+                    library: &i.functions.library,
+                    defaults: i.functions.defaults,
+                    ..Default::default()
+                },
+            )))
         }),
         b"outline" => run(input, |i| {
             Ok(

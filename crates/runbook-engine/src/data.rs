@@ -958,3 +958,47 @@ pub(crate) fn apply_metadata(
     bound(state, state.compiled().environment())?;
     Ok(())
 }
+
+/// Resolve function arguments in the task's lexical scope, using the compiled
+/// expression sites and the same schema resolution as ordinary inputs.
+pub fn function_arguments(
+    state: &ExecutionState,
+    step: &crate::StepState,
+    node: &runbook_spec::ir::Node,
+    task: &runbook_spec::ir::Task,
+) -> Result<(Value, Option<String>), EngineError> {
+    let schema = task
+        .function
+        .as_ref()
+        .and_then(|target| target.inputs.as_ref())
+        .ok_or(EngineError::new("spec.function_review_required"))?;
+    let mut values = serde_json::Map::new();
+    let mut reads = Vec::new();
+    for name in task.parameters.keys() {
+        let escaped = name.replace('~', "~0").replace('/', "~1");
+        let path = format!("{}/with/{escaped}", node.source_path);
+        values.insert(
+            name.clone(),
+            evaluate_scoped_path(state, &step.scope, &path, &mut reads)?,
+        );
+    }
+    let values = runbook_spec::resolve_data(schema, &Value::Object(values))
+        .map_err(|_| EngineError::new("step.invalid_inputs"))?;
+    if values.to_string().len() > runbook_model::function::MAX_FUNCTION_STDIN_BYTES {
+        return Err(EngineError::new("step.inputs_too_large"));
+    }
+    let key = if task.idempotency_key.is_some() {
+        let path = format!("{}/idempotency_key", node.source_path);
+        let value = evaluate_scoped_path(state, &step.scope, &path, &mut reads)?;
+        let Value::String(key) = value else {
+            return Err(EngineError::new("spec.operation_key_invalid"));
+        };
+        if !runbook_spec::functions::valid_operation_key(&key) {
+            return Err(EngineError::new("spec.operation_key_invalid"));
+        }
+        Some(key)
+    } else {
+        None
+    };
+    Ok((values, key))
+}

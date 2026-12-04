@@ -348,55 +348,85 @@ pub fn validate_skill_dir(dir: &Path) -> Result<(String, String, Vec<SkillFile>)
         )));
     }
 
-    let mut files = Vec::new();
-    collect_files_recursive(dir, dir, &mut files)?;
-
+    let files = walk_bundle(
+        |current| {
+            let current = dir.join(current);
+            std::fs::read_dir(&current)
+                .map_err(|e| format!("cannot read directory '{}': {e}", current.display()))?
+                .filter_map(|entry| {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => return Some(Err(format!("directory read error: {error}"))),
+                    };
+                    let result = (|| {
+                        let kind = entry.file_type().map_err(|e| e.to_string())?;
+                        let kind = if kind.is_dir() {
+                            BundleEntryKind::Directory
+                        } else if kind.is_file() {
+                            BundleEntryKind::File
+                        } else if kind.is_symlink() {
+                            BundleEntryKind::Unsupported
+                        } else {
+                            return Ok(None);
+                        };
+                        let name = entry
+                            .file_name()
+                            .into_string()
+                            .map_err(|_| "invalid UTF-8 filename")?;
+                        Ok(Some((name, kind)))
+                    })();
+                    result.transpose()
+                })
+                .collect()
+        },
+        |path| {
+            let path = dir.join(path);
+            std::fs::read(&path).map_err(|e| format!("cannot read file '{}': {e}", path.display()))
+        },
+    )
+    .map_err(usage)?;
     Ok((name, description, files))
 }
 
-fn collect_files_recursive(
-    root: &Path,
-    current: &Path,
-    out: &mut Vec<SkillFile>,
-) -> Result<(), i32> {
-    let entries = std::fs::read_dir(current).map_err(|e| {
-        usage(format!(
-            "cannot read directory '{}': {e}",
-            current.display()
-        ))
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|e| usage(format!("directory read error: {e}")))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|e| usage(format!("cannot read '{}': {e}", path.display())))?;
-        if file_type.is_symlink() {
-            return Err(usage(format!(
-                "refusing to upload symlink '{}'; copy the file into the skill folder",
-                path.display()
-            )));
-        }
-        if file_type.is_dir() {
-            collect_files_recursive(root, &path, out)?;
-        } else if file_type.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|e| usage(format!("path strip error: {e}")))?;
-            let rel_str = rel
-                .to_str()
-                .ok_or_else(|| usage(format!("invalid UTF-8 path '{}'", rel.display())))?;
-            validate_path(rel_str)
-                .map_err(|e| usage(format!("invalid file path '{rel_str}': {}", e.code())))?;
-            let content = std::fs::read(&path)
-                .map_err(|e| usage(format!("cannot read file '{}': {e}", path.display())))?;
-            out.push(SkillFile {
-                path: rel_str.to_string(),
-                content,
-            });
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BundleEntryKind {
+    Directory,
+    File,
+    Unsupported,
+}
+
+/// Walk a skill directory, using the caller's reader for each file.
+pub(crate) fn walk_bundle(
+    mut entries: impl FnMut(&str) -> Result<Vec<(String, BundleEntryKind)>, String>,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<SkillFile>, String> {
+    let mut pending = vec![String::new()];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for (name, kind) in entries(&dir)? {
+            let path = if dir.is_empty() {
+                name
+            } else {
+                format!("{dir}/{name}")
+            };
+            validate_path(&path)
+                .map_err(|e| format!("invalid file path '{path}': {}", e.code()))?;
+            match kind {
+                BundleEntryKind::Directory => pending.push(path),
+                BundleEntryKind::File => files.push(SkillFile {
+                    content: read(&path)?,
+                    path,
+                }),
+                BundleEntryKind::Unsupported => {
+                    return Err(format!(
+                        "refusing to upload '{path}'; symlinks and submodules are forbidden"
+                    ));
+                }
+            }
         }
     }
-    Ok(())
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 fn parse_frontmatter(content: &[u8]) -> Result<(String, String), i32> {

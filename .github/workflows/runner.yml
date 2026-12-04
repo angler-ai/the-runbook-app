@@ -81,11 +81,32 @@ jobs:
       - name: Build the sandbox image the Docker tests use
         working-directory: .
         run: docker build -f runner/sandbox.Dockerfile -t runbook-sandbox:1 .
-      - name: Vet and test the Linux sandbox helper
+      - name: Build the function fixture images
+        working-directory: .
         run: |
-          docker run --rm -v "$PWD/packages/sandbox-ctl/helper:/src:ro" -w /src golang:1.23-bookworm \
-            sh -ec 'go vet ./... && go test ./...'
+          # The controller accepts only locally preloaded repository digests.
+          registry=$(docker run -d --rm -p 127.0.0.1::5000 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373)
+          trap 'docker stop "$registry" >/dev/null' EXIT
+          address=$(docker port "$registry" 5000/tcp)
+          for fixture in PYTHON:python312 NODE:node26; do
+            kind=${fixture#*:}
+            image="$address/runbook-function-$kind:test"
+            docker build -f "runner/function-$kind.Dockerfile" -t "$image" .
+            docker push "$image"
+            digest=$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')
+            echo "RUNNER_TEST_FUNCTION_${fixture%:*}_IMAGE=$digest" >> "$GITHUB_ENV"
+          done
+      - name: Install Go for the sandbox helper and Docker tests
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: runner/packages/sandbox-ctl/helper/go.mod
+          cache: false
+      - name: Vet and test the Linux sandbox helper
+        working-directory: runner/packages/sandbox-ctl/helper
+        run: go vet ./... && go test ./...
       - name: Check
+        env:
+          RUNNER_TEST_FUNCTION_TRUSTED_IMAGE: runbook-sandbox:1
         run: npm run check
 
   harness-evals:

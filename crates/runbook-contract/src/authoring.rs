@@ -105,3 +105,146 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         paths.entry(route.path).or_insert_with(|| json!({}))[method] = op;
     }
 }
+
+pub(super) fn register_functions(paths: &mut Map<String, Value>) {
+    for route in FUNCTION_ROUTES {
+        let method = route.method.to_ascii_lowercase();
+        let mut parameters: Vec<_> = route
+            .path
+            .split('/')
+            .filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'))
+            .map(|name| json!({"in":"path","name":name,"required":true,"schema":{"type":"string"}}))
+            .collect();
+        let query_strings: &[&str] = if route.path.ends_with("/function-receipts") {
+            &["cursor", "receipt", "execution_id", "step_run_id", "state"]
+        } else {
+            &[]
+        };
+        parameters.extend(query_strings.iter().map(|name| {
+            json!({
+                "in":"query","name":name,"schema":{"type":"string"}
+            })
+        }));
+        if route.path.ends_with("/function-receipts") || route.path.ends_with("/versions") {
+            parameters.push(json!({"in":"query","name":"limit","schema":{"type":"integer","minimum":1,"maximum":100}}));
+        }
+        if route.path.ends_with("/versions") {
+            parameters.push(
+                json!({"in":"query","name":"before","schema":{"type":"integer","minimum":1}}),
+            );
+        }
+
+        let scope = match (route.method, route.path) {
+            (_, path) if path.starts_with("/v1/step-runs/") => {
+                if path.ends_with("function-artifact") {
+                    "runner:claim"
+                } else {
+                    "runner:release"
+                }
+            }
+            (_, path) if path.contains("function-policy") => "project:admin",
+            ("POST", path) if path.contains("publish-review") || path.ends_with("/resolve") => {
+                "runbooks:publish"
+            }
+            (_, path) if path.contains("function-tests") => "runbooks:write",
+            ("GET", path) if path.ends_with("function-receipts") => "executions:read",
+            ("GET", _) => "runbooks:read",
+            _ => "runbooks:write",
+        };
+        let mut responses = Map::new();
+        responses.insert(
+            route.status.to_string(),
+            json!({
+                "description":"PostgreSQL function response",
+                "content":{"application/json":{"schema":{"type":"object"}}}
+            }),
+        );
+        for status in [
+            "400", "401", "403", "404", "409", "412", "413", "422", "428", "429", "503",
+        ] {
+            responses.insert(
+                status.into(),
+                problem_response("Function request rejected.", &[]),
+            );
+        }
+        responses.insert(
+            "501".into(),
+            problem_response(
+                "Available only on self-hosted PostgreSQL.",
+                &["edition.unsupported"],
+            ),
+        );
+        let mut op = json!({
+            "operationId":format!("{}_{}", route.method.to_ascii_lowercase(),
+                route.path.trim_start_matches('/').replace(['/', '{', '}'], "_")),
+            "description":"PostgreSQL-only function operation.",
+            "x-implementation":"implemented",
+            "x-edition":"postgres",
+            "x-required-scopes":[scope],
+            "security":[{"bearerAuth":[]}],
+            "parameters":parameters,
+            "responses":responses,
+        });
+        let string = json!({"type":"string"});
+        let boolean = json!({"type":"boolean"});
+        let object = |required: &[&str], properties: Value| {
+            json!({
+                "type":"object","required":required,"properties":properties,"additionalProperties":false
+            })
+        };
+        let body = match (route.method, route.path) {
+            ("POST", path) if path.ends_with("/functions") => Some(object(
+                &["path", "source"],
+                json!({"path":string,"name":string,"source":string,"origin":{"type":"object","additionalProperties":true}}),
+            )),
+            ("PUT", path) if path.ends_with("/function-policy") => Some(object(
+                &["enabled", "editors_can_publish"],
+                json!({"enabled":boolean,"editors_can_publish":boolean,"group_id":{"type":["string","null"]}}),
+            )),
+            ("POST", path) if path.ends_with("/reconcile-receipts") => {
+                Some(object(&["reason"], json!({"reason":string})))
+            }
+            ("POST", path) if path.ends_with("/publish-review") => Some(object(&[], json!({}))),
+            ("POST", path) if path.ends_with("/publish-review/confirm") => {
+                Some(object(&["review_token"], json!({"review_token":string})))
+            }
+            ("POST", path) if path.ends_with("/function-tests") => Some(object(
+                &["source", "runtime", "inputs", "connections"],
+                json!({"source":string,"path":string,"runtime":string,"environment":string,
+                "inputs":{"type":"object","additionalProperties":true},
+                "connections":{"type":"object","additionalProperties":string},"preview":boolean,
+                "contract":object(&["inputs","outputs","connections"], json!({
+                    "inputs":{"type":"object","additionalProperties":true},
+                    "outputs":{"type":"object","additionalProperties":true},
+                    "connections":{"type":"array","items":string}
+                }))}),
+            )),
+            ("POST", path) if path.ends_with("/resolve") => Some(object(
+                &["action", "reason"],
+                json!({
+                    "action":{"type":"string","enum":["applied","no_effect_verified"]},
+                    "reason":string,"provider_ref":string
+                }),
+            )),
+            ("POST", path) if path.ends_with("/function-receipt/send") => Some(object(
+                &["claim", "connection", "route", "request_fingerprint"],
+                json!({
+                    "claim":{"$ref":"#/components/schemas/ClaimRef"},
+                    "connection":string,"route":string,"request_fingerprint":string
+                }),
+            )),
+            ("POST", path) if path.ends_with("/function-receipt/confirm") => Some(object(
+                &["claim", "exchange_id", "provider_ref"],
+                json!({
+                    "claim":{"$ref":"#/components/schemas/ClaimRef"},"exchange_id":string,"provider_ref":string
+                }),
+            )),
+            _ => None,
+        };
+        if let Some(body) = body {
+            op["requestBody"] =
+                json!({"required":true,"content":{"application/json":{"schema":body}}});
+        }
+        paths.entry(route.path).or_insert_with(|| json!({}))[method] = op;
+    }
+}

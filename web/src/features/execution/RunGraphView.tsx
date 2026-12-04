@@ -242,6 +242,7 @@ export function RunGraph({
         <RunStepPanel
           key={record?.section.step_run_id ?? node.id}
           executionId={executionId}
+          projectId={doc.header.project_id ?? undefined}
           node={node}
           record={record}
           run={overlay.nodes.get(node.id)}
@@ -256,7 +257,18 @@ export function RunGraph({
         />
       );
     },
-    [overlay, children, executionId, me, caps, documentAt, names, callHref, doc.header.status],
+    [
+      overlay,
+      children,
+      executionId,
+      me,
+      caps,
+      documentAt,
+      names,
+      callHref,
+      doc.header.status,
+      doc.header.project_id,
+    ],
   );
 
   return (

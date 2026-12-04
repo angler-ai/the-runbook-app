@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query';
-import { useParams, useNavigate, useSearch, Link, Navigate } from '@tanstack/react-router';
+import { useParams, useNavigate, useSearch, Navigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { useMe } from '../../api/hooks';
@@ -51,6 +51,7 @@ import {
 import { Bindings } from './AgentBindings';
 import { AgentConfiguration, type Agent } from './AgentConfiguration';
 import { Versions, type AgentVersion } from './AgentVersions';
+import { DataTable } from '../../ui/lists/DataTable';
 import { Proposals } from './Proposals';
 import { TemplateForm } from './Templates';
 
@@ -131,11 +132,14 @@ const detailTabs = [
   ['audit', 'Audit'],
 ] as const;
 
-export function AgentsPage({ toolbar }: { toolbar?: ReactNode } = {}) {
+export function AgentsPage({
+  toolbar,
+  projectRef,
+}: { toolbar?: ReactNode; projectRef?: string } = {}) {
   const params = useParams({ strict: false }) as { project?: string; agent?: string };
   const { tab, connection } = useSearch({ strict: false }) as { tab?: string; connection?: string };
   const { resolveProject, isLoading } = useOrgContext();
-  const project = resolveProject(params.project);
+  const project = resolveProject(projectRef ?? params.project);
   const me = useMe();
   const statusQuery = useRunnerStatus(me.data?.org.id);
   const role = useMyProjectRole(project?.id, me.data?.user?.id);
@@ -147,9 +151,10 @@ export function AgentsPage({ toolbar }: { toolbar?: ReactNode } = {}) {
       </p>
     );
   const status = statusQuery.data;
-  if (!project || !status || !projectAllowed(status, project.id))
+  if (!project || !status?.install_id)
     return <p className="text-fg-muted">This project is not allowed on the runner.</p>;
   const canWrite =
+    projectAllowed(status, project.id) &&
     !project.archived &&
     me.data?.credential.scopes?.includes('runner:admin') &&
     me.data?.credential.actor_kind === 'human';
@@ -191,7 +196,7 @@ function ProjectAgents({
   admin: boolean;
   edit: boolean;
   projectAdmin: boolean;
-  /** Controls shown left of New agent, such as the Runner's project switcher. */
+  /** Controls shown beside New agent. */
   toolbar?: ReactNode;
 }) {
   const runnerNavigate = useRunnerNavigate();
@@ -207,7 +212,6 @@ function ProjectAgents({
     newAgent && admin,
   );
 
-  const [page, setPage] = useState(0);
   const profiles = useRunnerQuery<Items<Profile>>(status, '/profiles');
   const providerList = useRunnerQuery<Items<{ id: string; type: string }>>(status, '/providers');
   const providerTypes = Object.fromEntries(
@@ -232,7 +236,6 @@ function ProjectAgents({
     connections.data?.items.filter((item) => sharedWith(item.sharing, project.id)) ?? [];
   const guided = sharedConnections.find(({ id }) => id === guidedConnection);
   const agents = (listQuery.data?.items ?? []).filter((agent) => placed(agent).shown);
-  const visible = selectedId ? [] : agents.slice(page * 20, page * 20 + 20);
   const detail = useRunnerQuery<Agent>(status, `${path}/${selectedId ?? '-'}`, Boolean(selectedId));
   const selected = detail.data ?? agents.find((agent) => agent.id === selectedId);
   const days = Array.from({ length: 7 }, (_, offset) =>
@@ -244,14 +247,9 @@ function ProjectAgents({
     ),
   });
   const cost = weeklyCosts(usage.map((day) => day.data));
-  const summaries = useQueries({
-    queries: visible.map((agent) =>
-      runnerQueryOptions<ActivityData>(status, `${path}/${agent.id}/activity`),
-    ),
-  });
   // Under a runner, new agents default to its group (listed first).
   const groups = status.groups
-    .filter((group) => group.projects.includes(project.id))
+    .filter((group) => groupServes(status, group.id, project.id))
     .sort((a, b) => Number(b.id === root?.key) - Number(a.id === root?.key));
   const mutation = useRunnerMutation(status);
   const online = status.status === 'online';
@@ -337,14 +335,8 @@ function ProjectAgents({
               </p>
             </section>
           )}
-          {listQuery.error && (
-            <p role="alert" className="text-danger">
-              {runnerError(listQuery.error)}
-            </p>
-          )}
-          {listQuery.isLoading && <p role="status">Loading agents…</p>}
           <div className="flex flex-wrap items-end justify-between gap-3">
-            {toolbar ?? <span />}
+            <span />
             {admin && (
               <Button disabled={!online} onClick={() => setNewAgent(!newAgent)}>
                 {newAgent ? (
@@ -381,17 +373,29 @@ function ProjectAgents({
               }}
             />
           )}
-          <Rows
+          <DataTable
             label="Project agents"
-            stackOnMobile
+            filters={toolbar}
+            loading={listQuery.isLoading}
+            error={listQuery.error ? runnerError(listQuery.error) : undefined}
+            onRetry={() => void listQuery.refetch()}
+            unsortable={['Running', 'Success rate']}
+            filterColumns={['Status']}
             columns={['Name', 'Status', 'Model', 'Running', 'Success rate', '7-day cost']}
-            rows={visible.map((agent, index) => {
-              const activity = summaries[index]?.data;
+            rows={agents.map((agent) => {
               const profile = profiles.data?.items.find(
                 ({ id }) => id === agent.config?.profiles?.[0],
               );
               return {
                 id: agent.id,
+                values: [
+                  agent.name,
+                  sentenceCase(agent.status),
+                  null,
+                  null,
+                  null,
+                  cost?.get(agent.id),
+                ],
                 cells: [
                   <div className="grid justify-items-start gap-1">
                     <RunnerLink
@@ -419,27 +423,21 @@ function ProjectAgents({
                     : agent.config?.profiles?.length
                       ? 'Unavailable profile'
                       : '—',
-                  activity?.running ?? '—',
-                  rate(activity?.success_rate),
+                  <AgentMetric
+                    status={status}
+                    path={`${path}/${agent.id}/activity`}
+                    metric="running"
+                  />,
+                  <AgentMetric
+                    status={status}
+                    path={`${path}/${agent.id}/activity`}
+                    metric="success_rate"
+                  />,
                   cost ? dollars(cost.get(agent.id) ?? 0) : '—',
                 ],
               };
             })}
           />
-          {(page > 0 || (page + 1) * 20 < agents.length) && (
-            <div className="flex gap-2">
-              <Button variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>
-                Previous page
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={(page + 1) * 20 >= agents.length}
-                onClick={() => setPage(page + 1)}
-              >
-                Next page
-              </Button>
-            </div>
-          )}
           <section className="grid gap-3">
             <h2 className="font-semibold">Proposals</h2>
             <Proposals
@@ -468,6 +466,19 @@ function ProjectAgents({
       )}
     </div>
   );
+}
+
+function AgentMetric({
+  status,
+  path,
+  metric,
+}: {
+  status: RunnerStatus;
+  path: string;
+  metric: 'running' | 'success_rate';
+}) {
+  const { data } = useRunnerQuery<ActivityData>(status, path);
+  return metric === 'running' ? (data?.running ?? '—') : rate(data?.success_rate);
 }
 
 function AgentDetail({
@@ -643,14 +654,13 @@ function AgentDetail({
                     <p>
                       {call.tool} · {call.error ? 'Failed' : 'Succeeded'}
                     </p>
-                    <Link
-                      to="/runner/agents/$project/transcripts/$step"
-                      params={{ project: slug, step: call.step_run_id }}
+                    <RunnerLink
+                      to={`/runner/agents/${encodeURIComponent(slug)}/transcripts/${encodeURIComponent(call.step_run_id)}`}
                       search={{ claim_id: undefined }}
                       className="font-medium text-accent underline-offset-4 hover:underline"
                     >
                       {call.step_run_id}
-                    </Link>
+                    </RunnerLink>
                     <p className="text-xs text-fg-muted">
                       Archived on {call.archived_at}; read-only.
                     </p>

@@ -18,8 +18,15 @@ pub enum ExternalTarget {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AgentTargetRef {
+    Function { function: FunctionTarget },
     Runner { agent_id: String },
     External(ExternalTarget),
+}
+
+/// Native function targets have a disjoint serialized form and pin their group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionTarget {
+    pub group_id: String,
 }
 
 /// One credential released to the step's current or an earlier claim.
@@ -111,15 +118,27 @@ pub(crate) fn resolve(
     if step.runner.target.is_some() {
         return Ok(vec![]);
     }
-    let target = match &task.agent_target {
-        Some(AgentTarget::Runner { agent_id, .. }) => AgentTargetRef::Runner {
-            agent_id: agent_id.clone(),
-        },
-        Some(AgentTarget::External) => AgentTargetRef::External(ExternalTarget::External),
-        Some(AgentTarget::Named { .. }) => {
-            return Err(EngineError::invariant("unresolved agent name"));
+    let target = if let Some(pin) = task
+        .function
+        .as_ref()
+        .and_then(|step| step.execution.as_ref())
+    {
+        AgentTargetRef::Function {
+            function: FunctionTarget {
+                group_id: pin.group_id.clone(),
+            },
         }
-        None => return Ok(vec![]),
+    } else {
+        match &task.agent_target {
+            Some(AgentTarget::Runner { agent_id, .. }) => AgentTargetRef::Runner {
+                agent_id: agent_id.clone(),
+            },
+            Some(AgentTarget::External) => AgentTargetRef::External(ExternalTarget::External),
+            Some(AgentTarget::Named { .. }) => {
+                return Err(EngineError::invariant("unresolved agent name"));
+            }
+            None => return Ok(vec![]),
+        }
     };
     Ok(vec![Command::ResolveAgentTarget {
         step_id: step.step_id.clone(),

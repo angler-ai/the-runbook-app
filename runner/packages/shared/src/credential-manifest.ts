@@ -1,7 +1,7 @@
 import type { Delivery, Label } from './contracts/core.ts';
 import { CREDENTIAL_ENV } from './credential-source.ts';
 
-export type CredentialType = 'api-key' | 'secret' | 'model-provider' | 'mcp-bearer' | 'mcp-oauth';
+export type CredentialType = 'api-key' | 'secret' | 'model-provider' | 'mcp-bearer' | 'mcp-oauth' | 'google-identity';
 
 export interface ConfigFieldSpec {
   name: string;
@@ -49,7 +49,30 @@ export interface CredentialTypeManifest {
 
 export const MODEL_PROVIDERS = ['anthropic', 'openai', 'google', 'vertex-gemini', 'azure-openai', 'openai-compatible'] as const;
 
+const requestPolicyField: ConfigFieldSpec = { name: 'request_policy', label: 'HTTPS request policy', kind: 'object', required: false };
+
 export const CREDENTIAL_TYPES: Record<CredentialType, CredentialTypeManifest> = {
+  'google-identity': {
+    type: 'google-identity',
+    title: 'Google identity',
+    description: 'A Google token minted from the vault’s attached identity and applied by the native gateway.',
+    configFields: [
+      { name: 'mode', label: 'Token mode', kind: 'enum', required: true, options: ['id_token', 'access_token'] },
+      { name: 'service_account', label: 'Service account', kind: 'path', required: true },
+      { name: 'audience', label: 'Audience', kind: 'path', required: false },
+      { name: 'scopes', label: 'Scopes', kind: 'string-list', required: false },
+      { name: 'hosts', label: 'HTTPS host', kind: 'host-list', required: false },
+      { name: 'url', label: 'MCP URL', kind: 'url', required: false },
+      { name: 'test', label: 'Read probe', kind: 'object', required: false },
+      requestPolicyField,
+    ],
+    bindingFields: ['mode', 'service_account', 'audience', 'scopes', 'hosts', 'url', 'test', 'request_policy'],
+    secretFields: [],
+    deliveries: ['proxy', 'mcp'],
+    defaultDelivery: 'proxy',
+    defaultLabel: 'destructive',
+    test: 'Sends the configured read probe or initializes the bound MCP server.',
+  },
   'api-key': {
     type: 'api-key',
     title: 'API key',
@@ -59,9 +82,10 @@ export const CREDENTIAL_TYPES: Record<CredentialType, CredentialTypeManifest> = 
       { name: 'header_name', label: 'Header', kind: 'header-name', required: true, help: 'e.g. Authorization or DD-API-KEY' },
       { name: 'header_format', label: 'Header value', kind: 'header-format', required: true, help: '{} is replaced by the key, e.g. Bearer {}' },
       { name: 'test', label: 'Test request', kind: 'object', required: false, help: '{method: GET|HEAD, path}' },
+      requestPolicyField,
     ],
     secretFields: [{ name: 'key', label: 'Key' }],
-    bindingFields: ['hosts', 'header_name', 'header_format', 'test', 'secret_source'],
+    bindingFields: ['hosts', 'header_name', 'header_format', 'test', 'secret_source', 'request_policy'],
     secretSources: ['gcp-secret-manager'],
     credential_env: CREDENTIAL_ENV,
     placeholder: 'header',
@@ -80,9 +104,12 @@ export const CREDENTIAL_TYPES: Record<CredentialType, CredentialTypeManifest> = 
         help: 'Optional. Leave empty to use the real value in a sandbox variable or file. An agent needs project admin approval.' },
       { name: 'test', label: 'Test request', kind: 'object', required: false,
         help: '{method: GET|HEAD, path}. A {} in the path is replaced by the value.' },
+      { name: 'header_name', label: 'Authentication header', kind: 'header-name', required: false },
+      { name: 'header_format', label: 'Authentication format', kind: 'header-format', required: false },
+      requestPolicyField,
     ],
     secretFields: [{ name: 'value', label: 'Value' }],
-    bindingFields: ['hosts', 'test', 'secret_source'],
+    bindingFields: ['hosts', 'test', 'secret_source', 'header_name', 'header_format', 'request_policy'],
     secretSources: ['gcp-secret-manager'],
     credential_env: CREDENTIAL_ENV,
     placeholder: 'substitute',
