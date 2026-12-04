@@ -1,99 +1,174 @@
-# Keep runbooks in a Git repository
+# Keep runbooks in Git
 
-A repository folder can be the source of truth for a project's runbooks. CI publishes the folder whenever the default branch changes, and pull requests get a check that runs without changing anything. It works with any Git host and needs no app installed.
+**Upgrade. Existing CI pushes start waiting for review after upgrading to v0.2.3.**
+Approval is required by default for every organization, including existing ones.
+Current published versions keep running. A successful job can mean that
+Runbook accepted the folder for review. Open **Project Settings → Git status**
+to review and publish it. An organization owner can turn **Publishing from Git
+needs approval** off in **Organization Settings → Security** for immediate
+publishing. Upgrade the CLI to see the submission status and review link.
 
-## Layout
+## Organize your repository
 
-One folder per project, named by the project's slug. Each runbook source sits directly inside, and its `metadata.id` names the runbook:
+Put each project's YAML files directly in one folder, such as `runbooks/app`.
+The file's `metadata.id` identifies the runbook across renames. Use
+`--project app` for one folder, or name each child folder for its project slug
+and use `--each-project` on their parent. Create the projects in Runbook first.
 
-```
-runbooks/
-  app/
-    rotate-api-keys.yaml
-    post-deploy.yaml
-  data-pipelines/
-    backfill-a-workspace.yaml
-```
+## Submit and review changes
 
-A repository with a single project can use one folder of `*.yaml` files instead.
+1. Merge changes on your protected branch. CI uses a project-scoped Editor
+   service token with `runbooks:read` and `runbooks:publish` to run
+   `runbook sync push runbooks/app --project app`. A PR check can use a read-only
+   Viewer service token with `--dry-run` to validate without staging a review.
+2. Follow the CLI review link or open **Project Settings → Git status**.
+   Review the actions, diagnostics and diffs. A project Editor or Admin signed
+   in to Runbook in a browser can approve the whole batch or reject it with a
+   reason. Approval updates the published catalog and triggers together.
+   Running executions keep their original versions.
+3. After rejection, fix the YAML in Git and push a new commit. A later valid
+   submission replaces any older pending review in the same project. If a
+   policy, catalog, skill pin or variable declaration change makes the latest
+   review stale, re-run CI with the same commit and folder. This also works
+   after a stale approval has superseded the review. With approval **Off**,
+   the re-run publishes directly.
 
-## Publishing
+A byte-identical folder can record a Git position without creating a review.
+`--prune` includes archiving Git-managed runbooks omitted from the folder.
+`runbook sync pull runbooks/app --project app` exports the published catalog.
+CI can submit from any Git host. Outbound proposals currently use GitHub Actions.
 
-```sh
-runbook sync push runbooks --each-project   # every project folder
-runbook sync push runbooks/app --project app  # one folder
-```
+## Propose a change from Runbook
 
-A push sends the whole folder in one request:
+- For a Git-managed runbook, open the editor, choose **Edit proposal draft**,
+  make your changes and choose **Propose change**.
+- For an app-only runbook, save the draft and choose **Add to repository**.
+- Choose **Edit here instead** to detach a Git-managed runbook and publish
+  locally. To send it back to Git, publish locally and choose **Propose this
+  version**. A later approved import can re-adopt the same runbook.
 
-- **All or nothing.** Every file is compiled first. If any file is invalid, nothing is published, and the CLI lists each file's errors with line numbers (exit code 2).
-- **Versions.** A changed runbook gets a new version that records the commit and branch. An unchanged one keeps its version (`unchanged`).
-- **New runbooks** are created, and runbooks written in the app with the same slug are taken over (`adopt`).
-- **Locked in the app.** A runbook published from Git is read-only in the app; the editor says so. Change it with a pull request, or choose **Edit here instead** (`POST /v1/runbooks/{rb}/detach`, needs `runbooks:publish`). The next push of its file takes it back.
-- **Removing a file** does nothing unless you pass `--prune`, which archives the runbook. Its versions and runs are kept, and a later push of the file brings it back.
-- `--dry-run` validates and reports what would change, without changing anything. Use it on pull requests.
+CI picks up open proposals and creates or updates a pull request. The editor
+and **Git status** show its link and whether a revision awaits delivery. Review
+and merge in GitHub. The next push records the merge and submits the folder
+under the organization policy. Keep Git host credentials in CI. A
+target-bearing push establishes the repository, branch and folder for proposal
+delivery. For older Git-managed runbooks, approve a target-bearing push to
+establish the exact Git source before proposing an edit. Review any delivery
+conflicts in Git status and resolve them against the current repository.
 
-The commit and branch come from `--commit` and `--branch`. Without them, the CLI reads `GITHUB_SHA` and `GITHUB_HEAD_REF` / `GITHUB_REF_NAME`, then the checked-out repository.
+## GitHub Actions workflow
 
-On Postgres (Docker, Kubernetes) the batch commits in one transaction. On Cloudflare it is applied runbook by runbook after the whole batch has compiled; publishing is idempotent, so re-running a push that failed partway finishes it.
 
-## Starting from the app
-
-To move runbooks you wrote in the app into a repository:
-
-```sh
-runbook sync pull runbooks --each-project   # every project you can read
-runbook sync pull runbooks/app --project app
-```
-
-`pull` writes each runbook's latest published version to `<slug>.yaml`. It skips runbooks that were never published and archived ones. Commit the files, then let CI push them; the first push adopts each runbook.
-
-## Tokens
-
-Sync needs `runbooks:publish` in each project. A service token acts for one project, so create one per project with the editor role:
-
-```sh
-runbook token create --kind service --role editor --project app \
-  --scope runbooks:read --scope runbooks:publish --name "ci sync app"
-```
-
-A dry run needs only `runbooks:read`, so pull request checks can use a read-only token, kept apart from the token that publishes from the default branch:
-
-```sh
-runbook token create --kind service --role viewer --project app \
-  --scope runbooks:read --name "ci check app"
-```
-
-With `--each-project`, the CLI uses `RUNBOOK_TOKEN_<PROJECT>` for each project when it is set. The slug is upper-cased and `-` becomes `_`, so `data-pipelines` uses `RUNBOOK_TOKEN_DATA_PIPELINES`. Otherwise it uses `RUNBOOK_TOKEN`.
-
-## GitHub Actions
+Copy to `.github/workflows/runbooks.yml` for a repository with a protected `main` and one project `app` in `runbooks/app`. Set the repository variable `RUNBOOK_HOST` and project secrets `RUNBOOK_TOKEN_APP` (Editor, read and publish scopes) and optionally `RUNBOOK_CHECK_TOKEN_APP` (Viewer, read only). Set GitHub Actions to allow PR creation in the repository or organization. In GitHub, open **Settings → Branches** and add a protection rule for `main`. Enable **Require a pull request before merging**, require at least one approval, and require the `check` status if you use the validation job. Keep bypass access limited so ordinary changes go through review. GitHub may require a repository writer to approve workflow runs from PRs opened or updated with `GITHUB_TOKEN`. Approve the check run in GitHub before merging when required. [Repository workflow permissions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) · [Workflow runs from token-created PRs](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ```yaml
 name: Runbooks
 on:
-  pull_request:
-    paths: ['runbooks/**']
   push:
     branches: [main]
-    paths: ['runbooks/**']
+    paths: ['runbooks/app/**']
+  pull_request:
+    branches: [main]
+    paths: ['runbooks/app/**']
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Run a push retry or deliver proposals
+        type: choice
+        options: [proposals, push]
+        default: proposals
+      retry_batch:
+        description: Optional review batch ID for an explicit push retry
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  RUNBOOK_HOST: ${{ vars.RUNBOOK_HOST }}
+  RUNBOOK_VERSION: '0.2.3'
 
 jobs:
-  sync:
+  check:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
-      RUNBOOK_HOST: ${{ vars.RUNBOOK_HOST }}
-      RUNBOOK_TOKEN_APP: ${{ secrets.RUNBOOK_TOKEN_APP }}
-      RUNBOOK_TOKEN_DATA_PIPELINES: ${{ secrets.RUNBOOK_TOKEN_DATA_PIPELINES }}
+      RUNBOOK_TOKEN: ${{ secrets.RUNBOOK_CHECK_TOKEN_APP }}
     steps:
-      - uses: actions/checkout@v4
-      # Install the runbook CLI here (a release binary, or the server image,
-      # which includes it).
-      - name: Check (pull request)
-        if: github.event_name == 'pull_request'
-        run: runbook sync push runbooks --each-project --dry-run
-      - name: Publish (main)
-        if: github.event_name == 'push'
-        run: runbook sync push runbooks --each-project
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Validate
+        shell: bash
+        run: |
+          export RUNBOOK_INSTALL_DIR="$RUNNER_TEMP/runbook-bin"
+          if [[ -z "$RUNBOOK_TOKEN" ]]; then
+            echo 'Set RUNBOOK_CHECK_TOKEN_APP to enable validation'
+            exit 1
+          fi
+          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v${RUNBOOK_VERSION}/install.sh" | sh
+          "$RUNBOOK_INSTALL_DIR/runbook" sync push runbooks/app --project app --dry-run
+
+  push:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: runbook-push-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Submit protected branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNBOOK_TOKEN: ${{ secrets.RUNBOOK_TOKEN_APP }}
+          RETRY_BATCH: ${{ inputs.retry_batch }}
+        run: |
+          retry=()
+          if [[ -n "$RETRY_BATCH" ]]; then
+            retry=(--retry-batch "$RETRY_BATCH")
+          fi
+          export RUNBOOK_INSTALL_DIR="$RUNNER_TEMP/runbook-bin"
+          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v${RUNBOOK_VERSION}/install.sh" | sh
+          "$RUNBOOK_INSTALL_DIR/runbook" sync push runbooks/app --project app \
+            --branch main --commit "$(git rev-parse HEAD)" \
+            --repository-key "github.com/$GITHUB_REPOSITORY" --reconcile-proposals "${retry[@]}"
+
+  proposals:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'proposals')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: runbook-proposals-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Deliver proposals
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNBOOK_TOKEN: ${{ secrets.RUNBOOK_TOKEN_APP }}
+        run: |
+          export RUNBOOK_INSTALL_DIR="$RUNNER_TEMP/runbook-bin"
+          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v${RUNBOOK_VERSION}/install.sh" | sh
+          "$RUNBOOK_INSTALL_DIR/runbook" sync proposals runbooks/app --project app \
+            --branch main --repository-key "github.com/$GITHUB_REPOSITORY"
 ```
 
-The API behind it is `POST /v1/projects/{p}/sync` (see `api/openapi.draft.json`).
+The example assumes the workflow is on the default branch and GitHub-hosted Linux provides Git and `gh`. Run **push** manually once to establish the target. Remove the optional check job if you will not set its read-only secret. Keep the write job on trusted events and keep fork validation outside any job with repository secrets. The adapter supplies Git authentication for its own invocations through a CI-local credential helper or ephemeral environment, independent of checkout credential persistence. Run **push** manually to reconcile after a missed or failed import. For multiple project folders, use `--each-project`, per-project token variables and adjust the path filters. The restricted PR check is advisory unless configured as required in GitHub. The proposal workflow never reviews or merges a PR. Run **push** again to replace a stale review at the current Git position, including after a stale approval. For an explicit retry, dispatch **push** with the optional `retry_batch` input.

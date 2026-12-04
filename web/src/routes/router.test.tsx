@@ -140,7 +140,10 @@ describe('route guards and sign-in flow', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: /^account:/i }));
     const menu = await screen.findByRole('dialog', { name: 'Account' });
-    expect(within(menu).getByRole('link', { name: 'Profile' })).toHaveAttribute('href', '/settings');
+    expect(within(menu).getByRole('link', { name: 'Profile' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
     expect(within(menu).getByRole('link', { name: 'Organization settings' })).toHaveAttribute(
       'href',
       '/settings/organization',
@@ -175,23 +178,31 @@ describe('route guards and sign-in flow', () => {
   it('routes to organization settings', async () => {
     server.use(
       ...directoryHandlers(),
-      http.get('*/v1/orgs/:org/invitations', () => HttpResponse.json({ items: [], next_cursor: null })),
+      http.get('*/v1/orgs/:org/invitations', () =>
+        HttpResponse.json({ items: [], next_cursor: null }),
+      ),
       http.get('*/v1/tokens', () => HttpResponse.json({ items: [], next_cursor: null })),
     );
     tokenStore.set('trb_pat_good');
     const { router } = renderAt('/settings/organization');
-    expect(await screen.findByRole('heading', { name: /organization administration/i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /organization administration/i }),
+    ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/settings/organization');
   });
 
   it('routes to project settings', async () => {
     server.use(
       ...directoryHandlers(),
-      http.get('*/v1/projects/:p/members', () => HttpResponse.json({ items: [], next_cursor: null })),
+      http.get('*/v1/projects/:p/members', () =>
+        HttpResponse.json({ items: [], next_cursor: null }),
+      ),
     );
     tokenStore.set('trb_pat_good');
     const { router } = renderAt('/p/prod/settings');
-    expect(await screen.findByRole('heading', { name: /production settings/i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /production settings/i }),
+    ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/p/prod/settings');
   });
 
@@ -222,7 +233,9 @@ describe('route guards and sign-in flow', () => {
     server.use(...directoryHandlers());
     tokenStore.set('trb_pat_good');
     const { router } = renderAt('/device');
-    expect(await screen.findByRole('heading', { level: 1, name: 'Device approval' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Device approval' }),
+    ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/device');
   });
 
@@ -265,3 +278,92 @@ describe('route guards and sign-in flow', () => {
   });
 });
 
+describe('Git review links', () => {
+  it('opens a review from CI and hides decisions from a reader', async () => {
+    tokenStore.set('trb_pat_reader');
+    server.use(
+      ...directoryHandlers(),
+      http.get('*/v1/projects/prj_1/git/reviews/gsb_1', () =>
+        HttpResponse.json(
+          {
+            can_decide: false,
+            bodies_expired: false,
+            items: [],
+            review: {
+              state: 'pending',
+              item_count: 0,
+              position: {
+                batch_id: 'gsb_1',
+                branch: 'main',
+                commit_sha: 'ab12',
+                accepted_at_ms: 0,
+              },
+              submitted_by: { kind: 'service', id: 'ci' },
+            },
+          },
+          { headers: { ETag: '"review-1"' } },
+        ),
+      ),
+    );
+    renderAt('/p/prj_1/git/reviews/gsb_1');
+    expect(await screen.findByText('ab12')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve and publish' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reject batch' })).not.toBeInTheDocument();
+  });
+});
+
+it('refreshes a stale Git decision and keeps the rejection reason', async () => {
+  tokenStore.set('trb_pat_fixture');
+  let tag = '"review-1"';
+  const decisions: unknown[] = [];
+  server.use(
+    ...directoryHandlers(),
+    http.get('*/v1/projects/prj_1/git/reviews/gsb_1', () =>
+      HttpResponse.json(
+        {
+          can_decide: true,
+          bodies_expired: false,
+          items: [],
+          review: {
+            state: tag === '"review-3"' ? 'rejected' : 'pending',
+            disposition_reason: tag === '"review-3"' ? 'Please fix the inputs' : null,
+            item_count: 0,
+            position: { batch_id: 'gsb_1', branch: 'main', commit_sha: 'ab12', accepted_at_ms: 0 },
+            submitted_by: { kind: 'service', id: 'ci' },
+          },
+        },
+        { headers: { ETag: tag } },
+      ),
+    ),
+    http.post('*/v1/projects/prj_1/git/reviews/gsb_1/decision', async ({ request }) => {
+      const etag = request.headers.get('if-match');
+      expect(request.headers.get('idempotency-key')).toBeTruthy();
+      decisions.push([etag, await request.json()]);
+      if (etag === '"review-1"') {
+        tag = '"review-2"';
+        return HttpResponse.json({ code: 'git_sync.etag_changed' }, { status: 412 });
+      }
+      tag = '"review-3"';
+      return HttpResponse.json({ state: 'rejected' });
+    }),
+  );
+  renderAt('/p/prj_1/git/reviews/gsb_1');
+  const user = userEvent.setup();
+  const reject = await screen.findByRole('button', { name: 'Reject batch' });
+  expect(reject).toBeDisabled();
+  const reason = screen.getByRole('textbox', { name: 'Reason for rejection' });
+  await user.type(reason, 'Please fix the inputs');
+  await user.click(reject);
+  expect(await screen.findByText(/The review changed/)).toBeVisible();
+  expect(reason).toHaveValue('Please fix the inputs');
+  await waitFor(() => expect(reject).toBeEnabled());
+  await user.click(reject);
+  expect(await screen.findByText('Please fix the inputs')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Reject batch' })).toBeNull();
+  expect(decisions).toEqual(
+    ['"review-1"', '"review-2"'].map((etag) => [
+      etag,
+      { decision: 'reject', reason: 'Please fix the inputs' },
+    ]),
+  );
+});

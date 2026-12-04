@@ -76,7 +76,10 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
       };
     case 'secret':
       return {
-        hosts: bindingHosts(config.hosts),
+        hosts:
+          config.hosts === undefined || (Array.isArray(config.hosts) && !config.hosts.length)
+            ? []
+            : bindingHosts(config.hosts),
         test: testRequest(config.test),
         groups,
         ...source,

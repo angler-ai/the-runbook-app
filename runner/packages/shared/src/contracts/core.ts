@@ -118,6 +118,7 @@ export type RunnerScope = 'runner:read' | 'runner:admin';
 export interface UserAssertionClaims {
   session_hash?: string;
   fresh_mfa?: boolean;
+  group_projects_approval?: { group: string; change: { all?: boolean; project_ids?: string[] } };
   iss: string;
   aud: `runner:${string}`;
   jti: string;

@@ -427,3 +427,47 @@ fn wrong_methods_are_answered_by_their_area() {
         assert_eq!(r.status, status, "{method} {path}: {:?}", r.body);
     }
 }
+
+#[test]
+fn bundled_docs_are_authenticated_searchable_and_readable_by_section() {
+    let router = router(true);
+    let owner = run(router.backends.seed());
+    let call = |path, query: &[(&str, &str)], token| {
+        let mut r = request("GET", path, token, Value::Null);
+        r.query = query
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        run(router.handle(r))
+    };
+
+    let denied = call("/v1/docs/search", &[("q", "CLI")], None);
+    assert_eq!((denied.status, code(&denied)), (401, Some("auth.required")));
+
+    let hits = call("/v1/docs/search", &[("q", "CLI reference")], Some(&owner));
+    assert_eq!(hits.status, 200);
+    let items = hits.body["items"].as_array().unwrap();
+    assert!(items.len() <= 10);
+    assert_eq!(items[0]["path"], "reference/cli");
+    assert!(items[0]["snippet"].is_string());
+
+    let section = call(
+        "/v1/docs/read",
+        &[("path", "reference/cli"), ("section", "Global options")],
+        Some(&owner),
+    );
+    assert_eq!(section.status, 200);
+    let markdown = section.body["markdown"].as_str().unwrap();
+    assert!(markdown.starts_with("## Global options\n"));
+    assert!(!markdown.contains("## Commands"));
+
+    let missing = call(
+        "/v1/docs/read",
+        &[("path", "../../Cargo.toml")],
+        Some(&owner),
+    );
+    assert_eq!(
+        (missing.status, code(&missing)),
+        (404, Some("resource.not_found"))
+    );
+}

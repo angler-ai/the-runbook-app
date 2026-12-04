@@ -4,13 +4,14 @@
 // it under a fresh data key. Answers with metadata only.
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '@runbook/runner-shared/binding';
-import { isCredentialPlaceholder, secretManagerReference } from '@runbook/runner-shared/credential-source';
-import { JWT_SKEW_SECONDS } from '@runbook/runner-shared/contracts/core';
+import { MAX_GENERIC_SECRET_BYTES, isCredentialPlaceholder, secretManagerReference } from '@runbook/runner-shared/credential-source';
+import { JWT_SKEW_SECONDS, type UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import type { SealRequest, SealResponse } from '@runbook/runner-shared/contracts/internal';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { fromBase64Url, toBase64Url } from '@runbook/runner-shared/encoding';
 import { MAX_SECRET_BYTES, parseSealedBlob, SEAL_INFO, SEAL_TTL_SECONDS, sealAad, sealSuite } from '@runbook/runner-shared/seal-client';
 import type { SealedBlob } from '@runbook/runner-shared/seal-client';
+import { credentialAdmin, requireUnrestrictedProjectAdmin, soleProject, unrestrictedAnthropicSecret } from '../credential-metadata.ts';
 import { audit } from '../audit.ts';
 import { VaultError } from '../errors.ts';
 import { typeImpl } from '../types/index.ts';
@@ -19,8 +20,13 @@ import type { Vault } from '../vault.ts';
 export const REPLAY_WINDOW_MS = 24 * 3600_000;
 
 export async function handleSeal(
-  vault: Vault, body: SealRequest, actor: { kind: 'user'; id: string }, expected?: { credentialId: string; field: string },
+  vault: Vault, body: SealRequest, claims: UserAssertionClaims, expected?: { credentialId: string; field: string },
 ): Promise<SealResponse> {
+  if (claims.principal !== 'human' || !claims.scopes.includes('runner:admin') ||
+      (!credentialAdmin(claims) && (!claims.session_hash || !Object.values(claims.project_roles).includes('admin')))) {
+    throw new VaultError(403, 'auth.denied', 'credential operation refused');
+  }
+  const actor = { kind: 'user' as const, id: claims.user_id };
   let blob: SealedBlob;
   try {
     blob = parseSealedBlob(body?.blob);
@@ -61,6 +67,16 @@ export async function handleSeal(
     const stored = await withTransaction(vault.pool, async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 7419006))', [blob.credential_id]);
       const credential = await vault.secrets.credential(blob.credential_id, client, true);
+      if (unrestrictedAnthropicSecret({ storage: credential.storage, type: credential.type, config: credential.config })) {
+        const project = soleProject(credential.sharing);
+        requireUnrestrictedProjectAdmin(claims, project);
+        if (credential.anthropic_unrestricted_project !== project) {
+          throw new VaultError(403, 'credential.anthropic_unrestricted_ack_required',
+            'Save the credential with the unrestricted networking acknowledgment before sealing it.');
+        }
+      } else if (!credentialAdmin(claims)) {
+        throw new VaultError(403, 'auth.denied', 'credential operation refused');
+      }
       if (credential.status === 'revoked') throw new VaultError(409, 'credential.revoked', 'the credential is revoked');
       if (!credential.label_initialized) {
         throw new VaultError(409, 'credential.policy_required', 'save the credential label before sealing');
@@ -74,6 +90,9 @@ export async function handleSeal(
       const fields = typeImpl(credential.type).secretFields;
       if (!fields.includes(blob.field)) {
         throw new VaultError(400, 'credential.not_secret_field', 'not a secret field of this credential type');
+      }
+      if (credential.type === 'secret' && plaintext.length > MAX_GENERIC_SECRET_BYTES) {
+        throw new VaultError(400, 'seal.secret_too_large', 'a generic secret must be at most 16 KiB');
       }
       const { binding, hash } = vault.secrets.binding(credential);
       if (toBase64Url(hash) !== blob.binding_hash) {

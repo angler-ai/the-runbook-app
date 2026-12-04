@@ -240,3 +240,27 @@ it.skipIf(!available || spawnSync('go', ['version']).status !== 0)(
       rmSync(location, { recursive: true, force: true });
     }
   }, 45_000);
+
+it.skipIf(!available)('writes a multiline credential into sandbox tmpfs with the requested mode', async () => {
+  const image = process.env.RUNNER_TEST_SANDBOX_IMAGE ?? 'runbook-sandbox:1';
+  const backend = new DockerSandboxBackend(docker, image);
+  const id = `rb-test-${randomUUID()}`;
+  const network = await backend.allocateNetwork(id);
+  try {
+    const sandbox = await backend.start(id, network, 'small', {
+      proxy_url: 'http://192.0.2.1:8888/', ca_pem: 'test-ca', listener_secret: 'test-listener-password',
+    });
+    const file = '/run/secrets/deploy_key';
+    const value = 'fixture first line\nfixture second line\n';
+    const signal = AbortSignal.timeout(15_000);
+    await backend.writeCredentialFile(sandbox, { file, mode: '0400' }, value, signal);
+    await expect(backend.exec(sandbox, {
+      argv: ['/bin/bash', '-c', 'stat -c %a "$1" && stat -f -c %T "$1" && cat "$1"', 'bash', file],
+      cwd: '/workspace', timeout_s: 3,
+    })).resolves.toMatchObject({ exit_code: 0, stdout: `400\ntmpfs\n${value}` });
+    await expect(backend.writeCredentialFile(sandbox, { file }, 'replace', signal)).rejects.toThrow();
+    await expect(backend.writeCredentialFile(sandbox, { file: '/run/secrets/../escape' }, value, signal)).rejects.toThrow();
+  } finally {
+    await backend.destroy(id, network);
+  }
+}, 25_000);

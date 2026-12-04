@@ -1,3 +1,4 @@
+import { GitPublishPolicy } from '../git/GitPublishPolicy';
 import { useRunnerStatus } from '../runner/api';
 import { SetupCard } from '../runner/presentation';
 import { useMemo, useState } from 'react';
@@ -481,6 +482,9 @@ export function OrganizationAdminPage() {
 
         <TabsContent value="security">
           <OrgSecurityTab orgId={orgId} isOwner={isOwner} />
+          {isOwner && orgId && me.data?.credential.kind === 'session' ? (
+            <GitPublishPolicy key={orgId} org={orgId} />
+          ) : null}
         </TabsContent>
 
         {runnerStatus ? (

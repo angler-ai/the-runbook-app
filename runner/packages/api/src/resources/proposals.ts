@@ -11,23 +11,24 @@ export function proposalExpiry(now: Date): Date {
 }
 
 export async function createProposal(pool: pg.Pool, claims: UserAssertionClaims, input: {
-  kind: string; targetType: string; targetId: string | null; diff: Record<string, unknown>;
+  kind: string; targetType: string; targetId: string | null; projectId?: string; diff: Record<string, unknown>;
 }, now = new Date()) {
   const id = randomUUID();
   const expiresAt = proposalExpiry(now);
   await pool.query(
-    `INSERT INTO proposals(id, kind, target_type, target_id, diff, proposed_by, sponsor_id, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [id, input.kind, input.targetType, input.targetId, JSON.stringify(input.diff), claims.user_id, claims.sponsor_id, expiresAt],
+    `INSERT INTO proposals(id, kind, target_type, target_id, diff, proposed_by, sponsor_id, expires_at, project_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [id, input.kind, input.targetType, input.targetId, JSON.stringify(input.diff), claims.user_id, claims.sponsor_id, expiresAt, input.projectId ?? null],
   );
   return { id, expires_at: expiresAt.toISOString() };
 }
 
 
-interface Proposal {
+export interface Proposal {
   id: string;
   kind: string;
   target_id: string | null;
+  project_id?: string | null;
   diff: Record<string, unknown>;
   status: string;
   expires_at: Date;
@@ -44,9 +45,11 @@ export function proposalResources(pool: pg.Pool, apply: Apply, sync: () => Promi
         `SELECT *, CASE WHEN status = 'open' AND expires_at <= now() THEN 'expired' ELSE status END AS status
          FROM proposals WHERE ($1::text IS NULL OR id = $1) AND (
            (kind = 'agent.change' AND diff->>'project_id' = ANY($2::text[])) OR
-           (kind IN ('credential.change', 'catalog.change') AND $3)
+           (kind = 'credential.change' AND project_id = ANY($4::text[])) OR
+           (kind IN ('credential.change', 'catalog.change', 'group.projects') AND project_id IS NULL AND $3)
          ) ORDER BY created_at DESC LIMIT 1000`,
-        [id ?? null, Object.keys(claims.project_roles), orgAdmin],
+        [id ?? null, Object.keys(claims.project_roles), orgAdmin,
+          Object.entries(claims.project_roles).filter(([, role]) => role === 'admin').map(([project]) => project)],
       );
       return id ? { status: rows.length ? 200 : 404, body: rows[0] } : { body: { items: rows } };
     }
@@ -59,7 +62,9 @@ export function proposalResources(pool: pg.Pool, apply: Apply, sync: () => Promi
       let resource: Resource;
       if (proposal.kind === 'agent.change' && typeof proposal.diff.project_id === 'string') {
         resource = { kind: 'agent', projectId: proposal.diff.project_id };
-      } else if (proposal.kind === 'credential.change' || proposal.kind === 'catalog.change') {
+      } else if (proposal.kind === 'credential.change' && proposal.project_id) {
+        resource = { kind: 'agent', projectId: proposal.project_id };
+      } else if (proposal.kind === 'credential.change' || proposal.kind === 'catalog.change' || proposal.kind === 'group.projects') {
         resource = { kind: 'org' };
       } else {
         throw new HttpError(422, 'proposal.invalid', 'invalid proposal');

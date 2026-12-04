@@ -596,14 +596,14 @@ test('overview_lists_both_runners_with_kind', async () => {
   };
   openPage('/runner/overview', undefined, reads, status);
   let runners = await screen.findByRole('table', { name: 'Runners' });
-  expect(await within(runners).findByText('Runbook runner')).toBeVisible();
+  expect(await within(runners).findByText('Runbook Runner')).toBeVisible();
   expect(within(runners).queryByText('Anthropic (Claude API)')).toBeNull();
   await expectNoAxeViolations(document.body);
   cleanup();
   openPage('/runner/group_anthropic/overview', undefined, reads, status);
   runners = await screen.findByRole('table', { name: 'Runners' });
   expect(await within(runners).findByText('Anthropic (Claude API)')).toBeVisible();
-  expect(within(runners).queryByText('Runbook runner')).toBeNull();
+  expect(within(runners).queryByText('Runbook Runner')).toBeNull();
   await expectNoAxeViolations(document.body);
 });
 
@@ -1362,8 +1362,8 @@ test('runner pages expand only the current runner and link to the other overview
   openPage('/runner/group_claude/overview', undefined, twoRunnerReads, twoRunners);
   const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
   const claude = await within(nav).findByRole('group', { name: 'Anthropic (Google Cloud)' });
-  expect(within(nav).queryByRole('group', { name: 'Runbook runner' })).toBeNull();
-  const nativeLink = within(nav).getByRole('link', { name: 'Runbook runner' });
+  expect(within(nav).queryByRole('group', { name: 'Runbook Runner' })).toBeNull();
+  const nativeLink = within(nav).getByRole('link', { name: 'Runbook Runner' });
   expect(nativeLink).toHaveAttribute('href', `/runner/${fixture.group}/overview`);
   for (const [page, label] of [
     ['overview', 'Overview'],
@@ -1397,8 +1397,8 @@ test('runner pages expand only the current runner and link to the other overview
   expect(await screen.findByRole('heading', { name: 'Vaults' })).toBeVisible();
   await expectNoAxeViolations(document.body);
 
-  fireEvent.click(within(nav).getByRole('link', { name: 'Runbook runner' }));
-  const native = await within(nav).findByRole('group', { name: 'Runbook runner' });
+  fireEvent.click(within(nav).getByRole('link', { name: 'Runbook Runner' }));
+  const native = await within(nav).findByRole('group', { name: 'Runbook Runner' });
   expect(within(native).getByRole('link', { name: 'Overview' })).toHaveAttribute(
     'aria-current',
     'page',
@@ -1464,7 +1464,7 @@ test('single_runner_renders_one_root', async () => {
   const router = openPage('/runner/overview');
   const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
   expect(within(nav).getAllByRole('group', { name: /runner|anthropic/i })).toHaveLength(1);
-  const root = within(nav).getByRole('group', { name: 'Runbook runner' });
+  const root = within(nav).getByRole('group', { name: 'Runbook Runner' });
   expect(within(root).getByRole('link', { name: 'Credentials' })).toHaveAttribute(
     'href',
     `/runner/${fixture.group}/credentials`,
@@ -1506,7 +1506,7 @@ test('shared_credential_shows_badge_under_both', async () => {
   openPage('/runner/group_claude/credentials', undefined, reads, twoRunners);
   table = await screen.findByRole('table', { name: 'Credentials' });
   shared = within(table).getByRole('button', { name: 'Shared warehouse key' }).closest('tr')!;
-  expect(within(shared).getByText('Shared with Runbook runner')).toBeVisible();
+  expect(within(shared).getByText('Shared with Runbook Runner')).toBeVisible();
   expect(within(table).getByRole('button', { name: 'Claude-only key' })).toBeVisible();
   // "All groups" never reaches the Anthropic runner (design §5.3).
   expect(within(table).queryByRole('button', { name: 'Every native group key' })).toBeNull();
@@ -1537,7 +1537,7 @@ test('creating_under_a_runner_scopes_to_its_group', async () => {
     fireEvent.change(screen.getByLabelText('Token', { selector: 'input[type="password"]' }), {
       target: { value: 'fixture-token-value-1234567890' },
     });
-    const also = screen.getByRole('checkbox', { name: 'Also allow Runbook runner' });
+    const also = screen.getByRole('checkbox', { name: 'Also allow Runbook Runner' });
     expect(also).not.toBeChecked();
     if (alsoNative) fireEvent.click(also);
     await expectNoAxeViolations(document.body);
@@ -1779,10 +1779,10 @@ test('side_nav_shows_configured_runners_with_status_dots', async () => {
   };
   openPage('/tasks', undefined, twoRunnerReads, status);
   const nav = await runnersNav();
-  const native = within(nav).getByRole('link', { name: /Runbook runner/ });
+  const native = within(nav).getByRole('link', { name: /Runbook Runner/ });
   expect(native).toHaveAttribute('href', `/runner/${fixture.group}/overview`);
   expect(within(native).getByRole('img', { name: 'Online' })).toHaveClass('bg-status-succeeded-fg');
-  expect(native).toHaveAccessibleName(/Runbook runner.*Online|Online.*Runbook runner/);
+  expect(native).toHaveAccessibleName(/Runbook Runner.*Online|Online.*Runbook Runner/);
   const claude = await within(nav).findByRole('link', { name: /Anthropic \(Google Cloud\)/ });
   expect(claude).toHaveAttribute('href', '/runner/group_claude/overview');
   expect(within(claude).getByRole('img', { name: 'Offline' })).toHaveClass('border-fg-muted');
@@ -1799,7 +1799,7 @@ test('unconfigured_runner_is_hidden', async () => {
     runners: [twoRunners.runners[0]!],
   });
   const nav = await runnersNav();
-  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toBeVisible();
+  expect(within(nav).getByRole('link', { name: /Runbook Runner/ })).toBeVisible();
   expect(within(nav).queryByRole('link', { name: /Anthropic/ })).toBeNull();
 });
 
@@ -1816,7 +1816,7 @@ test('runner entries show running counts in nontruncating badges', async () => {
   openPage('/tasks', undefined, twoRunnerReads, twoRunners);
   const nav = await runnersNav();
   for (const [name, count] of [
-    [/Runbook runner/, '3 running'],
+    [/Runbook Runner/, '3 running'],
     [/Anthropic/, '1 running'],
   ] as const) {
     const link = within(nav).getByRole('link', { name });
@@ -1856,7 +1856,7 @@ test('runner_entry_shows_pending_proposals', async () => {
     twoRunners,
   );
   const nav = await runnersNav();
-  const native = within(nav).getByRole('link', { name: /Runbook runner/ });
+  const native = within(nav).getByRole('link', { name: /Runbook Runner/ });
   const badge = await within(native).findByText('2 proposals');
   expect(badge.closest('.rounded-full')).toHaveClass('whitespace-nowrap', 'shrink-0');
   expect(badge.closest('.truncate')).toBeNull();
@@ -2073,7 +2073,7 @@ test('side_nav_proposal_count_matches_the_proposals_page', async () => {
       /3 pending proposals/,
     ),
   );
-  expect(within(nav).getByRole('link', { name: /Runbook runner/ })).toHaveAccessibleName(
+  expect(within(nav).getByRole('link', { name: /Runbook Runner/ })).toHaveAccessibleName(
     /2 pending proposals/,
   );
   expect(await screen.findByText('A Claude agent')).toBeVisible();
@@ -2187,7 +2187,7 @@ test('connect_a_system_also_allows_the_other_runner', async () => {
     stopCredentialPosts(posted);
     fireEvent.click(await screen.findByRole('radio', { name: /GitHub/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-    const allow = await screen.findByRole('checkbox', { name: 'Also allow Runbook runner' });
+    const allow = await screen.findByRole('checkbox', { name: 'Also allow Runbook Runner' });
     expect(allow).not.toBeChecked();
     if (also) fireEvent.click(allow);
     fireEvent.change(screen.getByLabelText('Bearer token'), {

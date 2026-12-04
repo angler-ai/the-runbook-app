@@ -5,7 +5,8 @@ import type { IngestKeyResponse, SealResponse, TestResponse } from '@runbook/run
 import { CREDENTIAL_TYPES, type CredentialType } from '@runbook/runner-shared/credential-types';
 import { HttpError } from '@runbook/runner-shared/http';
 import { parseSealedBlob } from '@runbook/runner-shared/seal-client';
-import { credentialInput, exposedCredential } from '@runbook/runner-vault/credential-metadata';
+import { canRevokeUnrestricted, credentialInput, exposedCredential, requireUnrestrictedProjectAdmin, soleProject,
+  unrestrictedAnthropicSecret, type CredentialDestination } from '@runbook/runner-vault/credential-metadata';
 import { authorize } from '../authorize.ts';
 import { createProposal } from './proposals.ts';
 import { snapshotVaultTools } from './catalog.ts';
@@ -92,6 +93,9 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       }
       if (response.status === 403 && (path.startsWith('/internal/seal/') || path.startsWith('/internal/test/'))) {
         const failure = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+        if (failure?.error?.code?.startsWith('credential.anthropic_unrestricted_')) {
+          throw new HttpError(403, failure.error.code, 'A project admin must acknowledge unrestricted networking in Runbook before sealing.');
+        }
         if (failure?.error?.code === 'secret_manager.destination_not_allowed') {
           throw new HttpError(403, 'secret_manager.destination_not_allowed',
             'This destination is outside the deployment policy for the Secret Manager reference.');
@@ -106,6 +110,9 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         if (failure?.error?.code === 'seal.reference_mismatch') {
           throw new HttpError(400, 'seal.reference_mismatch', 'Seal the current Secret Manager reference to confirm it.');
         }
+        if (failure?.error?.code === 'seal.secret_too_large') {
+          throw new HttpError(400, 'seal.secret_too_large', 'A generic secret must be at most 16 KiB.');
+        }
         if (failure?.error?.code === 'seal.placeholder') {
           throw new HttpError(400, 'seal.placeholder', 'A sandbox placeholder cannot be used as a credential.');
         }
@@ -114,6 +121,9 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         const failure = await response.json().catch(() => null) as { error?: { code?: string } } | null;
         if (failure?.error?.code === 'credential.revoked') {
           throw new HttpError(409, 'credential.revoked', 'The credential is revoked. Re-create it to use it again.');
+        }
+        if (failure?.error?.code === 'credential.test_unavailable') {
+          throw new HttpError(422, 'credential.test_unavailable', 'A secret without hosts cannot be tested.');
         }
         // Anthropic vault storage (design §6.6): the vault's own reasons, with fixed messages.
         const anthropic: Record<string, string> = {
@@ -137,13 +147,21 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         const code = failure?.error?.code;
         if (code && Object.hasOwn(anthropic, code)) throw new HttpError(response.status, code, anthropic[code]!);
       }
+      if ((response.status === 400 || response.status === 403) &&
+          path.startsWith('/internal/credential-')) {
+        const failure = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+        const code = failure?.error?.code;
+        if (code?.startsWith('credential.anthropic_unrestricted_')) {
+          throw new HttpError(response.status, code, failure?.error?.message ?? 'Unrestricted Anthropic vault networking refused.');
+        }
+      }
       const status = [400, 401, 403, 404, 409, 410].includes(response.status) ? response.status : 502;
       throw new HttpError(status, 'credential.vault_unavailable', 'credential operation refused');
     }
     return response.status === 204 ? undefined as T : await response.json() as T;
   }
 
-  const handle = async ({ method, claims, body, assertion }: PublicRequest, segments: string[]) => {
+  const handle = async ({ method, claims, body, assertion, proposeOnly }: PublicRequest, segments: string[]) => {
     const identifier = segments[4];
     const operation = segments[5];
     const write = method !== 'GET';
@@ -151,25 +169,49 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
     const isAdmin = claims.org_role === 'owner' || claims.org_role === 'admin';
     const revoking = method === 'POST' && operation === 'revoke';
     const action = revoking ? 'operate' : !write ? 'read' : operation === 'secrets' ? 'secret' : 'widen';
-    const access = authorize(claims, action, resource);
+    const projectAdmin = Object.values(claims.project_roles).includes('admin');
+    const metadata = !operation && (method === 'POST' || method === 'PATCH');
+    const change = metadata ? credentialInput(body) : undefined;
+    const current = method === 'PATCH' && change && identifier
+      ? (await pool.query<CredentialDestination>(
+        "SELECT type, storage, config, sharing FROM credentials WHERE id = $1 AND org_id = $2 AND scope = 'org' AND deleted_at IS NULL",
+        [identifier, claims.org_id],
+      )).rows[0] : undefined;
+    const unrestricted = change && unrestrictedAnthropicSecret(change, current);
+    const project = unrestricted ? soleProject(change.sharing ?? current?.sharing) : undefined;
+    let access = authorize(claims, action, resource);
+    if (unrestricted) {
+      if (claims.principal === 'human') {
+        requireUnrestrictedProjectAdmin(claims, project);
+        access = 'allow';
+      } else {
+        access = project ? authorize(claims, 'widen', { kind: 'agent', projectId: project }) : 'deny';
+        if (access === 'proposal' && current?.storage === 'anthropic_vault') {
+          const source = soleProject(current.sharing);
+          if (!source || authorize(claims, 'widen', { kind: 'agent', projectId: source }) !== 'proposal') access = 'deny';
+        }
+      }
+    }
+    const projectSeal = action === 'secret' && access === 'deny' && projectAdmin && claims.principal === 'human' &&
+      Boolean(claims.session_hash) && claims.scopes.includes('runner:admin');
     // A project admin can revoke a credential owned by their project.
     // Check its scope under the same lock as the revocation.
-    const checkProject = revoking && claims.scopes.includes('runner:admin') &&
-      Object.values(claims.project_roles).includes('admin');
-    if (access === 'deny' && !checkProject) throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+    const checkProject = (revoking || (method === 'DELETE' && !operation)) && claims.scopes.includes('runner:admin') &&
+      projectAdmin;
+    if (access === 'deny' && !checkProject && !projectSeal) throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
     if (access === 'proposal') {
-      if (operation || (method !== 'POST' && method !== 'PATCH')) {
+      if (!change) {
         throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
       }
-      const change = credentialInput(body);
-      if (change.label !== undefined) throw new HttpError(403, 'auth.denied', 'credential labels must be set directly by an administrator');
+      const { unrestricted_ack: _ack, ...diff } = change;
+      if (diff.label !== undefined) throw new HttpError(403, 'auth.denied', 'credential labels must be set directly by an administrator');
       return { status: 202, body: await createProposal(pool, claims, {
-        kind: 'credential.change', targetType: 'credential', targetId: identifier ?? null, diff: change,
+        kind: 'credential.change', targetType: 'credential', targetId: identifier ?? null, projectId: project, diff,
       }) };
     }
 
     if (segments[3] === 'ingest-key') {
-      if (!isAdmin || claims.principal !== 'human') throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+      if (claims.principal !== 'human' || (!isAdmin && !(projectAdmin && claims.scopes.includes('runner:admin')))) throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
       return { body: await vault<IngestKeyResponse>('/internal/ingest-key') };
     }
     if (method === 'GET') {
@@ -190,14 +232,42 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
 
     if (identifier && (revoking || (method === 'DELETE' && !operation))) {
       const destroy = method === 'DELETE';
-      const { rows: [credential] } = await pool.query<{ project_id: string | null; storage: string }>(
-        'SELECT project_id, storage FROM credentials WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL',
+      const { rows: [credential] } = await pool.query<{
+        project_id: string | null; storage: string; type: string; status: string; config: unknown; sharing: unknown;
+      }>(
+        'SELECT project_id, storage, type, status, config, sharing FROM credentials WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL',
         [identifier, claims.org_id],
       );
       if (!credential) throw new HttpError(404, 'credential.not_found', 'credential unavailable');
-      if (access !== 'allow' && (!credential.project_id ||
-          authorize(claims, 'operate', { kind: 'agent', projectId: credential.project_id }) !== 'allow')) {
+      // An unrestricted Anthropic secret is org-scoped but belongs to its sole
+      // shared project: revoking must never be harder than enabling it.
+      const unrestrictedProject = unrestrictedAnthropicSecret(
+        { storage: credential.storage, type: credential.type, config: credential.config })
+        ? soleProject(credential.sharing) : undefined;
+      const projectRevoke = canRevokeUnrestricted(claims, {
+        type: credential.type, storage: credential.storage, config: credential.config, sharing: credential.sharing,
+      });
+      const projectOperate = credential.project_id !== null &&
+        authorize(claims, 'operate', { kind: 'agent', projectId: credential.project_id }) === 'allow';
+      // A project admin's agent can ask a person to revoke this secret
+      // whenever the agent lacks direct access to it.
+      const projectPropose = revoking && claims.principal === 'agent' && unrestrictedProject !== undefined &&
+        claims.scopes.includes('runner:admin') && Object.hasOwn(claims.project_roles, unrestrictedProject) &&
+        claims.project_roles[unrestrictedProject] === 'admin' && access !== 'allow' && !projectOperate;
+      if (access !== 'allow' && !projectRevoke && !projectPropose && !projectOperate) {
         throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
+      }
+      if (proposeOnly || projectPropose) {
+        // Active Runbook-managed OAuth revocation requires a human OAuth disconnect.
+        if (credential.type === 'mcp-oauth' && credential.storage !== 'anthropic_vault' && credential.status !== 'revoked') {
+          throw new HttpError(403, 'auth.denied', 'OAuth operation refused');
+        }
+        const proposalProject = credential.project_id ?? unrestrictedProject;
+        return { status: 202, body: await createProposal(pool, claims, {
+          kind: 'credential.change', targetType: 'credential', targetId: identifier,
+          ...(access !== 'allow' && proposalProject && { projectId: proposalProject }),
+          diff: { operation: 'revoke' },
+        }) };
       }
       if (!assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');
       try {
@@ -226,10 +296,14 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       } catch {
         invalid();
       }
-      const { rows: [credential] } = await pool.query<{ type: CredentialType; storage: string }>(
-        'SELECT type, storage FROM credentials WHERE id = $1 AND org_id = $2 AND status <> $3',
+      const { rows: [credential] } = await pool.query<CredentialDestination & { type: CredentialType }>(
+        'SELECT type, storage, config, sharing FROM credentials WHERE id = $1 AND org_id = $2 AND status <> $3',
         [identifier, claims.org_id, 'revoked'],
       );
+      if (projectSeal) {
+        const project = credential && unrestrictedAnthropicSecret({}, credential) ? soleProject(credential.sharing) : undefined;
+        requireUnrestrictedProjectAdmin(claims, project); // The vault repeats this check under the seal lock.
+      }
       const fields = credential && CREDENTIAL_TYPES[credential.type]?.secretFields.map(({ name }) => name);
       if (!credential || !field || !fields) invalid();
       if (!fields.includes(field)) {
@@ -275,8 +349,15 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       if (operation === 'disconnect' && body.anthropic_archived !== undefined) await sync();
       return { status: operation === 'disconnect' && body.pending_purge ? 202 : 200, body };
     },
+    async applyRevocation(request: PublicRequest, id: string) {
+      if (!request.assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');
+      await vault<void>(`/internal/credential-proposals/${id}/revoke`, undefined, request.assertion);
+    },
     async approve(request: PublicRequest, id: string) {
-      if (authorize(request.claims, 'approve', { kind: 'org' }) !== 'allow') {
+      const { rows: [proposal] } = await pool.query<{ project_id: string | null }>(
+        "SELECT project_id FROM proposals WHERE id = $1 AND kind = 'credential.change'", [id]);
+      if (proposal?.project_id) requireUnrestrictedProjectAdmin(request.claims, proposal.project_id);
+      else if (authorize(request.claims, 'approve', { kind: 'org' }) !== 'allow') {
         throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
       }
       if (!request.assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');

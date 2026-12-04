@@ -8,7 +8,8 @@ import { withTransaction } from '@runbook/runner-shared/db';
 import { HttpError } from '@runbook/runner-shared/http';
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
 import { audit } from './audit.ts';
-import { credentialKey, DEFAULT_VAULT, VAULT_NAME } from './anthropic-vaults.ts';
+import { sharedWith } from './policy.ts';
+import { credentialKey, DEFAULT_VAULT, soleProject, VAULT_NAME } from './anthropic-vaults.ts';
 import type { OAuthAccessService } from './oauth/access.ts';
 import { record } from './types/common.ts';
 import { canonicalGroups, credentialBinding } from './types/index.ts';
@@ -20,7 +21,7 @@ function invalid(): never {
 export function credentialInput(body: unknown): Record<string, unknown> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) invalid();
   const input = body as Record<string, unknown>;
-  if (Object.keys(input).some((key) => !['name', 'type', 'config', 'groups', 'sharing', 'label', ...ANTHROPIC_FIELDS].includes(key)) ||
+  if (Object.keys(input).some((key) => !['name', 'type', 'config', 'groups', 'sharing', 'label', 'unrestricted_ack', ...ANTHROPIC_FIELDS].includes(key)) ||
       findSecretShapedValues(input).some((finding) =>
         !(finding.path === 'config.client_id' && finding.reason === 'high-entropy'))) invalid();
   return input;
@@ -139,6 +140,7 @@ export function credentialConfiguration(type: string, raw: unknown, groups: unkn
   try {
     const allowedGroups = canonicalGroups(groups);
     const binding = credentialBinding(type, config, allowedGroups);
+    if (type === 'secret' && config.hosts === undefined) config = { ...config, hosts: [] };
     if (binding.secret_source !== undefined) config = { ...config, secret_source: binding.secret_source };
     return { manifest, config, groups: allowedGroups, binding, hash: bindingHash(type, binding) };
   } catch {
@@ -149,7 +151,7 @@ export function credentialConfiguration(type: string, raw: unknown, groups: unkn
 export const exposedCredential = `id, name, type, scope, project_id, config, groups, sharing, label, label_initialized, status, delivery, secret_meta, oauth_status,
   storage, provider_id, anthropic_vault_id, anthropic_credential_id, anthropic_secret_name, anthropic_inject_body,
   anthropic_vault_name, anthropic_tools_status, anthropic_tools,
-  (delivery ? 'proxy') AS placeholder_eligible,
+  (delivery ? 'proxy' AND (type <> 'secret' OR COALESCE(config->'hosts' <> '[]'::jsonb, false))) AS placeholder_eligible,
   translate(rtrim(encode(binding_hash, 'base64'), '='), '+/', '-_') AS binding_hash`;
 
 export function credentialProjects(sharing: unknown): 'none' | 'all' | string[] {
@@ -157,6 +159,52 @@ export function credentialProjects(sharing: unknown): 'none' | 'all' | string[] 
   if (projects === 'none' || projects === 'all') return projects;
   if (!Array.isArray(projects) || projects.some((project) => typeof project !== 'string')) invalid();
   return projects as string[];
+}
+
+/** Classify the resulting metadata, including a PATCH that omits unchanged fields. */
+export function unrestrictedAnthropicSecret(change: Record<string, unknown>, current?: CredentialDestination): boolean {
+  const config = (change.config ?? current?.config) as { hosts?: unknown } | undefined;
+  return (change.storage ?? current?.storage) === 'anthropic_vault' &&
+    (change.type ?? current?.type) === 'secret' &&
+    (config?.hosts === undefined || (Array.isArray(config.hosts) && config.hosts.length === 0));
+}
+
+export interface CredentialDestination {
+  type: string;
+  storage: string;
+  config: unknown;
+  sharing: unknown;
+}
+
+export { soleProject };
+
+export function credentialAdmin(claims: UserAssertionClaims): boolean {
+  return claims.principal === 'human' && claims.scopes.includes('runner:admin') &&
+    (claims.org_role === 'owner' || claims.org_role === 'admin');
+}
+
+/** The creation checks for unrestricted networking, without throwing. */
+export function isUnrestrictedProjectAdmin(claims: UserAssertionClaims, project: string | undefined): boolean {
+  return Boolean(project) && claims.principal === 'human' && Boolean(claims.session_hash) &&
+    claims.scopes.includes('runner:admin') && Object.hasOwn(claims.project_roles, project!) &&
+    claims.project_roles[project!] === 'admin';
+}
+
+export function requireUnrestrictedProjectAdmin(claims: UserAssertionClaims, project: string | undefined) {
+  if (!isUnrestrictedProjectAdmin(claims, project)) {
+    throw new HttpError(403, 'credential.anthropic_unrestricted_forbidden',
+      'Only a project admin in a Runbook browser session can enable unrestricted Anthropic vault networking.');
+  }
+}
+
+/**
+ * Revoking must never be harder than enabling: the human project admin who
+ * could enable an unrestricted Anthropic secret for its sole project can also
+ * revoke or delete it, even though the row itself is org-scoped.
+ */
+export function canRevokeUnrestricted(claims: UserAssertionClaims, credential: CredentialDestination): boolean {
+  return unrestrictedAnthropicSecret({ storage: credential.storage, type: credential.type, config: credential.config }) &&
+    isUnrestrictedProjectAdmin(claims, soleProject(credential.sharing));
 }
 
 interface CredentialPolicyRow {
@@ -176,21 +224,14 @@ interface CredentialPolicyRow {
   anthropic_inject_body: boolean;
   anthropic_vault_name: string | null;
   anthropic_credential_id: string | null;
-}
-
-function requireCredentialAdmin(claims: UserAssertionClaims) {
-  if (claims.principal !== 'human' || !claims.scopes.includes('runner:admin') ||
-      (claims.org_role !== 'owner' && claims.org_role !== 'admin')) {
-    throw new HttpError(403, 'auth.denied', 'credential operation refused');
-  }
+  anthropic_unrestricted_project: string | null;
 }
 
 export async function writeCredentialMetadata(pool: pg.Pool, claims: UserAssertionClaims, body: unknown, id?: string, oauth?: OAuthAccessService) {
-  requireCredentialAdmin(claims);
   return withTransaction(pool, (client) => writeMetadata(client, claims, body, id, oauth));
 }
 
-async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims, body: unknown, id?: string, oauth?: OAuthAccessService) {
+async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims, body: unknown, id?: string, oauth?: OAuthAccessService, proposalProject?: string) {
   const change = credentialInput(body);
   try {
     if (!id) {
@@ -215,6 +256,34 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
     if (label !== 'read' && label !== 'write' && label !== 'destructive') invalid();
     const sharing = { projects: credentialProjects(change.sharing ?? (id ? current?.sharing : undefined) ?? { projects: 'none' }) };
     const storage = await anthropicStorage(client, change, type, configured.config, id ? current : undefined);
+    const unrestricted = unrestrictedAnthropicSecret({ type, config: configured.config, storage: storage.storage });
+    const project = soleProject(sharing);
+    if (proposalProject && (!unrestricted || project !== proposalProject)) {
+      throw new HttpError(409, 'proposal.stale', 'The proposed credential destination has changed. Request a new proposal.');
+    }
+    if (unrestricted) {
+      if (!id && current && current.storage !== storage.storage) {
+        throw new HttpError(409, 'credential.name_conflict', 'credential name already exists');
+      }
+      requireUnrestrictedProjectAdmin(claims, project);
+      if (id && current?.storage === 'anthropic_vault') {
+        requireUnrestrictedProjectAdmin(claims, soleProject(current.sharing));
+      }
+      if (change.unrestricted_ack !== true) {
+        throw new HttpError(400, 'credential.anthropic_unrestricted_ack_required',
+          'Acknowledge that the agent can send the secret value anywhere its sandbox can reach.');
+      }
+      if (!credentialAdmin(claims)) {
+        const { rows: [provider] } = await client.query<{ sharing: unknown }>(
+          'SELECT sharing FROM providers WHERE id = $1', [storage.provider_id]);
+        if (!sharedWith(provider?.sharing, project!)) {
+          throw new HttpError(403, 'credential.anthropic_unrestricted_forbidden',
+            'The Anthropic provider must be shared with the vault’s project.');
+        }
+      }
+    } else if (!credentialAdmin(claims)) {
+      throw new HttpError(403, 'auth.denied', 'credential operation refused');
+    }
     if (storage.storage === 'anthropic_vault') {
       // The sharing picks the project whose named vault holds it (design §6.6): exactly one project.
       if (sharing.projects === 'all' || sharing.projects.length !== 1) {
@@ -310,6 +379,17 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
         });
       }
     }
+    const approvedProject = unrestricted ? project! : null;
+    if ((current?.anthropic_unrestricted_project ?? null) !== approvedProject) {
+      await client.query('UPDATE credentials SET anthropic_unrestricted_project = $2 WHERE id = $1', [credential, approvedProject]);
+      if (approvedProject) {
+        await audit(client, {
+          actor: { kind: 'user', id: claims.user_id }, action: 'credential.anthropic_unrestricted_enabled',
+          resource_type: 'credential', resource_id: credential, group_id: null, runner_id: null,
+          detail: { project_id: approvedProject },
+        });
+      }
+    }
     const { rows: [saved] } = await client.query<{
       id: string; name: string; binding_hash: string; label: string; status: string; sharing: { projects: string | string[] };
     }>(`SELECT ${exposedCredential} FROM credentials WHERE id = $1`, [credential]);
@@ -329,13 +409,14 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
   }
 }
 
-export async function approveCredentialProposal(pool: pg.Pool, claims: UserAssertionClaims, id: string, oauth?: OAuthAccessService): Promise<number> {
-  requireCredentialAdmin(claims);
+export async function approveCredentialProposal(pool: pg.Pool, claims: UserAssertionClaims, id: string, body: unknown, oauth?: OAuthAccessService): Promise<number> {
   return withTransaction(pool, async (client) => {
     const { rows: [proposal] } = await client.query<{
-      status: string; expires_at: Date; target_id: string | null; diff: unknown;
-    }>("SELECT status, expires_at, target_id, diff FROM proposals WHERE id = $1 AND kind = 'credential.change' FOR UPDATE", [id]);
+      status: string; expires_at: Date; target_id: string | null; diff: unknown; project_id: string | null;
+    }>("SELECT status, expires_at, target_id, diff, project_id FROM proposals WHERE id = $1 AND kind = 'credential.change' FOR UPDATE", [id]);
     if (!proposal) throw new HttpError(404, 'proposal.not_found', 'proposal unavailable');
+    if (proposal.project_id) requireUnrestrictedProjectAdmin(claims, proposal.project_id);
+    else if (!credentialAdmin(claims)) throw new HttpError(403, 'auth.denied', 'credential operation refused');
     if (proposal.status === 'expired') return 410;
     if (proposal.status !== 'open') throw new HttpError(409, 'proposal.closed', 'proposal already decided');
     if (proposal.expires_at.getTime() <= Date.now()) {
@@ -344,7 +425,9 @@ export async function approveCredentialProposal(pool: pg.Pool, claims: UserAsser
     }
     const change = credentialInput(proposal.diff);
     if (change.label !== undefined) throw new HttpError(403, 'auth.denied', 'credential labels must be set directly by an administrator');
-    await writeMetadata(client, claims, change, proposal.target_id ?? undefined, oauth);
+    // The reviewed request supplies acknowledgment. A proposer's diff cannot supply it.
+    await writeMetadata(client, claims, { ...change, unrestricted_ack: (body as { unrestricted_ack?: unknown } | undefined)?.unrestricted_ack },
+      proposal.target_id ?? undefined, oauth, proposal.project_id ?? undefined);
     await client.query("UPDATE proposals SET status = 'approved', decided_at = now(), decided_by = $2 WHERE id = $1",
       [id, claims.user_id]);
     await audit(client, {

@@ -4,10 +4,11 @@ use crate::sql::{Columns, D1, D1Error, Row, guard, prepare};
 use runbook_core::{
     credentials::SecretHash,
     runners::{
-        BOOTSTRAP_TTL_MS, GroupProjects, InstallRecord, JOIN_TOKEN_TTL_MS, NewInstall, NewRunner,
-        RunnerError, RunnerPrincipal, RunnerPurpose, RunnerStore, install_status,
-        join_token_hash_text, no_install,
+        BOOTSTRAP_TTL_MS, GROUP_PROJECTS_PROPOSAL_TTL_MS, GroupProjects, InstallRecord,
+        JOIN_TOKEN_TTL_MS, NewInstall, NewRunner, RunnerError, RunnerPrincipal, RunnerPurpose,
+        RunnerStore, install_status, join_token_hash_text, no_install,
     },
+    signing::GroupProjectsApproval,
 };
 use runbook_model::*;
 
@@ -264,7 +265,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
                        THEN (SELECT json_group_array(project_id ORDER BY project_id) FROM project WHERE org_id = g.org_id)
                        ELSE (SELECT json_group_array(project_id ORDER BY project_id) FROM runner_group_projects WHERE group_id = g.id) END AS projects,
                      g.kind, g.all_projects FROM runner_groups g WHERE g.install_id = ? ORDER BY g.id").bind(install.id.as_str()),
-            prepare("SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind FROM runner_runners WHERE install_id = ? ORDER BY id").bind(install.id.as_str()),
+            prepare("SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1 FROM runner_runners WHERE install_id = ? ORDER BY id").bind(install.id.as_str()),
             prepare(concat!("SELECT count(*) FROM runner_ready_steps r
                      JOIN runner_agents a ON a.org_id = r.org_id AND a.agent_id = r.agent_id
                      WHERE a.install_id = ? AND r.org_id = ? AND a.project_id = r.project_id AND r.decision IS NULL
@@ -298,6 +299,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
                     status: row.text(4)?.into(),
                     running: u32::try_from(row.integer(5)?).unwrap_or(0),
                     capacity: u32::try_from(row.integer(6)?).unwrap_or(0),
+                    decision_contract: (row.integer(9)? != 0).then_some(RUNNER_DECISION_CONTRACT),
                     last_heartbeat_at: row.optional_integer(7)?,
                 })
             })
@@ -346,6 +348,7 @@ impl<D: D1> RunnerStore for D1Runners<D> {
         projects: &GroupProjects,
         actor: &str,
         now_ms: i64,
+        proposal_id: Option<&str>,
     ) -> Result<(), RunnerError> {
         let all = u32::from(matches!(projects, GroupProjects::All));
         let mut statements = vec![
@@ -355,11 +358,19 @@ impl<D: D1> RunnerStore for D1Runners<D> {
             )
             .bind(group.as_str())
             .bind(org.as_str()),
+        ];
+        if let Some(proposal) = proposal_id {
+            statements.push(guard(
+                "runner.proposal_already_applied",
+                "NOT EXISTS (SELECT 1 FROM runner_group_access_audit WHERE org_id = ? AND proposal_id = ?)",
+            ).bind(org.as_str()).bind(proposal));
+        }
+        statements.extend([
             prepare("UPDATE runner_groups SET all_projects = ? WHERE id = ?")
                 .bind(all)
                 .bind(group.as_str()),
             prepare("DELETE FROM runner_group_projects WHERE group_id = ?").bind(group.as_str()),
-        ];
+        ]);
         statements.extend(projects.listed().iter().map(|project| {
             prepare("INSERT INTO runner_group_projects (group_id, project_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
                 .bind(group.as_str()).bind(project.as_str())
@@ -367,27 +378,59 @@ impl<D: D1> RunnerStore for D1Runners<D> {
         statements.push(
             prepare(
                 "INSERT INTO runner_group_access_audit
-                 (group_id, org_id, actor, all_projects, project_ids, occurred_at_ms)
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                 (group_id, org_id, actor, all_projects, project_ids, occurred_at_ms, proposal_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(group.as_str())
             .bind(org.as_str())
             .bind(actor)
             .bind(all)
             .bind(projects.audit_projects())
-            .bind(now_ms),
+            .bind(now_ms)
+            .bind(proposal_id),
         );
-        self.db
-            .batch(statements)
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                if error.guard() == Some("not_found") {
-                    RunnerError::NotFound
-                } else {
-                    store(error)
-                }
-            })
+        match self.db.batch(statements).await {
+            Ok(_) => Ok(()),
+            Err(error) if error.guard() == Some("runner.proposal_already_applied") => Ok(()),
+            Err(error) if error.guard() == Some("not_found") => Err(RunnerError::NotFound),
+            Err(error) => Err(store(error)),
+        }
+    }
+
+    async fn record_group_projects_proposal(
+        &self,
+        install: &RunnerInstallId,
+        proposal: &str,
+        change: &GroupProjectsApproval,
+        now_ms: i64,
+    ) -> Result<(), RunnerError> {
+        let change = serde_json::to_string(change).map_err(|_| store(D1Error::Range))?;
+        let outcomes = self.db.batch(vec![
+            prepare("DELETE FROM runner_group_proposal_intents WHERE install_id = ? AND expires_at_ms <= ? AND proposal_id <> ?")
+                .bind(install.as_str()).bind(now_ms).bind(proposal),
+            prepare("INSERT INTO runner_group_proposal_intents (install_id, proposal_id, change, expires_at_ms)
+                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+                .bind(install.as_str()).bind(proposal).bind(change).bind(now_ms + GROUP_PROJECTS_PROPOSAL_TTL_MS),
+        ]).await.map_err(store)?;
+        if outcomes.last().is_some_and(|outcome| outcome.changes == 1) {
+            Ok(())
+        } else {
+            Err(RunnerError::Conflict("runner.proposal_id_reused"))
+        }
+    }
+
+    async fn group_projects_proposal(
+        &self,
+        install: &RunnerInstallId,
+        proposal: &str,
+        now_ms: i64,
+    ) -> Result<Option<GroupProjectsApproval>, RunnerError> {
+        self.db.all(prepare(
+            "SELECT change FROM runner_group_proposal_intents WHERE install_id = ? AND proposal_id = ? AND expires_at_ms > ?",
+        ).bind(install.as_str()).bind(proposal).bind(now_ms)).await.map_err(store)?
+            .first().map(|row| {
+                serde_json::from_str(row.text(0)?).map_err(|_| D1Error::Range)
+            }).transpose().map_err(store)
     }
 
     async fn install_of(&self, org: &OrganizationId) -> Result<Option<InstallRecord>, RunnerError> {
@@ -471,5 +514,88 @@ impl<D: D1> RunnerStore for D1Runners<D> {
                     agent_id: row.text(3)?.into(), ready_at: row.integer(4)?, max_cost_usd: row.optional_integer(5)?.map(|micros| micros as f64 / 1.0e6),
                 })
             }).collect::<Result<Vec<_>, _>>().map_err(store)
+    }
+}
+
+#[cfg(all(test, feature = "native", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::native::{NativeD1, run};
+    use runbook_core::runners::token_hash;
+
+    #[test]
+    fn group_project_proposal_binding_rejects_reuse_and_expires() {
+        run(async {
+            let db = NativeD1::new(1);
+            crate::migrate::migrate(&db).await.unwrap();
+            let store = D1Runners::new(db);
+            let org = "org_00000000000000000000000001".parse().unwrap();
+            let install: RunnerInstallId = "ri_00000000000000000000000001".parse().unwrap();
+            let url = "https://runner.example";
+            let bootstrap = token_hash("test-bootstrap");
+            store
+                .create_bootstrap(&org, url, &bootstrap, 0)
+                .await
+                .unwrap();
+            store
+                .register(
+                    &bootstrap,
+                    NewInstall {
+                        id: install.clone(),
+                        url: url.into(),
+                        version: "0.2.3".into(),
+                        contract_version: 1,
+                        vault_identity_key: None,
+                        directory: token_hash("test-directory"),
+                        release: token_hash("test-release"),
+                        join: token_hash("test-join"),
+                    },
+                    0,
+                )
+                .await
+                .unwrap();
+            let intent = GroupProjectsApproval {
+                group: "rg_00000000000000000000000001".parse().unwrap(),
+                change: RunnerGroupProjectsRequest {
+                    all: false,
+                    project_ids: Some(vec![]),
+                },
+            };
+            store
+                .record_group_projects_proposal(&install, "proposal", &intent, 1)
+                .await
+                .unwrap();
+            let replaced = GroupProjectsApproval {
+                group: intent.group.clone(),
+                change: RunnerGroupProjectsRequest {
+                    all: true,
+                    project_ids: None,
+                },
+            };
+            assert_eq!(
+                store
+                    .record_group_projects_proposal(&install, "proposal", &replaced, 2)
+                    .await,
+                Err(RunnerError::Conflict("runner.proposal_id_reused")),
+            );
+            assert_eq!(
+                store
+                    .group_projects_proposal(&install, "proposal", 2)
+                    .await
+                    .unwrap(),
+                Some(intent)
+            );
+            assert_eq!(
+                store
+                    .group_projects_proposal(
+                        &install,
+                        "proposal",
+                        1 + GROUP_PROJECTS_PROPOSAL_TTL_MS
+                    )
+                    .await
+                    .unwrap(),
+                None,
+            );
+        });
     }
 }

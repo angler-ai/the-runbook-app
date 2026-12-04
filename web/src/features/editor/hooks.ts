@@ -13,6 +13,7 @@ import {
   type Schemas,
 } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
+import { getGitStatus } from '../git/hooks';
 import type { Diagnostic } from '../../wasm/runbook';
 
 export type DraftView = Schemas['DraftView'];
@@ -223,4 +224,63 @@ export async function detachFromGit(runbookId: string): Promise<void> {
     },
   });
   apiRuntime.forgetAction(actionId);
+}
+
+export function useEditorGitStatus(project: string, runbook: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...queryKeys.gitStatus(project), 'editor', runbook],
+    enabled,
+    queryFn: async ({ signal }) => {
+      const status = await getGitStatus(project, {}, signal);
+      let proposals = status.active_proposals;
+      let detached = status.detached_runbooks;
+      let proposal = proposals.items.find((item) => item.runbook_id === runbook);
+      let detachment = detached.items.find((item) => item.runbook_id === runbook);
+      while (!proposal && proposals.next_cursor) {
+        proposals = (
+          await getGitStatus(project, { proposal_cursor: proposals.next_cursor }, signal)
+        ).active_proposals;
+        proposal = proposals.items.find((item) => item.runbook_id === runbook);
+      }
+      while (!detachment && detached.next_cursor) {
+        detached = (await getGitStatus(project, { detached_cursor: detached.next_cursor }, signal))
+          .detached_runbooks;
+        detachment = detached.items.find((item) => item.runbook_id === runbook);
+      }
+      return { target: status.target, proposal, detachment };
+    },
+  });
+}
+
+export async function proposalSource(runbook: string, proposal: string) {
+  const { data, response } = await api.GET('/v1/runbooks/{rb}/git/proposals/{id}', {
+    params: { path: { rb: runbook, id: proposal } },
+    cache: 'no-store',
+  });
+  return { source: data!.source, etag: response.headers.get('etag'), proposal: data!.proposal };
+}
+
+export async function publishedSource(runbook: string, version: number) {
+  const { data, response } = await api.GET('/v1/runbooks/{rb}/versions/{version}', {
+    params: { path: { rb: runbook, version: String(version) } },
+    cache: 'no-store',
+  });
+  return {
+    source: data!.source,
+    etag: response.headers.get('etag'),
+    versionId: data!.runbook_version_id,
+  };
+}
+
+export async function submitGitProposal(
+  runbook: string,
+  etag: string,
+  body: Schemas['GitProposalRequest'],
+  key: string,
+) {
+  const { data, response } = await api.POST('/v1/runbooks/{rb}/git/proposals', {
+    params: { path: { rb: runbook }, header: { 'If-Match': etag, 'Idempotency-Key': key } },
+    body,
+  });
+  return { proposal: data!, etag: response.headers.get('etag') };
 }

@@ -21,14 +21,16 @@
       "path": "/runner/v1/groups",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner group configuration"
+      "mfa_reason": "Changes runner group configuration",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/groups/{group_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner group configuration"
+      "mfa_reason": "Changes runner group configuration",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
@@ -56,14 +58,16 @@
       "path": "/runner/v1/providers",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes model provider configuration"
+      "mfa_reason": "Changes model provider configuration",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/providers/{provider_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes model provider configuration"
+      "mfa_reason": "Changes model provider configuration",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
@@ -91,14 +95,16 @@
       "path": "/runner/v1/profiles",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner profile configuration"
+      "mfa_reason": "Changes runner profile configuration",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/profiles/{profile_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner profile configuration"
+      "mfa_reason": "Changes runner profile configuration",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
@@ -126,14 +132,16 @@
       "path": "/runner/v1/mcp-servers",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes upstream MCP configuration"
+      "mfa_reason": "Changes upstream MCP configuration",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/mcp-servers/{server_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes upstream MCP configuration"
+      "mfa_reason": "Changes upstream MCP configuration",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
@@ -189,14 +197,16 @@
       "path": "/runner/v1/credentials",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner credentials"
+      "mfa_reason": "Changes runner credentials",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/credentials/{credential_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner credentials"
+      "mfa_reason": "Changes runner credentials",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
@@ -224,7 +234,8 @@
       "path": "/runner/v1/credentials/{credential_id}/revoke",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Revokes a runner credential"
+      "mfa_reason": "Revokes a runner credential",
+      "mfa_proposal": true
     },
     {
       "method": "POST",
@@ -281,7 +292,8 @@
       "path": "/runner/v1/policy",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes runner policy"
+      "mfa_reason": "Changes runner policy",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -302,21 +314,24 @@
       "path": "/runner/v1/projects/{project_id}/agents",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes registered agent configuration"
+      "mfa_reason": "Changes registered agent configuration",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/projects/{project_id}/agents/{agent_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes registered agent configuration"
+      "mfa_reason": "Changes registered agent configuration",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
       "path": "/runner/v1/projects/{project_id}/agents/{agent_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes registered agent configuration"
+      "mfa_reason": "Changes registered agent configuration",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -337,7 +352,8 @@
       "path": "/runner/v1/projects/{project_id}/agents/{agent_id}/pause",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes registered agent availability"
+      "mfa_reason": "Changes registered agent availability",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -421,28 +437,32 @@
       "path": "/runner/v1/environments",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes sandbox environment configuration"
+      "mfa_reason": "Changes sandbox environment configuration",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/environments/{environment_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes sandbox environment configuration"
+      "mfa_reason": "Changes sandbox environment configuration",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
       "path": "/runner/v1/environments/{environment_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes sandbox environment configuration"
+      "mfa_reason": "Changes sandbox environment configuration",
+      "mfa_proposal": true
     },
     {
       "method": "POST",
       "path": "/runner/v1/environments/{environment_id}/resolve-digest",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Resolves and pins a sandbox image digest"
+      "mfa_reason": "Resolves and pins a sandbox image digest",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -456,7 +476,8 @@
       "path": "/runner/v1/environment-registries",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes allowed sandbox image registries"
+      "mfa_reason": "Changes allowed sandbox image registries",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -506,7 +527,8 @@
       "path": "/runner/v1/anthropic/vaults",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Creates a named Anthropic vault for a project"
+      "mfa_reason": "Creates a named Anthropic vault for a project",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -520,21 +542,24 @@
       "path": "/runner/v1/anthropic/vaults/link",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Links an Anthropic vault made in the Claude Console and shares it with projects"
+      "mfa_reason": "Links an Anthropic vault made in the Claude Console and shares it with projects",
+      "mfa_proposal": true
     },
     {
       "method": "PATCH",
       "path": "/runner/v1/anthropic/vaults/{vault_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Renames an Anthropic vault or changes the projects that may use it"
+      "mfa_reason": "Renames an Anthropic vault or changes the projects that may use it",
+      "mfa_proposal": true
     },
     {
       "method": "DELETE",
       "path": "/runner/v1/anthropic/vaults/{vault_id}",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Archives an empty Anthropic vault or unlinks a linked one"
+      "mfa_reason": "Archives an empty Anthropic vault or unlinks a linked one",
+      "mfa_proposal": true
     },
     {
       "method": "GET",
@@ -542,6 +567,14 @@
       "scope": "runner:read",
       "sensitive": false,
       "mfa_reason": "Read under runner authorization"
+    },
+    {
+      "method": "POST",
+      "path": "/runner/v1/proposal-requests",
+      "scope": "runner:admin",
+      "sensitive": false,
+      "mfa_reason": "Edits a proposal without applying it",
+      "core_only": true
     }
   ]
 }

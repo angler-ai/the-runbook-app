@@ -10,6 +10,7 @@ pub mod config;
 pub mod credstore;
 pub mod diff;
 pub mod docgen;
+pub mod docs;
 pub mod evidence;
 pub mod exec;
 pub mod host;

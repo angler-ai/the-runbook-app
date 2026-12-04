@@ -76,6 +76,25 @@ credential.
   <LinkCard title="Your own agent" description="A script, a CI job or any MCP client, with a launcher." href="/agents/custom/" />
 </CardGrid>
 
+## Read the release documentation
+
+Use the docs bundled with the connected server before guessing about setup,
+runners, credentials, the YAML language, or CLI options. CLI and MCP reads match
+the server's release and work when the server has no internet access.
+
+```sh
+runbook docs search "CLI reference" --json
+runbook docs read reference/cli --section "Global options"
+```
+
+In MCP, call `search_docs` with a query, then pass a result's path to `read_doc`.
+To read one section, pass its heading text in `section`. Use a signed-in session
+or a personal or service token. These reads need no additional scope.
+
+The public site publishes [a page index](/llms.txt) and
+[all pages in one file](/llms-full.txt). The index links to each Markdown
+copy, such as [this page](/agents.md).
+
 ## The skill, for any agent
 
 The `therunbook` skill is a plain [Agent Skills](https://agentskills.io)

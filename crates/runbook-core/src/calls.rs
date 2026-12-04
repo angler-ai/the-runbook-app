@@ -729,44 +729,63 @@ pub async fn call_targets<C: CatalogStore + BlobStore>(
     runbooks: &[crate::catalog::RunbookRecord],
     source: &str,
 ) -> Result<BTreeMap<String, runbook_spec::ir::CallResolution>, StoreError> {
-    let Ok(ir) = runbook_spec::parse(source).and_then(|spec| runbook_spec::normalize(&spec)) else {
+    resolve_call_targets(catalog, runbooks, source_call_references(source)).await
+}
+
+pub fn source_call_references(source: &str) -> Vec<(String, Option<u32>)> {
+    if !source.contains("call") {
+        return Vec::new();
+    }
+    runbook_spec::parse(source)
+        .and_then(|spec| runbook_spec::normalize(&spec))
+        .map_or_else(|_| Vec::new(), |ir| runbook_spec::calls::references(&ir))
+}
+
+pub async fn resolve_call_targets<C: CatalogStore + BlobStore>(
+    catalog: &C,
+    runbooks: &[crate::catalog::RunbookRecord],
+    references: impl IntoIterator<Item = (String, Option<u32>)>,
+) -> Result<BTreeMap<String, runbook_spec::ir::CallResolution>, StoreError> {
+    let references: std::collections::BTreeSet<_> = references.into_iter().collect();
+    if references.is_empty() {
         return Ok(BTreeMap::new());
-    };
+    }
+    let by_slug: BTreeMap<_, _> = runbooks
+        .iter()
+        .filter(|r| !r.archived)
+        .map(|r| (r.slug.as_str(), &r.runbook_id))
+        .collect();
+    let selectors: BTreeMap<_, _> = references
+        .into_iter()
+        .filter_map(|(slug, version)| {
+            let id = (*by_slug.get(slug.as_str())?).clone();
+            Some((
+                runbook_spec::calls::call_key(&slug, version),
+                (id, version.and_then(std::num::NonZeroU32::new)),
+            ))
+        })
+        .collect();
+    let snapshots = catalog
+        .numbered_snapshots(&selectors.values().cloned().collect::<Vec<_>>())
+        .await?;
     let mut out = BTreeMap::new();
-    for (slug, version) in runbook_spec::calls::references(&ir) {
-        let Some(record) = runbooks.iter().find(|r| r.slug == slug && !r.archived) else {
-            continue;
-        };
-        let selector = version
-            .and_then(std::num::NonZeroU32::new)
-            .map(VersionSelector::Number);
-        let view = match catalog.resolve_version(&record.runbook_id, selector).await {
-            Ok(view) => view,
-            Err(StoreError::NotFound) => continue,
-            Err(error) => return Err(error),
-        };
-        let Some(number) = view.runbook_version else {
-            continue;
-        };
-        let Some(stored) = catalog
-            .version_record(&record.runbook_id, &view.runbook_version_id)
-            .await?
-        else {
+    for (key, selector) in selectors {
+        let Some(snapshot) = snapshots.get(&selector) else {
             continue;
         };
         let bytes = catalog
             .get(&crate::blob::BlobKey::Shared {
-                hash: stored.snapshot_digest,
+                hash: snapshot.digest,
             })
             .await?;
         let compiled = runbook_spec::restore(&bytes)
             .map_err(|_| StoreError::Backend("start.snapshot_restore_failed"))?;
         out.insert(
-            runbook_spec::calls::call_key(&slug, version),
+            key,
             compiled.call_resolution(
-                record.runbook_id.as_str(),
-                view.runbook_version_id.as_str(),
-                number.get(),
+                selector.0.as_str(),
+                snapshot.version_id.as_str(),
+                snapshot.number.get(),
             ),
         );
     }

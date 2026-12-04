@@ -7,17 +7,18 @@ sidebar:
 
 The optional runner claims and executes agent steps on your infrastructure. It hosts agent configurations, calls model providers and MCP servers, and starts a sandbox when an agent needs to execute code. The core server stores your runbooks, controls who can claim a step, and records the step's result.
 
-Organization owners and admins manage the runner in the **Runners** section of the side nav. It has one entry per runner that has joined: **Runbook runner** and, when configured, **Anthropic (Claude API)** or **Anthropic (Google Cloud)**. A filled dot means the runner is online and a ring means it is offline; the entry also shows the steps running now and the pending proposals for that runner's agents. With no runner joined, the side nav shows **Set up a runner** instead.
+Organization owners and admins manage the runner in the **Runners** section of the side nav. It has one entry per runner that has joined: **Runbook Runner** and, when configured, **Anthropic (Claude API)** or **Anthropic (Google Cloud)**. A filled dot means the runner is online and a ring means it is offline; the entry also shows the steps running now and the pending proposals for that runner's agents. With no runner joined, the side nav shows **Set up a runner** instead.
 
 Each runner has its own pages: **Overview**, **Agents**, **Proposals**, **Connections**, **Credentials**, **Models**, **Environments**, **Budgets**, **Policy** and **Audit**, plus **Vaults** under the Anthropic runner. A page shows what that runner uses: its agents, the credentials and connections its group can use, and the model providers of its kind. Items both runners can use appear under each one, marked **Shared with** the other runner. Organization limits, such as the organization budget and the Policy caps, appear under each runner, labeled **Applies to all runners**, and can be changed from either. With one runner there is a single set of pages. A runner's **Agents** page lists the agents of every project; choose a project the runner serves there to create and edit that project's agents. A runner serves every project unless an admin turns it off for some in [**Organization settings › Runners**](/runner/setup/#choose-which-projects-can-use-each-runner). Each project sees the resources shared with it and defines its own agents.
 
-There are two runners. The **Runbook runner** runs the agent loop in this section's own worker and its own sandboxes. The **Anthropic Runner** starts a Claude Managed Agents session for each step and keeps credentials, approvals, budgets and audit in Runbook. An agent chooses its runner by its runner group. See [Anthropic Runner](/runner/anthropic/).
+There are two runners. The **Runbook Runner** runs the agent loop in this section's own worker and its own sandboxes. The **Anthropic Runner** starts a Claude Managed Agents session for each step and keeps credentials, approvals, budgets and audit in Runbook. An agent chooses its runner by its runner group. See [Anthropic Runner](/runner/anthropic/).
 
 Either edition of the core can use the runner. On Cloudflare the core runs
 in Workers and the runner runs on separate infrastructure you manage.
 Docker sandboxes suit development and single-tenant installations. Control
 of the Docker host gives access to the whole runner stack.
 
+- [Follow the runner setup guide](/runner/setup-guide/) for the whole path in order, on Docker or GKE, with the Anthropic Runner after it.
 - [Set up a runner](/runner/setup/) and check that a first step runs.
 - [Add credentials](/runner/credentials/) for providers, MCP servers, and API access.
 - [Create an agent](/runner/agents/) and target it from a runbook.

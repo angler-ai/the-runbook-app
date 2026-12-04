@@ -697,3 +697,86 @@ describe('runbook editor', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('Git proposals', () => {
+  const target = { repository_key: 'github.com/example/runbooks', branch: 'main', folder: '' };
+  it('starts a managed working draft from the numbered source and preserves edits on conflict', async () => {
+    const calls: { etag: string | null; body: unknown }[] = [];
+    server.use(
+      ...editorHandlers(state({ origin: 'git' })),
+      http.get('*/v1/projects/:p/git/status', () =>
+        HttpResponse.json({
+          target,
+          active_proposals: { items: [] },
+          detached_runbooks: { items: [] },
+        }),
+      ),
+      http.get('*/v1/runbooks/:rb/versions/1', () =>
+        HttpResponse.json(
+          { source: SOURCE, runbook_version_id: 'rbv_base' },
+          { headers: { ETag: '"git-source-rbv_base"' } },
+        ),
+      ),
+      http.post('*/v1/runbooks/:rb/git/proposals', async ({ request }) => {
+        calls.push({ etag: request.headers.get('if-match'), body: await request.json() });
+        return problem(412, 'git_sync.etag_changed');
+      }),
+    );
+    renderEditor(fakeCompiler(() => []));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit proposal draft' }));
+    await edit(EDITED);
+    await userEvent.click(screen.getByRole('button', { name: 'Propose change' }));
+    expect(
+      await screen.findByRole('button', { name: 'Keep my text and use the current revision' }),
+    ).toBeVisible();
+    expect(await yaml()).toHaveValue(EDITED);
+    expect(calls).toEqual([
+      {
+        etag: '"git-source-rbv_base"',
+        body: {
+          source: { kind: 'managed', source: EDITED },
+          summary: 'Propose change for post-deploy',
+        },
+      },
+    ]);
+    expect(screen.queryByRole('button', { name: 'Save draft' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull();
+  });
+
+  it.each([false, true])('proposes the correct saved source (detached: %s)', async (detached) => {
+    const submissions: unknown[] = [];
+    server.use(
+      ...editorHandlers(state()),
+      http.get('*/v1/projects/:p/git/status', () =>
+        HttpResponse.json({
+          target,
+          active_proposals: { items: [] },
+          detached_runbooks: { items: detached ? [{ runbook_id: RB }] : [] },
+        }),
+      ),
+      http.get('*/v1/runbooks/:rb/versions/1', () =>
+        HttpResponse.json(
+          { source: SOURCE, runbook_version_id: 'rbv_base' },
+          { headers: { ETag: '"git-source-rbv_base"' } },
+        ),
+      ),
+      http.post('*/v1/runbooks/:rb/git/proposals', async ({ request }) => {
+        submissions.push([request.headers.get('if-match'), await request.json()]);
+        return HttpResponse.json({ revision: 1 });
+      }),
+    );
+    renderEditor(fakeCompiler(() => []));
+    const label = detached ? 'Propose this version' : 'Add to repository';
+    await userEvent.click(await screen.findByRole('button', { name: label }));
+    expect(await screen.findByText('Proposal revision 1 saved.')).toBeVisible();
+    expect(submissions).toEqual([
+      [
+        detached ? '"git-source-rbv_base"' : etagOf(2),
+        {
+          source: detached ? { kind: 'version', version_id: 'rbv_base' } : { kind: 'draft' },
+          summary: label + ' for post-deploy',
+        },
+      ],
+    ]);
+  });
+});

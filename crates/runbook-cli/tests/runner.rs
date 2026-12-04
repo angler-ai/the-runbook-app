@@ -993,3 +993,131 @@ fn set_group_projects_accepts_all() {
         assert!(!result.status.success(), "{args:?}");
     }
 }
+
+#[test]
+fn join_token_suggests_runner_login_when_scope_is_missing() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![Reply::json(403, json!({"code":"auth.scope_missing"}))]);
+    let result = cli(
+        &host,
+        home.path(),
+        &["runner", "join-token", "--org", ORG, "--json"],
+        &token(),
+        None,
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(err(&result).contains("missing scope runner:admin"));
+    assert!(err(&result).contains("runbook login --runner"));
+    assert!(out(&result).is_empty());
+    server.join().unwrap();
+}
+
+#[test]
+fn doctor_reports_visible_state_and_passes_with_warnings() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![
+        Reply::json(200, json!({"version":env!("CARGO_PKG_VERSION")})),
+        Reply::json(
+            200,
+            json!({"org":{"id":ORG},"credential":{"scopes":["runner:read","runner:admin"]}}),
+        ),
+        Reply::json(
+            200,
+            json!({"install_id":INSTALL,"status":"online","version":"1",
+            "runners":[{"id":"native","kind":"native","status":"ready","version":"1","last_heartbeat_at": chrono::Utc::now().timestamp_millis()}]}),
+        ),
+        Reply::json(200, json!({"items":[{"id":"provider","type":"openai"}]})),
+        Reply::json(
+            200,
+            json!({"items":[{"id":"profile","provider_id":"provider"}]}),
+        ),
+        Reply::json(
+            200,
+            json!({"items":[{"status":"open"},{"status":"expired"}]}),
+        ),
+    ]);
+    let result = cli(
+        &host,
+        home.path(),
+        &["runner", "doctor", "--json"],
+        &token(),
+        None,
+    );
+    assert!(result.status.success(), "{}", err(&result));
+    let value: serde_json::Value = serde_json::from_str(&out(&result)).unwrap();
+    let findings = value["findings"].as_array().unwrap();
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|item| item["status"] == "warn")
+            .count(),
+        2
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|item| item["detail"] == "1 visible pending proposals")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|item| item["check"] == "Runner native decisions" && item["status"] == "warn")
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(line(&requests[0]), "GET /v1/meta");
+    assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));
+}
+
+#[test]
+fn doctor_fails_for_missing_anthropic_agent_cost_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![
+        Reply::json(200, json!({"version":env!("CARGO_PKG_VERSION")})),
+        Reply::json(
+            200,
+            json!({"org":{"id":ORG},"credential":{"scopes":["runner:read","runner:admin"]}}),
+        ),
+        Reply::json(
+            200,
+            json!({"install_id":INSTALL,"status":"online","version":"1",
+            "groups":[{"id":"group","kind":"anthropic","projects":[PRJ]}],
+            "runners":[{"id":"anthropic","kind":"anthropic","status":"ready","version":"1","last_heartbeat_at": chrono::Utc::now().timestamp_millis(),"decision_contract":1}]}),
+        ),
+        Reply::json(
+            200,
+            json!({"items":[{"id":"provider","type":"anthropic-api"}]}),
+        ),
+        Reply::json(
+            200,
+            json!({"items":[{"id":"profile","provider_id":"provider"}]}),
+        ),
+        Reply::json(200, json!({"items":[]})),
+        Reply::json(
+            200,
+            json!({"items":[{"id":"sample-agent","group_id":"group","config":{"limits":{}}}]}),
+        ),
+    ]);
+    let result = cli(
+        &host,
+        home.path(),
+        &["runner", "doctor", "--json"],
+        &token(),
+        None,
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_str(&out(&result)).unwrap();
+    let findings = value["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|item| item["check"] == "Anthropic agent sample-agent"
+                && item["status"] == "fail"
+                && item["owner"] == "agent")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|item| item["check"] == "Runner anthropic decisions" && item["status"] == "ok")
+    );
+    server.join().unwrap();
+}

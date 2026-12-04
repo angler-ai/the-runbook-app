@@ -64,12 +64,12 @@ describe.skipIf(!hasTestDatabase)('Anthropic vault storage', () => {
     return h.call('POST', '/internal/credential-metadata', { groups: [ANTHROPIC_GROUP], label: 'read', ...body });
   }
 
-  async function seal(id: string, field: string, value: string, expectedVersion = 0) {
+  async function seal(id: string, field: string, value: string, expectedVersion = 0, claims?: Parameters<Harness['call']>[4]) {
     const { rows: [row] } = await admin().query<{ binding_hash: Buffer }>('SELECT binding_hash FROM credentials WHERE id = $1', [id]);
     const ingest = (await h.call('GET', '/internal/ingest-key')).json;
     const blob = await sealSecret(ingest, { orgId: ORG, credentialId: id, field, expectedVersion,
       bindingHash: row!.binding_hash, value, now: h.clock.now });
-    return h.call('POST', '/internal/seal', { blob });
+    return h.call('POST', '/internal/seal', { blob }, TOKENS.api, claims);
   }
 
   const bearer = (name: string, provider: string, projects: unknown = ['pr_ops'], extra: Record<string, unknown> = {}) =>
@@ -179,6 +179,89 @@ describe.skipIf(!hasTestDatabase)('Anthropic vault storage', () => {
     ma.vaultCredentials.delete((await stored(gone)).anthropic_credential_id);
     expect((await h.call('POST', '/internal/revoke', { credential_id: gone, destroy: false })).status).toBe(204);
     expect((await stored(gone)).status).toBe('revoked');
+  });
+
+  it('requires a project admin browser acknowledgment to enable unrestricted networking', async () => {
+    const provider = await claudeProvider();
+    const target = '/internal/credential-metadata';
+    const body = { name: 'unrestricted', type: 'secret', config: {}, sharing: { projects: ['pr_ops'] },
+      storage: 'anthropic_vault', provider_id: provider, secret_name: 'ANY_HOST_KEY' };
+    const projectAdmin = { org_role: 'member', project_roles: { pr_ops: 'admin' }, session_hash: 'browser-session' } as const;
+    const write = (ack?: boolean, claims: Parameters<Harness['call']>[4] = projectAdmin) =>
+      h.call('POST', target, { ...body, unrestricted_ack: ack }, TOKENS.api, claims);
+    expect((await write(true, { ...projectAdmin, org_role: 'admin', project_roles: { pr_ops: 'editor' } })).status).toBe(403);
+    expect((await write(true, { ...projectAdmin, org_role: 'admin', session_hash: undefined })).status).toBe(403);
+    const missing = await write();
+    expect(missing.status).toBe(400);
+    expect(missing.json.error.code).toBe('credential.anthropic_unrestricted_ack_required');
+    const created = await write(true);
+    expect(created.status).toBe(200);
+    expect(await audits(created.json.id)).toContainEqual({
+      action: 'credential.anthropic_unrestricted_enabled', detail: { project_id: 'pr_ops' },
+    });
+    expect((await seal(created.json.id, 'value', SECRET, 0, projectAdmin)).status).toBe(200);
+    expect(vaultCredential((await stored(created.json.id)).anthropic_credential_id)!.auth).toMatchObject({
+      type: 'environment_variable', networking: { type: 'unrestricted' },
+    });
+  });
+
+  it('project_admin_revokes_and_deletes_their_unrestricted_secret', async () => {
+    const provider = await claudeProvider();
+    const projectAdmin = { org_role: 'member', project_roles: { pr_ops: 'admin' }, session_hash: 'browser-session' } as const;
+    const enable = async (name: string, secretName: string) => {
+      const created = await h.call('POST', '/internal/credential-metadata', {
+        name, type: 'secret', config: {}, sharing: { projects: ['pr_ops'] },
+        storage: 'anthropic_vault', provider_id: provider, secret_name: secretName, unrestricted_ack: true,
+      }, TOKENS.api, projectAdmin);
+      expect(created.status).toBe(200);
+      const id = created.json.id as string;
+      expect((await seal(id, 'value', SECRET, 0, projectAdmin)).status).toBe(200);
+      return id;
+    };
+    const revoke = (id: string, claims: Parameters<Harness['call']>[4], destroy = false) =>
+      h.call('POST', '/internal/revoke', { credential_id: id, destroy }, TOKENS.api, claims);
+
+    const id = await enable('revocable', 'REVOKE_ME_KEY');
+    expect((await revoke(id, { ...projectAdmin, project_roles: { other: 'admin' } })).status).toBe(403);
+    expect((await revoke(id, { ...projectAdmin, project_roles: { pr_ops: 'editor' } })).status).toBe(403);
+    expect((await revoke(id, { ...projectAdmin, session_hash: undefined })).status).toBe(403);
+    expect((await stored(id)).status).toBe('active');
+    expect((await revoke(id, projectAdmin)).status).toBe(204);
+    expect((await stored(id)).status).toBe('revoked');
+    expect(vaultCredential((await stored(id)).anthropic_credential_id)!.archived_at).not.toBeNull();
+    expect((await audits(id)).map((entry) => entry.action)).toContain('credential.revoked');
+
+    const deleted = await enable('deletable', 'DELETE_ME_KEY');
+    expect((await revoke(deleted, projectAdmin, true)).status).toBe(204);
+    const { rows: [gone] } = await admin().query('SELECT status, deleted_at FROM credentials WHERE id = $1', [deleted]);
+    expect(gone.status).toBe('revoked');
+    expect(gone.deleted_at).not.toBeNull();
+    expect((await audits(deleted)).map((entry) => entry.action)).toContain('credential.deleted');
+
+    // An org admin needs no project role, as before.
+    const orgs = await enable('org-revocable', 'ORG_REVOKE_KEY');
+    expect((await revoke(orgs, OWNER)).status).toBe(204);
+    expect((await stored(orgs)).status).toBe('revoked');
+  });
+
+  it('gates turning a host-restricted draft into an unrestricted credential', async () => {
+    const provider = await claudeProvider();
+    const created = await create({ name: 'draft', type: 'secret', config: { hosts: ['api.example'] },
+      sharing: { projects: ['pr_ops'] }, storage: 'anthropic_vault', provider_id: provider, secret_name: 'DRAFT_KEY' });
+    expect(created.status).toBe(200);
+    const id = created.json.id as string;
+    const projectAdmin = { org_role: 'member', project_roles: { pr_ops: 'admin' }, session_hash: 'browser-session' } as const;
+    const path = `/internal/credential-metadata/${id}`;
+    const patch = (body: Record<string, unknown>) => h.call('POST', path, body, TOKENS.api, projectAdmin);
+    expect((await patch({ config: { hosts: [] } })).json.error.code).toBe('credential.anthropic_unrestricted_ack_required');
+    expect((await patch({ config: { hosts: [] }, unrestricted_ack: true })).status).toBe(200);
+    expect((await patch({ name: 'renamed draft' })).json.error.code).toBe('credential.anthropic_unrestricted_ack_required');
+    // A draft from before the approval migration cannot write a real value.
+    await admin().query('UPDATE credentials SET anthropic_unrestricted_project = NULL WHERE id = $1', [id]);
+    const refused = await seal(id, 'value', SECRET, 0, projectAdmin);
+    expect(refused.status).toBe(403);
+    expect(refused.json.error.code).toBe('credential.anthropic_unrestricted_ack_required');
+    expect(ma.vaultCredentials.size).toBe(0);
   });
 
   it('env_secret_maps_to_environment_variable_header_only', async () => {

@@ -20,5 +20,8 @@ export const queryKeys = {
   executionDocument: (executionId: string) => ['executions', executionId, 'report'] as const,
   executionResumeBrief: (executionId: string) => ['executions', executionId, 'next'] as const,
   executionEvidence: (executionId: string) => ['executions', executionId, 'evidence'] as const,
+  gitStatus: (project: string) => ['git', project, 'status'] as const,
+  gitReview: (project: string, batch: string) => ['git', project, 'review', batch] as const,
+  gitPolicy: (org: string) => ['orgs', org, 'git-policy'] as const,
   meta: ['meta'] as const,
 };

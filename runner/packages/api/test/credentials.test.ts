@@ -1,5 +1,5 @@
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
-import { ORG, TOKENS, insertCredential, startHarness } from '../../vault/test/helpers.ts';
+import { ORG, TOKENS, insertClaudeProvider, insertCredential, startHarness } from '../../vault/test/helpers.ts';
 import { publicResources } from '../src/resources/public.ts';
 import { writeCredentialMetadata } from '@runbook/runner-vault/credential-metadata';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
@@ -192,6 +192,69 @@ it.skipIf(!hasTestDatabase)('relays a scoped agent revocation through the vault'
   }
 });
 
+it.skipIf(!hasTestDatabase)('lets the sole project admin revoke and delete an unrestricted Anthropic secret', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO credentials (id,org_id,name,type,scope,project_id,storage,provider_id,anthropic_secret_name,config,sharing,status)
+      VALUES ('own-secret','org','own-secret','secret','org',NULL,'anthropic_vault','prov_test','OWN_KEY','{"hosts":[]}','{"projects":["own"]}','active'),
+             ('other-secret','org','other-secret','secret','org',NULL,'anthropic_vault','prov_test','OTHER_KEY','{"hosts":[]}','{"projects":["other"]}','active'),
+             ('hosted-key','org','hosted-key','api-key','org',NULL,'runbook',NULL,NULL,'{"hosts":["api.example"]}','{"projects":["own"]}','active')`);
+    const relayed: string[] = [];
+    const relay = vi.fn(async (url: string) => {
+      relayed.push(url);
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', relay);
+    const handle = credentialResources(pool, { role: 'api', listen: { host: '', port: 0 },
+      urls: { vault: 'https://vault.example' }, inboundTokens: {}, outboundTokens: {} });
+    const claims: Parameters<typeof handle>[0]['claims'] = {
+      iss: 'core', aud: 'runner:install', jti: 'once', iat: 0, exp: 60, org_id: 'org', user_id: 'user',
+      org_role: 'member', principal: 'human', session_hash: 'browser-session', project_roles: { own: 'admin' },
+      scopes: ['runner:admin'], htm: 'POST', htu: '', bh: '',
+    };
+    const call = (id: string, options: Partial<typeof claims> = {}, method = 'POST') => handle(
+      { method, target: '', body: undefined, claims: { ...claims, ...options },
+        assertion: { token: 'fresh-assertion', rawBody: Buffer.alloc(0) } },
+      ['', 'runner', 'v1', 'credentials', id, ...(method === 'POST' ? ['revoke'] : [])],
+    );
+    // Another project's admin, an editor, and a session-less admin cannot pull it back.
+    await expect(call('own-secret', { project_roles: { other: 'admin' } })).rejects.toMatchObject({ status: 403 });
+    await expect(call('own-secret', { project_roles: { own: 'editor' } })).rejects.toMatchObject({ status: 403 });
+    await expect(call('own-secret', { session_hash: undefined })).rejects.toMatchObject({ status: 403 });
+    await expect(call('other-secret')).rejects.toMatchObject({ status: 403 });
+    // No widening: an org-scoped hosted credential shared with the project stays org-admin only.
+    await expect(call('hosted-key')).rejects.toMatchObject({ status: 403 });
+    // A project admin's agent files a proposal without reaching the vault.
+    const agent = { principal: 'agent', session_hash: undefined } as const;
+    expect((await call('own-secret', agent)).status).toBe(202);
+    await expect(call('own-secret', agent, 'DELETE')).rejects.toMatchObject({ status: 403 });
+    await expect(call('other-secret', agent)).rejects.toMatchObject({ status: 403 });
+    expect(relay).not.toHaveBeenCalled();
+    expect((await call('own-secret')).status).toBe(204);
+    expect((await call('own-secret', {}, 'DELETE')).status).toBe(204);
+    expect((await call('own-secret', { org_role: 'admin', project_roles: {} })).status).toBe(204);
+    expect(relayed).toEqual([
+      'https://vault.example/internal/credentials/own-secret/revoke',
+      'https://vault.example/internal/credentials/own-secret/destroy',
+      'https://vault.example/internal/credentials/own-secret/revoke',
+    ]);
+    // The MFA-blocked path files the same change against the sole project.
+    const proposed = await handle(
+      { method: 'POST', target: '', body: undefined, proposeOnly: true,
+        claims: { ...claims, principal: 'agent', session_hash: undefined },
+        assertion: { token: 'fresh-assertion', rawBody: Buffer.alloc(0) } },
+      ['', 'runner', 'v1', 'credentials', 'own-secret', 'revoke'],
+    );
+    expect(proposed.status).toBe(202);
+    expect((await pool.query('SELECT project_id, diff FROM proposals WHERE target_id = $1', ['own-secret'])).rows)
+      .toEqual(Array.from({ length: 2 }, () => ({ project_id: 'own', diff: { operation: 'revoke' } })));
+  } finally {
+    vi.unstubAllGlobals();
+    await db.drop();
+  }
+});
+
 it.skipIf(!hasTestDatabase)('defaults a new model credential to read and preserves explicit labels', async () => {
   const db = await createTestDatabase();
   try {
@@ -266,6 +329,49 @@ it.skipIf(!hasTestDatabase)('applies an approved credential policy through the v
       .toEqual([{ name: 'reviewed model', sharing: { projects: 'all' } }]);
     expect((await h.db.pool('api').query('SELECT status, decided_by FROM proposals WHERE id = $1', [proposalId])).rows)
       .toEqual([{ status: 'approved', decided_by: 'us_admin' }]);
+  } finally {
+    await h.close();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('proposes unrestricted credentials and requires acknowledgment from the project admin reviewer', async () => {
+  const h = await startHarness();
+  try {
+    const provider = await insertClaudeProvider(h, 'https://claude.example');
+    const handle = publicResources(h.db.pool('api'), {
+      role: 'api', listen: { host: '', port: 0 }, urls: { vault: h.url },
+      inboundTokens: {}, outboundTokens: { vault: TOKENS.api },
+    }, async () => {});
+    const claims: UserAssertionClaims = {
+      iss: 'https://core.example', aud: 'runner:install_test', iat: 0, exp: 60, jti: 'fixture',
+      user_id: 'us_admin', org_id: ORG, principal: 'human', org_role: 'member', project_roles: { own: 'admin' },
+      session_hash: 'browser-session', scopes: ['runner:admin'], htm: 'POST', htu: '', bh: '',
+    };
+    const proposed = await handle({
+      method: 'POST', target: '/runner/v1/credentials',
+      claims: { ...claims, user_id: 'agent', principal: 'agent', project_roles: { own: 'editor' } },
+      body: { name: 'hostless', type: 'secret', storage: 'anthropic_vault', provider_id: provider,
+        secret_name: 'ANY_HOST_KEY', config: { hosts: [] }, sharing: { projects: ['own'] }, unrestricted_ack: true },
+    });
+    expect(proposed.status).toBe(202);
+    const proposalId = (proposed.body as { id: string }).id;
+    const target = `/runner/v1/proposals/${proposalId}/approve`;
+    function approve(actor: Partial<UserAssertionClaims> = {}, body?: { unrestricted_ack: true }) {
+      const payload = body ? JSON.stringify(body) : '';
+      const approver = { ...claims, ...actor };
+      return handle({ method: 'POST', target, claims: approver, body,
+        assertion: { token: h.signAssertion(target, payload, { org_role: approver.org_role, project_roles: approver.project_roles, session_hash: approver.session_hash }), rawBody: Buffer.from(payload) } });
+    }
+    await expect(approve({ project_roles: { own: 'editor' } }, { unrestricted_ack: true }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(approve({ project_roles: { other: 'admin' } }, { unrestricted_ack: true }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(approve()).rejects.toMatchObject({ status: 400, code: 'credential.anthropic_unrestricted_ack_required' });
+    expect(await approve({}, { unrestricted_ack: true })).toEqual({ status: 204 });
+    const audit = await h.db.pool('api').query(`SELECT actor, detail, resource_id FROM audit_log
+      WHERE action = 'credential.anthropic_unrestricted_enabled'`);
+    expect(audit.rows).toEqual([{ actor: { kind: 'user', id: 'us_admin' }, detail: { project_id: 'own' },
+      resource_id: expect.any(String) }]);
   } finally {
     await h.close();
   }

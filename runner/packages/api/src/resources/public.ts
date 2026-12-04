@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import type { Config } from '@runbook/runner-shared/config';
-import { matchPublicRoute } from '@runbook/runner-shared/contracts/public';
+import { matchPublicRoute, PROPOSAL_REQUEST } from '@runbook/runner-shared/contracts/public';
 import { HttpError } from '@runbook/runner-shared/http';
 import { authorize } from '../authorize.ts';
 import type { PublicRequest } from '../server.ts';
@@ -9,9 +10,10 @@ import { agentActivity } from './activity.ts';
 import { credentialResources } from './credentials.ts';
 import { catalogPresets, catalogResources, isCatalog } from './catalog.ts';
 import { projectToolConnections } from './catalog-tools.ts';
-import { proposalResources } from './proposals.ts';
+import { createProposal, proposalResources } from './proposals.ts';
 import { agentAudit, exportAudit } from './audit.ts';
 import { transcriptPage } from './transcripts.ts';
+import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import type { ArchiveReader } from '../retention/read.ts';
 import { budgetsOverview } from '../ledger/overview.ts';
 import { environmentResources } from './environments.ts';
@@ -31,19 +33,83 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
   const proposals = proposalResources(pool, async (request, proposal, client) => {
     const method = proposal.target_id ? 'PATCH' : 'POST';
     if (proposal.kind === 'agent.change') {
-      const { project_id, ...body } = proposal.diff;
-      return agents({ ...request, method, body }, String(project_id), proposal.target_id ?? undefined, undefined, client);
+      const { project_id, method: storedMethod, ...body } = proposal.diff;
+      const next = storedMethod === 'DELETE' || storedMethod === 'POST' ? storedMethod : method;
+      return agents({ ...request, method: next, body }, String(project_id), proposal.target_id ?? undefined,
+        storedMethod === 'POST' ? 'pause' : undefined, client);
     }
     if (proposal.kind === 'catalog.change') {
-      const { resource, change } = proposal.diff;
+      const { resource, change, method: storedMethod, operation } = proposal.diff;
+      if (resource === 'anthropic-vaults') return anthropicVaults.apply(request, proposal.id);
+      if (resource === 'environments' || resource === 'environment-registries') {
+        if (typeof storedMethod !== 'string' || !['POST', 'PATCH', 'DELETE', 'PUT'].includes(storedMethod)) {
+          throw new HttpError(422, 'proposal.invalid', 'invalid proposal');
+        }
+        return environments({ ...request, method: storedMethod, body: change }, resource,
+          proposal.target_id ?? undefined, operation === 'resolve-digest' ? operation : undefined, client);
+      }
       if (typeof resource !== 'string' || !isCatalog(resource)) throw new HttpError(422, 'proposal.invalid', 'invalid proposal');
       return catalog({ ...request, method: resource === 'policy' ? 'PUT' : method, body: change },
         resource, proposal.target_id ?? undefined, undefined, client);
     }
+    if (proposal.kind === 'credential.change' && proposal.diff.operation === 'revoke') {
+      return credentials.applyRevocation(request, proposal.id);
+    }
+    if (proposal.kind === 'group.projects') {
+      const approval = request.claims.group_projects_approval;
+      if (!directory || !request.assertion || !approval || approval.group !== proposal.target_id ||
+          !isDeepStrictEqual(approval.change, proposal.diff)) denied();
+      const { coreUrl, installId, token } = directory;
+      const response = await fetchWithTrace(
+        `${coreUrl}/v1/runner-installs/${installId}/group-project-proposals/${proposal.id}/apply`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ assertion: request.assertion.token }),
+          redirect: 'error', signal: AbortSignal.timeout(10_000),
+        },
+      );
+      if (!response.ok) {
+        throw new HttpError(response.status, 'proposal.group_projects_failed', 'Runbook could not update the group project access');
+      }
+      return;
+    }
     throw new HttpError(422, 'proposal.invalid', 'invalid proposal');
   }, sync);
+
+  async function propose(request: PublicRequest) {
+    const { claims } = request;
+    if (claims.principal !== 'agent' || !claims.scopes.includes('runner:admin')) denied();
+    const { method, path, body } = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof method !== 'string' || typeof path !== 'string' || !/^\/runner\/v1(?:\/[A-Za-z0-9_.:-]+)+$/.test(path)) {
+      throw new HttpError(422, 'proposal.invalid', 'invalid proposal request');
+    }
+    const segments = path.split('/');
+    const resource = segments[3];
+    if (method === 'PUT' && resource === 'groups' && segments[5] === 'projects' && segments.length === 6) {
+      if (authorize(claims, 'widen', { kind: 'org' }) !== 'proposal') denied();
+      const change = (body ?? {}) as Record<string, unknown>;
+      if (Object.keys(change).some((key) => key !== 'all' && key !== 'project_ids') ||
+          (change.all === true ? change.project_ids !== undefined :
+            (change.all !== false && change.all !== undefined) || !Array.isArray(change.project_ids) ||
+            change.project_ids.some((project: unknown) => typeof project !== 'string'))) {
+        throw new HttpError(422, 'proposal.invalid', 'invalid group projects');
+      }
+      return { status: 202, body: await createProposal(pool, claims, {
+        kind: 'group.projects', targetType: 'groups', targetId: segments[4]!, diff: change,
+      }) };
+    }
+    if (!matchPublicRoute(method, path)?.mfa_proposal) denied();
+    const change = { method, target: path, body, claims, proposeOnly: true } as const;
+    if (isCatalog(resource)) return catalog(change, resource, segments[4], segments[5]);
+    if (resource === 'credentials') return credentials(change, segments);
+    if (resource === 'environments' || resource === 'environment-registries') return environments(change, resource, segments[4], segments[5]);
+    if (resource === 'anthropic') return anthropicVaults.propose(change, segments);
+    if (resource === 'projects' && segments[5] === 'agents') return agents(change, segments[4] ?? '', segments[6], segments[7]);
+    denied();
+  }
   return async (request: PublicRequest): Promise<{ status?: number; body?: unknown }> => {
     const { method, target, claims } = request;
+    if (method === 'POST' && target === PROPOSAL_REQUEST) return propose(request);
     const url = new URL(target, 'http://internal');
     const route = matchPublicRoute(method, url.pathname);
     if (!route) throw new HttpError(404, 'route.not_found', 'no such route');
@@ -76,8 +142,9 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
     if (resource === 'proposals') {
       const id = segments[4];
       if (id && method === 'POST' && segments[5] === 'approve') {
-        const { rows: [proposal] } = await pool.query<{ kind: string }>('SELECT kind FROM proposals WHERE id = $1', [id]);
-        if (proposal?.kind === 'credential.change') return credentials.approve(request, id);
+        const { rows: [proposal] } = await pool.query<{ kind: string; operation: string | null }>(
+          "SELECT kind, diff->>'operation' AS operation FROM proposals WHERE id = $1", [id]);
+        if (proposal?.kind === 'credential.change' && proposal.operation !== 'revoke') return credentials.approve(request, id);
       }
       return proposals(request, id, segments[5]);
     }

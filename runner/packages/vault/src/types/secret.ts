@@ -40,7 +40,7 @@ export const secret: CredentialTypeImpl = {
   binding(config: unknown, groups: Groups) {
     const c = record(config);
     return {
-      hosts: hosts(c.hosts, 'hosts'),
+      hosts: c.hosts === undefined || (Array.isArray(c.hosts) && !c.hosts.length) ? [] : hosts(c.hosts, 'hosts'),
       test: testSpec(c.test),
       groups: canonicalGroups(groups),
     };
@@ -52,6 +52,7 @@ export const secret: CredentialTypeImpl = {
       throw new VaultError(409, 'vault.binding_mismatch', 'the credential destination changed; enter the secret again');
     }
     const first = (binding.hosts as string[])[0];
+    if (!first) throw new VaultError(422, 'credential.test_unavailable', 'a secret without hosts cannot be tested');
     return { method: bound.method, url: `https://${first}${bound.path}` };
   },
 };

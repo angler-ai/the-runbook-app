@@ -81,6 +81,10 @@ jobs:
       - name: Build the sandbox image the Docker tests use
         working-directory: .
         run: docker build -f runner/sandbox.Dockerfile -t runbook-sandbox:1 .
+      - name: Vet and test the Linux sandbox helper
+        run: |
+          docker run --rm -v "$PWD/packages/sandbox-ctl/helper:/src:ro" -w /src golang:1.23-bookworm \
+            sh -ec 'go vet ./... && go test ./...'
       - name: Check
         run: npm run check
 

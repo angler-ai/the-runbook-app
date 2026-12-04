@@ -5,6 +5,7 @@ pub mod backends;
 pub mod device;
 pub mod directory;
 pub mod discovery;
+pub mod docs;
 pub mod evidence;
 pub mod execution_access;
 pub mod grants;

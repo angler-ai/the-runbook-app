@@ -4,7 +4,7 @@ use runbook_model::{
     ExecutionId, ExecutionStatus, OrganizationId, ProjectId, RecipientRef, RunbookId, StepRunId,
 };
 use serde::{Deserialize, Serialize};
-use std::future::Future;
+use std::{collections::BTreeMap, future::Future};
 pub(crate) mod data;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -175,6 +175,16 @@ pub struct RunCatalogSlice {
     pub admission: Option<(AdmitRequest, Admission)>,
 }
 
+/// Published version metadata without source or snapshot body reads.
+pub struct NumberedSnapshot {
+    pub version_id: runbook_model::VersionId,
+    pub number: std::num::NonZeroU32,
+    pub digest: [u8; 32],
+    pub semantic_hash: [u8; 32],
+}
+
+pub type NumberedSelector = (runbook_model::RunbookId, Option<std::num::NonZeroU32>);
+
 /// Handles bind a tenant at construction. Futures need not be Send.
 pub trait CatalogStore {
     fn read_draft(
@@ -273,6 +283,39 @@ pub trait CatalogStore {
         runbook_id: &runbook_model::RunbookId,
         selector: Option<runbook_model::VersionSelector>,
     ) -> impl Future<Output = Result<runbook_model::VersionView, StoreError>>;
+    fn numbered_snapshots(
+        &self,
+        selectors: &[NumberedSelector],
+    ) -> impl Future<Output = Result<BTreeMap<NumberedSelector, NumberedSnapshot>, StoreError>>
+    {
+        async move {
+            let mut snapshots = BTreeMap::new();
+            for (id, selector) in selectors {
+                let view = match self
+                    .resolve_version(id, selector.map(runbook_model::VersionSelector::Number))
+                    .await
+                {
+                    Ok(view) => view,
+                    Err(StoreError::NotFound) => continue,
+                    Err(error) => return Err(error),
+                };
+                if let Some(number) = view.runbook_version
+                    && let Some(record) = self.version_record(id, &view.runbook_version_id).await?
+                {
+                    snapshots.insert(
+                        (id.clone(), *selector),
+                        NumberedSnapshot {
+                            version_id: view.runbook_version_id,
+                            number,
+                            digest: record.snapshot_digest,
+                            semantic_hash: record.semantic_hash,
+                        },
+                    );
+                }
+            }
+            Ok(snapshots)
+        }
+    }
     fn version_record(
         &self,
         runbook_id: &runbook_model::RunbookId,

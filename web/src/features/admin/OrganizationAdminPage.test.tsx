@@ -3,14 +3,17 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
-import { tokenStore } from '../../api/token-store';
+import { sessionStore, tokenStore } from '../../api/token-store';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import { OrgProvider } from '../context/OrgContext';
 import { OrganizationAdminPage } from './OrganizationAdminPage';
 import { TestRouter } from '../../test/router';
 
-afterEach(() => tokenStore.clear());
+afterEach(() => {
+  tokenStore.clear();
+  sessionStore.clearCookieSession();
+});
 
 const meOwner = {
   user: { id: 'usr_admin', name: 'Admin Alice' },
@@ -456,7 +459,7 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     const { container } = renderRouted();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('tab', { name: /runners/i }));
-    const native = await screen.findByRole('group', { name: 'Runbook runner' });
+    const native = await screen.findByRole('group', { name: 'Runbook Runner' });
     expect(
       within(native).getByRole('checkbox', { name: 'Available to all projects' }),
     ).toBeChecked();
@@ -478,11 +481,11 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     renderRouted();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('tab', { name: /runners/i }));
-    const native = await screen.findByRole('group', { name: 'Runbook runner' });
+    const native = await screen.findByRole('group', { name: 'Runbook Runner' });
     await user.click(within(native).getByRole('checkbox', { name: 'Staging' }));
     // Turning a project off says what it affects before it saves.
     const dialog = await screen.findByRole('alertdialog', {
-      name: 'Turn off Runbook runner for Staging?',
+      name: 'Turn off Runbook Runner for Staging?',
     });
     expect(dialog).toHaveTextContent(/stop getting new steps/);
     expect(dialog).toHaveTextContent(/steps already running finish/i);
@@ -539,4 +542,32 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     await screen.findByRole('heading', { name: 'Set up a runner' });
     expect(screen.queryByRole('tab', { name: /runners/i })).toBeNull();
   });
+});
+
+it('lets a browser-session owner change Git approval with the policy ETag', async () => {
+  sessionStore.setCookieSession();
+  const writes: unknown[] = [];
+  setupHandlers({ ...meOwner, credential: { ...meOwner.credential, kind: 'session' } });
+  server.use(
+    http.get('*/v1/orgs/:org/security', () => HttpResponse.json({ mfa_policy: 'off' })),
+    http.get('*/v1/orgs/:org/git-publish-policy', () =>
+      HttpResponse.json({ mode: 'required', revision: 0 }, { headers: { ETag: '"git-policy-0"' } }),
+    ),
+    http.put('*/v1/orgs/:org/git-publish-policy', async ({ request }) => {
+      writes.push([request.headers.get('if-match'), await request.json()]);
+      return HttpResponse.json(
+        { mode: 'off', revision: 1 },
+        { headers: { ETag: '"git-policy-1"' } },
+      );
+    }),
+  );
+  renderPage();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('tab', { name: 'Security' }));
+  expect(
+    await screen.findByRole('heading', { name: 'Publishing from Git needs approval' }),
+  ).toBeVisible();
+  await user.click(await screen.findByRole('button', { name: 'Turn off approval' }));
+  expect(await screen.findByRole('button', { name: 'Require approval' })).toBeVisible();
+  expect(writes).toEqual([['"git-policy-0"', { mode: 'off' }]]);
 });

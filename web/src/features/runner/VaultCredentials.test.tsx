@@ -17,8 +17,9 @@ const { request, mutate, seal, receipt, reads } = vi.hoisted(() => ({
   mutate: vi.fn(),
   seal: vi.fn(),
   receipt: vi.fn(),
-  reads: { credentials: [] as unknown[], vaultsFail: false },
+  reads: { credentials: [] as unknown[], vaultsFail: false, role: 'admin' },
 }));
+vi.mock('../execution/hooks', () => ({ useMyProjectRole: () => reads.role }));
 vi.mock('./api', async (original) => ({
   ...(await original<typeof apiModule>()),
   useRunnerQuery: (_status: unknown, path: string) =>
@@ -65,6 +66,7 @@ afterEach(() => {
   vi.clearAllMocks();
   reads.credentials = [];
   reads.vaultsFail = false;
+  reads.role = 'admin';
 });
 
 const projects = [
@@ -88,7 +90,7 @@ const anthropic: RunnerRoot = {
 const native: RunnerRoot = {
   key: 'group_native',
   kind: 'native',
-  title: 'Runbook runner',
+  title: 'Runbook Runner',
   group: group('group_native', 'native') as RunnerRoot['group'],
   runners: [],
 };
@@ -173,7 +175,7 @@ test('credential_storage_choice_only_under_anthropic', async () => {
   expect(screen.queryByRole('group', { name: /Shared with/ })).toBeNull();
   expect(screen.queryByLabelText('Secret source')).toBeNull();
   expect(screen.queryByLabelText('Test path')).toBeNull();
-  expect(screen.queryByText(/Also allow Runbook runner/)).toBeNull();
+  expect(screen.queryByText(/Also allow Runbook Runner/)).toBeNull();
   await expectNoAxeViolations(document.body);
 
   request.mockResolvedValueOnce({ ...vaultSecret, anthropic_credential_id: null });
@@ -203,6 +205,41 @@ test('credential_storage_choice_only_under_anthropic', async () => {
   // The value goes through the sealed path only.
   expect(seal.mock.calls[0]![3]).toEqual({ value: 'fixture-value' });
   expect(await screen.findByText('Credential saved.')).toBeVisible();
+});
+
+test('hostless Anthropic secret requires a project admin acknowledgment', async () => {
+  reads.role = 'editor';
+  open(anthropic);
+  fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
+  fireEvent.change(screen.getByLabelText('Credential type'), { target: { value: 'secret' } });
+  fireEvent.change(screen.getByLabelText('Storage'), { target: { value: 'anthropic_vault' } });
+  fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'project_sample' } });
+  const ack = screen.getByRole('checkbox', { name: /I acknowledge/ });
+  const save = screen.getByRole('button', { name: 'Save credential' });
+  expect(screen.getByText(/This exposes the value to the agent/)).toBeVisible();
+  expect(screen.getByText(/Only an admin of the vault’s project/)).toBeVisible();
+  expect(ack).toBeDisabled();
+  expect(save).toBeDisabled();
+
+  reads.role = 'admin';
+  fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'project_other' } });
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Rates key' } });
+  fireEvent.change(screen.getByLabelText('Environment variable name'), {
+    target: { value: 'RATES_KEY' },
+  });
+  fireEvent.change(screen.getByLabelText('Value'), { target: { value: 'fixture-value' } });
+  expect(ack).toBeEnabled();
+  expect(save).toBeDisabled();
+  fireEvent.click(ack);
+  expect(save).toBeEnabled();
+  request.mockResolvedValueOnce({ ...vaultSecret, anthropic_credential_id: null });
+  fireEvent.click(save);
+  await waitFor(() => expect(seal).toHaveBeenCalled());
+  expect(request.mock.calls[0]?.[3]).toMatchObject({
+    config: { hosts: [] },
+    sharing: { projects: ['project_other'] },
+    unrestricted_ack: true,
+  });
 });
 
 test('model provider keys keep Runbook storage', () => {

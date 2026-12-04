@@ -132,7 +132,8 @@ pub async fn registration_and_rejoin(
                 &runner.group_id,
                 &GroupProjects::Only(vec![]),
                 ADMIN,
-                5
+                5,
+                None,
             )
             .await,
         Err(RunnerError::NotFound)
@@ -163,6 +164,7 @@ pub async fn registration_and_rejoin(
             &GroupProjects::Only(vec![scope.project_id.clone()]),
             ADMIN,
             5,
+            None,
         )
         .await
         .unwrap();
@@ -223,6 +225,7 @@ pub async fn registration_and_rejoin(
     assert_eq!(online.runners[0].status, "ready");
     assert_eq!(online.runners[0].running, 1);
     assert_eq!(online.runners[0].capacity, 2);
+    assert_eq!(online.runners[0].decision_contract, None);
     // A heartbeat without a version (an older runner) keeps the version recorded at registration and join.
     assert_eq!(online.version.as_deref(), Some("1.0.0"));
     assert_eq!(online.runners[0].version, "1.0.0");
@@ -238,7 +241,7 @@ pub async fn registration_and_rejoin(
                     status: "ready".into(),
                     running: 1,
                     capacity: 2,
-                    decision_contract: None,
+                    decision_contract: Some(runbook_model::RUNNER_DECISION_CONTRACT),
                     version: Some("1.1.0".into()),
                 }],
             },
@@ -249,6 +252,10 @@ pub async fn registration_and_rejoin(
     let upgraded = store.status(org, heartbeat_at + 1).await.unwrap();
     assert_eq!(upgraded.version.as_deref(), Some("1.1.0"));
     assert_eq!(upgraded.runners[0].version, "1.1.0");
+    assert_eq!(
+        upgraded.runners[0].decision_contract,
+        Some(runbook_model::RUNNER_DECISION_CONTRACT)
+    );
     assert_eq!(
         store
             .status(org, heartbeat_at + 90_000)
@@ -319,6 +326,7 @@ pub async fn registration_and_rejoin(
             &GroupProjects::Only(vec![]),
             ADMIN,
             8,
+            None,
         )
         .await
         .unwrap();
@@ -351,6 +359,7 @@ pub async fn registration_and_rejoin(
             &GroupProjects::Only(vec![scope.project_id.clone()]),
             ADMIN,
             5,
+            None,
         )
         .await
         .unwrap();
@@ -581,6 +590,7 @@ pub async fn group_project_access(
             &GroupProjects::Only(vec![other.clone()]),
             ADMIN,
             5,
+            None,
         )
         .await
         .unwrap();
@@ -615,7 +625,7 @@ pub async fn group_project_access(
 
     // Back to every project: the agent counts again.
     store
-        .set_group_projects(org, &runner.group_id, &GroupProjects::All, ADMIN, 8)
+        .set_group_projects(org, &runner.group_id, &GroupProjects::All, ADMIN, 8, None)
         .await
         .unwrap();
     assert!(group(store.status(org, 8).await.unwrap()).all_projects);
@@ -635,6 +645,7 @@ pub async fn group_project_access(
                 &GroupProjects::All,
                 ADMIN,
                 9,
+                None,
             )
             .await,
         Err(RunnerError::NotFound)

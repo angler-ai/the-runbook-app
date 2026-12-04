@@ -343,6 +343,23 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "1035_runner_group_all_projects.sql",
         sql: include_str!("../../../cloudflare/migrations/d1/1035_runner_group_all_projects.sql"),
     },
+    Migration {
+        version: 1036,
+        name: "1036_git_sync.sql",
+        sql: include_str!("../../../cloudflare/migrations/d1/1036_git_sync.sql"),
+    },
+    Migration {
+        version: 1037,
+        name: "1037_runner_group_proposals.sql",
+        sql: include_str!("../../../cloudflare/migrations/d1/1037_runner_group_proposals.sql"),
+    },
+    Migration {
+        version: 1038,
+        name: "1038_runner_group_proposal_intents.sql",
+        sql: include_str!(
+            "../../../cloudflare/migrations/d1/1038_runner_group_proposal_intents.sql"
+        ),
+    },
 ];
 
 pub fn checksum(sql: &str) -> String {
@@ -815,6 +832,18 @@ mod tests {
                 "1035_runner_group_all_projects.sql",
                 "bfad64ee1981add66e4b293351271fbb33c871f134eaa07561916f23287885ed",
             ),
+            (
+                "1036_git_sync.sql",
+                "f4fc3e5a1ac048a46991e7da550b04f7f9e756694e3bddc1d2704121a9c03ccb",
+            ),
+            (
+                "1037_runner_group_proposals.sql",
+                "fcbfe0453c17a2c9773426eb8e9de7809e10029167e99a21db83f3f033a1a9b4",
+            ),
+            (
+                "1038_runner_group_proposal_intents.sql",
+                "7cbb9755ffac81661d8f042a8b0692ff1f7f3040497ea96011f9e766515a76e1",
+            ),
         ];
         assert_eq!(MIGRATIONS.len(), pinned.len(), "pin every migration");
         for (migration, (name, sha)) in MIGRATIONS.iter().zip(pinned) {
@@ -822,6 +851,50 @@ mod tests {
             assert_eq!(checksum(migration.sql), sha, "{name} changed");
         }
     }
+    #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+    #[test]
+    fn git_sync_upgrades_from_1035_with_shard_local_receipts() {
+        use crate::native::{NativeD1, run};
+
+        run(async {
+            let db = NativeD1::new(1);
+            for m in MIGRATIONS.iter().take_while(|m| m.version <= 1035) {
+                db.execute_script(m.sql).unwrap();
+                db.run(prepare(
+                    "INSERT INTO schema_migration (version, checksum, applied_at) VALUES (?, ?, 0)",
+                ).bind(m.version).bind(checksum(m.sql))).await.unwrap();
+            }
+            db.execute_script(
+                "INSERT INTO organization (org_id, title) VALUES ('control-org', 'Existing');",
+            )
+            .unwrap();
+            assert_eq!(migrate(&db).await.unwrap(), vec![1036, 1037, 1038]);
+            assert!(migrate(&db).await.unwrap().is_empty());
+            let policies = db
+                .all(prepare(
+                    "SELECT org_id, mode, revision FROM git_publish_policy",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(policies.len(), 1);
+            assert_eq!(policies[0].string(0).unwrap(), "control-org");
+            assert_eq!(policies[0].string(1).unwrap(), "required");
+            assert_eq!(policies[0].integer(2).unwrap(), 0);
+
+            // Data-only orgs have no directory row on this binding. Their
+            // compact receipts must still be atomic and unique per caller key.
+            let receipt = prepare(
+                "INSERT INTO git_audit
+                 (org_id, project_id, actor_kind, actor_id, action, occurred_at_ms,
+                  receipt_principal, receipt_operation, receipt_key, receipt_payload_digest, receipt_result)
+                 VALUES ('data-only-org', 'project', 'human', 'actor', 'replay_receipt', 1,
+                         'actor', 'decide', 'key', 'fingerprint', '{}')",
+            );
+            db.run(receipt.clone()).await.unwrap();
+            assert!(db.run(receipt).await.is_err());
+        });
+    }
+
     #[test]
     fn versions_are_unique_ascending_and_lf_only() {
         let mut last = 0;

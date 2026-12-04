@@ -535,6 +535,61 @@ impl CatalogStore for PostgresExecutionStore {
     ) -> Result<runbook_model::VersionView, StoreError> {
         self.resolve_row(id, selector).await
     }
+    async fn numbered_snapshots(
+        &self,
+        selectors: &[runbook_core::catalog::NumberedSelector],
+    ) -> Result<
+        std::collections::BTreeMap<
+            runbook_core::catalog::NumberedSelector,
+            runbook_core::catalog::NumberedSnapshot,
+        >,
+        StoreError,
+    > {
+        use runbook_core::catalog::NumberedSnapshot;
+        if selectors.is_empty() {
+            return Ok(Default::default());
+        }
+        let selected = serde_json::to_string(selectors)
+            .map_err(|_| StoreError::Backend("postgres.call_selectors"))?;
+        let conn = self.pool.get().await.map_err(connection)?;
+        let rows = conn.client().query(
+            "SELECT r.runbook_id,(j->>1)::bigint,v.version_id,v.number,v.snapshot_digest,v.semantic_hash
+             FROM json_array_elements($3::text::json) j
+             JOIN runbook.runbook r ON r.org_id=$1 AND r.project_id=$2
+                AND r.runbook_id=j->>0
+             JOIN runbook.runbook_version v ON v.runbook_id=r.runbook_id
+                AND v.number=COALESCE((j->>1)::bigint,
+                    (SELECT max(number) FROM runbook.runbook_version WHERE runbook_id=r.runbook_id))",
+            &[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(), &selected],
+        ).await.map_err(db)?;
+        rows.into_iter()
+            .map(|row| {
+                let invalid = || StoreError::Backend("postgres.invalid_call_version");
+                let positive = |n| {
+                    u32::try_from(n)
+                        .ok()
+                        .and_then(std::num::NonZeroU32::new)
+                        .ok_or_else(invalid)
+                };
+                let selector = (
+                    row.get::<_, &str>(0).parse().map_err(|_| invalid())?,
+                    row.get::<_, Option<i64>>(1).map(positive).transpose()?,
+                );
+                Ok((
+                    selector,
+                    NumberedSnapshot {
+                        version_id: row.get::<_, &str>(2).parse().map_err(|_| invalid())?,
+                        number: positive(i64::from(row.get::<_, i32>(3)))?,
+                        digest: row.get::<_, Vec<u8>>(4).try_into().map_err(|_| invalid())?,
+                        semantic_hash: row
+                            .get::<_, Vec<u8>>(5)
+                            .try_into()
+                            .map_err(|_| invalid())?,
+                    },
+                ))
+            })
+            .collect()
+    }
     async fn version_record(
         &self,
         runbook_id: &runbook_model::RunbookId,

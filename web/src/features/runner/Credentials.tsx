@@ -4,11 +4,17 @@ import {
 } from '../../../../runner/packages/shared/src/credential-manifest';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useMe } from '../../api/hooks';
+import { useMyProjectRole } from '../execution/hooks';
 import { Plus } from 'lucide-react';
 import { OAUTH_EXTRA_PARAMETERS } from '../../../../runner/packages/shared/src/oauth-binding';
-import type { OAuthDiscoveryCandidate } from '../../../../runner/packages/shared/src/credential-source';
+import {
+  MAX_GENERIC_SECRET_BYTES,
+  type OAuthDiscoveryCandidate,
+} from '../../../../runner/packages/shared/src/credential-source';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
+import { Textarea } from '../../ui/primitives/textarea';
 import {
   runnerError,
   runnerErrorCode,
@@ -107,6 +113,7 @@ export function Credentials({
   status,
   org,
   editable,
+  projectWrite = false,
   projects = [],
   selectedCredential,
   providerKey,
@@ -114,10 +121,12 @@ export function Credentials({
   status: RunnerStatus;
   org: string;
   editable: boolean;
+  projectWrite?: boolean;
   projects?: Project[];
   selectedCredential?: string;
   providerKey?: { type: string; endpoint: string; onSaved(credential: Credential): void };
 }) {
+  const me = useMe();
   const data = useRunnerQuery<Items<Credential>>(status, '/credentials');
   const { root, roots, scoped, others, href } = useRunnerRoot();
   // Several runners: the credentials this runner's group can use (unused ones under the first).
@@ -150,6 +159,9 @@ export function Credentials({
   const [retryRevoke, setRetryRevoke] = useState(false);
   // Anthropic vault storage (design §6.6): chosen at create, under the Anthropic runner only.
   const [storageOverride, setStorageOverride] = useState<'runbook' | 'anthropic_vault'>();
+  const [vaultProject, setVaultProject] = useState('');
+  const [hostsOverride, setHostsOverride] = useState<string>();
+  const [unrestrictedAck, setUnrestrictedAck] = useState(false);
   const credential = data.data?.items.find(({ id }) => id === selected);
   const chosenType = credential?.type ?? type;
   const manifest = Object.hasOwn(CREDENTIAL_TYPES, chosenType)
@@ -158,10 +170,27 @@ export function Credentials({
   const anthropicRoot = root?.kind === 'anthropic';
   const storageChoice =
     !credential && !providerKey && anthropicRoot && vaultStorable(manifest?.type);
+  const scopedCreate = projectWrite && !editable && anthropicRoot && !credential;
   const vaultStored =
-    inAnthropicVault(credential) || Boolean(storageChoice && storageOverride === 'anthropic_vault');
+    inAnthropicVault(credential) ||
+    Boolean(storageChoice && (scopedCreate || storageOverride === 'anthropic_vault'));
   const vaultWritten = Boolean(credential?.anthropic_credential_id);
   const environmentVariable = vaultStored && environmentVariableType(manifest?.type);
+  const project =
+    credential && Array.isArray(credential.sharing.projects)
+      ? credential.sharing.projects[0]
+      : vaultProject;
+  const projectRole = useMyProjectRole(vaultStored ? project : undefined, me.data?.user?.id);
+  const savedHosts = Array.isArray(credential?.config.hosts)
+    ? credential.config.hosts.join(', ')
+    : '';
+  const vaultSecret = vaultStored && manifest?.type === 'secret';
+  const unrestricted = vaultSecret && !list(hostsOverride ?? savedHosts).length;
+  const canEnableUnrestricted = Boolean(project && projectRole === 'admin');
+  const canEditForm =
+    editable ||
+    scopedCreate ||
+    (projectWrite && vaultSecret && !savedHosts && canEnableUnrestricted);
   async function revoke(id: string) {
     setError('');
     setMessage('');
@@ -204,7 +233,8 @@ export function Credentials({
   const allGroups = groupsOverride ?? (!credential || credential.groups === 'all');
   const sourceConfig = credential?.config.secret_source as
     { resource?: string; version?: string } | undefined;
-  const locked = !editable || status.status !== 'online' || pending || mutation.isPending;
+  const busy = status.status !== 'online' || pending || mutation.isPending;
+  const locked = !canEditForm || busy;
   const displayedBinding = preview === undefined ? bindingPreview(credential) : preview;
   const oauthConfigured = credential?.type === 'mcp-oauth' && Boolean(credential.config.issuer);
   const secretFields =
@@ -224,7 +254,7 @@ export function Credentials({
           : registration !== 'dynamic' ||
             !['client_id', 'token_endpoint_auth_method'].includes(field.name)),
     ) ?? [];
-  const secretEntry = editable && credential?.status !== 'revoked';
+  const secretEntry = canEditForm && credential?.status !== 'revoked';
   function choose(id: string | null) {
     setPreview(undefined);
     select(id);
@@ -233,6 +263,9 @@ export function Credentials({
     setRegistrationOverride(undefined);
     setGroupsOverride(undefined);
     setStorageOverride(undefined);
+    setVaultProject('');
+    setHostsOverride(undefined);
+    setUnrestrictedAck(false);
     setRetryRevoke(false);
     setMessage('');
     setError('');
@@ -245,9 +278,9 @@ export function Credentials({
           {runnerError(data.error)}
         </p>
       )}
-      {editable && !selectedCredential && !providerKey && (
+      {(editable || (projectWrite && anthropicRoot)) && !selectedCredential && !providerKey && (
         <div className="flex justify-end">
-          <Button disabled={locked} onClick={() => choose('new')}>
+          <Button disabled={busy} onClick={() => choose('new')}>
             <Plus aria-hidden /> Add credential
           </Button>
         </div>
@@ -315,14 +348,19 @@ export function Credentials({
                 onChange={(event) => {
                   setType(event.target.value);
                   setPreview(undefined);
+                  setVaultProject('');
+                  setHostsOverride(undefined);
+                  setUnrestrictedAck(false);
                 }}
               >
                 <option value="">Choose a type</option>
-                {Object.values(CREDENTIAL_TYPES).map((item) => (
-                  <option key={item.type} value={item.type}>
-                    {item.title}
-                  </option>
-                ))}
+                {Object.values(CREDENTIAL_TYPES)
+                  .filter((item) => !scopedCreate || item.type === 'secret')
+                  .map((item) => (
+                    <option key={item.type} value={item.type}>
+                      {item.title}
+                    </option>
+                  ))}
               </select>
             </Field>
           )}
@@ -332,13 +370,28 @@ export function Credentials({
               className="mt-3"
               noValidate
               onChange={(event) => {
-                if (event.target instanceof HTMLInputElement && event.target.type === 'password')
+                if (
+                  (event.target instanceof HTMLInputElement ||
+                    event.target instanceof HTMLTextAreaElement) &&
+                  event.target.name.startsWith('secret:')
+                )
                   return;
+                const fields = new FormData(event.currentTarget);
+                const nextProject = String(fields.get('vault-project') ?? '');
+                const nextHosts = String(fields.get('hosts') ?? '');
+                if (!credential && nextProject !== vaultProject) {
+                  setVaultProject(nextProject);
+                  setUnrestrictedAck(false);
+                }
+                if (event.target instanceof HTMLInputElement && event.target.name === 'hosts') {
+                  setHostsOverride(nextHosts);
+                  setUnrestrictedAck(false);
+                }
                 try {
                   setPreview(
                     bindingPreview(
                       formDestination(
-                        new FormData(event.currentTarget),
+                        fields,
                         manifest,
                         oauthConfigured ? credential?.config : undefined,
                       ),
@@ -371,6 +424,20 @@ export function Credentials({
                   const label = String(fields.get('label'));
                   const name = requiredText(fields, 'name', 'Credential name');
                   const vault = vaultStored && !credential ? readVaultStorage(fields) : undefined;
+                  if (
+                    unrestricted &&
+                    (!canEnableUnrestricted || fields.get('unrestricted-ack') !== 'on')
+                  ) {
+                    throw new FieldError(
+                      'unrestricted-ack',
+                      'A project admin must acknowledge unrestricted networking.',
+                    );
+                  }
+                  if (!editable && !unrestricted)
+                    throw new FieldError(
+                      'hosts',
+                      'Only an organization admin can save a host-restricted credential.',
+                    );
                   const input = {
                     name,
                     ...enteredDestination,
@@ -384,6 +451,7 @@ export function Credentials({
                       credential.label_initialized === false ||
                       label !== credential.label) && { label }),
                     ...(vault && vault.storage),
+                    ...(unrestricted && { unrestricted_ack: true }),
                   };
                   const reference = enteredDestination.config.secret_source;
                   const bindingChanged = Boolean(
@@ -409,6 +477,7 @@ export function Credentials({
                           field.label,
                           manifest.type === 'mcp-bearer',
                           `secret:${field.name}`,
+                          manifest.type === 'secret' ? MAX_GENERIC_SECRET_BYTES : undefined,
                         );
                       return value ? [[field.name, value]] : [];
                     }),
@@ -465,7 +534,8 @@ export function Credentials({
                 } finally {
                   for (const { name } of manifest.secretFields) {
                     const input = form.elements.namedItem(`secret:${name}`);
-                    if (input instanceof HTMLInputElement) input.value = '';
+                    if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)
+                      input.value = '';
                   }
                   if (saved) select(saved.id);
                   await client.invalidateQueries({ queryKey: ['runner-proxy', status.install_id] });
@@ -478,14 +548,16 @@ export function Credentials({
                 <Field label="Name">
                   <Input name="name" required defaultValue={credential?.name} />
                 </Field>
-                {storageChoice && (
+                {storageChoice && !scopedCreate && (
                   <Field label="Storage">
                     <select
                       className={selectClasses}
                       value={storageOverride ?? 'runbook'}
-                      onChange={(event) =>
-                        setStorageOverride(event.target.value as 'runbook' | 'anthropic_vault')
-                      }
+                      onChange={(event) => {
+                        setStorageOverride(event.target.value as 'runbook' | 'anthropic_vault');
+                        setVaultProject('');
+                        setUnrestrictedAck(false);
+                      }}
                     >
                       <option value="runbook">Runbook (our vault)</option>
                       <option value="anthropic_vault">Anthropic vault</option>
@@ -493,7 +565,12 @@ export function Credentials({
                   </Field>
                 )}
                 {storageChoice && vaultStored && (
-                  <VaultTargetFields status={status} projects={projects} />
+                  <VaultTargetFields
+                    status={status}
+                    projects={projects}
+                    projectScoped={scopedCreate}
+                    canListProject={canEnableUnrestricted}
+                  />
                 )}
                 {credential && vaultStored && (
                   <VaultStorageSummary credential={credential} projects={projects} />
@@ -655,11 +732,43 @@ export function Credentials({
                           Fixed once written to the Anthropic vault. Revoke and re-create to change.
                         </p>
                       ) : (
-                        field.help && <p className="text-xs text-fg-muted">{field.help}</p>
+                        field.help && (
+                          <p className="text-xs text-fg-muted">
+                            {field.name === 'hosts' && manifest.type === 'secret' && vaultStored
+                              ? 'List the hosts where Anthropic should substitute this secret.'
+                              : field.help}
+                          </p>
+                        )
                       )}
                     </div>
                   );
                 })}
+                {unrestricted && (
+                  <div className="grid gap-2 rounded-md border border-border p-3">
+                    <p className="text-sm text-warn">
+                      With Hosts empty, Anthropic substitutes the real value in requests to any host
+                      the sandbox can reach. This exposes the value to the agent and lets it send
+                      the value anywhere the sandbox can reach. List hosts to limit where it can go.
+                    </p>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        name="unrestricted-ack"
+                        required
+                        checked={unrestrictedAck}
+                        disabled={!canEnableUnrestricted}
+                        onChange={(event) => setUnrestrictedAck(event.target.checked)}
+                      />
+                      I acknowledge that the agent can send this secret anywhere the sandbox can
+                      reach.
+                    </label>
+                    {!canEnableUnrestricted && (
+                      <p className="text-sm text-fg-muted">
+                        Only an admin of the vault’s project can enable unrestricted networking.
+                      </p>
+                    )}
+                  </div>
+                )}
                 {manifest.type === 'mcp-oauth' &&
                   !oauthConfigured &&
                   registration === 'dynamic' && (
@@ -813,16 +922,33 @@ export function Credentials({
                           : field.label
                       }
                     >
-                      <Input
-                        type="password"
-                        name={`secret:${field.name}`}
-                        autoComplete="new-password"
-                        required={!credential}
-                      />
+                      {manifest.type === 'secret' ? (
+                        <Textarea
+                          name={`secret:${field.name}`}
+                          autoComplete="off"
+                          spellCheck={false}
+                          rows={4}
+                          required={!credential}
+                        />
+                      ) : (
+                        <Input
+                          type="password"
+                          name={`secret:${field.name}`}
+                          autoComplete="new-password"
+                          required={!credential}
+                        />
+                      )}
                     </Field>
                   ))}
                 {secretEntry && (
-                  <Button className="w-fit" type="submit">
+                  <Button
+                    className="w-fit"
+                    type="submit"
+                    disabled={
+                      (unrestricted && (!canEnableUnrestricted || !unrestrictedAck)) ||
+                      (!editable && !unrestricted)
+                    }
+                  >
                     {pending ? 'Saving…' : 'Save credential'}
                   </Button>
                 )}
@@ -847,7 +973,12 @@ export function Credentials({
               {!vaultStored && (
                 <Button
                   variant="secondary"
-                  disabled={locked || credential.status !== 'active'}
+                  disabled={
+                    locked ||
+                    credential.status !== 'active' ||
+                    (credential.type === 'secret' &&
+                      (!Array.isArray(credential.config.hosts) || !credential.config.hosts.length))
+                  }
                   onClick={async () => {
                     setError('');
                     setMessage('');

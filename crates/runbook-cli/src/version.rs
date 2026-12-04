@@ -58,7 +58,7 @@ fn describe(meta: &Value) -> String {
     }
 }
 
-fn server_meta(host: &str) -> Result<Value, String> {
+pub(crate) fn server_meta(host: &str) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(10))

@@ -423,6 +423,12 @@ const runnerRootConnectionRoute = createRoute({
 });
 const runnerRootEnvironmentRoute = runnerRoute('/runner/$runner/environments/$environment');
 
+const gitReviewRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/git/reviews/$batch',
+  component: lazyRouteComponent(() => import('../features/git/GitReviewPage'), 'GitReviewPage'),
+});
+
 const projectSettingsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/settings',
@@ -572,6 +578,7 @@ const routeTree = rootRoute.addChildren([
     runnerConnectionsDetailRoute,
     runnerEnvironmentRoute,
     projectSettingsRoute,
+    gitReviewRoute,
     projectAgentsRoute,
     projectAgentRoute,
     runnerTranscriptRoute,

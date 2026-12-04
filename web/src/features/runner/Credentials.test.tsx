@@ -511,10 +511,17 @@ it('disconnecting a vault-stored OAuth connection archives its tokens at Anthrop
   });
   fireEvent.click(await screen.findByRole('button', { name: 'Retry disconnect' }));
   await waitFor(() =>
-    expect(request).toHaveBeenLastCalledWith('install', '/credentials/opened/disconnect', 'POST', {}),
+    expect(request).toHaveBeenLastCalledWith(
+      'install',
+      '/credentials/opened/disconnect',
+      'POST',
+      {},
+    ),
   );
   await waitFor(() =>
-    expect(notify).toHaveBeenLastCalledWith('Disconnected. Anthropic deleted the tokens from its vault.'),
+    expect(notify).toHaveBeenLastCalledWith(
+      'Disconnected. Anthropic deleted the tokens from its vault.',
+    ),
   );
   expect(screen.queryByRole('button', { name: 'Retry disconnect' })).toBeNull();
 });
@@ -584,4 +591,22 @@ it('builds a secret destination from its hosts and a test path with one {}', () 
   });
   fields.set('test-path', '/{}/{}');
   expect(() => formDestination(fields, CREDENTIAL_TYPES.secret)).toThrow(/at most once/);
+});
+
+it('renders optional hosts and a multiline secret field', () => {
+  open(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
+  fireEvent.change(screen.getByLabelText('Credential type'), { target: { value: 'secret' } });
+  const hosts = screen.getByLabelText('Hosts');
+  const value = screen.getByLabelText('Value');
+  expect(hosts).not.toBeRequired();
+  expect(value.tagName).toBe('TEXTAREA');
+  fireEvent.change(value, { target: { value: 'first line\nsecond line\n' } });
+  const form = screen.getByRole('button', { name: 'Save credential' }).closest('form')!;
+  expect(new FormData(form).get('secret:value')).toBe('first line\nsecond line\n');
+  expect(formDestination(new FormData(form), CREDENTIAL_TYPES.secret).config.hosts).toEqual([]);
+  fireEvent.change(hosts, { target: { value: 'api.example.com' } });
+  expect(formDestination(new FormData(form), CREDENTIAL_TYPES.secret).config.hosts).toEqual([
+    'api.example.com',
+  ]);
 });

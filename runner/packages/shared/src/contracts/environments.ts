@@ -1,3 +1,4 @@
+import type { CredentialFile, EnvironmentCredential } from '../credential-source.ts';
 import type { AgentCeiling } from './core.ts';
 import type { SandboxSize } from './internal.ts';
 
@@ -15,7 +16,7 @@ export interface EnvironmentConfig {
   setup: string | null;
   setup_timeout_s: number;
   env: Record<string, string>;
-  credential_env: Record<string, string>;
+  credential_env: Record<string, EnvironmentCredential>;
   size: SandboxSize;
   timeout_s: number;
   egress: AgentCeiling['hosts'] | null;
@@ -92,4 +93,7 @@ export interface SandboxCredentialVariable {
   value: boolean;
   /** The placeholder is replaced in requests (a `secret`), not used for a header. */
   substitute: boolean;
+  /** Hostless and file-only targets cannot fall back to a placeholder. */
+  placeholder?: false;
+  file?: CredentialFile;
 }

@@ -318,6 +318,7 @@ fn lease_lapsed(lease: Duration) -> SessionError {
             "no heartbeat succeeded for {} s, the claim's lease; the step may already be someone else's",
             lease.as_secs()
         ),
+        missing_scope: None,
         retry_after: None,
     })
 }
@@ -1088,6 +1089,7 @@ mod tests {
             status: 422,
             code: runbook_core::ROW_TOO_LARGE.into(),
             message: "too large".into(),
+            missing_scope: None,
             retry_after: None,
         };
         assert!(!transient(&SessionError::Api(e())));
@@ -1098,6 +1100,7 @@ mod tests {
             status: 503,
             code: "storage.unavailable".into(),
             message: String::new(),
+            missing_scope: None,
             retry_after: None,
         };
         assert!(transient(&SessionError::Api(unavailable)));

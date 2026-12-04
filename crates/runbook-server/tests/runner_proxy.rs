@@ -45,6 +45,7 @@ struct Seen {
 struct MockRunner {
     port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
+    group_diff: Arc<Mutex<Value>>,
 }
 impl MockRunner {
     fn start() -> Self {
@@ -52,6 +53,7 @@ impl MockRunner {
         let runner = Self {
             port: listener.local_addr().unwrap().port(),
             seen: Arc::default(),
+            group_diff: Arc::new(Mutex::new(json!({"project_ids":[]}))),
         };
         let shared = runner.clone();
         std::thread::spawn(move || {
@@ -91,7 +93,55 @@ impl MockRunner {
                         Ok(n) => body.extend_from_slice(&chunk[..n]),
                     }
                 }
-                let data = if target.ends_with("/credentials/oauth_fixture/connect") {
+                let mut status = "200 OK";
+                let data = if target == "/runner/v1/proposal-requests" {
+                    let change: Value = serde_json::from_slice(&body).unwrap();
+                    match change["path"].as_str() {
+                        Some("/runner/v1/credentials/missing/revoke") => {
+                            status = "404 Not Found";
+                            json!({"error":{"code":"credential.not_found"}})
+                        }
+                        Some("/runner/v1/credentials/old-runner/revoke") => {
+                            status = "404 Not Found";
+                            json!({"error":{"code":"route.not_found"}})
+                        }
+                        _ => {
+                            status = "202 Accepted";
+                            let id = if change["body"]["project_ids"].as_array().is_some_and(|ids| !ids.is_empty()) {
+                                "second-group-proposal"
+                            } else {
+                                "group-proposal"
+                            };
+                            json!({"id":id,"expires_at":"2099-01-01T00:00:00Z"})
+                        }
+                    }
+                } else if target == "/runner/v1/proposals/group-proposal" {
+                    let seen = shared.seen.lock().unwrap();
+                    let group = seen.iter().filter(|item| item.target == "/runner/v1/proposal-requests")
+                        .filter_map(|item| serde_json::from_slice::<Value>(&item.body).ok())
+                        .find_map(|item| item["path"].as_str()?.strip_suffix("/projects")?
+                            .rsplit('/').next().map(str::to_owned));
+                    json!({"id":"group-proposal","kind":"group.projects","status":"open","target_id":group,
+                           "diff":*shared.group_diff.lock().unwrap()})
+                } else if target == "/runner/v1/credentials/unrestricted"
+                    || target == "/runner/v1/credentials/unrestricted/revoke"
+                {
+                    // Mirror the runner's project-admin browser requirement. The test verifies
+                    // the signature and claims against the public core keys as well.
+                    let claims: UserAssertionClaims = serde_json::from_slice(
+                        &B64.decode(headers["runbook-assertion"].split('.').nth(1).unwrap()).unwrap(),
+                    ).unwrap();
+                    if claims.principal == "human" && claims.org_role == "member"
+                        && claims.session_hash.is_some() && claims.scopes.iter().any(|s| s == "runner:admin")
+                        && claims.project_roles.values().any(|role| role == "admin")
+                    {
+                        status = "204 No Content";
+                        Value::Null
+                    } else {
+                        status = "403 Forbidden";
+                        json!({"error":{"code":"auth.denied"}})
+                    }
+                } else if target.ends_with("/credentials/oauth_fixture/connect") {
                     oauth_start_reply(&headers, &body)
                 } else if target == "/runner/v1/oauth/callback/oauth_fixture" {
                     json!({"connected":true,"test":{"ok":true}})
@@ -106,7 +156,7 @@ impl MockRunner {
                 });
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
                     data.len()
                 );
             }
@@ -624,6 +674,273 @@ async fn runner_oauth_callback_uses_the_initiating_browser_and_signs_a_fixed_pos
             assert_eq!(from_browser.status, 200, "{}", from_browser.body);
             assert_eq!(assertion(f, &runner.last()).await.session_hash, claims.session_hash);
             assert!(!files.log().into_iter().any(|entry| entry.to_string().contains(code)));
+        },
+    ).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn mfa_blocked_agent_files_changes_and_fresh_browser_can_apply_group_projects() {
+    use runbook_core::{
+        credentials::{ActorKind, Scope},
+        directory::{MfaRequirement, OrgSecurity},
+    };
+
+    let files = auth_stub::Files::new("runner-proposals");
+    for session in ["fresh-browser", "stale-browser"] {
+        files.put_session(session, "owner-auth", "owner@example.test");
+    }
+    files.put_session("partial-agent", "owner-auth", "owner@example.test");
+    files.update(|sessions| {
+        sessions.get_mut("partial-agent").unwrap()["scope"] = json!("runner:admin");
+        for (session, at) in [
+            ("fresh-browser", now_ms()),
+            ("stale-browser", now_ms() - 86_400_000),
+        ] {
+            sessions.get_mut(session).unwrap()["mfa_verified_at"] = json!(at);
+            sessions.get_mut(session).unwrap()["mfa_method"] = json!("totp");
+            sessions.get_mut(session).unwrap()["mfa_enrolled"] = json!(true);
+        }
+    });
+    let mut auth = AuthConfig::new(auth_stub::command("auth_stub_child"));
+    auth.child_env = files.env();
+    auth.methods = vec!["email".into()];
+    with_fixture_config(
+        |config| {
+            config.runner.private_networks = true;
+            config.auth = Some(auth);
+        },
+        async |f| {
+            let runner = MockRunner::start();
+            let reg = f.register_runner(&runner.url()).await;
+            f.heartbeat(&reg).await;
+            let agent = f.pat(&f.user, ActorKind::Agent, &[Scope::RunnerAdmin]).await;
+            let person = f.admin_pat().await;
+            let directory = PostgresDirectory::new(f.config.database.clone());
+            directory.commit(DirectoryCommit {
+                org_id: f.org.clone(),
+                expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                mutations: vec![
+                    DirectoryMutation::BindVerifiedEmail { user_id: f.user.clone(), email: "owner@example.test".into() },
+                    DirectoryMutation::SetOrgSecurity {
+                        policy: OrgSecurity { require_mfa: MfaRequirement::Admins, ..OrgSecurity::default() },
+                        actor: f.user.clone(), occurred_at_ms: now_ms(),
+                    },
+                ],
+            }).await.unwrap();
+            assert!(f.worker.client().auth_child().unwrap().wait_ready(Duration::from_secs(20)));
+
+            let groups = format!("/v1/orgs/{}/runner/groups/{}/projects", f.org, reg.group);
+            let response = f.call("PUT", &groups, &agent, json!({"project_ids":[]})).await;
+            assert_eq!(response.status, 202, "{}", response.body);
+            let seen = runner.last();
+            assert_eq!(seen.target, "/runner/v1/proposal-requests");
+            let claims = assertion(f, &seen).await;
+            assert_eq!(claims.principal, "agent");
+            assert!(claims.group_projects_approval.is_none());
+            assert_eq!(serde_json::from_slice::<Value>(&seen.body).unwrap(), json!({
+                "method":"PUT","path":format!("/runner/v1/groups/{}/projects", reg.group),"body":{"project_ids":[]},
+            }));
+            let status = format!("/v1/orgs/{}/runner", f.org);
+            assert_eq!(f.call("GET", &status, &person, Value::Null).await.body["groups"][0]["all_projects"], true);
+            assert_eq!(f.call("PUT", &groups, &person, json!({"project_ids":[]})).await.code(),
+                "auth.mfa_token_replacement_required");
+
+            let secret = proxy(&reg, "runner/v1/credentials/example/secrets/token");
+            assert_eq!(f.request("POST", &secret, Some(&agent), &[CSRF], json!({})).await.status, 403);
+            assert_eq!(runner.count(), 1);
+            let patch = proxy(&reg, "runner/v1/policy");
+            assert_eq!(f.request("PUT", &patch, Some(&agent), &[CSRF], json!({"org_concurrency":1})).await.status, 202);
+            assert_eq!(runner.last().target, "/runner/v1/proposal-requests");
+
+            let approve = proxy(&reg, "runner/v1/proposals/group-proposal/approve");
+            let origin = ("origin", "https://runbooks.example");
+            assert_eq!(f.request("POST", &approve, None,
+                &[CSRF, origin, ("cookie", "__Host-runbook.session_token=stale-browser")], json!({}))
+                .await.code(), "auth.mfa_step_up");
+            assert_eq!(runner.count(), 2);
+            let partial = f.request("PUT", &patch, None,
+                &[CSRF, origin, ("cookie", "__Host-runbook.session_token=partial-agent")],
+                json!({"org_concurrency":1})).await;
+            assert_eq!(partial.code(), "auth.mfa_required", "{}", partial.body);
+            assert_eq!(runner.count(), 2);
+
+            for (id, status, code) in [
+                ("missing", 404, "credential.not_found"),
+                ("old-runner", 403, "auth.mfa_token_replacement_required"),
+            ] {
+                let revoke = proxy(&reg, &format!("runner/v1/credentials/{id}/revoke"));
+                let response = f.request("POST", &revoke, Some(&agent), &[CSRF], Value::Null).await;
+                let actual = if status == 404 { response.body["error"]["code"].as_str().unwrap_or("") } else { response.code() };
+                assert_eq!((response.status, actual), (status, code), "{}", response.body);
+            }
+            let callback = format!("/v1/runner-installs/{}/group-project-proposals/group-proposal/apply", reg.install);
+            assert_eq!(f.call("POST", &callback, &reg.directory, json!({"assertion":seen.headers["runbook-assertion"]})).await.status, 403);
+
+            let browser = ("cookie", "__Host-runbook.session_token=fresh-browser");
+            *runner.group_diff.lock().unwrap() = json!({"project_ids":[f.project]});
+            let calls = runner.count();
+            let refusal = f.request("POST", &approve, None, &[CSRF, origin, browser], json!({})).await;
+            assert_eq!(refusal.status, 409, "{}", refusal.body);
+            assert_eq!(runner.count(), calls + 1, "core should only read the proposal");
+            assert_eq!(f.call("GET", &status, &person, Value::Null).await.body["groups"][0]["all_projects"], true);
+            *runner.group_diff.lock().unwrap() = json!({"project_ids":[]});
+            assert_eq!(f.request("POST", &approve, None, &[CSRF, origin, browser], json!({})).await.status, 200);
+            let seen = runner.last();
+            let approval = assertion(f, &seen).await.group_projects_approval.unwrap();
+            assert_eq!(approval.group.as_str(), reg.group);
+            let apply = json!({"assertion":seen.headers["runbook-assertion"]});
+            for _ in 0..2 {
+                let response = f.call("POST", &callback, &reg.directory, apply.clone()).await;
+                assert_eq!(response.status, 204, "{}", response.body);
+            }
+            assert_eq!(f.call("GET", &status, &person, Value::Null).await.body["groups"][0]["all_projects"], false);
+            let sql = f.sql().await;
+            let audit: i64 = sql.client().query_one(
+                "SELECT count(*) FROM runbook.runner_group_access_audit WHERE proposal_id = 'group-proposal'",
+                &[],
+            ).await.unwrap().get(0);
+            assert_eq!(audit, 1);
+        },
+    ).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn unrestricted_credential_revocation_forwards_project_admin_browser_session() {
+    use runbook_core::credentials::{ActorKind, Scope};
+    let files = auth_stub::Files::new("runner-unrestricted-revoke");
+    files.put_session(
+        "project-browser",
+        "project-auth",
+        "project-admin@example.test",
+    );
+    files.update(|sessions| {
+        let session = sessions.get_mut("project-browser").unwrap();
+        session["mfa_verified_at"] = json!(now_ms());
+        session["mfa_method"] = json!("totp");
+        session["mfa_enrolled"] = json!(true);
+    });
+    let mut auth = AuthConfig::new(auth_stub::command("auth_stub_child"));
+    auth.child_env = files.env();
+    auth.methods = vec!["email".into()];
+    with_fixture_config(
+        |config| {
+            config.runner.private_networks = true;
+            config.auth = Some(auth);
+        },
+        async |f| {
+            let user = f.member("Project admin", Some("admin")).await;
+            let pat = f.pat(&user, ActorKind::Human, &[Scope::RunnerAdmin]).await;
+            let directory = PostgresDirectory::new(f.config.database.clone());
+            directory
+                .commit(DirectoryCommit {
+                    org_id: f.org.clone(),
+                    expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                    mutations: vec![DirectoryMutation::BindVerifiedEmail {
+                        user_id: user.clone(),
+                        email: "project-admin@example.test".into(),
+                    }],
+                })
+                .await
+                .unwrap();
+            assert!(
+                f.worker
+                    .client()
+                    .auth_child()
+                    .unwrap()
+                    .wait_ready(Duration::from_secs(20))
+            );
+
+            let runner = MockRunner::start();
+            let reg = f.register_runner(&runner.url()).await;
+            f.heartbeat(&reg).await;
+            for (method, path) in [
+                ("POST", "runner/v1/credentials/unrestricted/revoke"),
+                ("DELETE", "runner/v1/credentials/unrestricted"),
+            ] {
+                let target = proxy(&reg, path);
+                let denied = f
+                    .request(method, &target, Some(&pat), &[CSRF], Value::Null)
+                    .await;
+                assert_eq!(denied.status, 403, "{}", denied.body);
+                assert!(assertion(f, &runner.last()).await.session_hash.is_none());
+
+                let browser = f
+                    .request(
+                        method,
+                        &target,
+                        None,
+                        &[
+                            CSRF,
+                            ("origin", "https://runbooks.example"),
+                            ("cookie", "__Host-runbook.session_token=project-browser"),
+                        ],
+                        Value::Null,
+                    )
+                    .await;
+                assert_eq!(browser.status, 204, "{}", browser.body);
+                let claims = assertion(f, &runner.last()).await;
+                assert_eq!(
+                    claims.session_hash,
+                    Some(runbook_core::signing::body_hash(b"sess_project-browser"))
+                );
+                assert_eq!(claims.project_roles[f.project.as_str()], "admin");
+                assert_eq!(claims.org_role, "member");
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn agent_proposals_do_not_depend_on_mfa_blocking_the_write() {
+    use runbook_core::{
+        credentials::{ActorKind, Scope, secret_hash},
+        directory::{MfaRequirement, OrgSecurity},
+    };
+    with_fixture_config(
+        |config| config.runner.private_networks = true,
+        async |f| {
+            let runner = MockRunner::start();
+            let reg = f.register_runner(&runner.url()).await;
+            f.heartbeat(&reg).await;
+            let agent = f.pat(&f.user, ActorKind::Agent, &[Scope::RunnerAdmin]).await;
+            f.sql().await.client().execute(
+                r#"UPDATE runbook.credential SET payload = jsonb_set(payload::jsonb, '{management}', '{"fresh_mfa_at_issue":true}')::text WHERE secret_hash = $1"#,
+                &[&secret_hash(&agent).as_bytes().as_slice()],
+            ).await.unwrap();
+            let directory = PostgresDirectory::new(f.config.database.clone());
+            let group = format!("/v1/orgs/{}/runner/groups/{}/projects", f.org, reg.group);
+            for require_mfa in [MfaRequirement::Off, MfaRequirement::Admins] {
+                directory.commit(DirectoryCommit {
+                    org_id: f.org.clone(),
+                    expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                    mutations: vec![DirectoryMutation::SetOrgSecurity {
+                        policy: OrgSecurity { require_mfa, ..OrgSecurity::default() },
+                        actor: f.user.clone(), occurred_at_ms: now_ms(),
+                    }],
+                }).await.unwrap();
+                for (method, path, body) in [
+                    ("POST", "runner/v1/environments", json!({"name":"fixture"})),
+                    ("PUT", "runner/v1/environment-registries", json!({"items":["example.org"]})),
+                    ("POST", "runner/v1/anthropic/vaults", json!({"name":"fixture"})),
+                ] {
+                    let response = f.request(method, &proxy(&reg, path), Some(&agent), &[CSRF], body).await;
+                    assert_eq!(response.status, 202, "{require_mfa:?} {path} {}", response.body);
+                    assert_eq!(runner.last().target, "/runner/v1/proposal-requests");
+                }
+
+                let projects = if require_mfa == MfaRequirement::Off { json!({"project_ids":[]}) } else { json!({"project_ids":[f.project]}) };
+                let response = f.call("PUT", &group, &agent, projects).await;
+                assert_eq!(response.status, 202, "{require_mfa:?} {}", response.body);
+                assert_eq!(runner.last().target, "/runner/v1/proposal-requests");
+
+                let pause = proxy(&reg, &format!("runner/v1/projects/{}/agents/fixture/pause", f.project));
+                assert_eq!(f.request("POST", &pause, Some(&agent), &[CSRF], Value::Null).await.status, 200);
+                assert!(runner.last().target.ends_with("/agents/fixture/pause"));
+            }
         },
     ).await;
 }

@@ -1,5 +1,7 @@
 //! Runtime coordination boundaries shared by native and Workers hosts.
 pub mod directory;
+#[cfg(feature = "docs")]
+pub mod docs;
 pub mod identity;
 pub mod inbox;
 pub mod pictures;
@@ -37,6 +39,7 @@ pub mod credentials;
 pub mod directory_operations;
 
 pub mod authoring;
+pub mod git_sync;
 pub mod listing;
 
 pub mod redact;

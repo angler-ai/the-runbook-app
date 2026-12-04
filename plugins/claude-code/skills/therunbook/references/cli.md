@@ -10,6 +10,13 @@ and `next_action` values are the same either way.
 Arguments in `<angle brackets>` are values; `[--flag]` is optional. `--json`
 output carries the same `next_action` as the matching tool.
 
+## Release documentation
+
+| MCP tool | CLI command | Notes |
+| --- | --- | --- |
+| `search_docs` | `runbook docs search <query> --json` | Ranked paths, titles and snippets from the connected release. |
+| `read_doc` | `runbook docs read <path> [--section <heading>] --json` | Reads Markdown from that release. |
+
 ## Agent loop
 
 | MCP tool | CLI command | Notes |
@@ -222,12 +229,16 @@ once, so they are for people and have no MCP tool:
 
 ## Authentication (people only)
 
-- `runbook login [host] [--no-browser] [--json]`: RFC 8628 OAuth device authorization grant. Prints verification URI and user code to stderr, attempts to open the browser, polls until approval, and stores the resulting PAT in the local credential store. Under `--json`, outputs `{"host": "<host>", "user_id": "<id>", "expires_at": <timestamp>}`.
+- `runbook login [host] [--no-browser] [--runner] [--admin] [--json]`: RFC 8628 OAuth device authorization grant. Prints verification URI and user code to stderr, attempts to open the browser, polls until approval, and stores the resulting PAT in the local credential store. Under `--json`, outputs `{"host": "<host>", "user_id": "<id>", "expires_at": <timestamp>}`.
 - `runbook login [--host <h>] --token-stdin`: pipes an existing personal or service token (`trb_pat_...` or `trb_svc_...`) from stdin.
 - `runbook logout`: forgets the stored token for the resolved host.
 
 
 ## Setting up runner agents
+
+- `runbook runner secrets plan [--anthropic] [--self-hosted] [--json]` (CLI only) lists process secret key names and matching peers.
+- `runbook runner secrets generate --out-dir <dir> [--anthropic] [--runner-id <id>] [--worker-url <id>=<url>]` (CLI only) writes new process secret files. An infrastructure admin handles the files and fills in the placeholders.
+- `runbook runner doctor [--json]` (CLI only) checks the visible runner installation and reports fixes and who owns them.
 
 | MCP tool | CLI command | Notes |
 | --- | --- | --- |

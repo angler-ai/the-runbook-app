@@ -190,7 +190,7 @@ impl GroupCommand {
                     idempotency_key: None,
                     if_match: None,
                 })
-                .map(|reply| reply.body)
+                .map(super::proposal_result)
                 .map_err(api_failed);
         }
         let install = super::install(api, org, install)?;

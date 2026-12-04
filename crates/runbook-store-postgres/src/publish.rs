@@ -17,6 +17,22 @@ use runbook_model::{
 use std::num::NonZeroU32;
 use tokio_postgres::Client;
 
+pub(crate) async fn lock_project_catalog(
+    c: &Client,
+    scope: &TenantScope,
+) -> Result<(), StoreError> {
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!(
+            "git-catalog/{}/{}",
+            scope.org_id, scope.project_id
+        )],
+    )
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 pub(crate) fn origin_label(origin: RunbookOrigin) -> &'static str {
     match origin {
         RunbookOrigin::Ui => "ui",
@@ -311,6 +327,7 @@ impl PostgresExecutionStore {
         record: RunbookRecord,
         source: String,
     ) -> Result<DraftView, StoreError> {
+        lock_project_catalog(c, &self.scope).await?;
         let inserted = c
                 .execute(
                     "INSERT INTO runbook.runbook \
@@ -431,8 +448,25 @@ impl PostgresExecutionStore {
         branch: Option<String>,
         commit_sha: Option<String>,
     ) -> Result<PublishedVersionView, StoreError> {
+        self.publish_git_guarded_in(c, id, prepared, (branch, commit_sha), None)
+            .await
+    }
+
+    pub(crate) async fn publish_git_guarded_in(
+        &self,
+        c: &Client,
+        id: &RunbookId,
+        prepared: PreparedPublication,
+        (branch, commit_sha): (Option<String>, Option<String>),
+        anchor: Option<(&runbook_model::GitImportAnchor, bool)>,
+    ) -> Result<PublishedVersionView, StoreError> {
         let runbook = lock_runbook(c, &self.scope, id).await?;
-        let revision = if runbook.draft_source == prepared.source {
+        let source = if anchor.is_some_and(|(_, refresh)| !refresh) {
+            &runbook.draft_source
+        } else {
+            &prepared.source
+        };
+        let revision = if &runbook.draft_source == source {
             runbook.draft_revision
         } else {
             runbook
@@ -442,13 +476,14 @@ impl PostgresExecutionStore {
         };
         c.execute(
             "UPDATE runbook.runbook SET origin = 'git', archived = false, draft_source = $4, \
-             draft_revision = $5 WHERE org_id = $1 AND project_id = $2 AND runbook_id = $3",
+             draft_revision = $5, git_detached = false, git_import_anchor = COALESCE($6, git_import_anchor) WHERE org_id = $1 AND project_id = $2 AND runbook_id = $3",
             &[
                 &self.scope.org_id.as_str(),
                 &self.scope.project_id.as_str(),
                 &id.as_str(),
-                &prepared.source.as_bytes(),
+                &source.as_bytes(),
                 &int(revision)?,
+                &anchor.map(|(value, _)| encode(value)).transpose()?,
             ],
         )
         .await
@@ -521,7 +556,7 @@ impl PostgresExecutionStore {
                 return Err(StoreError::InvalidBatch("runbook.not_git_managed"));
             }
             c.execute(
-                "UPDATE runbook.runbook SET origin = 'ui' \
+                "UPDATE runbook.runbook SET origin = 'ui', git_detached = true \
                  WHERE org_id = $1 AND project_id = $2 AND runbook_id = $3",
                 &[
                     &self.scope.org_id.as_str(),

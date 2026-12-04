@@ -12,11 +12,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { startSignInStack } from '../tests/harness.mjs';
 import { freePort, root, startStack } from '../scripts/dev-stack.mjs';
 
+const ownerEmail = 'contract-owner@example.test';
 const repo = resolve(root, '..');
 export const OWNER = { organization: 'Runbook', user_name: 'Administrator', project_slug: 'default' };
 
@@ -61,7 +63,25 @@ async function webFixture() {
   return dir;
 }
 
-export async function startNative({ databaseUrl, log = () => {}, runnerPrivateNetworks = false }) {
+// Use the real first-party email sign-in flow with local-only delivery.
+async function signIn(origin, readCode, request = (path, init) => fetch(origin + path, init)) {
+  const post = (route, body) => request('/api/auth/' + route, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const sent = await post('email-otp/send-verification-otp', { email: ownerEmail, type: 'sign-in' });
+  if (!sent.ok) throw new Error(`could not request contract sign-in code (${sent.status}): ${await sent.text()}`);
+  const otp = await readCode();
+  if (!/^\d{6}$/.test(otp ?? '')) throw new Error('contract sign-in code did not arrive');
+  const signed = await post('sign-in/email-otp', { email: ownerEmail, otp });
+  if (!signed.ok) throw new Error(`could not sign in for contract (${signed.status})`);
+  const cookie = signed.headers.getSetCookie().find((value) => /^(?:__Host-)?runbook\.session_token=/.test(value));
+  if (!cookie) throw new Error('contract sign-in returned no session cookie');
+  return cookie.split(';')[0];
+}
+
+export async function startNative({ databaseUrl, log = () => {}, runnerPrivateNetworks = false, browser = false }) {
   if (!databaseUrl) throw new Error('the native target needs DATABASE_URL');
   const target = process.env.CARGO_TARGET_DIR ?? join(repo, 'target');
   const bin = process.env.RUNBOOK_SERVER_BIN ?? join(target, 'debug', 'runbook-server');
@@ -95,19 +115,33 @@ export async function startNative({ databaseUrl, log = () => {}, runnerPrivateNe
   for (const key of Object.keys(env)) {
     if (/^RUNBOOK_AUTH_/.test(key) || key === 'RUNBOOK_TOKEN') delete env[key];
   }
+  const capture = browser ? await mkdtemp(join(tmpdir(), 'runbook-contract-mail-')) : undefined;
+  if (capture) Object.assign(env, {
+    RUNBOOK_AUTH_SECRET: randomBytes(32).toString('hex'),
+    RUNBOOK_AUTH_METHODS: 'email',
+    RUNBOOK_AUTH_EMAIL_TRANSPORT: 'capture',
+    RUNBOOK_AUTH_CAPTURE_FILE: join(capture, 'mail.jsonl'),
+    RUNBOOK_AUTH_COMMAND: `node ${join(repo, 'auth', 'dist', 'server.mjs')}`,
+  });
   const drop = async () => {
+    if (capture) await rm(capture, { recursive: true, force: true });
     await run('psql', ['-X', '-q', '-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`], admin).catch(() => {});
   };
   let child;
   try {
-    const boot = JSON.parse(await run(bin, ['bootstrap'], env));
+    const boot = JSON.parse(await run(bin, browser ? ['bootstrap', '--owner-email', ownerEmail, '--with-token'] : ['bootstrap'], env));
     child = spawn(bin, ['serve'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     const lines = [];
     child.stdout.on('data', (c) => lines.push(c.toString()));
     child.stderr.on('data', (c) => lines.push(c.toString()));
     await waitFor(`${origin}/v1/meta`, child, 'runbook-server');
+    if (browser) await waitFor(`${origin}/api/auth/get-session`, child, 'native auth service');
     return {
       name: 'native',
+      browserSession: () => signIn(origin, async () => {
+        const messages = await readFile(env.RUNBOOK_AUTH_CAPTURE_FILE, 'utf8');
+        return JSON.parse(messages.trim().split('\n').at(-1)).code;
+      }),
       origin,
       usercontent,
       pat: boot.pat,
@@ -140,7 +174,38 @@ export async function startNative({ databaseUrl, log = () => {}, runnerPrivateNe
   }
 }
 
-export async function startWorkers({ log = () => {} } = {}) {
+export async function startWorkers({ log = () => {}, browser = false } = {}) {
+  if (browser) {
+    const secret = randomBytes(24).toString('hex');
+    const stack = await startSignInStack({ vars: { BOOTSTRAP_SECRET: secret } });
+    try {
+      const response = await stack.fetch('/internal/bootstrap', {
+        method: 'POST',
+        headers: { 'x-bootstrap-secret': secret, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...OWNER, owner_email: ownerEmail }),
+      });
+      if (response.status !== 201) throw new Error(`bootstrap answered ${response.status}`);
+      const boot = await response.json();
+      return {
+        origin: stack.origin,
+        fetch: (url, init) => stack.fetch(url.pathname + url.search, init),
+        browserSession: () => signIn(stack.origin, async () =>
+          (await stack.mail()).findLast((message) => message.to === ownerEmail)?.code,
+          stack.fetch,
+        ),
+        pat: boot.personal_token,
+        service: boot.service_token,
+        org: boot.org_id,
+        user: boot.user_id,
+        project: boot.project_id,
+        logs: () => '',
+        stop: stack.dispose,
+      };
+    } catch (error) {
+      await stack.dispose();
+      throw error;
+    }
+  }
   const assets = await webFixture();
   const stack = await startStack({
     assets,

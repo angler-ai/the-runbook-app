@@ -196,6 +196,16 @@ impl CatalogData {
             .push(Self::stored_version(prepared, Some(number), None, None));
         Ok(view)
     }
+    pub(crate) fn catalog_records(
+        &self,
+        scope: &TenantScope,
+    ) -> impl Iterator<Item = &RunbookRecord> {
+        self.runbooks
+            .values()
+            .filter(move |r| &r.scope == scope)
+            .map(|r| &r.record)
+    }
+
     pub(crate) fn publish_git(
         &mut self,
         scope: &TenantScope,
@@ -204,10 +214,21 @@ impl CatalogData {
         branch: Option<String>,
         commit_sha: Option<String>,
     ) -> Result<runbook_model::PublishedVersionView, StoreError> {
+        self.publish_git_guarded(scope, id, prepared, (branch, commit_sha), true)
+    }
+
+    pub(crate) fn publish_git_guarded(
+        &mut self,
+        scope: &TenantScope,
+        id: &runbook_model::RunbookId,
+        prepared: crate::publish::PreparedPublication,
+        (branch, commit_sha): (Option<String>, Option<String>),
+        refresh: bool,
+    ) -> Result<runbook_model::PublishedVersionView, StoreError> {
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
         runbook.record.origin = RunbookOrigin::Git;
         runbook.record.archived = false;
-        if runbook.draft_source != prepared.source {
+        if refresh && runbook.draft_source != prepared.source {
             runbook.draft_revision = runbook
                 .draft_revision
                 .checked_add(1)

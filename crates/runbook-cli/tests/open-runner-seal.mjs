@@ -17,7 +17,7 @@ await assert.rejects(handleSeal({
   now: () => new Date(),
   orgId: 'other-org',
   ingest: { privateKey: async () => recipientKey },
-}, { blob }, { kind: 'user', id: 'fixture' }), { message: 'the blob was sealed for another org' });
+}, { blob }, { principal: 'human', org_role: 'owner', scopes: ['runner:admin'], user_id: 'fixture' }), { message: 'the blob was sealed for another org' });
 
 const recipient = await suite.createRecipientContext({
   recipientKey, enc: fromBase64Url(envelope.enc), info: SEAL_INFO,

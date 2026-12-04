@@ -24,6 +24,7 @@ import type {
   TestResponse,
 } from '@runbook/runner-shared/contracts/internal';
 import { ATTACHED_VERTEX_PREFIX, type VertexBinding } from '@runbook/runner-shared/vertex-binding';
+import { canRevokeUnrestricted } from './credential-metadata.ts';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { JwtError } from '@runbook/runner-shared/jwt';
 import { errorFields, type Logger } from '@runbook/runner-shared/log';
@@ -146,7 +147,12 @@ export class ReleaseService {
       const orgAdmin = (!destroy || claims.principal === 'human') && (claims.org_role === 'owner' || claims.org_role === 'admin');
       const projectAdmin = !destroy && credential.project_id && Object.hasOwn(claims.project_roles, credential.project_id) &&
         claims.project_roles[credential.project_id] === 'admin';
-      if (!claims.scopes.includes('runner:admin') || (!orgAdmin && !projectAdmin)) throw notAllowed();
+      // Same browser-session project-admin checks as enabling it; the row is
+      // org-scoped, so its sole shared project stands in for `project_id`.
+      const unrestrictedAdmin = canRevokeUnrestricted(claims, {
+        type: credential.type, storage: credential.storage ?? '', config: credential.config, sharing: credential.sharing,
+      });
+      if (!claims.scopes.includes('runner:admin') || (!orgAdmin && !projectAdmin && !unrestrictedAdmin)) throw notAllowed();
       if (credential.status !== 'revoked' && credential.storage === 'anthropic_vault') {
         // Design §6.6: archive at Anthropic first (it purges the secret); a failure leaves the credential as it was.
         if (!this.d.anthropicVaults) throw new VaultError(503, 'anthropic.vault_unavailable', 'Anthropic vault storage is unavailable');
@@ -538,6 +544,9 @@ export class ReleaseService {
     if (typeof body?.credential_id !== 'string' || !ID.test(body.credential_id)) bad('credential_id');
     const credential = await this.d.secrets.credential(body.credential_id);
     const impl = typeImpl(credential.type);
+    if (credential.type === 'secret') {
+      impl.testRequest(this.d.secrets.binding(credential).binding, credential.config);
+    }
     return this.withTestMaterial(credential.id, async ({ releaseId, binding, version }) => {
       const startedAt = this.d.now();
       const outcome = await this.d.gateway.test({ release_id: releaseId, request: impl.testRequest(binding, credential.config) });

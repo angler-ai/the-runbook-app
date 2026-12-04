@@ -144,6 +144,7 @@ pub fn resolve_runbook_id(
             status: 404,
             code: "runbook.not_found".into(),
             message: msg.clone(),
+            missing_scope: None,
             retry_after: None,
         }));
     }

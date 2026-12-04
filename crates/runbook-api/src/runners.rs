@@ -6,14 +6,15 @@
 use crate::{Request, backends::Backends, problem::Response};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use runbook_core::{
-    credentials::{AuthError, Scope},
-    directory::{DirectoryStore, OrgRole},
+    credentials::{AuthError, CredentialRecord, Scope},
+    directory::{DirectorySnapshot, DirectoryStore, OrgRole},
     directory_operations::DirectoryOperations,
     runners::{
         GroupProjects, JOIN_TOKEN_TTL_MS, NewInstall, NewRunner, RunnerError, RunnerPrincipal,
         RunnerSecretKind, RunnerStore, authorize_person, encode_runner_secret,
         join_token_hash_text, token_hash, validate_url,
     },
+    signing::GroupProjectsApproval,
 };
 use runbook_model::*;
 use serde::de::DeserializeOwned;
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 /// R0-1: the published Ed25519 keys.
 pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 
+pub(crate) const GROUP_PROJECTS: &str = "/v1/orgs/{org}/runner/groups/{g}/projects";
 pub type Error = (u16, &'static str);
 
 pub fn recognizes(path: &str) -> bool {
@@ -129,11 +131,7 @@ async fn person<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value), 
             "/v1/orgs/{org}/runner/bootstrap-tokens",
             Scope::RunnerAdmin,
         ),
-        (
-            "PUT",
-            "/v1/orgs/{org}/runner/groups/{g}/projects",
-            Scope::RunnerAdmin,
-        ),
+        ("PUT", GROUP_PROJECTS, Scope::RunnerAdmin),
         (
             "PUT",
             "/v1/orgs/{org}/runner/vault-identity",
@@ -248,25 +246,162 @@ async fn person<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value), 
                 .parse()
                 .map_err(|_| (404, "resource.not_found"))?;
             let request: RunnerGroupProjectsRequest = decode(r)?;
-            let projects = match (request.all, request.project_ids) {
-                (true, None) => GroupProjects::All,
-                (false, Some(projects)) => GroupProjects::Only(projects),
-                _ => return Err((422, "request.invalid")),
-            };
-            if projects
-                .listed()
-                .iter()
-                .any(|p| !snapshot.projects.contains_key(p))
-            {
-                return Err((422, "runner.project_unknown"));
-            }
+            let projects = group_projects(request, &snapshot)?;
             store
-                .set_group_projects(&org, &group, &projects, actor.user_id.as_str(), wall)
+                .set_group_projects(&org, &group, &projects, actor.user_id.as_str(), wall, None)
                 .await
                 .map_err(runner_error)?;
             Ok((204, Value::Null))
         }
     }
+}
+
+fn group_projects(
+    request: RunnerGroupProjectsRequest,
+    snapshot: &DirectorySnapshot,
+) -> Result<GroupProjects, Error> {
+    let projects = match (request.all, request.project_ids) {
+        (true, None) => GroupProjects::All,
+        (false, Some(projects)) => GroupProjects::Only(projects),
+        _ => return Err((422, "request.invalid")),
+    };
+    if projects
+        .listed()
+        .iter()
+        .any(|p| !snapshot.projects.contains_key(p))
+    {
+        return Err((422, "runner.project_unknown"));
+    }
+    Ok(projects)
+}
+
+pub(crate) async fn propose_group_projects<B: Backends>(
+    backends: &B,
+    r: &Request,
+    caller: &CredentialRecord,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<Response, Error> {
+    let org: OrganizationId = params["org"]
+        .parse()
+        .map_err(|_| (404, "resource.not_found"))?;
+    if caller.org_id != org {
+        return Err((404, "resource.not_found"));
+    }
+    if !caller.scopes.contains(&Scope::RunnerAdmin) {
+        return Err((403, "auth.scope_missing"));
+    }
+    let directory = backends.directory();
+    let snapshot = directory.snapshot(&org).await.map_err(storage)?;
+    let actor = runbook_core::runners::authorize_proxy(
+        caller,
+        &snapshot,
+        directory.current_time_ms().await.map_err(storage)?,
+    )
+    .map_err(|_| (403, "auth.forbidden"))?;
+    if caller.projects.is_some() || !matches!(actor.org_role, OrgRole::Owner | OrgRole::Admin) {
+        return Err((403, "auth.forbidden"));
+    }
+    let group: RunnerGroupId = params["g"]
+        .parse()
+        .map_err(|_| (404, "resource.not_found"))?;
+    let change: RunnerGroupProjectsRequest = decode(r)?;
+    group_projects(change.clone(), &snapshot)?;
+    let store = backends.runners();
+    let status = store
+        .status(&org, backends.wall_clock_ms())
+        .await
+        .map_err(runner_error)?;
+    let install = status
+        .install_id
+        .filter(|_| status.groups.iter().any(|item| item.id == group))
+        .ok_or((404, "resource.not_found"))?;
+    let intent = GroupProjectsApproval { group, change };
+    let response = crate::runner_proxy::propose(
+        backends,
+        r,
+        crate::runner_proxy::ProposalTarget::GroupProjects(&install, &intent),
+    )
+    .await?;
+    if response.status == 202 {
+        let bad_response = (502, "runner.bad_response");
+        let raw = response.proxied.as_ref().ok_or(bad_response)?;
+        let view: Value = serde_json::from_slice(&raw.bytes).map_err(|_| bad_response)?;
+        let proposal = view["id"]
+            .as_str()
+            .filter(|id| id.len() <= 128 && crate::runner_proxy::plain_segment(id))
+            .ok_or(bad_response)?;
+        store
+            .record_group_projects_proposal(&install, proposal, &intent, backends.wall_clock_ms())
+            .await
+            .map_err(runner_error)?;
+    }
+    Ok(response)
+}
+
+pub(crate) async fn apply_group_projects<B: Backends>(
+    backends: &B,
+    r: &Request,
+    principal: &RunnerPrincipal,
+    proposal: &str,
+) -> Result<(u16, Value), Error> {
+    use runbook_core::signing::{USER_TYP, UserAssertionClaims, verify};
+
+    let denied = (403, "auth.forbidden");
+    let request: RunnerGroupProjectsApprovalRequest = decode(r)?;
+    let wall = backends.wall_clock_ms();
+    let claims: UserAssertionClaims = verify(
+        &backends.jwks().await.map_err(|e| (503, e.code()))?,
+        &request.assertion,
+        USER_TYP,
+        wall / 1_000,
+    )
+    .map_err(|_| denied)?;
+    let signed = claims.group_projects_approval.ok_or(denied)?;
+    if claims.iss != backends.origin()
+        || claims.aud != format!("runner:{}", principal.install_id)
+        || claims.org_id != principal.org_id.as_str()
+        || claims.htm != "POST"
+        || claims.htu != format!("/runner/v1/proposals/{proposal}/approve")
+        || claims.principal != "human"
+        || claims.session_hash.is_none()
+        || !claims.scopes.iter().any(|scope| scope == "runner:admin")
+        || !matches!(claims.org_role.as_str(), "owner" | "admin")
+    {
+        return Err(denied);
+    }
+    let snapshot = backends
+        .directory()
+        .snapshot(&principal.org_id)
+        .await
+        .map_err(storage)?;
+    let user: UserId = claims.user_id.parse().map_err(|_| denied)?;
+    if !snapshot
+        .users
+        .get(&user)
+        .is_some_and(|user| user.active && matches!(user.role, OrgRole::Owner | OrgRole::Admin))
+    {
+        return Err(denied);
+    }
+    let store = backends.runners();
+    let approval = store
+        .group_projects_proposal(&principal.install_id, proposal, wall)
+        .await
+        .map_err(runner_error)?
+        .filter(|approval| *approval == signed)
+        .ok_or(denied)?;
+    let projects = group_projects(approval.change, &snapshot)?;
+    store
+        .set_group_projects(
+            &principal.org_id,
+            &approval.group,
+            &projects,
+            user.as_str(),
+            wall,
+            Some(proposal),
+        )
+        .await
+        .map_err(runner_error)?;
+    Ok((204, Value::Null))
 }
 
 /// `POST /v1/runner-installs/register` (bootstrap token).

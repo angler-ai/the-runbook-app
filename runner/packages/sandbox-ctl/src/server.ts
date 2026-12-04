@@ -1,6 +1,6 @@
 import { fetchWithTrace, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 import { randomUUID } from 'node:crypto';
-import { CREDENTIAL_PLACEHOLDER_PREFIX } from '@runbook/runner-shared/credential-source';
+import { CREDENTIAL_PLACEHOLDER_PREFIX, isCredentialFile, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
 import { sandboxIdForClaim, type CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Config } from '@runbook/runner-shared/config';
 import type { ExecRequest, SandboxListenerResponse, SandboxSize } from '@runbook/runner-shared/contracts/internal';
@@ -165,7 +165,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
           if (listener.env !== undefined && (typeof listener.env !== 'object' || listener.env === null ||
               Object.values(listener.env).some((value) => typeof value !== 'string'))) throw unavailable();
           credentialEnv = listener.env;
-          return listener;
+          const { proxy_url, listener_secret, ca_pem } = listener;
+          return { proxy_url, listener_secret, ca_pem };
         };
         const dockerListener = options.kubernetes ? undefined : await provision();
         const rates = await compute.rates(capability);
@@ -219,13 +220,26 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         }
         signal.throwIfAborted();
         if (!live.has(id)) throw missing();
-        if (environment) sandbox.env = {
-          ...environment.env,
-          // An older gateway makes no variables: those get a local placeholder,
-          // which the gateway never replaces.
-          ...Object.fromEntries(environment.credential_names.map((name) => [name,
-            credentialEnv && Object.hasOwn(credentialEnv, name) ? credentialEnv[name]! : `${CREDENTIAL_PLACEHOLDER_PREFIX}${randomUUID()}`])),
-        };
+        for (const variable of variables ?? []) {
+          if (!variable.file) continue;
+          const value = credentialEnv?.[variable.name];
+          if (!isCredentialFile(variable.file) || !value || Buffer.byteLength(value) > MAX_GENERIC_SECRET_BYTES ||
+              value.startsWith(CREDENTIAL_PLACEHOLDER_PREFIX)) throw unavailable();
+          await backend.writeCredentialFile(sandbox, variable.file, value, signal);
+        }
+        if (environment) {
+          const names = variables
+            ? variables.filter(({ file }) => !file).map(({ name }) => name)
+            : environment.credential_names;
+          sandbox.env = {
+            ...environment.env,
+            ...Object.fromEntries(names.flatMap((name) => {
+              if (credentialEnv && Object.hasOwn(credentialEnv, name)) return [[name, credentialEnv[name]!]];
+              // Only proxy-capable variables get a compatibility placeholder.
+              return environment.credential_names.includes(name) ? [[name, `${CREDENTIAL_PLACEHOLDER_PREFIX}${randomUUID()}`]] : [];
+            })),
+          };
+        }
         await compute.sandbox(id, 'ready');
         signal.throwIfAborted();
         if (!live.has(id)) throw gone();

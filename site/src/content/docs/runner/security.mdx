@@ -76,6 +76,24 @@ database and see encrypted data and metadata. The KEK remains scoped to the
 vault. Workers cores need a reachable runner endpoint, such as an mTLS
 endpoint or a Cloudflare Tunnel.
 
+## Configuration proposals and multi-factor authentication
+
+Agent credentials can file eligible runner configuration changes for review
+under any organization multi-factor policy. An eligible change becomes a
+proposal when it requires a person's approval or the agent lacks fresh MFA
+proof required for a direct write. The runner checks the agent credential's
+scopes and roles before accepting the proposal.
+
+Eligible changes include group project access, catalog configuration,
+credential metadata and eligible revocations, agent configuration,
+environments and registries, and Anthropic vault configuration. A person with
+the appropriate role reviews the proposal in the browser, where Runbook
+enforces the organization's multi-factor policy before applying the change.
+
+Secret values, bootstrap and join tokens, vault identity enrollment, and
+proposal approval require a person. A person's CLI login still follows the
+usual multi-factor requirements.
+
 ## Storage and rotation
 
 The vault encrypts each secret version with a fresh AES-256-GCM data key,

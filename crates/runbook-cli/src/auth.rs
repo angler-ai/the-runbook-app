@@ -32,7 +32,7 @@ pub struct LoginArgs {
     pub token_stdin: bool,
     #[arg(
         long = "migrate-to-keychain",
-        conflicts_with_all = ["login_host", "token_stdin", "no_browser", "scopes", "admin"],
+        conflicts_with_all = ["login_host", "token_stdin", "no_browser", "scopes", "admin", "runner"],
         help = "Move every login stored in the 0600 file into the OS keychain"
     )]
     pub migrate_to_keychain: bool,
@@ -49,6 +49,11 @@ pub struct LoginArgs {
         help = "Also ask for the admin scopes (tokens:manage, project:admin, webhooks:manage, executions:admin)"
     )]
     pub admin: bool,
+    #[arg(
+        long,
+        help = "Also ask for the runner scopes (runner:read, runner:admin)"
+    )]
+    pub runner: bool,
     #[arg(long, help = "Output as JSON")]
     pub json: bool,
 }
@@ -105,7 +110,7 @@ pub const ADMIN_LOGIN_SCOPES: [Scope; 4] = [
     Scope::ExecutionsAdmin,
 ];
 
-fn scope_name(scope: Scope) -> String {
+pub(crate) fn scope_name(scope: Scope) -> String {
     serde_json::to_value(scope)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
@@ -113,9 +118,9 @@ fn scope_name(scope: Scope) -> String {
 }
 
 /// The scope names `runbook login` asks for: `--scope` names exactly, or
-/// the default set; `--admin` adds the admin scopes. `Err` names an
+/// the default set. `--admin` and `--runner` add their respective scopes. `Err` names an
 /// unknown scope.
-pub fn login_scopes(named: &[String], admin: bool) -> Result<Vec<String>, String> {
+pub fn login_scopes(named: &[String], admin: bool, runner: bool) -> Result<Vec<String>, String> {
     let mut scopes: std::collections::BTreeSet<Scope> = if named.is_empty() {
         DEFAULT_LOGIN_SCOPES.into()
     } else {
@@ -129,6 +134,9 @@ pub fn login_scopes(named: &[String], admin: bool) -> Result<Vec<String>, String
     };
     if admin {
         scopes.extend(ADMIN_LOGIN_SCOPES);
+    }
+    if runner {
+        scopes.extend(Scope::RUNNER);
     }
     Ok(scopes.into_iter().map(scope_name).collect())
 }
@@ -312,7 +320,7 @@ pub fn handle_login(env: &Env, a: LoginArgs) -> i32 {
         }
 
         // AUTH4: RFC 8628 OAuth device authorization grant
-        let scopes = login_scopes(&a.scopes, a.admin).map_err(|name| {
+        let scopes = login_scopes(&a.scopes, a.admin, a.runner).map_err(|name| {
             usage(format!(
                 "unknown scope {name:?}; scopes are {}",
                 Scope::ALL

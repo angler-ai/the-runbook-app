@@ -100,10 +100,32 @@ impl PostgresExecutionStore {
     }
     /// STO1: sweep orphan blobs from object storage.
     pub async fn sweep_blobs(&self, min_age: std::time::Duration) -> Result<usize, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        let retention = async {
+            let now = conn
+                .client()
+                .query_one(
+                    "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+                    &[],
+                )
+                .await
+                .map_err(db)?
+                .get(0);
+            crate::authoring::git_sync::expire_bodies(
+                conn.client(),
+                now,
+                std::num::NonZeroU32::new(100).expect("positive Git retention batch"),
+            )
+            .await
+            .map_err(|_| StoreError::Backend("git_sync.retention_failed"))
+        }
+        .await;
+        if let Err(error) = retention {
+            eprintln!("Git review retention failed: {error:?}");
+        }
         let Some(objects) = &self.objects else {
             return Ok(0);
         };
-        let conn = self.pool.get().await.map_err(connection)?;
         let locked = runbook_store_objects::sweeper::try_acquire_sweeper_lock(conn.client())
             .await
             .map_err(db)?;

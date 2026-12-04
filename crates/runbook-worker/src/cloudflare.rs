@@ -30,6 +30,7 @@ use runbook_core::{
     device_codes::DeviceCodeRecord,
     directory::{DirectoryError, DirectoryStore},
     directory_operations::{ReplayResult, RequestReplay, StoredResponse},
+    git_sync::*,
     inbox::{InboxFilters, MeTasksPage, MeTasksScope},
     start::{
         StartCommand, StartError, StartOutcome, StartRecord, StartStore, commit_start_with_policy,
@@ -328,6 +329,23 @@ impl<H: CfHost> Backends for CfBackends<H> {
             backends: self.clone(),
         }
     }
+    async fn git_authoring(
+        &self,
+        request: &runbook_api::Request,
+        limits: &runbook_api::authoring::AuthoringLimits,
+    ) -> Option<runbook_api::problem::Response> {
+        Some(
+            runbook_api::authoring::AuthoringService::new(
+                self.directory(),
+                self.credentials(),
+                self.authoring(),
+                limits.clone(),
+            )
+            .handle_git(request)
+            .await,
+        )
+    }
+
     fn runners(&self) -> Self::Runners {
         runbook_store_d1::runners::D1Runners::new(self.control())
     }
@@ -611,6 +629,127 @@ impl<H: CfHost> AuthoringFactory for CfAuthoring<H> {
     }
 }
 
+impl<H: CfHost> GitSyncFactory for CfAuthoring<H> {}
+
+impl<H: CfHost> GitPolicyStore for CfAuthoring<H> {
+    async fn git_policy(&self, org: &OrganizationId) -> GitResult<GitPublishPolicyView> {
+        runbook_store_d1::catalog::git_sync::read_policy(&self.backends.for_org(org), org).await
+    }
+
+    async fn set_git_policy(
+        &self,
+        org: &OrganizationId,
+        context: GitMutationContext,
+        expected_revision: u64,
+        mode: GitPublishMode,
+    ) -> GitResult<GitPublishPolicyView> {
+        let snapshot = self
+            .backends
+            .directory()
+            .snapshot(org)
+            .await
+            .map_err(git_directory_error)?;
+        if snapshot.revision != context.directory_revision {
+            return Err(GitStoreError::DirectoryChanged);
+        }
+        runbook_store_d1::catalog::git_sync::write_policy(
+            &self.backends.for_org(org),
+            org,
+            context,
+            expected_revision,
+            mode,
+            self.backends.host.shards().colocated(org),
+        )
+        .await
+    }
+}
+
+fn git_directory_error(error: DirectoryError) -> GitStoreError {
+    match error {
+        DirectoryError::NotFound => GitStoreError::NotFound,
+        _ => GitStoreError::Unavailable,
+    }
+}
+
+impl<H: CfHost> GitSyncStore for CfAuthoringStore<H> {
+    async fn git_catalog_facts(&self, id: &RunbookId) -> GitResult<GitCatalogFacts> {
+        self.store.catalog().git_catalog_facts(id).await
+    }
+    async fn git_folder_baseline(
+        &self,
+        ids: &[RunbookId],
+    ) -> GitResult<std::collections::BTreeMap<RunbookId, GitBaselineEntry>> {
+        self.store.catalog().git_folder_baseline(ids).await
+    }
+    async fn git_import_source(&self, anchor: &GitImportAnchor) -> GitResult<String> {
+        self.store.catalog().git_import_source(anchor).await
+    }
+    async fn git_status(&self, query: &GitStatusQuery) -> GitResult<GitStatusView> {
+        self.store.catalog().git_status(query).await
+    }
+    async fn git_reviews(&self, page: &GitPage) -> GitResult<DirectoryPage<GitReviewSummary>> {
+        self.store.catalog().git_reviews(page).await
+    }
+    async fn git_review(&self, id: &GitBatchId) -> GitResult<GitReviewView> {
+        self.store.catalog().git_review(id).await
+    }
+    async fn git_review_item(&self, id: &GitBatchId, slug: &str) -> GitResult<GitReviewItemView> {
+        self.store.catalog().git_review_item(id, slug).await
+    }
+    async fn git_proposal(
+        &self,
+        runbook_id: &RunbookId,
+        id: &GitProposalId,
+    ) -> GitResult<GitProposalWork> {
+        self.store.catalog().git_proposal(runbook_id, id).await
+    }
+    async fn git_proposals(
+        &self,
+        target: &GitTarget,
+        page: &GitPage,
+    ) -> GitResult<DirectoryPage<GitProposalWork>> {
+        self.store.catalog().git_proposals(target, page).await
+    }
+    async fn commit_git(
+        &self,
+        context: GitMutationContext,
+        replay: RequestReplay,
+        command: GitProjectCommand,
+    ) -> GitResult<GitCommitResult> {
+        let scope = self.store.scope();
+        let directory = self.backends.directory();
+        let colocated = self.backends.host.shards().colocated(&scope.org_id);
+        let variables = if !colocated && command.may_check_review_dependencies() {
+            use runbook_core::directory_operations::DirectoryOperations;
+            Some(
+                directory
+                    .project_variables(&scope.org_id, &scope.project_id)
+                    .await
+                    .map_err(git_directory_error)?
+                    .variables,
+            )
+        } else {
+            None
+        };
+        let snapshot = directory
+            .snapshot(&scope.org_id)
+            .await
+            .map_err(git_directory_error)?;
+        if snapshot.revision != context.directory_revision {
+            return Err(GitStoreError::DirectoryChanged);
+        }
+        if !snapshot.projects.contains_key(&scope.project_id) {
+            return Err(GitStoreError::NotFound);
+        }
+        if snapshot.archived_projects.contains(&scope.project_id) {
+            return Err(GitStoreError::Conflict("project.archived"));
+        }
+        self.store
+            .catalog()
+            .commit_git(context, replay, command, colocated, variables)
+            .await
+    }
+}
 fn err(_: runbook_store_d1::D1Error) -> StoreError {
     StoreError::Backend("d1.authoring")
 }
@@ -812,7 +951,13 @@ impl<H: CfHost> AuthoringStore for CfAuthoringStore<H> {
                 status: 201,
                 body: serde_json::json!(
                     store
-                        .publish_revision(&runbook_id, revision, *prepared)
+                        .catalog()
+                        .publish_revision_audited(
+                            &runbook_id,
+                            revision,
+                            *prepared,
+                            replay.as_ref().map(|r| r.principal.as_str())
+                        )
                         .await?
                 ),
                 etag: None,

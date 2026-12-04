@@ -242,8 +242,10 @@ pub async fn replay_pass<H: crate::cloudflare::CfHost>(
     backends: &crate::cloudflare::CfBackends<H>,
     now: i64,
 ) -> Result<runbook_store_d1::replay::Swept, StoreError> {
+    use runbook_api::backends::Backends;
+    use runbook_core::git_sync::GitRetentionStore;
     let blobs = crate::cloudflare::CfReplayBlobs(backends.clone());
-    runbook_store_d1::replay::sweep(
+    let replays = runbook_store_d1::replay::sweep(
         &backends.control(),
         None,
         now,
@@ -251,7 +253,23 @@ pub async fn replay_pass<H: crate::cloudflare::CfHost>(
         runbook_store_d1::replay::CRON_SWEEP_PASSES,
     )
     .await
-    .map_err(|_| StoreError::Backend("d1.replay_sweep"))
+    .map_err(|_| StoreError::Backend("d1.replay_sweep"))?;
+    let mut remaining = 8;
+    const GIT_BODY_TENANTS: &str = "SELECT DISTINCT org_id,project_id FROM git_sync_batch
+        WHERE bodies_expire_at_ms IS NOT NULL UNION SELECT DISTINCT org_id,project_id FROM git_proposal
+        WHERE bodies_expire_at_ms IS NOT NULL";
+    for (_, scope) in tenants(&backends.host().shards(), GIT_BODY_TENANTS).await? {
+        let Some(limit) = std::num::NonZeroU32::new(remaining) else {
+            break;
+        };
+        remaining -= backends
+            .execution(scope)
+            .catalog()
+            .expire_git_bodies(now, limit)
+            .await
+            .map_err(|_| StoreError::Backend("d1.git_retention"))?;
+    }
+    Ok(replays)
 }
 
 /// NOTIFY1: assemble yesterday's digests, then send due mail. Runs on

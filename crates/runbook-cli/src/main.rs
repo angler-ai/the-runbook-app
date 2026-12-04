@@ -7,7 +7,6 @@ use runbook_cli::archive;
 use runbook_cli::auth;
 use runbook_cli::config::{Config, ConfigError, config_path, resolve_host};
 use runbook_cli::credstore::StateDir;
-use runbook_cli::memory;
 use runbook_cli::parse_key_value_pairs;
 use runbook_cli::reports::{self, ReportFormat};
 use runbook_cli::selector::{
@@ -17,6 +16,7 @@ use runbook_cli::sse::extract_sse_frame;
 use runbook_cli::tokens;
 use runbook_cli::validate::validate_source;
 use runbook_cli::webhooks;
+use runbook_cli::{docs, memory};
 use serde_json::{Map, Value};
 use std::env;
 use std::fs;
@@ -69,6 +69,11 @@ pub enum Commands {
     Invitation(admin::InvitationCommands),
     #[command(about = "Search the runbooks, runs, open steps, memory and skills you can read")]
     Search(admin::SearchArgs),
+    #[command(
+        subcommand,
+        about = "Read the connected server release’s documentation"
+    )]
+    Docs(docs::DocsCommands),
     #[command(subcommand, about = "Pilot administration: projects and project roles")]
     Project(admin::ProjectCommands),
     #[command(subcommand, about = "Pilot administration: teams and team members")]
@@ -114,6 +119,7 @@ impl Commands {
         match self {
             Commands::Context(_) | Commands::Spec(SpecCommands::Validate(_)) => false,
             Commands::Skill(cmd) => cmd.talks_to_server(),
+            Commands::Runner(args) => !args.is_local(),
             _ => true,
         }
     }
@@ -163,6 +169,7 @@ impl Commands {
             Commands::User(cmd) => cmd.json(),
             Commands::Invitation(cmd) => cmd.json(),
             Commands::Search(args) => args.json,
+            Commands::Docs(cmd) => cmd.json(),
             Commands::Project(cmd) => cmd.json(),
             Commands::Team(cmd) => cmd.json(),
             Commands::Login(args) => args.json,
@@ -219,13 +226,17 @@ impl Commands {
             Commands::Skill(cmd) => cmd.is_json(),
             Commands::Sync(runbook_cli::sync::SyncCommands::Push(args)) => args.json,
             Commands::Sync(runbook_cli::sync::SyncCommands::Pull(args)) => args.json,
+            Commands::Sync(runbook_cli::sync::SyncCommands::Proposals(args)) => args.json,
             Commands::Version(args) => args.json,
         }
     }
 }
 
 fn should_skip_version_check(command: &Commands) -> bool {
-    if !command.talks_to_server() || matches!(command, Commands::Version(_)) {
+    if !command.talks_to_server()
+        || matches!(command, Commands::Version(_))
+        || matches!(command, Commands::Runner(args) if args.checks_version())
+    {
         return true;
     }
     if command.is_json_or_jsonl() {
@@ -1654,11 +1665,13 @@ fn run() -> i32 {
         Commands::Org(cmd) => with_env(&cli_env, |env| admin::handle_org(env, cmd)),
         Commands::User(cmd) => with_env(&cli_env, |env| admin::handle_user(env, cmd)),
         Commands::Invitation(cmd) => with_env(&cli_env, |env| admin::handle_invitation(env, cmd)),
+        Commands::Docs(cmd) => with_env(&cli_env, |env| docs::handle(env, cmd)),
         Commands::Search(args) => with_env(&cli_env, |env| admin::handle_search(env, args)),
         Commands::Project(cmd) => with_env(&cli_env, |env| admin::handle_project(env, cmd)),
         Commands::Team(cmd) => with_env(&cli_env, |env| admin::handle_team(env, cmd)),
         Commands::Token(cmd) => with_env(&cli_env, |env| tokens::handle_token(env, cmd)),
         Commands::Apps(cmd) => with_env(&cli_env, |env| apps::handle_apps(env, cmd)),
+        Commands::Runner(args) if args.is_local() => args.handle_local(),
         Commands::Runner(args) => with_env(&cli_env, |env| {
             runbook_cli::runner::handle_runner(env, args)
         }),

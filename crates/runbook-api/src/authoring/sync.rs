@@ -4,12 +4,18 @@
 //! error refuses the batch (422 `sync.invalid`, each file's errors listed)
 //! and nothing changes. A dry run reports what would change.
 use super::*;
-use runbook_core::authoring::SyncOp;
+use runbook_core::{authoring::SyncOp, git_sync::*};
 
 pub(super) enum SyncPlan {
     /// A dry run's report, or a refusal: answered without a commit.
     Answer(StoredResponse),
     Commit(AuthoringCommand),
+}
+
+struct CompiledFolder {
+    existing: BTreeMap<String, RunbookRecord>,
+    ops: Vec<SyncOp>,
+    archive: Vec<(String, RunbookId)>,
 }
 
 /// The batch's `index`-th fresh ID: stable for one request (`new_id`) and
@@ -55,21 +61,120 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         store: &F::Store,
     ) -> Result<SyncPlan, Error> {
         let b: SyncRequest = parse(r, &r.body)?;
-        if b.files.len() > SYNC_MAX_FILES {
-            return Err(error(r, 422, "sync.too_many_files"));
+        validate_position(r, &b)?;
+        git_sync::validate_observations(r, &b)?;
+        let CompiledFolder { ops, archive, .. } =
+            self.compile_folder(r, s, project, store, &b).await?;
+        if b.dry_run {
+            let selectors = ops
+                .iter()
+                .filter(|op| op.create.is_none() && !op.adopt)
+                .map(|op| (op.runbook_id.clone(), None))
+                .collect::<Vec<_>>();
+            let latest = store
+                .catalog()
+                .numbered_snapshots(&selectors)
+                .await
+                .map_err(|e| store_error(r, e))?;
+            let mut runbooks = vec![];
+            for op in &ops {
+                let action = if op.create.is_some() {
+                    "create"
+                } else if op.adopt {
+                    "adopt"
+                } else if latest
+                    .get(&(op.runbook_id.clone(), None))
+                    .is_some_and(|version| version.semantic_hash == op.prepared.semantic_hash)
+                {
+                    "unchanged"
+                } else {
+                    "update"
+                };
+                runbooks.push(SyncRunbookView {
+                    warnings: op.prepared.warnings.clone(),
+                    path: Some(op.path.clone()),
+                    slug: op.slug.clone(),
+                    runbook_id: op.create.is_none().then(|| op.runbook_id.clone()),
+                    action: action.into(),
+                    runbook_version: None,
+                    runbook_version_id: None,
+                });
+            }
+            runbooks.extend(archive.iter().map(|(slug, id)| SyncRunbookView {
+                warnings: Vec::new(),
+                path: None,
+                slug: slug.clone(),
+                runbook_id: Some(id.clone()),
+                action: "archive".into(),
+                runbook_version: None,
+                runbook_version_id: None,
+            }));
+            return Ok(SyncPlan::Answer(response(
+                200,
+                json!(SyncView {
+                    dry_run: true,
+                    commit_sha: b.commit_sha,
+                    branch: b.branch,
+                    runbooks,
+                    state: None,
+                    batch_id: None,
+                    review_url: None,
+                }),
+            )));
         }
-        let text = |value: &Option<String>| {
-            value
-                .as_deref()
-                .is_some_and(|v| v.is_empty() || v.len() > 255 || v.chars().any(char::is_control))
-        };
-        if text(&b.commit_sha) || text(&b.branch) {
-            return Err(error(r, 422, "request.invalid"));
+
+        // Snapshots are immutable, content-addressed blobs: stored before
+        // the commit, like a single publish.
+        let catalog = store.catalog();
+        for op in &ops {
+            catalog
+                .put(
+                    BlobKey::Shared {
+                        hash: op.prepared.snapshot_digest,
+                    },
+                    &op.prepared.snapshot,
+                )
+                .await
+                .map_err(|e| store_error(r, e))?;
         }
-        let existing: BTreeMap<String, RunbookRecord> = store
+        Ok(SyncPlan::Commit(AuthoringCommand::Sync {
+            ops,
+            archive,
+            branch: b.branch,
+            commit_sha: b.commit_sha,
+        }))
+    }
+
+    async fn compile_folder(
+        &self,
+        r: &Request,
+        s: &DirectorySnapshot,
+        project: &ProjectId,
+        store: &F::Store,
+        b: &SyncRequest,
+    ) -> Result<CompiledFolder, Error> {
+        let records = store
             .catalog_runbooks()
             .await
-            .map_err(|e| store_error(r, e))?
+            .map_err(|e| store_error(r, e))?;
+        let facts = if b.files.is_empty() {
+            None
+        } else {
+            Some(self.compile_facts(r, s, project, store).await?)
+        };
+        let references: Vec<_> = b
+            .files
+            .iter()
+            .map(|file| runbook_core::calls::source_call_references(&file.source))
+            .collect();
+        let call_targets = runbook_core::calls::resolve_call_targets(
+            store.catalog(),
+            &records,
+            references.iter().flatten().cloned(),
+        )
+        .await
+        .map_err(|e| store_error(r, e))?;
+        let existing: BTreeMap<String, RunbookRecord> = records
             .into_iter()
             .map(|record| (record.slug.clone(), record))
             .collect();
@@ -115,9 +220,18 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 });
                 continue;
             }
-            let context = self
-                .compile_context(r, s, project, store, &file.source)
-                .await?;
+            let mut context = facts
+                .as_ref()
+                .expect("nonempty folder")
+                .context(r, &file.source)?;
+            context.runbooks = references[index]
+                .iter()
+                .filter_map(|(slug, version)| {
+                    let key = runbook_spec::calls::call_key(slug, *version);
+                    let resolution = call_targets.get(&key)?.clone();
+                    Some((key, resolution))
+                })
+                .collect();
             let version_id = parse_id(r, &nth_id("rbv_", &r.new_id, index))?;
             let prepared =
                 match runbook_core::publish::prepare(&slug, &file.source, &context, version_id) {
@@ -175,73 +289,140 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             vec![]
         };
 
-        if b.dry_run {
-            let mut runbooks = vec![];
-            for op in &ops {
-                let action = if op.create.is_some() {
-                    "create"
-                } else if op.adopt {
-                    "adopt"
-                } else {
-                    match store.version_data(&op.runbook_id, None).await {
-                        Ok(latest) if latest.semantic_hash == op.prepared.semantic_hash => {
-                            "unchanged"
-                        }
-                        Ok(_) | Err(runbook_core::StoreError::NotFound) => "update",
-                        Err(e) => return Err(store_error(r, e)),
-                    }
-                };
-                runbooks.push(SyncRunbookView {
-                    warnings: op.prepared.warnings.clone(),
-                    path: Some(op.path.clone()),
-                    slug: op.slug.clone(),
-                    runbook_id: op.create.is_none().then(|| op.runbook_id.clone()),
-                    action: action.into(),
-                    runbook_version: None,
-                    runbook_version_id: None,
-                });
-            }
-            runbooks.extend(archive.iter().map(|(slug, id)| SyncRunbookView {
-                warnings: Vec::new(),
-                path: None,
-                slug: slug.clone(),
-                runbook_id: Some(id.clone()),
-                action: "archive".into(),
-                runbook_version: None,
-                runbook_version_id: None,
-            }));
-            return Ok(SyncPlan::Answer(response(
-                200,
-                json!(SyncView {
-                    dry_run: true,
-                    commit_sha: b.commit_sha,
-                    branch: b.branch,
-                    runbooks,
-                }),
-            )));
-        }
-
-        // Snapshots are immutable, content-addressed blobs: stored before
-        // the commit, like a single publish.
-        let catalog = store.catalog();
-        for op in &ops {
-            catalog
-                .put(
-                    BlobKey::Shared {
-                        hash: op.prepared.snapshot_digest,
-                    },
-                    &op.prepared.snapshot,
-                )
-                .await
-                .map_err(|e| store_error(r, e))?;
-        }
-        Ok(SyncPlan::Commit(AuthoringCommand::Sync {
+        Ok(CompiledFolder {
+            existing,
             ops,
             archive,
-            branch: b.branch,
-            commit_sha: b.commit_sha,
-        }))
+        })
     }
+}
+
+pub(super) fn validate_position(r: &Request, b: &SyncRequest) -> Result<(), Error> {
+    if b.files.len() > SYNC_MAX_FILES {
+        return Err(error(r, 422, "sync.too_many_files"));
+    }
+    let invalid = |value: &Option<String>| {
+        value
+            .as_deref()
+            .is_some_and(|v| v.is_empty() || v.len() > 255 || v.chars().any(char::is_control))
+    };
+    if invalid(&b.commit_sha) || invalid(&b.branch) {
+        return Err(error(r, 422, "request.invalid"));
+    }
+    Ok(())
+}
+
+impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringService<D, C, F> {
+    pub(super) async fn git_push_plan(
+        &self,
+        r: &Request,
+        s: &DirectorySnapshot,
+        project: &ProjectId,
+        store: &F::Store,
+        b: &SyncRequest,
+    ) -> Result<GitPushPlan, Error> {
+        let policy = self
+            .factory
+            .git_policy(&s.org_id)
+            .await
+            .map_err(|e| git_sync::git_error_response(r, e))?;
+        let CompiledFolder {
+            existing,
+            ops,
+            archive,
+        } = self.compile_folder(r, s, project, store, b).await?;
+        validate_intake_size(
+            ops.len(),
+            archive.len(),
+            b.files.iter().map(|f| f.source.len()),
+        )
+        .map_err(|e| git_sync::git_error_response(r, e))?;
+        let ids: Vec<_> = ops
+            .iter()
+            .filter(|op| op.create.is_none())
+            .map(|op| op.runbook_id.clone())
+            .chain(archive.iter().map(|(_, id)| id.clone()))
+            .collect();
+        let mut captured = store
+            .git_folder_baseline(&ids)
+            .await
+            .map_err(|e| git_sync::git_error_response(r, e))?;
+        let mut baseline = GitCatalogBaseline {
+            slugs: BTreeMap::new(),
+            prune_set: b.prune.then(|| {
+                existing
+                    .values()
+                    .filter(|record| record.origin == RunbookOrigin::Git && !record.archived)
+                    .map(|record| (record.slug.clone(), record.runbook_id.clone()))
+                    .collect()
+            }),
+        };
+        let mut items = Vec::with_capacity(ops.len() + archive.len());
+        for op in ops {
+            let (facts, prior, action) = if let Some(record) = existing.get(&op.slug) {
+                let GitBaselineEntry {
+                    facts,
+                    semantic_hash,
+                    source,
+                } = take_baseline(r, &mut captured, record)?;
+                let action = if op.adopt {
+                    GitSyncAction::Adopt
+                } else if facts.archived {
+                    GitSyncAction::Restore
+                } else if semantic_hash == Some(op.prepared.semantic_hash) {
+                    GitSyncAction::Unchanged
+                } else {
+                    GitSyncAction::Update
+                };
+                (Some(facts), Some(source), action)
+            } else {
+                (None, None, GitSyncAction::Create)
+            };
+            baseline.slugs.insert(op.slug.clone(), facts);
+            items.push(GitPlannedItem {
+                item_id: parse_id(r, &nth_id("gsi_", &r.new_id, items.len()))?,
+                slug: op.slug,
+                path: Some(op.path),
+                action,
+                runbook_id: op.runbook_id,
+                publication: Some(op.prepared),
+                baseline_source: prior,
+            });
+        }
+        for (slug, runbook_id) in archive {
+            let GitBaselineEntry { facts, source, .. } =
+                take_baseline(r, &mut captured, &existing[&slug])?;
+            baseline.slugs.insert(slug.clone(), Some(facts));
+            items.push(GitPlannedItem {
+                item_id: parse_id(r, &nth_id("gsi_", &r.new_id, items.len()))?,
+                slug,
+                path: None,
+                action: GitSyncAction::Archive,
+                runbook_id,
+                publication: None,
+                baseline_source: Some(source),
+            });
+        }
+        Ok(GitPushPlan {
+            batch_id: parse_id(r, &format!("gsb_{}", r.new_id))?,
+            policy_revision: policy.revision,
+            baseline,
+            items,
+        })
+    }
+}
+
+fn take_baseline(
+    r: &Request,
+    captured: &mut BTreeMap<RunbookId, GitBaselineEntry>,
+    record: &RunbookRecord,
+) -> Result<GitBaselineEntry, Error> {
+    captured
+        .remove(&record.runbook_id)
+        .filter(|entry| {
+            entry.facts.origin == record.origin && entry.facts.archived == record.archived
+        })
+        .ok_or_else(|| error(r, 409, git_error::BASE_CHANGED))
 }
 
 #[cfg(test)]

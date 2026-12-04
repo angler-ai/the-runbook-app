@@ -122,6 +122,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/docs/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a release documentation page
+         * @description Returns Markdown for a page or the first matching heading and its subsections. Use the path returned by search. Requires an authenticated session or a live personal or service token. No additional scopes required.
+         */
+        get: operations["get_v1_docs_read"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search the release documentation
+         * @description Returns up to ten hits in rank order. Use a result's path to read the page. Requires an authenticated session or a live personal or service token. No additional scopes required.
+         */
+        get: operations["get_v1_docs_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/executions/{exe}": {
         parameters: {
             query?: never;
@@ -587,6 +627,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/git-publish-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read organization Git publish policy
+         * @description Current organization owner using a first-party browser session. Default is required at revision zero.
+         */
+        get: operations["get_v1_orgs__org__git-publish-policy"];
+        /**
+         * Set organization Git publish policy
+         * @description Current organization owner using a first-party browser session. Default is required at revision zero.
+         */
+        put: operations["put_v1_orgs__org__git-publish-policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/invitations": {
         parameters: {
             query?: never;
@@ -663,8 +727,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners. Any active member with runner:read.
-         * @description The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners. Any active member with runner:read.
+         * The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners with their advertised decision contract. Any active member with runner:read.
+         * @description The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners with their advertised decision contract. Any active member with runner:read.
          */
         get: operations["get_v1_orgs__org__runner"];
         put?: never;
@@ -704,8 +768,8 @@ export interface paths {
         };
         get?: never;
         /**
-         * Set which projects a runner group serves: {"all": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {"project_ids": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Audited. A human org owner or admin with runner:admin.
-         * @description Set which projects a runner group serves: {"all": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {"project_ids": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Audited. A human org owner or admin with runner:admin.
+         * Set which projects a runner group serves: {"all": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {"project_ids": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. A human org owner or admin with runner:admin may apply the change. An unrestricted agent credential sponsored by an owner or admin files an audited proposal for browser approval when blocked by fresh MFA.
+         * @description Set which projects a runner group serves: {"all": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {"project_ids": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. A human org owner or admin with runner:admin may apply the change. An unrestricted agent credential sponsored by an owner or admin files an audited proposal for browser approval when blocked by fresh MFA.
          */
         put: operations["put_v1_orgs__org__runner_groups__g__projects"];
         post?: never;
@@ -966,6 +1030,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{p}/git/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List CI work for the exact target
+         * @description Project-scoped service token and exact publishing target.
+         */
+        get: operations["get_v1_projects__p__git_proposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/git/proposals/{id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report CI intent or result for one proposal revision
+         * @description Project-scoped service token and exact publishing target.
+         */
+        post: operations["post_v1_projects__p__git_proposals__id__report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/git/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Git reviews */
+        get: operations["get_v1_projects__p__git_reviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/git/reviews/{batch}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the exact review summary and planned items */
+        get: operations["get_v1_projects__p__git_reviews__batch_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/git/reviews/{batch}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve or reject a whole Git review
+         * @description First-party browser session for a human project Editor or Admin with runbooks:publish. Approval publishes the entire batch.
+         */
+        post: operations["post_v1_projects__p__git_reviews__batch__decision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/git/reviews/{batch}/items/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one bounded diff from the captured baseline */
+        get: operations["get_v1_projects__p__git_reviews__batch__items__slug_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/git/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the project's persisted Git status */
+        get: operations["get_v1_projects__p__git_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{p}/members": {
         parameters: {
             query?: never;
@@ -1209,7 +1401,7 @@ export interface paths {
         put?: never;
         /**
          * Public authoring and catalog operation
-         * @description Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.
+         * @description Dry runs validate and require runbooks:read. Real pushes require runbooks:publish. Validated changes stage a review under required or publish under off. An unchanged folder under required records a receipt without staging. A known push replays its current disposition.
          */
         post: operations["post_v1_projects__p__sync"];
         delete?: never;
@@ -1477,7 +1669,7 @@ export interface paths {
         put?: never;
         /**
          * Public authoring and catalog operation
-         * @description Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.
+         * @description Detach a Git-managed runbook for local editing. Requires runbooks:publish. Idempotency-Key is optional. Supply it to replay the response to a successful detach.
          */
         post: operations["post_v1_runbooks__rb__detach"];
         delete?: never;
@@ -1508,6 +1700,44 @@ export interface paths {
          * @description Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.
          */
         patch: operations["patch_v1_runbooks__rb__draft"];
+        trace?: never;
+    };
+    "/v1/runbooks/{rb}/git/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or edit a proposal from verified source
+         * @description Use the draft ETag to add an app-owned draft, or the numbered version's source ETag for a managed edit or detached version. Use the proposal ETag to edit or replace an existing proposal.
+         */
+        post: operations["post_v1_runbooks__rb__git_proposals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runbooks/{rb}/git/proposals/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a proposal and its working source */
+        get: operations["get_v1_runbooks__rb__git_proposals__id_"];
+        put?: never;
+        post?: never;
+        /** Cancel an undelivered proposal */
+        delete: operations["delete_v1_runbooks__rb__git_proposals__id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/runbooks/{rb}/memory": {
@@ -1676,6 +1906,26 @@ export interface paths {
          * @description A runner event (runner.budget_threshold, runner.probe_succeeded, runner.secret_in_response, runner.binding_mismatch or runner.release_denied) with its data (at most 16 KiB), sent as a webhook to every project subscription of that event type in the organization. Internal runner.decision_cost and runner.task_cost reports reconcile settled decision leases and task claims with the step record instead.
          */
         post: operations["post_v1_runner_installs__ri__events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runner-installs/{ri}/group-project-proposals/{proposal}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply an approved group project proposal. Requires this install's directory token and a browser approval assertion signed by the core, bound to the proposal and the reviewed change. Replays of the same approved proposal have no effect.
+         * @description Apply an approved group project proposal. Requires this install's directory token and a browser approval assertion signed by the core, bound to the proposal and the reviewed change. Replays of the same approved proposal have no effect.
+         */
+        post: operations["post_v1_runner_installs__ri__group_project_proposals__proposal__apply"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3103,6 +3353,22 @@ export interface components {
             items: components["schemas"]["DirectoryUserView"][];
             next_cursor?: string | null;
         };
+        DirectoryPage_GitDetachedRunbookView: {
+            items: components["schemas"]["GitDetachedRunbookView"][];
+            next_cursor?: string | null;
+        };
+        DirectoryPage_GitProposalView: {
+            items: components["schemas"]["GitProposalView"][];
+            next_cursor?: string | null;
+        };
+        DirectoryPage_GitProposalWork: {
+            items: components["schemas"]["GitProposalWork"][];
+            next_cursor?: string | null;
+        };
+        DirectoryPage_GitReviewSummary: {
+            items: components["schemas"]["GitReviewSummary"][];
+            next_cursor?: string | null;
+        };
         DirectoryPage_InvitationView: {
             items: components["schemas"]["InvitationView"][];
             next_cursor?: string | null;
@@ -3404,6 +3670,243 @@ export interface components {
             code: string;
             message: string;
             path: string;
+        };
+        /** @description A stable audit identity. Never carries the caller's credential secret. */
+        GitActor: {
+            id: string;
+            kind: string;
+        };
+        GitBatchId: string;
+        GitDeliveryReceipt: {
+            delivered: components["schemas"]["GitDeliveryRevision"];
+            head_sha: string;
+            pull_request: components["schemas"]["GitPullRequest"];
+        };
+        GitDeliveryRevision: {
+            /** Format: uint64 */
+            revision: number;
+            source_digest: string;
+        };
+        GitDetachedRunbookView: {
+            archived: boolean;
+            last_import?: components["schemas"]["GitImportAnchor"] | null;
+            runbook_id: components["schemas"]["RunbookId"];
+            slug: string;
+        };
+        /** @description The exact raw Git import base, including imports that reused a numbered version. */
+        GitImportAnchor: {
+            branch?: string | null;
+            commit_sha?: string | null;
+            path: string;
+            source_digest: string;
+            target?: components["schemas"]["GitTarget"] | null;
+        };
+        GitItemId: string;
+        /**
+         * @description A trusted CI observation accompanying a successful push. The push's
+         *     target supplies the repository and base branch for this receipt.
+         */
+        GitMergeObservation: {
+            merge_sha: string;
+            proposal_id: components["schemas"]["GitProposalId"];
+            receipt: components["schemas"]["GitDeliveryReceipt"];
+        };
+        /** @description An accepted or published position as reported by CI. */
+        GitPositionView: {
+            /** Format: int64 */
+            accepted_at_ms: number;
+            batch_id: components["schemas"]["GitBatchId"];
+            branch?: string | null;
+            commit_sha?: string | null;
+        };
+        GitProposalId: string;
+        GitProposalReport: {
+            delivery: components["schemas"]["GitDeliveryRevision"];
+            /** @constant */
+            kind: "intent";
+        } | {
+            /** @constant */
+            kind: "delivered";
+            receipt: components["schemas"]["GitDeliveryReceipt"];
+        } | {
+            /** @constant */
+            kind: "closed";
+            pull_request: components["schemas"]["GitPullRequest"];
+        } | {
+            /** @constant */
+            kind: "failed";
+            message: string;
+        };
+        GitProposalReportRequest: {
+            report: components["schemas"]["GitProposalReport"];
+            /**
+             * Format: uint64
+             * @description Content revision this report observed, paired with If-Match for the
+             *     proposal row revision. An obsolete report must never clear delivery due.
+             */
+            revision: number;
+            target: components["schemas"]["GitTarget"];
+        };
+        GitProposalRequest: {
+            /**
+             * @description For edits, If-Match selects this proposal's row revision. Creation
+             *     uses the applicable draft or published source ETag.
+             */
+            proposal_id?: components["schemas"]["GitProposalId"] | null;
+            source: components["schemas"]["GitProposalSource"];
+            summary: string;
+            /**
+             * @description Explicitly replace a stale proposal while preserving its history.
+             *     If-Match selects the stale proposal's row revision in this case.
+             */
+            supersedes_proposal_id?: components["schemas"]["GitProposalId"] | null;
+        };
+        /**
+         * @description The caller selects the source. The server loads and verifies draft or
+         *     version bytes when the request identifies a saved source.
+         */
+        GitProposalSource: {
+            /** @constant */
+            kind: "managed";
+            source: string;
+        } | {
+            /** @constant */
+            kind: "draft";
+        } | {
+            /** @constant */
+            kind: "version";
+            version_id: components["schemas"]["VersionId"];
+        };
+        /** @enum {string} */
+        GitProposalState: "open" | "pr_opened" | "merged" | "closed" | "superseded";
+        GitProposalView: {
+            author: components["schemas"]["GitActor"];
+            base_version_id?: components["schemas"]["VersionId"] | null;
+            /** Format: int64 */
+            created_at_ms: number;
+            delivery_due: boolean;
+            delivery_error?: string | null;
+            delivery_intent?: components["schemas"]["GitDeliveryRevision"] | null;
+            git_base?: components["schemas"]["GitImportAnchor"] | null;
+            merge_sha?: string | null;
+            proposal_id: components["schemas"]["GitProposalId"];
+            receipt?: components["schemas"]["GitDeliveryReceipt"] | null;
+            /**
+             * Format: uint64
+             * @description Content revision. It increments when an author submits an edit.
+             */
+            revision: number;
+            /**
+             * Format: uint64
+             * @description CAS revision for If-Match. It also advances on CI reports.
+             */
+            row_revision: number;
+            runbook_id: components["schemas"]["RunbookId"];
+            slug: string;
+            source_digest: string;
+            state: components["schemas"]["GitProposalState"];
+            summary: string;
+            target: components["schemas"]["GitTarget"];
+            /** Format: int64 */
+            terminal_at_ms?: number | null;
+            /** Format: int64 */
+            updated_at_ms: number;
+        };
+        GitProposalWork: {
+            proposal: components["schemas"]["GitProposalView"];
+            /** @description Exact UTF-8 source the CI client may write at the current revision. */
+            source: string;
+        };
+        /** @enum {string} */
+        GitPublishMode: "required" | "off";
+        GitPublishPolicyRequest: {
+            mode: components["schemas"]["GitPublishMode"];
+        };
+        GitPublishPolicyView: {
+            mode: components["schemas"]["GitPublishMode"];
+            /**
+             * Format: uint64
+             * @description Revision zero is the effective policy for organizations without a row.
+             */
+            revision: number;
+        };
+        GitPullRequest: {
+            id: string;
+            url: string;
+        };
+        /** @enum {string} */
+        GitReviewDecision: "approve" | "reject";
+        GitReviewDecisionRequest: {
+            decision: components["schemas"]["GitReviewDecision"];
+            reason?: string | null;
+        };
+        GitReviewItemSummary: {
+            action: components["schemas"]["GitSyncAction"];
+            item_id: components["schemas"]["GitItemId"];
+            path?: string | null;
+            /** @description Present for an existing catalog identity or a published create. */
+            runbook_id?: components["schemas"]["RunbookId"] | null;
+            /** Format: uint32 */
+            runbook_version?: number | null;
+            runbook_version_id?: components["schemas"]["VersionId"] | null;
+            slug: string;
+            warnings: components["schemas"]["Diagnostic"][];
+        };
+        GitReviewItemView: {
+            baseline_source?: string | null;
+            item: components["schemas"]["GitReviewItemSummary"];
+            proposed_source?: string | null;
+            unified_diff: string;
+        };
+        GitReviewSummary: {
+            decided_by?: components["schemas"]["UserId"] | null;
+            disposition_reason?: string | null;
+            /** Format: uint32 */
+            item_count: number;
+            /** Format: uint64 */
+            policy_revision: number;
+            position: components["schemas"]["GitPositionView"];
+            project_id: components["schemas"]["ProjectId"];
+            review_url?: string | null;
+            /** Format: uint64 */
+            revision: number;
+            state: components["schemas"]["GitSyncState"];
+            submitted_by: components["schemas"]["GitActor"];
+            supersede_cause?: components["schemas"]["GitSupersedeCause"] | null;
+            target?: components["schemas"]["GitTarget"] | null;
+            /** Format: int64 */
+            terminal_at_ms?: number | null;
+        };
+        GitReviewView: {
+            /** @description True after body retention cleanup. The summary remains available. */
+            bodies_expired: boolean;
+            /** @description Whether the current request can decide this review. */
+            can_decide: boolean;
+            items: components["schemas"]["GitReviewItemSummary"][];
+            review: components["schemas"]["GitReviewSummary"];
+        };
+        GitStatusView: {
+            active_proposals: components["schemas"]["DirectoryPage_GitProposalView"];
+            detached_runbooks: components["schemas"]["DirectoryPage_GitDetachedRunbookView"];
+            last_accepted?: components["schemas"]["GitPositionView"] | null;
+            last_published?: components["schemas"]["GitPositionView"] | null;
+            pending_review?: components["schemas"]["GitReviewSummary"] | null;
+            target?: components["schemas"]["GitTarget"] | null;
+        };
+        /** @enum {string} */
+        GitSupersedeCause: "new_submission" | "policy_changed" | "catalog_changed";
+        /** @enum {string} */
+        GitSyncAction: "create" | "update" | "adopt" | "restore" | "archive" | "unchanged";
+        /** @enum {string} */
+        GitSyncState: "pending" | "published" | "rejected" | "superseded" | "unchanged";
+        /**
+         * @description An exact CI routing tuple. Root is the empty string. Other folders use
+         *     slash-separated Git-root-relative components without a trailing slash.
+         */
+        GitTarget: {
+            branch: string;
+            folder: string;
+            repository_key: string;
         };
         /**
          * @description The kind of grant: a step's capability, or one credential's release.
@@ -4123,6 +4626,10 @@ export interface components {
             kind: string;
         };
         RunnerGroupId: string;
+        /** @description Request-bound browser approval assertion, relayed by this runner installation. */
+        RunnerGroupProjectsApprovalRequest: {
+            assertion: string;
+        };
         /**
          * @description `PUT /v1/orgs/{org}/runner/groups/{g}/projects`: `{"all": true}` makes
          *     the group serve every project in the organization, including ones
@@ -4295,6 +4802,11 @@ export interface components {
         RunnerView: {
             /** Format: uint32 */
             capacity: number;
+            /**
+             * Format: uint32
+             * @description The supported decision contract advertised in the last heartbeat.
+             */
+            decision_contract?: number | null;
             group_id: components["schemas"]["RunnerGroupId"];
             id: components["schemas"]["RunnerId"];
             kind: components["schemas"]["RunnerKind"];
@@ -4828,10 +5340,7 @@ export interface components {
             /** @description The principal who started the replacing run (`user:…`, `service:…`). */
             started_by: string;
         };
-        /**
-         * @description One file of a Git sync: its path in the repository (reported back, never
-         *     stored) and its runbook source, whose `metadata.id` names the runbook.
-         */
+        /** @description One direct child of the submitted folder and its exact UTF-8 source. The source's metadata.id names the runbook. */
         SyncFile: {
             path: string;
             source: string;
@@ -4856,15 +5365,15 @@ export interface components {
              */
             dry_run?: boolean;
             files: components["schemas"]["SyncFile"][];
+            merge_observations?: components["schemas"]["GitMergeObservation"][];
             /** @description Archive this project's Git-managed runbooks that have no file here. */
             prune?: boolean;
+            retry_batch_id?: components["schemas"]["GitBatchId"] | null;
+            target?: components["schemas"]["GitTarget"] | null;
         };
         /** @description What a sync did (or, with `dry_run`, would do) to one runbook. */
         SyncRunbookView: {
-            /**
-             * @description `create`, `adopt` (a UI-authored runbook becomes Git-managed),
-             *     `update`, `unchanged` or `archive`.
-             */
+            /** @description create, adopt, update, restore, unchanged or archive */
             action: string;
             /** @description The file's path; absent for an archived runbook. */
             path?: string | null;
@@ -4872,7 +5381,7 @@ export interface components {
             runbook_id?: components["schemas"]["RunbookId"] | null;
             /**
              * Format: uint32
-             * @description The published version (absent on a dry run and for `archive`).
+             * @description Numbered version when a catalog result exists.
              */
             runbook_version?: number | null;
             runbook_version_id?: components["schemas"]["VersionId"] | null;
@@ -4881,10 +5390,14 @@ export interface components {
             warnings?: components["schemas"]["Diagnostic"][];
         };
         SyncView: {
+            batch_id?: components["schemas"]["GitBatchId"] | null;
             branch?: string | null;
             commit_sha?: string | null;
             dry_run: boolean;
+            review_url?: string | null;
             runbooks: components["schemas"]["SyncRunbookView"][];
+            /** @description Absent for dry runs and for responses from older servers. */
+            state?: components["schemas"]["GitSyncState"] | null;
         };
         /** @description LANG7: a person took over an agent task. */
         TakenOverView: {
@@ -5747,6 +6260,124 @@ export interface operations {
             };
             /** @description Stable problem details. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_docs_read: {
+        parameters: {
+            query: {
+                path: string;
+                /** @description Heading text (case-insensitive). */
+                section?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read a release documentation page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        markdown: string;
+                    };
+                };
+            };
+            /** @description Missing or invalid query parameter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing or invalid credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential's directory user is inactive. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The page or heading was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_docs_search: {
+        parameters: {
+            query: {
+                /** @description Search terms (at most 1024 UTF-8 bytes). Empty text returns no hits. */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search the release documentation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            path: string;
+                            snippet: string;
+                            title: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Missing or invalid query parameter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing or invalid credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential's directory user is inactive. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8078,6 +8709,166 @@ export interface operations {
             };
         };
     };
+    "get_v1_orgs__org__git-publish-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitPublishPolicyView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "put_v1_orgs__org__git-publish-policy": {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitPublishPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitPublishPolicyView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy, state, target, or expected base changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The supplied ETag has changed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid Git input. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing conditional or replay header. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_orgs__org__invitations: {
         parameters: {
             query?: {
@@ -8790,6 +9581,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Filed as a proposal for browser approval when an eligible agent write needs fresh MFA. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: date-time */
+                        expires_at: string;
+                        id: string;
+                    };
+                };
+            };
             /** @description No content */
             204: {
                 headers: {
@@ -10723,6 +11527,538 @@ export interface operations {
             };
         };
     };
+    get_v1_projects__p__git_proposals: {
+        parameters: {
+            query: {
+                limit?: number;
+                cursor?: string;
+                repository_key: string;
+                branch: string;
+                folder: string;
+            };
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryPage_GitProposalWork"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy, state, target, or expected base changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_projects__p__git_proposals__id__report: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                p: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitProposalReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProposalView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy, state, target, or expected base changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The supplied ETag has changed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid Git input. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing conditional or replay header. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_projects__p__git_reviews: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryPage_GitReviewSummary"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_projects__p__git_reviews__batch_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                batch: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitReviewView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_projects__p__git_reviews__batch__decision: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                p: string;
+                batch: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitReviewDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitReviewSummary"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy, state, target, or expected base changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The supplied ETag has changed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid Git input. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing conditional or replay header. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_projects__p__git_reviews__batch__items__slug_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                batch: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitReviewItemView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The terminal body has expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_projects__p__git_status: {
+        parameters: {
+            query?: {
+                proposal_limit?: number;
+                proposal_cursor?: string;
+                detached_limit?: number;
+                detached_cursor?: string;
+            };
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitStatusView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_projects__p__members: {
         parameters: {
             query?: {
@@ -12559,7 +13895,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Stable problem details and X-Request-ID. */
+            /** @description Git state or manifest conflict. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14592,8 +15928,8 @@ export interface operations {
     post_v1_runbooks__rb__detach: {
         parameters: {
             query?: never;
-            header: {
-                "Idempotency-Key": string;
+            header?: {
+                "Idempotency-Key"?: string;
             };
             path: {
                 rb: string;
@@ -15016,6 +16352,295 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    post_v1_runbooks__rb__git_proposals: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                rb: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProposalView"];
+                };
+            };
+            /** @description Created a new Git proposal. */
+            201: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProposalView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy, state, target, or expected base changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The supplied ETag has changed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid Git input. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing conditional or replay header. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_runbooks__rb__git_proposals__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rb: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProposalWork"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The terminal body has expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_v1_runbooks__rb__git_proposals__id_: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                rb: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped Git sync response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProposalView"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Permission or credential type required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown project or resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy, state, target, or expected base changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The terminal body has expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The supplied ETag has changed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid Git input. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing conditional or replay header. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Temporary storage failure. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };
@@ -15588,6 +17213,8 @@ export interface operations {
             /** @description Typed public response */
             200: {
                 headers: {
+                    /** @description Published source ETag for Git proposal creation. */
+                    ETag?: string;
                     "X-RateLimit-Limit"?: string;
                     "X-Request-ID"?: string;
                     [name: string]: unknown;
@@ -16092,6 +17719,76 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RunnerEventRequest"];
+            };
+        };
+        responses: {
+            /** @description No content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_runner_installs__ri__group_project_proposals__proposal__apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ri: string;
+                proposal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerGroupProjectsApprovalRequest"];
             };
         };
         responses: {
@@ -16900,6 +18597,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The runner accepted the write, for example as a proposal requiring browser approval. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
             /** @description Stable problem details. */
             401: {
                 headers: {
@@ -16985,6 +18693,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The runner accepted the write, for example as a proposal requiring browser approval. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
             };
             /** @description Stable problem details. */
             401: {
@@ -17072,6 +18791,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The runner accepted the write, for example as a proposal requiring browser approval. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
             /** @description Stable problem details. */
             401: {
                 headers: {
@@ -17157,6 +18887,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The runner accepted the write, for example as a proposal requiring browser approval. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
             };
             /** @description Stable problem details. */
             401: {

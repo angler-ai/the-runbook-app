@@ -110,7 +110,24 @@ mod native {
                 .map_err(|e| e.to_string())
         }
         fn get(&self, account: &str) -> Result<Option<String>, String> {
-            match entry(account)?.get_password() {
+            let entry = entry(account)?;
+            #[cfg(target_os = "macos")]
+            let password = std::thread::scope(|scope| {
+                let (done, wait) = std::sync::mpsc::channel::<()>();
+                scope.spawn(move || {
+                    if wait.recv_timeout(std::time::Duration::from_secs(1))
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        eprintln!("Waiting for Keychain access to your Runbook login (approve the macOS dialog)…");
+                    }
+                });
+                let password = entry.get_password();
+                drop(done);
+                password
+            });
+            #[cfg(not(target_os = "macos"))]
+            let password = entry.get_password();
+            match password {
                 Ok(secret) => Ok(Some(secret)),
                 Err(Error::NoEntry) => Ok(None),
                 Err(e) => Err(e.to_string()),

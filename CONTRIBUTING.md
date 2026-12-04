@@ -1,5 +1,12 @@
 # Contributing
 
+## Building the documentation bundle
+
+Building the server, Worker, or API crate requires Node.js 22 or newer on
+`PATH`. Cargo uses the same converter as the docs site to generate an
+embedded bundle from `site/src/content/docs`. The converter uses Node's
+standard library, and the running server needs only its compiled bundle.
+
 ## Licensing and the contributor agreement
 
 The Runbook is owned by Angler AI, Inc. and licensed in two parts

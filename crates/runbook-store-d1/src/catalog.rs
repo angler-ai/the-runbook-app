@@ -6,6 +6,9 @@
 //! Run summaries and assignments are written only by the derived-row
 //! applier (`applier.rs`); admission lives in `admission.rs`, run search in
 //! `search.rs`. Execution state itself is the ExecutionDO's (CF2).
+#[path = "git_sync.rs"]
+pub mod git_sync;
+
 use crate::sql::{Columns, D1, D1Error, Row, Statement, guard, json, prepare, uint};
 use runbook_core::{
     CommitResult, StoreError,
@@ -558,6 +561,17 @@ impl<D: D1> D1Catalog<D> {
         expected_revision: u64,
         prepared: PreparedPublication,
     ) -> Result<PublishedVersionView, StoreError> {
+        self.publish_revision_audited(id, expected_revision, prepared, None)
+            .await
+    }
+
+    pub async fn publish_revision_audited(
+        &self,
+        id: &RunbookId,
+        expected_revision: u64,
+        prepared: PreparedPublication,
+        principal: Option<&str>,
+    ) -> Result<PublishedVersionView, StoreError> {
         let mut stored = None;
         for _ in 0..PUBLISH_ATTEMPTS {
             let runbook = self.runbook_row(id).await?;
@@ -615,7 +629,7 @@ impl<D: D1> D1Catalog<D> {
             // C1: `runbook.published` commits with the version it reports.
             let event =
                 runbook_core::webhooks::published_event(id, &runbook.slug, &view, self.db.now_ms());
-            let statements = vec![
+            let mut statements = vec![
                 guard(
                     "catalog.draft_conflict",
                     "EXISTS (SELECT 1 FROM runbook WHERE runbook_id = ? AND draft_revision = ? \
@@ -634,6 +648,15 @@ impl<D: D1> D1Catalog<D> {
                 self.insert_version(id, &prepared, Some(number), None, None, &stored)?,
                 project_event(&self.scope, &event)?,
             ];
+            if let Some(principal) = principal {
+                let (kind, actor) = principal
+                    .split_once(':')
+                    .unwrap_or(("principal", principal));
+                statements.push(prepare("INSERT INTO git_audit(org_id,project_id,actor_kind,actor_id,action,runbook_id,occurred_at_ms)
+                    SELECT org_id,project_id,?,?,'detached_published',runbook_id,? FROM runbook
+                    WHERE org_id=? AND project_id=? AND runbook_id=? AND git_detached=1")
+                    .bind(kind).bind(actor).bind(self.db.now_ms()).bind(self.org()).bind(self.project()).bind(id.as_str()));
+            }
             match self.db.batch(statements).await {
                 Ok(_) => return Ok(view),
                 Err(D1Error::Guard(code)) if code == "catalog.publish_race" => {}
@@ -763,7 +786,7 @@ impl<D: D1> D1Catalog<D> {
         self.db
             .run(
                 prepare(
-                    "UPDATE runbook SET origin = 'ui' \
+                    "UPDATE runbook SET origin = 'ui', git_detached = 1 \
                      WHERE org_id = ? AND project_id = ? AND runbook_id = ? AND origin = 'git'",
                 )
                 .bind(self.org())
@@ -866,6 +889,56 @@ impl<D: D1> D1Catalog<D> {
             }
         };
         Ok(record.ok_or(StoreError::NotFound)?.view(id))
+    }
+
+    pub async fn numbered_snapshots(
+        &self,
+        selectors: &[runbook_core::catalog::NumberedSelector],
+    ) -> Result<
+        std::collections::BTreeMap<
+            runbook_core::catalog::NumberedSelector,
+            runbook_core::catalog::NumberedSnapshot,
+        >,
+        StoreError,
+    > {
+        use runbook_core::catalog::NumberedSnapshot;
+        let mut snapshots = std::collections::BTreeMap::new();
+        // Bound each JSON parameter, even when sources pin many distinct versions.
+        for selectors in selectors.chunks(1_000) {
+            let rows = self.db.all(prepare(
+                "WITH scope AS (SELECT ? AS org_id, ? AS project_id)
+                 SELECT r.runbook_id,j.value->>1,v.version_id,v.number,v.snapshot_digest,v.semantic_hash
+                 FROM scope JOIN json_each(?) j
+                 JOIN runbook r ON r.org_id=scope.org_id AND r.project_id=scope.project_id
+                    AND r.runbook_id=j.value->>0
+                 JOIN runbook_version v ON v.runbook_id=r.runbook_id AND v.number=COALESCE(j.value->>1,
+                    (SELECT max(number) FROM runbook_version WHERE runbook_id=r.runbook_id))"
+            ).bind(self.org()).bind(self.project()).bind(json(&selectors).map_err(err)?))
+                .await.map_err(err)?;
+            for row in rows {
+                let number = row.integer(3).map_err(err)?;
+                let selector = row.optional_integer(1).map_err(err)?;
+                let positive = |n| {
+                    u32::try_from(n)
+                        .ok()
+                        .and_then(NonZeroU32::new)
+                        .ok_or(StoreError::Backend("d1.invalid_version_number"))
+                };
+                snapshots.insert(
+                    (
+                        row.parse(0).map_err(err)?,
+                        selector.map(positive).transpose()?,
+                    ),
+                    NumberedSnapshot {
+                        version_id: row.parse(2).map_err(err)?,
+                        number: positive(number)?,
+                        digest: row.digest(4).map_err(err)?,
+                        semantic_hash: row.digest(5).map_err(err)?,
+                    },
+                );
+            }
+        }
+        Ok(snapshots)
     }
 
     pub async fn version_record(

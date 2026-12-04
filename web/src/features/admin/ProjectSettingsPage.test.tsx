@@ -138,3 +138,45 @@ describe('ProjectSettingsPage', () => {
     await waitFor(() => expect(revokedUser).toBe('usr_dev'));
   });
 });
+
+it('shows the last Git position, an open PR and detached runbooks', async () => {
+  tokenStore.set('trb_pat_admin');
+  setupHandlers();
+  server.use(
+    http.get('*/v1/projects/prj_1/git/status', () =>
+      HttpResponse.json({
+        last_accepted: { branch: 'main', commit_sha: 'c123456', accepted_at_ms: 0 },
+        active_proposals: {
+          items: [
+            {
+              proposal_id: 'proposal',
+              slug: 'deploy',
+              summary: 'Updated deploy',
+              revision: 2,
+              delivery_due: true,
+              receipt: {
+                pull_request: { id: '12', url: 'https://github.com/example/runbooks/pull/12' },
+              },
+            },
+            {
+              proposal_id: 'bad-link',
+              slug: 'malformed',
+              summary: 'Malformed link',
+              receipt: { pull_request: { id: '13', url: 'javascript:alert(1)' } },
+            },
+          ],
+        },
+        detached_runbooks: { items: [{ runbook_id: 'rb_detached', slug: 'local-deploy' }] },
+      }),
+    ),
+  );
+  renderPage();
+  expect(await screen.findByText(/main · c123456/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Pull request #12' })).toHaveAttribute(
+    'href',
+    'https://github.com/example/runbooks/pull/12',
+  );
+  expect(screen.queryByRole('link', { name: 'Pull request #13' })).toBeNull();
+  expect(screen.getByText('Revision 2 awaiting CI')).toBeVisible();
+  expect(screen.getByText('local-deploy')).toBeVisible();
+});

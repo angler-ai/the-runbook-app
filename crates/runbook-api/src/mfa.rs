@@ -255,6 +255,68 @@ async fn bearer_gate<B: Backends>(backends: &B, r: &mut Request) -> Option<Respo
     }
 }
 
+// The router runs the MFA gate first. For allowed requests, only group-project
+// changes need handling here because they are core routes; the proxy and
+// runner handle the other cases while preserving direct agent permissions.
+pub(crate) async fn runner_proposal<B: Backends>(
+    backends: &B,
+    r: &Request,
+    denied: Option<&Response>,
+) -> Option<Response> {
+    if denied.is_some_and(|response| {
+        !matches!(
+            response.body["code"].as_str(),
+            Some("auth.mfa_step_up" | "auth.mfa_token_replacement_required")
+        )
+    }) {
+        return None;
+    }
+    let record = match &r.credential {
+        Some(Credential::Session(s)) => s.principal.as_deref(),
+        Some(Credential::ResolvedBearer(_, record)) => Some(record.as_ref()),
+        _ => None,
+    }?;
+    if !matches!(
+        record.principal,
+        CredentialPrincipal::User {
+            actor: ActorKind::Agent,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let result = if denied.is_some()
+        && let Some(path) = crate::runner_proxy::proxied_path(&r.path)
+        && crate::runner_proxy::route_for(&r.method, &path).is_some_and(|route| route.mfa_proposal)
+    {
+        crate::runner_proxy::propose(backends, r, crate::runner_proxy::ProposalTarget::Proxied)
+            .await
+    } else if r.method == "PUT"
+        && let Some(params) = match_path(crate::runners::GROUP_PROJECTS, &r.path)
+    {
+        crate::runners::propose_group_projects(backends, r, record, &params).await
+    } else {
+        return None;
+    };
+    Some(match result {
+        Ok(response) => {
+            // Old runners do not have the proposal endpoint. Resource-level
+            // 404s from a current runner must reach the caller unchanged.
+            if denied.is_some()
+                && response.status == 404
+                && response.proxied.as_ref().is_some_and(|raw| {
+                    serde_json::from_slice::<serde_json::Value>(&raw.bytes)
+                        .is_ok_and(|body| body["error"]["code"] == "route.not_found")
+                })
+            {
+                return None;
+            }
+            response
+        }
+        Err((status, code)) => Response::error(status, code, &r.request_id),
+    })
+}
+
 pub(crate) async fn gate<B: Backends>(backends: &B, r: &mut Request) -> Option<Response> {
     let session = match &r.credential {
         Some(Credential::Session(session)) => session,
@@ -279,9 +341,6 @@ pub(crate) async fn gate<B: Backends>(backends: &B, r: &mut Request) -> Option<R
         Err(_) => return Some(Response::error(503, "storage.unavailable", &r.request_id)),
     };
     let sensitive = sensitive(&r.method, &r.path);
-    if sensitive && session.scopes.is_some() {
-        return Some(step_up(&r.request_id, policy));
-    }
     if session.scopes.is_none() && r.method == "GET" && r.path == MY_SECURITY {
         let mut view = security_view(session, policy, role, now);
         // The session's own sign-in identity: the account its security
@@ -315,6 +374,9 @@ pub(crate) async fn gate<B: Backends>(backends: &B, r: &mut Request) -> Option<R
         let mut response = Response::error(403, "auth.mfa_required", &r.request_id);
         response.body["security"] = view;
         return Some(response);
+    }
+    if sensitive && session.scopes.is_some() {
+        return Some(step_up(&r.request_id, policy));
     }
     let enrollment_unknown = session.mfa_enrolled.is_none();
     let unavailable = || Response::error(503, "auth.unavailable", &r.request_id);

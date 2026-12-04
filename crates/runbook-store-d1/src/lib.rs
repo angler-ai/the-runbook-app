@@ -82,6 +82,9 @@ pub(crate) const GUARD_CODES: &[&str] = &[
     "catalog.execution_scope_conflict",
     "catalog.draft_conflict",
     "catalog.publish_race",
+    "git_sync.directory_changed",
+    "git_sync.incomplete_plan",
+    "git_sync.policy_changed",
     "store.execution_exists",
     "bootstrap.already_initialized",
     "upload.limit_reached",
@@ -98,6 +101,7 @@ pub(crate) const GUARD_CODES: &[&str] = &[
     "runner.group_taken",
     "runner.invalid_stored_kind",
     "runner.group_kind_mismatch",
+    "runner.proposal_already_applied",
     "directory.group_unknown",
     "directory.project_not_allowed",
 ];

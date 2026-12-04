@@ -1,3 +1,4 @@
+import type { CredentialFile } from '@runbook/runner-shared/credential-source';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
@@ -205,6 +206,16 @@ export class KubernetesSandboxBackend {
     const exit_code = await this.api.exec(identity.name, SANDBOX_CONTAINER, [TRUSTED_HELPER, 'probe-kube'],
       { proxy_url: sandbox.listener.proxy_url, listener_secret: sandbox.listener.listener_secret }, () => {}, bounded);
     return { exit_code, stdout: '', stderr: '' };
+  }
+
+  async writeCredentialFile(sandbox: DockerSandbox, target: CredentialFile, value: string, signal: AbortSignal) {
+    const identity = this.identities.get(sandbox.network);
+    if (!identity || identity.uid !== sandbox.containerId) throw gone();
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    await this.checked(identity, bounded);
+    const exit = await this.api.exec(identity.name, SANDBOX_CONTAINER,
+      [TRUSTED_HELPER, 'secret-file-kube', target.file, target.mode ?? '0400'], { stdin: value }, () => {}, bounded);
+    if (exit !== 0) throw unavailable();
   }
 
   async exec(sandbox: DockerSandbox, request: ExecRequest, signal?: AbortSignal, setup = false): Promise<ExecResponse> {

@@ -98,7 +98,7 @@ async function pinSkills(directory: SkillDirectory | undefined, project: string,
 }
 
 export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directory?: SkillDirectory, archives?: ArchiveReader) {
-  return async ({ method, claims, body, target }: PublicRequest, projectId: string, id?: string, operation?: string, transaction?: pg.PoolClient) => {
+  return async ({ method, claims, body, target, proposeOnly }: PublicRequest, projectId: string, id?: string, operation?: string, transaction?: pg.PoolClient) => {
     const resource = { kind: 'agent', projectId } as const;
     if (method === 'GET') {
       if (authorize(claims, 'read', resource) !== 'allow') denied();
@@ -138,8 +138,15 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
 
     if ((operation === 'pause' && method === 'POST') || method === 'DELETE') {
       if (authorize(claims, 'operate', resource) !== 'allow') denied();
+      if (proposeOnly) {
+        const { rowCount } = await pool.query('SELECT 1 FROM agents WHERE id = $1 AND project_id = $2', [id, projectId]);
+        if (!rowCount) absent();
+        return { status: 202, body: await createProposal(pool, claims, {
+          kind: 'agent.change', targetType: 'agent', targetId: id ?? null, diff: { project_id: projectId, method },
+        }) };
+      }
       const state = method === 'DELETE' ? 'archived' : 'paused';
-      await withTransaction(pool, async (client) => {
+      const writeState = async (client: pg.PoolClient) => {
         const changed = await client.query('UPDATE agents SET status = $3, updated_at = now() WHERE id = $1 AND project_id = $2',
           [id, projectId, state]);
         if (!changed.rowCount) absent();
@@ -147,8 +154,9 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
           "INSERT INTO audit_log(id, actor, action, resource_type, resource_id) VALUES ($1,$2,$3,'agent',$4)",
           [randomUUID(), JSON.stringify({ kind: claims.principal, id: claims.user_id }), `agent.${state}`, id],
         );
-      });
-      await sync();
+      };
+      await (transaction ? writeState(transaction) : withTransaction(pool, writeState));
+      if (!transaction) await sync();
       return { status: 204 };
     }
 
@@ -161,7 +169,7 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
     const action = id && keys.every((key) => editableFields.includes(key)) ? 'edit' : 'widen';
     const access = authorize(claims, action, resource);
     if (access === 'deny') denied();
-    if (access === 'proposal') {
+    if (access === 'proposal' || proposeOnly) {
       return { status: 202, body: await createProposal(pool, claims, {
         kind: 'agent.change', targetType: 'agent', targetId: id ?? null, diff: { ...input, project_id: projectId },
       }) };
@@ -214,6 +222,17 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
       await checkProviderKind(client, group, config.profiles);
       await checkAnthropicVaultItems(client, group, config);
       const enabled = await checkEnvValues(client, claims, projectId, current?.config, config);
+      const proxyOnly = config.credentials.filter((item) => item.delivery === 'proxy' && item.env_value !== true)
+        .map(({ credential_id }) => credential_id);
+      if (proxyOnly.length) {
+        const { rowCount } = await client.query(
+          `SELECT 1 FROM credentials WHERE org_id = $1 AND id = ANY($2::text[]) AND storage = 'runbook'
+           AND type = 'secret' AND delivery ? 'proxy' AND deleted_at IS NULL AND status <> 'revoked'
+           AND (sharing->>'projects' = 'all' OR (sharing->'projects') ? $3)
+           AND COALESCE(config->'hosts', '[]'::jsonb) = '[]'::jsonb`, [claims.org_id, proxyOnly, projectId]);
+        if (rowCount) throw new HttpError(422, 'agent.hostless_secret_requires_value',
+          'a secret without hosts requires a project admin to enable real-value delivery into a sandbox variable or file');
+      }
       await applyEnvironment(client, claims.org_id, input, current?.config, config, action !== 'widen');
       config.egress = validateEgress(config.egress);
       let ceiling = current?.ceiling;

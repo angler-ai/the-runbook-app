@@ -185,11 +185,63 @@ export class Mail extends WorkerEntrypoint {
 }
 export default { fetch() { return Response.json(messages); } };`;
 
+// Wrap the actual bindings for one invocation. Pass the original prepared
+// statements to batch() so the binding receives its own native objects.
+const COUNT_STORAGE_WORKER = `
+import worker from './index.js';
+export * from './index.js';
+
+function wrap(target, instrument) {
+  return new Proxy(target, {
+    get(object, key) {
+      const value = Reflect.get(object, key, object);
+      if (key === 'constructor' || typeof value !== 'function') return value;
+      return (...args) => instrument(key, value.bind(object), args);
+    },
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    let statements = 0;
+    let r2 = 0;
+    const originals = new WeakMap();
+    function prepared(statement) {
+      const proxy = wrap(statement, (key, call, args) => {
+        if (key === 'bind') return prepared(call(...args));
+        statements++;
+        return call(...args);
+      });
+      originals.set(proxy, statement);
+      return proxy;
+    }
+    const db = wrap(env.DB, (key, call, args) => {
+      if (key === 'prepare') return prepared(call(...args));
+      if (key === 'batch') {
+        statements += args[0].length;
+        return call(args[0].map(statement => originals.get(statement)));
+      }
+      throw new Error('Unexpected D1 method: ' + key);
+    });
+    const bucket = binding => wrap(binding, (_key, call, args) => {
+      r2++;
+      return call(...args);
+    });
+    const countedEnv = { ...env, DB: db, BLOBS: bucket(env.BLOBS), USER_CONTENT: bucket(env.USER_CONTENT) };
+    const response = await new worker(ctx, countedEnv).fetch(request);
+    const measured = new Response(response.body, response);
+    measured.headers.set('x-test-d1-statements', String(statements));
+    measured.headers.set('x-test-r2-operations', String(r2));
+    return measured;
+  },
+};
+`;
+
 /**
  * `port`: also listen on 127.0.0.1:<port> for a real browser (MCP2's
  * Playwright test); `origin` must then be http://127.0.0.1:<port>.
  */
-export async function startSignInStack({ vars = {}, origin = 'https://runbook.test', port } = {}) {
+export async function startSignInStack({ vars = {}, origin = 'https://runbook.test', port, countStorage = false } = {}) {
   assertBuilt(testBuildDir);
   const authScript = join(root, '..', 'auth', 'dist', 'worker.mjs');
   if (!existsSync(authScript)) {
@@ -209,6 +261,11 @@ export async function startSignInStack({ vars = {}, origin = 'https://runbook.te
           name: API.name,
           modulesRoot: testBuildDir,
           modules: [
+            ...(countStorage ? [{
+              type: 'ESModule',
+              path: join(testBuildDir, 'count-storage.js'),
+              contents: COUNT_STORAGE_WORKER,
+            }] : []),
             { type: 'ESModule', path: join(testBuildDir, 'index.js') },
             { type: 'CompiledWasm', path: join(testBuildDir, 'index_bg.wasm') },
           ],

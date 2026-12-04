@@ -907,10 +907,10 @@ export class AnthropicVaultService {
   }
 }
 
-/** `secret` / `api-key` → `environment_variable`: limited to the credential's hosts, header-only unless the owner chose body too. */
+/** `secret` / `api-key` → `environment_variable`: limited to any listed hosts, header-only unless the owner chose body too. */
 export function environmentVariable(credential: Pick<CredentialRow, 'anthropic_secret_name' | 'anthropic_inject_body'>,
   hosts: string[], value: string): VaultCredentialAuth {
   return { type: 'environment_variable', secret_name: String(credential.anthropic_secret_name), secret_value: value,
-    networking: { type: 'limited', allowed_hosts: [...hosts] },
+    networking: hosts.length ? { type: 'limited', allowed_hosts: [...hosts] } : { type: 'unrestricted' },
     injection_location: { header: true, body: credential.anthropic_inject_body === true } };
 }

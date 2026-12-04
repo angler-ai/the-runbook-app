@@ -61,8 +61,9 @@ fn text(output: &Output) -> String {
 /// The test database's URL: the configured server URL with its name.
 fn url_for(name: &str) -> String {
     let base = std::env::var("DATABASE_URL").unwrap();
-    let (prefix, _) = base.rsplit_once('/').unwrap();
-    format!("{prefix}/{name}")
+    let mut url = url::Url::parse(&base).unwrap();
+    url.set_path(name);
+    url.into()
 }
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();

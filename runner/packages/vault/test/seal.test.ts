@@ -141,6 +141,21 @@ describe.skipIf(!hasTestDatabase)('vault seal', () => {
     expect(await h.vault.rewrapKeys()).toBe(0);
   });
 
+  it('round-trips a multiline hostless secret at 16 KiB and rejects larger values', async () => {
+    const secret = await insertCredential(h, { type: 'secret', config: {} });
+    const input = { credentialId: secret.id, field: 'value', bindingHash: secret.hash };
+    const value = 'first line\n' + 'é'.repeat(8186) + '\n';
+    expect(Buffer.byteLength(value)).toBe(16 * 1024);
+    const tooLarge = await h.call('POST', '/internal/seal', { blob: await seal(value + 'x', input) });
+    expect(tooLarge.json.error.code).toBe('seal.secret_too_large');
+    const stored = await h.call('POST', '/internal/seal', { blob: await seal(value, input) });
+    expect(stored.status).toBe(200);
+    expect(stored.text).not.toContain('first line');
+    const opened = await h.vault.secrets.openForRelease({ credentialId: secret.id });
+    expect(opened.binding.hosts).toEqual([]);
+    expect(opened.value.toString()).toBe(value);
+  });
+
   it('seal_then_store_round_trip', async () => {
     const res = await h.call('POST', '/internal/seal', { blob: await seal(SECRET_V1) });
     expect(res.status).toBe(200);

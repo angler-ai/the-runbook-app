@@ -354,6 +354,15 @@ async function overlayScenario(t, project) {
 }
 
 export async function scenario(t) {
+  const docs = await t.call('search release docs', 'GET', '/v1/docs/search', {}, {
+    query: { q: 'CLI reference' },
+  });
+  assert.equal(docs.body.items[0].path, 'reference/cli');
+  const doc = await t.call('read release docs', 'GET', '/v1/docs/read', {}, {
+    query: { path: 'reference/cli', section: 'Global options' },
+  });
+  assert.match(doc.body.markdown, /^## Global options\n/);
+
   const { org, project, user } = t;
   // The agent step is claimed with the project's service token (an agent).
   // ---- Discovery and the caller.
@@ -365,7 +374,7 @@ export async function scenario(t) {
   const runnerParams = {
     org, ri: 'ri_00000000000000000000000001', g: 'rg_00000000000000000000000001',
     sr: 'sr_00000000000000000000000001', agent_id: 'agt_1', path: 'runner/v1/groups',
-    project_id: project, name: 'checks', credential_id: 'oauth_fixture',
+    project_id: project, name: 'checks', credential_id: 'oauth_fixture', proposal: 'fixture-proposal',
   };
   for (const [method, path] of [
     ['GET', '/v1/orgs/{org}/runner'],
@@ -376,6 +385,7 @@ export async function scenario(t) {
     ['POST', '/v1/runner-installs/register'],
     ['POST', '/v1/runner-installs/{ri}/runners'],
     ['POST', '/v1/runner-installs/{ri}/heartbeat'],
+    ['POST', '/v1/runner-installs/{ri}/group-project-proposals/{proposal}/apply'],
     ['GET', '/v1/runner-installs/{ri}/groups'],
     ['PUT', '/v1/runner-installs/{ri}/agents/{agent_id}'],
     ['DELETE', '/v1/runner-installs/{ri}/agents/{agent_id}'],

@@ -14,15 +14,17 @@ use runbook_model::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod context;
+mod git_sync;
 mod reads;
 mod sync;
 pub use context::validate;
 use context::*;
 type Error = Response;
 pub fn recognizes(path: &str) -> bool {
-    AUTHORING_ROUTES
-        .iter()
-        .any(|route| crate::directory::match_path(route.path, path).is_some())
+    git_sync::recognizes_new(path)
+        || AUTHORING_ROUTES
+            .iter()
+            .any(|route| crate::directory::match_path(route.path, path).is_some())
 }
 #[derive(Clone, Debug)]
 pub struct AuthoringLimits {
@@ -44,6 +46,8 @@ pub struct AuthoringService<D, C, F> {
     pub factory: F,
     pub limits: AuthoringLimits,
 }
+pub(crate) use git_sync::handles as handles_git;
+
 impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringService<D, C, F> {
     pub fn new(directory: D, credentials: C, factory: F, limits: AuthoringLimits) -> Self {
         Self {
@@ -54,14 +58,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         }
     }
     pub async fn handle(&self, r: Request) -> Response {
-        match self.dispatch(&r).await {
-            Ok(v) => {
-                let mut response = Response::json(v.status, v.body, &r.request_id);
-                response.etag = v.etag;
-                response
-            }
-            Err(e) => e,
-        }
+        render(&r, self.dispatch(&r).await)
     }
     async fn dispatch(&self, r: &Request) -> Result<StoredResponse, Error> {
         let (route, p) = AUTHORING_ROUTES
@@ -79,42 +76,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 }
             })?;
         for _ in 0..4 {
-            let record = r.credential_record(&self.credentials).await.map_err(|e| {
-                let (status, code) = e.status();
-                error(r, status, code)
-            })?;
-            if record.revoked_at.is_some() {
-                return Err(error(r, 401, "auth.invalid_credential"));
-            }
-            let s = self
-                .directory
-                .snapshot(&record.org_id)
-                .await
-                .map_err(|_| error(r, 503, "storage.unavailable"))?;
-            let now = self
-                .directory
-                .current_time_ms()
-                .await
-                .map_err(|_| error(r, 503, "storage.unavailable"))?;
-            if record.expires_at.is_some_and(|expiry| expiry <= now) {
-                return Err(error(r, 401, "auth.invalid_credential"));
-            }
-            let rb = p.get("rb").map(|v| parse_id(r, v)).transpose()?;
-            let project = if let Some(v) = p.get("p") {
-                Some(resolve_project(r, &s, v)?)
-            } else if let Some(rb) = &rb {
-                Some(
-                    self.factory
-                        .project_for_runbook(&s.org_id, rb)
-                        .await
-                        .map_err(|e| store_error(r, e))?
-                        .ok_or_else(|| error(r, 404, "resource.not_found"))?,
-                )
-            } else if let Some(v) = r.body.get("project").and_then(Value::as_str) {
-                Some(resolve_project(r, &s, v)?)
-            } else {
-                None
-            };
+            let (record, s, now) = self.authenticate(r).await?;
+            let (rb, project) = self.tenant(r, &s, &p).await?;
             let scope = if route.path.contains("/skills") {
                 if r.method == "GET" {
                     Scope::SkillsRead
@@ -423,6 +386,58 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         }
         Err(error(r, 409, "directory.concurrent_change"))
     }
+    async fn authenticate(
+        &self,
+        r: &Request,
+    ) -> Result<(CredentialRecord, DirectorySnapshot, i64), Error> {
+        let record = r.credential_record(&self.credentials).await.map_err(|e| {
+            let (status, code) = e.status();
+            error(r, status, code)
+        })?;
+        if record.revoked_at.is_some() {
+            return Err(error(r, 401, "auth.invalid_credential"));
+        }
+        let s = self
+            .directory
+            .snapshot(&record.org_id)
+            .await
+            .map_err(|_| error(r, 503, "storage.unavailable"))?;
+        let now = self
+            .directory
+            .current_time_ms()
+            .await
+            .map_err(|_| error(r, 503, "storage.unavailable"))?;
+        if record.expires_at.is_some_and(|expiry| expiry <= now) {
+            return Err(error(r, 401, "auth.invalid_credential"));
+        }
+        Ok((record, s, now))
+    }
+
+    async fn tenant(
+        &self,
+        r: &Request,
+        s: &DirectorySnapshot,
+        p: &BTreeMap<String, String>,
+    ) -> Result<(Option<RunbookId>, Option<ProjectId>), Error> {
+        let rb = p.get("rb").map(|v| parse_id(r, v)).transpose()?;
+        let project = if let Some(v) = p.get("p") {
+            Some(resolve_project(r, s, v)?)
+        } else if let Some(rb) = &rb {
+            Some(
+                self.factory
+                    .project_for_runbook(&s.org_id, rb)
+                    .await
+                    .map_err(|e| store_error(r, e))?
+                    .ok_or_else(|| error(r, 404, "resource.not_found"))?,
+            )
+        } else if let Some(v) = r.body.get("project").and_then(Value::as_str) {
+            Some(resolve_project(r, s, v)?)
+        } else {
+            None
+        };
+        Ok((rb, project))
+    }
+
     fn source_limit(&self, r: &Request, source: &str) -> Result<(), Error> {
         if source.len()
             > self
@@ -434,6 +449,16 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         } else {
             Ok(())
         }
+    }
+}
+fn render(r: &Request, result: Result<StoredResponse, Error>) -> Response {
+    match result {
+        Ok(v) => {
+            let mut response = Response::json(v.status, v.body, &r.request_id);
+            response.etag = v.etag;
+            response
+        }
+        Err(e) => e,
     }
 }
 fn error(r: &Request, status: u16, code: &str) -> Error {

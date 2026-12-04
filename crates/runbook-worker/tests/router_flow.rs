@@ -3639,3 +3639,483 @@ fn an_activation_at_the_default_budget_closes_the_run_at_its_ceiling() {
     let (exe, view) = start_sets(&f, pat, &project, &source);
     assert_closed_at_activation(&f, &exe, &view, 20, 12 * 1024 * 1024);
 }
+
+#[test]
+fn git_review_atomic_promotion_replay_and_r2_retention() {
+    use runbook_api::backends::Backends;
+    use runbook_core::{
+        directory::DirectoryStore, directory_operations::RequestReplay, git_sync::*,
+    };
+    use runbook_model::*;
+    use runbook_store_conformance::git_sync as fixture;
+    use runbook_store_d1::{D1, prepare, sql::Columns};
+
+    let f = Fixture::new();
+    let owner = bootstrapped(&f);
+    let scope = TenantScope {
+        org_id: owner.org_id.clone(),
+        project_id: owner.project_id,
+    };
+    let factory = f.router.backends.authoring();
+    let store = factory.git_scoped(scope.clone());
+    let context = GitMutationContext {
+        directory_revision: run(f.router.backends.directory().snapshot(&scope.org_id))
+            .unwrap()
+            .revision,
+        actor: GitActor {
+            kind: "user".into(),
+            id: owner.user_id.to_string(),
+        },
+        now_ms: START_MS,
+    };
+    let replay = |operation: &str| RequestReplay {
+        principal: owner.user_id.to_string(),
+        operation: operation.into(),
+        key: "git-key".into(),
+        payload: json!({"operation": operation}),
+    };
+    let push = GitProjectCommand::Submit {
+        submission: fixture::submission(&fixture::request()),
+        plan: Some(Box::new(fixture::create_plan(0))),
+    };
+    run(store.commit_git(context.clone(), replay("push"), push)).unwrap();
+    run(fixture::assert_staged_create(&store));
+    assert_eq!(
+        f.host
+            .blobs
+            .keys()
+            .iter()
+            .filter(|key| key.contains("git-gsb_"))
+            .count(),
+        1
+    );
+
+    // In workerd an error inside db.batch aborts all of its statements.
+    // Fail after the version and outbox writes, before the replay receipt.
+    f.host
+        .d1
+        .execute_script(
+            "CREATE TRIGGER fail_git_promotion BEFORE INSERT ON git_audit
+        WHEN NEW.action='published' BEGIN SELECT RAISE(ABORT,'injected'); END;",
+        )
+        .unwrap();
+    let decision = GitProjectCommand::Decide {
+        batch_id: fixture::BATCH.parse().unwrap(),
+        expected_revision: 1,
+        approver: owner.user_id.clone(),
+        decision: GitReviewDecisionRequest {
+            decision: GitReviewDecision::Approve,
+            reason: None,
+        },
+    };
+    assert_eq!(
+        run(store.commit_git(context.clone(), replay("decide"), decision.clone())),
+        Err(GitStoreError::Unavailable)
+    );
+    run(fixture::assert_staged_create(&store));
+    let count = |sql| {
+        run(f.host.d1.all(prepare(sql))).unwrap()[0]
+            .integer(0)
+            .unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM runbook_version"), 0);
+    assert_eq!(count("SELECT count(*) FROM project_event_outbox"), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM git_audit WHERE action IN ('approved','published')"),
+        0
+    );
+    f.host
+        .d1
+        .execute_script("DROP TRIGGER fail_git_promotion")
+        .unwrap();
+
+    let result =
+        run(store.commit_git(context.clone(), replay("decide"), decision.clone())).unwrap();
+    assert_eq!(
+        run(store.commit_git(context, replay("decide"), decision)).unwrap(),
+        result
+    );
+    run(fixture::assert_published_create(&store));
+    assert_eq!(count("SELECT count(*) FROM project_event_outbox"), 1);
+    assert_eq!(
+        count("SELECT count(*) FROM git_audit WHERE action IN ('approved','published')"),
+        2
+    );
+    let id = fixture::RUNBOOK.parse().unwrap();
+    let anchor = run(store.git_catalog_facts(&id))
+        .unwrap()
+        .last_import
+        .unwrap();
+    let expires = START_MS + GIT_TERMINAL_BODY_RETENTION_MS;
+    run(runbook_worker::cron::replay_pass(
+        &f.router.backends,
+        expires - 1,
+    ))
+    .unwrap();
+    assert_eq!(
+        f.host
+            .blobs
+            .keys()
+            .iter()
+            .filter(|key| key.contains("git-gsb_"))
+            .count(),
+        1
+    );
+    run(runbook_worker::cron::replay_pass(
+        &f.router.backends,
+        expires,
+    ))
+    .unwrap();
+    assert_eq!(
+        f.host
+            .blobs
+            .keys()
+            .iter()
+            .filter(|key| key.contains("git-gsb_"))
+            .count(),
+        0
+    );
+    assert_eq!(
+        run(store.git_import_source(&anchor)).unwrap(),
+        fixture::SOURCE
+    );
+    assert_eq!(
+        run(store.git_review_item(&fixture::BATCH.parse().unwrap(), "check")),
+        Err(GitStoreError::BodiesExpired)
+    );
+    run(fixture::assert_published_create(&store));
+}
+
+#[test]
+fn git_intake_caps_are_checked_before_d1_or_r2_mutation() {
+    use runbook_api::backends::Backends;
+    use runbook_core::{
+        authoring::AuthoringStore, directory::DirectoryStore, directory_operations::RequestReplay,
+        git_sync::*,
+    };
+    use runbook_model::*;
+    use runbook_store_conformance::git_sync as fixture;
+
+    let f = Fixture::new();
+    let owner = bootstrapped(&f);
+    let scope = TenantScope {
+        org_id: owner.org_id.clone(),
+        project_id: owner.project_id,
+    };
+    let factory = f.router.backends.authoring();
+    let store = factory.git_scoped(scope.clone());
+    let revision = run(f.router.backends.directory().snapshot(&scope.org_id))
+        .unwrap()
+        .revision;
+    let context = GitMutationContext {
+        directory_revision: revision,
+        actor: GitActor {
+            kind: "human".into(),
+            id: owner.user_id.to_string(),
+        },
+        now_ms: START_MS,
+    };
+    let replay = |key: &str| RequestReplay {
+        principal: owner.user_id.to_string(),
+        operation: "push".into(),
+        key: key.into(),
+        payload: json!({"key":key}),
+    };
+    let submission = fixture::submission(&fixture::request());
+    let mut oversize = fixture::create_plan(0);
+    oversize.items = vec![oversize.items[0].clone(); GIT_SYNC_MAX_ITEMS + 1];
+    let ops = f.host.blobs.operations();
+    assert_eq!(
+        run(store.commit_git(
+            context.clone(),
+            replay("too-many"),
+            GitProjectCommand::Submit {
+                submission: submission.clone(),
+                plan: Some(Box::new(oversize)),
+            }
+        )),
+        Err(GitStoreError::Invalid(git_error::ITEM_LIMIT))
+    );
+    let mut oversize = fixture::create_plan(0);
+    oversize.items[0].publication.as_mut().unwrap().source =
+        "x".repeat(GIT_SYNC_MAX_SOURCE_BYTES + 1);
+    assert_eq!(
+        run(store.commit_git(
+            context.clone(),
+            replay("too-large"),
+            GitProjectCommand::Submit {
+                submission,
+                plan: Some(Box::new(oversize)),
+            }
+        )),
+        Err(GitStoreError::Invalid(git_error::SOURCE_LIMIT))
+    );
+    assert_eq!(f.host.blobs.operations(), ops);
+    assert!(
+        run(store.git_status(&GitStatusQuery::default()))
+            .unwrap()
+            .last_accepted
+            .is_none()
+    );
+
+    let mut req = fixture::request();
+    let mut plan = fixture::create_plan(0);
+    req.files.clear();
+    plan.items.clear();
+    plan.baseline.slugs.clear();
+    let mut bytes = 0;
+    for i in 0..GIT_SYNC_MAX_ITEMS {
+        let slug = format!("check-{i}");
+        let id = runbook_api::backends::encode_id(
+            "",
+            START_MS,
+            (i as u128).to_be_bytes()[6..].try_into().unwrap(),
+        )
+        .unwrap();
+        let path = format!("{slug}.yaml");
+        let mut source = fixture::SOURCE.replace("id: check", &format!("id: {slug}"));
+        let remaining = GIT_SYNC_MAX_ITEMS - i;
+        let desired = (GIT_SYNC_MAX_SOURCE_BYTES - bytes) / remaining;
+        source.push('#');
+        source.extend(std::iter::repeat_n('x', desired - source.len()));
+        bytes += source.len();
+        let publication = runbook_core::publish::prepare(
+            &slug,
+            &source,
+            &Default::default(),
+            format!("rbv_{id}").parse().unwrap(),
+        )
+        .unwrap();
+        req.files.push(SyncFile {
+            path: path.clone(),
+            source,
+        });
+        plan.baseline.slugs.insert(slug.clone(), None);
+        plan.items.push(GitPlannedItem {
+            item_id: format!("gsi_{id}").parse().unwrap(),
+            slug,
+            path: Some(path),
+            action: GitSyncAction::Create,
+            runbook_id: format!("rb_{id}").parse().unwrap(),
+            publication: Some(Box::new(publication)),
+            baseline_source: None,
+        });
+    }
+    assert_eq!(bytes, GIT_SYNC_MAX_SOURCE_BYTES);
+    let batch_id = plan.batch_id.clone();
+    run(store.commit_git(
+        context.clone(),
+        replay("at-limit"),
+        GitProjectCommand::Submit {
+            submission: fixture::submission(&req),
+            plan: Some(Box::new(plan)),
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        run(store.git_review(&batch_id)).unwrap().items.len(),
+        GIT_SYNC_MAX_ITEMS
+    );
+    let result = run(store.commit_git(
+        context,
+        replay("approve-limit"),
+        GitProjectCommand::Decide {
+            batch_id,
+            expected_revision: 1,
+            approver: owner.user_id.clone(),
+            decision: GitReviewDecisionRequest {
+                decision: GitReviewDecision::Approve,
+                reason: None,
+            },
+        },
+    ))
+    .unwrap();
+    assert!(matches!(result, GitCommitResult::Committed(_)));
+    let first = run(store.runbook_by_slug("check-0")).unwrap().unwrap();
+    assert_eq!(
+        run(store.version_data(&first.runbook_id, None))
+            .unwrap()
+            .number
+            .unwrap()
+            .get(),
+        1
+    );
+}
+
+#[test]
+fn git_identical_push_replans_stale_pending_reviews() {
+    use runbook_api::backends::Backends;
+    use runbook_core::{directory::DirectoryStore, git_sync::*};
+    let f = Fixture::new();
+    let owner = bootstrapped(&f);
+    let scope = TenantScope {
+        org_id: owner.org_id,
+        project_id: owner.project_id,
+    };
+    let factory = f.router.backends.authoring();
+    let store = factory.git_scoped(scope.clone());
+    let context = GitMutationContext {
+        directory_revision: run(f.router.backends.directory().snapshot(&scope.org_id))
+            .unwrap()
+            .revision,
+        actor: runbook_model::GitActor {
+            kind: "human".into(),
+            id: owner.user_id.to_string(),
+        },
+        now_ms: START_MS,
+    };
+    run(
+        runbook_store_conformance::git_sync::assert_stale_push_resubmits(
+            &factory,
+            &store,
+            &scope.org_id,
+            &context,
+        ),
+    );
+}
+
+#[test]
+fn git_push_statement_budget_with_existing_runbooks() {
+    let f = Fixture::new();
+    let out = bootstrapped(&f);
+    let pat = out.personal_token.as_str();
+    let path = format!("/v1/projects/{}/sync", out.project_id);
+    let files = |count| {
+        (0..count)
+            .map(|i| {
+                let slug = format!("check-{i}");
+                let source = runbook_store_conformance::git_sync::SOURCE
+                    .replace("id: check", &format!("id: {slug}"));
+                json!({"path":format!("{slug}.yaml"), "source":source})
+            })
+            .collect::<Vec<_>>()
+    };
+    let push = |count, commit: &str| {
+        let before = f.host.d1.statements_run();
+        let response = f.call(
+            pat,
+            "POST",
+            &path,
+            json!({
+                "files":files(count), "commit_sha":commit, "branch":"main"
+            }),
+            Some(commit),
+            None,
+        );
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        (response.body, f.host.d1.statements_run() - before)
+    };
+    let body = push(500, "first").0;
+    assert_eq!(body["state"], "pending");
+    use runbook_api::backends::Backends;
+    use runbook_core::{
+        directory::DirectoryStore, directory_operations::RequestReplay, git_sync::*,
+    };
+    use runbook_model::*;
+    let store = f.router.backends.authoring().git_scoped(TenantScope {
+        org_id: out.org_id.clone(),
+        project_id: out.project_id,
+    });
+    let before = f.host.d1.statements_run();
+    run(store.commit_git(
+        GitMutationContext {
+            directory_revision: run(f.router.backends.directory().snapshot(&out.org_id))
+                .unwrap()
+                .revision,
+            actor: GitActor {
+                kind: "human".into(),
+                id: out.user_id.to_string(),
+            },
+            now_ms: START_MS,
+        },
+        RequestReplay {
+            principal: out.user_id.to_string(),
+            operation: "approve".into(),
+            key: "first".into(),
+            payload: Value::Null,
+        },
+        GitProjectCommand::Decide {
+            batch_id: body["batch_id"].as_str().unwrap().parse().unwrap(),
+            expected_revision: 1,
+            approver: out.user_id,
+            decision: GitReviewDecisionRequest {
+                decision: GitReviewDecision::Approve,
+                reason: None,
+            },
+        },
+    ))
+    .unwrap();
+    let approval = f.host.d1.statements_run() - before;
+    use runbook_core::authoring::AuthoringStore;
+    let ids: Vec<_> = run(store.catalog_runbooks())
+        .unwrap()
+        .into_iter()
+        .map(|record| record.runbook_id)
+        .collect();
+    let before = f.host.d1.statements_run();
+    assert_eq!(run(store.git_folder_baseline(&ids)).unwrap().len(), 500);
+    let baseline_cost = f.host.d1.statements_run() - before;
+    assert_eq!(baseline_cost, 2);
+    let (small, small_cost) = push(5, "small");
+    let (large, large_cost) = push(500, "large");
+    println!(
+        "D1 push with existing runbooks: {small_cost} statements for 5, {large_cost} for 500; 500-item approval: {approval}"
+    );
+    assert_eq!(small["state"], "unchanged");
+    assert_eq!(large["state"], "unchanged");
+    // Stage/receipt write chunks differ by count, while the planning reads
+    // must be constant. Leave room for a few size-bounded batch chunks.
+    assert!(large_cost <= small_cost + 30);
+    assert!(approval < 1000);
+    let before = f.host.d1.statements_run();
+    let dry = f.call(
+        pat,
+        "POST",
+        &path,
+        json!({"files":files(500), "dry_run":true}),
+        Some("dry-budget"),
+        None,
+    );
+    assert_eq!(dry.status, 200, "{}", dry.body);
+    assert!(
+        dry.body["runbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["action"] == "unchanged")
+    );
+    let dry_cost = f.host.d1.statements_run() - before;
+    println!("500-item baseline: {baseline_cost} statements; 500-item dry run: {dry_cost}");
+    assert!(dry_cost <= 35);
+}
+
+#[test]
+fn git_approval_revalidates_dependencies() {
+    use runbook_api::backends::Backends;
+    use runbook_core::{directory::DirectoryStore, git_sync::*};
+    let f = Fixture::new();
+    let owner = bootstrapped(&f);
+    let scope = TenantScope {
+        org_id: owner.org_id,
+        project_id: owner.project_id,
+    };
+    let directory = f.router.backends.directory();
+    let store = f.router.backends.authoring().git_scoped(scope.clone());
+    let context = GitMutationContext {
+        directory_revision: run(directory.snapshot(&scope.org_id)).unwrap().revision,
+        actor: runbook_model::GitActor {
+            kind: "human".into(),
+            id: owner.user_id.to_string(),
+        },
+        now_ms: START_MS,
+    };
+    run(
+        runbook_store_conformance::git_sync::assert_approval_revalidates_dependencies(
+            &store,
+            &directory,
+            &scope,
+            context,
+            &owner.user_id,
+        ),
+    );
+}

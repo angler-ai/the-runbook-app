@@ -36,6 +36,18 @@ pub fn is_runbook_id(value: &str) -> bool {
     value.starts_with("rb_")
 }
 
+pub fn search_docs_call(query: &str) -> HttpCall {
+    HttpCall::get("/v1/docs/search").query("q", query)
+}
+
+pub fn read_doc_call(path: &str, section: Option<&str>) -> HttpCall {
+    let call = HttpCall::get("/v1/docs/read").query("path", path);
+    match section {
+        Some(section) => call.query("section", section),
+        None => call,
+    }
+}
+
 pub async fn list_runbooks<B: AsyncBackend + ?Sized>(
     b: &mut B,
     project: &str,

@@ -56,14 +56,14 @@ fn describe_more(method: &str, path: &str) -> Describe {
             )],
         },
         ("GET", "/v1/orgs/{org}/runner") => Describe {
-            summary: "The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners. Any active member with runner:read.",
+            summary: "The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners with their advertised decision contract. Any active member with runner:read.",
             principal: "person",
             scopes: &["runner:read"],
             errors: &[],
         },
         ("PUT", "/v1/orgs/{org}/runner/groups/{g}/projects") => Describe {
-            summary: "Set which projects a runner group serves: {\"all\": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {\"project_ids\": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. Audited. A human org owner or admin with runner:admin.",
-            principal: "person",
+            summary: "Set which projects a runner group serves: {\"all\": true} for every project in the organization, including ones created later (the default for a group created when its first runner joins), or {\"project_ids\": [...]} for only those listed. Turning a project off stops new steps of its agents on this group; running steps finish. A human org owner or admin with runner:admin may apply the change. An unrestricted agent credential sponsored by an owner or admin files an audited proposal for browser approval when blocked by fresh MFA.",
+            principal: "person_or_agent",
             scopes: &["runner:admin"],
             errors: &[("422", &["request.invalid", "runner.project_unknown"])],
         },
@@ -95,6 +95,12 @@ fn describe_more(method: &str, path: &str) -> Describe {
             principal: "join_token",
             scopes: &[],
             errors: &[("409", &["runner.group_taken", "runner.group_kind_mismatch"])],
+        },
+        ("POST", runbook_model::APPLY_GROUP_PROJECTS) => Describe {
+            summary: "Apply an approved group project proposal. Requires this install's directory token and a browser approval assertion signed by the core, bound to the proposal and the reviewed change. Replays of the same approved proposal have no effect.",
+            principal: "directory_token",
+            scopes: &[],
+            errors: &[("422", &["request.invalid", "runner.project_unknown"])],
         },
         ("POST", "/v1/runner-installs/{ri}/heartbeat") => Describe {
             summary: "The control plane's heartbeat: group names, the install's release and each runner's status, running steps, capacity and release (a release replaces the one recorded at registration or join, so upgrades show; older runners omit it). The install is offline after 90 seconds without one.",
@@ -357,6 +363,22 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             None if route.status == 204 => json!({"description":"No content"}),
             None => json!({"description":"The runner's response, passed through"}),
         };
+        if route.path == "/v1/orgs/{org}/runner/groups/{g}/projects" {
+            op["responses"]["202"] = json!({
+                "description": "Filed as a proposal for browser approval when an eligible agent write needs fresh MFA.",
+                "content": {"application/json": {"schema": {
+                    "type": "object",
+                    "required": ["id", "expires_at"],
+                    "properties": {"id": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"}}
+                }}}
+            });
+        }
+        if route.path.contains("/proxy/") && route.method != "GET" {
+            op["responses"]["202"] = json!({
+                "description": "The runner accepted the write, for example as a proposal requiring browser approval.",
+                "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}
+            });
+        }
         if let Some(request) = route.request {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});
         }

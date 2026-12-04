@@ -26,6 +26,25 @@ export interface OAuthDiscoveryCandidate {
   registration_pending?: true;
 }
 
+export const MAX_GENERIC_SECRET_BYTES = 16 * 1024;
+
+export interface CredentialFile {
+  file: string;
+  mode?: '0400' | '0600';
+}
+
+export type EnvironmentCredential = string | (CredentialFile & { credential_id: string });
+
+export function environmentCredentialId(entry: EnvironmentCredential): string {
+  return typeof entry === 'string' ? entry : entry.credential_id;
+}
+
+export function isCredentialFile(entry: unknown): entry is CredentialFile {
+  const target = entry as Partial<CredentialFile> | null;
+  return typeof target?.file === 'string' && /^\/run\/secrets\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(target.file) &&
+    (target.mode === undefined || target.mode === '0400' || target.mode === '0600');
+}
+
 export const CREDENTIAL_ENV = {
   name_pattern: '^[A-Z_][A-Z0-9_]*$',
   max_name_length: 128,

@@ -17,12 +17,13 @@ use runbook_core::{
     directory_operations::DirectoryOperations,
     runners::RunnerStore,
     signing::{
-        JwtSigner, KeyPurpose, USER_ASSERTION_TTL_S, USER_TYP, UserAssertionClaims, body_hash,
+        GroupProjectsApproval, JwtSigner, KeyPurpose, USER_ASSERTION_TTL_S, USER_TYP,
+        UserAssertionClaims, body_hash,
     },
 };
 use runbook_model::{RunnerInstallId, RunnerInstallStatus};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// The CSRF header every proxied request carries, whatever its credential.
@@ -58,6 +59,8 @@ pub struct RunnerRoute {
     pub scope: Scope,
     pub sensitive: bool,
     pub mfa_reason: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mfa_proposal: bool,
     /// The route may answer with an event stream.
     #[serde(default, rename = "sse", skip_serializing_if = "std::ops::Not::not")]
     pub stream: bool,
@@ -147,6 +150,22 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
     }
 }
 
+const PROPOSAL_REQUEST: &str = "/runner/v1/proposal-requests";
+
+pub(crate) enum ProposalTarget<'a> {
+    Proxied,
+    GroupProjects(&'a RunnerInstallId, &'a GroupProjectsApproval),
+}
+
+/// An internal route is required so older runners fail closed on these writes.
+pub(crate) async fn propose<B: Backends>(
+    backends: &B,
+    r: &Request,
+    target: ProposalTarget<'_>,
+) -> Result<Response, Error> {
+    proxy_request(backends, r, false, Some(target)).await
+}
+
 type Error = (u16, &'static str);
 
 // Agent proposals are authorized without applying their changes. The approval
@@ -202,10 +221,38 @@ pub(crate) async fn proxy<B: Backends>(
     r: &Request,
     oauth_callback: bool,
 ) -> Result<Response, Error> {
-    let (install, target) = parse(&r.path).ok_or((404, "resource.not_found"))?;
+    proxy_request(backends, r, oauth_callback, None).await
+}
+
+async fn proxy_request<B: Backends>(
+    backends: &B,
+    r: &Request,
+    oauth_callback: bool,
+    proposal: Option<ProposalTarget<'_>>,
+) -> Result<Response, Error> {
+    let group = match proposal {
+        Some(ProposalTarget::GroupProjects(install, intent)) => Some((install, intent)),
+        _ => None,
+    };
+    let (install, runner_path) = if let Some((install, intent)) = group {
+        (
+            install.as_str(),
+            format!("/runner/v1/groups/{}/projects", intent.group),
+        )
+    } else {
+        let (install, target) = parse(&r.path).ok_or((404, "resource.not_found"))?;
+        (install, format!("/{target}"))
+    };
     let install: RunnerInstallId = install.parse().map_err(|_| (404, "resource.not_found"))?;
-    let runner_path = format!("/{target}");
-    let envelope: ProxyEnvelope = serde_json::from_value(r.body.clone()).unwrap_or_default();
+    let envelope: ProxyEnvelope = if let Some((_, intent)) = group {
+        ProxyEnvelope {
+            csrf: true,
+            query: None,
+            body: serde_json::to_value(&intent.change).map_err(|_| (422, "request.invalid"))?,
+        }
+    } else {
+        serde_json::from_value(r.body.clone()).unwrap_or_default()
+    };
     let caller = r
         .credential_record(&backends.credentials())
         .await
@@ -213,8 +260,14 @@ pub(crate) async fn proxy<B: Backends>(
     if !envelope.csrf {
         return Err((403, "auth.csrf"));
     }
-    let route = route_for(&r.method, &runner_path).ok_or((404, "runner.route_unknown"))?;
-    if route.core_only != oauth_callback {
+    let route = if group.is_some() {
+        // The original core route already checked scope, role and group ownership.
+        route_for("POST", PROPOSAL_REQUEST)
+    } else {
+        route_for(&r.method, &runner_path)
+    }
+    .ok_or((404, "runner.route_unknown"))?;
+    if group.is_none() && route.core_only != oauth_callback {
         return Err((404, "runner.route_unknown"));
     }
     let oauth_start =
@@ -255,7 +308,21 @@ pub(crate) async fn proxy<B: Backends>(
         }
         _ => None,
     };
-    if protected_write && browser_session.is_none() {
+    // These routes require a person for direct writes. Other eligible writes retain the runner's direct permissions.
+    let proposal = proposal.or_else(|| {
+        (actor.actor == ActorKind::Agent
+            && route.mfa_proposal
+            && (protected_write || route.path.starts_with("/runner/v1/anthropic/vaults")))
+        .then_some(ProposalTarget::Proxied)
+    });
+    if proposal.is_some()
+        && (actor.actor != ActorKind::Agent
+            || (group.is_none() && !route.mfa_proposal)
+            || envelope.query.is_some())
+    {
+        return Err((403, "auth.forbidden"));
+    }
+    if proposal.is_none() && protected_write && browser_session.is_none() {
         return Err((403, "auth.forbidden"));
     }
     let oauth_session = if oauth_start || oauth_callback || oauth_account_confirmation {
@@ -313,14 +380,77 @@ pub(crate) async fn proxy<B: Backends>(
     if status.status != RunnerInstallStatus::Online {
         return Err((503, "runner.offline"));
     }
-    let body = if envelope.body.is_null() {
-        vec![]
+    let approval_path = (r.method == "POST"
+        && route.path == "/runner/v1/proposals/{proposal_id}/approve")
+        .then(|| runner_path.strip_suffix("/approve"))
+        .flatten();
+    // A group project change can only be authorized from the core's filing
+    // record. Check the runner's view before issuing the approval assertion.
+    let mut group_projects_approval = None;
+    if let Some(path) = approval_path
+        && let Some(crate::Credential::Session(session)) = &r.credential
+        && caller.projects.is_none()
+        && caller.scopes.contains(&Scope::RunnerRead)
+        && matches!(
+            actor.org_role,
+            runbook_core::directory::OrgRole::Owner | runbook_core::directory::OrgRole::Admin
+        )
+    {
+        let read = Request {
+            method: "GET".into(),
+            path: format!("/v1/runners/{install}/proxy{path}"),
+            body: json!({"csrf": true, "body": null}),
+            credential: Some(crate::Credential::Session(session.clone())),
+            request_id: r.request_id.clone(),
+            new_id: r.new_id.clone(),
+            query: BTreeMap::new(),
+            idempotency_key: None,
+            if_match: None,
+            client_ip: r.client_ip.clone(),
+        };
+        let proposal_id = path.rsplit('/').next().ok_or((404, "resource.not_found"))?;
+        let intent = store
+            .group_projects_proposal(&install, proposal_id, backends.wall_clock_ms())
+            .await
+            .map_err(|e| e.status())?;
+        if let Ok(response) = Box::pin(proxy_request(backends, &read, false, None)).await
+            && response.status == 200
+            && let Some(raw) = response.proxied
+            && let Ok(view) = serde_json::from_slice::<Value>(&raw.bytes)
+        {
+            if view["status"] == "open" && (intent.is_some() || view["kind"] == "group.projects") {
+                let intent = intent.ok_or((409, "runner.proposal_unbound"))?;
+                if view["id"] != proposal_id
+                    || view["kind"] != "group.projects"
+                    || view["target_id"] != intent.group.as_str()
+                    || view["diff"] != json!(intent.change)
+                {
+                    return Err((409, "runner.proposal_mismatch"));
+                }
+                group_projects_approval = Some(intent);
+            }
+        } else if intent.is_some() {
+            return Err((409, "runner.proposal_mismatch"));
+        }
+    }
+    let (method, htu, body) = if proposal.is_some() {
+        let body = json!({"method": r.method, "path": runner_path, "body": envelope.body});
+        (
+            "POST".to_owned(),
+            PROPOSAL_REQUEST.to_owned(),
+            serde_json::to_vec(&body).map_err(|_| (422, "request.invalid"))?,
+        )
     } else {
-        serde_json::to_vec(&envelope.body).map_err(|_| (422, "request.invalid"))?
-    };
-    let htu = match envelope.query.as_deref().filter(|q| !q.is_empty()) {
-        Some(query) => format!("{runner_path}?{query}"),
-        None => runner_path.clone(),
+        let body = if envelope.body.is_null() {
+            vec![]
+        } else {
+            serde_json::to_vec(&envelope.body).map_err(|_| (422, "request.invalid"))?
+        };
+        let htu = match envelope.query.as_deref().filter(|q| !q.is_empty()) {
+            Some(query) => format!("{runner_path}?{query}"),
+            None => runner_path.clone(),
+        };
+        (r.method.clone(), htu, body)
     };
     let mut jti = [0u8; 16];
     backends
@@ -350,10 +480,26 @@ pub(crate) async fn proxy<B: Backends>(
     let claims = UserAssertionClaims {
         session_hash: if protected_write {
             browser_session
+        } else if let Some((hash, _)) = &oauth_session {
+            Some(hash.clone())
+        } else if matches!(
+            (r.method.as_str(), route.path.as_str()),
+            (
+                "POST" | "PATCH",
+                "/runner/v1/credentials"
+                    | "/runner/v1/credentials/{credential_id}"
+                    | "/runner/v1/credentials/{credential_id}/secrets/{field}"
+            ) | ("DELETE", "/runner/v1/credentials/{credential_id}")
+                | ("POST", "/runner/v1/credentials/{credential_id}/revoke")
+        ) {
+            // Credential policy can depend on the saved metadata, which only
+            // the vault knows. Forward proof of an interactive session.
+            browser_session
         } else {
-            oauth_session.as_ref().map(|(hash, _)| hash.clone())
+            None
         },
         fresh_mfa: oauth_session.as_ref().map(|(_, fresh)| *fresh),
+        group_projects_approval,
         iss: backends.origin(),
         aud: format!("runner:{install}"),
         jti: jti.iter().map(|b| format!("{b:02x}")).collect(),
@@ -370,7 +516,7 @@ pub(crate) async fn proxy<B: Backends>(
             .iter()
             .filter_map(|s| serde_json::to_value(s).ok()?.as_str().map(str::to_owned))
             .collect(),
-        htm: r.method.clone(),
+        htm: method.clone(),
         htu: htu.clone(),
         bh: body_hash(&body),
     };
@@ -389,7 +535,7 @@ pub(crate) async fn proxy<B: Backends>(
     let answer = backends
         .runner_fetch(RunnerHttpRequest {
             url: format!("{}{htu}", record.url.trim_end_matches('/')),
-            method: r.method.clone(),
+            method,
             headers,
             body,
         })
@@ -402,9 +548,9 @@ pub(crate) async fn proxy<B: Backends>(
             _ => (502, "runner.unreachable"),
         })?;
     if oauth_start && (200..300).contains(&answer.status) {
-        let id = target
+        let id = runner_path
             .split('/')
-            .nth(3)
+            .nth(4)
             .ok_or((502, "runner.bad_response"))?;
         return crate::runner_oauth::start_response(
             answer,

@@ -1,3 +1,4 @@
+import { environmentCredentialId } from '../../../../runner/packages/shared/src/credential-source';
 import { useState } from 'react';
 import { Button } from '../../ui/primitives/button';
 import { Input, fieldClasses } from '../../ui/primitives/input';
@@ -49,7 +50,11 @@ export function TemplateForm({
   const environment = environments.find((item) =>
     environmentId ? item.id === environmentId : item.is_default,
   );
-  const required = [...new Set(Object.values(environment?.credential_env ?? {}))];
+  const mappings = Object.values(environment?.credential_env ?? {});
+  const required = [...new Set(mappings.map(environmentCredentialId))];
+  const fileCredentials = new Set(
+    mappings.filter((entry) => typeof entry !== 'string').map(environmentCredentialId),
+  );
   const available = credentials.filter(
     (item) => required.includes(item.id) && item.delivery.includes('proxy'),
   );
@@ -69,6 +74,7 @@ export function TemplateForm({
           validateAgentName(name);
           if (!fields.get('group')) throw new FieldError('group', 'Runner group must be selected.');
           const grants = fields.getAll('environment-credential');
+          const values = fields.getAll('environment-credential-value');
           if (required.some((id) => !available.some((item) => item.id === id)))
             throw new FieldError(
               'environment',
@@ -90,7 +96,11 @@ export function TemplateForm({
             name,
             ...(environmentId && { environment_id: environmentId }),
             ...(required.length && {
-              credentials: required.map((credential_id) => ({ credential_id, delivery: 'proxy' })),
+              credentials: required.map((credential_id) => ({
+                credential_id,
+                delivery: 'proxy',
+                ...(values.includes(credential_id) && { env_value: true }),
+              })),
             }),
             group_id: fields.get('group'),
             profiles: profile ? [profile] : [],
@@ -163,17 +173,37 @@ export function TemplateForm({
         {available.length > 0 && (
           <fieldset key={environmentId} className="grid gap-2">
             <legend className="mb-2 text-sm font-medium">Required proxy credentials</legend>
-            {available.map((item) => (
-              <label key={item.id} className="flex gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  name="environment-credential"
-                  className="accent-accent"
-                  value={item.id}
-                />{' '}
-                {item.name}
-              </label>
-            ))}
+            {available.map((item) => {
+              const needsValue =
+                fileCredentials.has(item.id) ||
+                (item.type === 'secret' &&
+                  (!Array.isArray(item.config.hosts) || !item.config.hosts.length));
+              return (
+                <div key={item.id} className="grid gap-1">
+                  <label className="flex gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      name="environment-credential"
+                      className="accent-accent"
+                      value={item.id}
+                    />{' '}
+                    {item.name}
+                  </label>
+                  {needsValue && (
+                    <label className="flex gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        name="environment-credential-value"
+                        className="accent-accent"
+                        value={item.id}
+                        required
+                      />
+                      Let the agent read the real value of {item.name} (project admin only)
+                    </label>
+                  )}
+                </div>
+              );
+            })}
           </fieldset>
         )}
         {required.length > available.length && (

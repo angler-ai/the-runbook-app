@@ -1,3 +1,4 @@
+import { GitStatusSection } from '../git/GitStatusSection';
 import { useMemo, useState } from 'react';
 import { useParams } from '@tanstack/react-router';
 import { PageHeader } from '../../ui/layout/PageHeader';
@@ -116,6 +117,9 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           title={`${currentProject.title} settings`}
           description={`Manage project membership and access controls for ${currentProject.title} (${currentProject.slug}).`}
         />
+        {me.data.credential.scopes?.includes('runbooks:read') ? (
+          <GitStatusSection key={currentProject.id} project={currentProject.id} />
+        ) : null}
         <div role="status" className="mt-6 rounded-md border border-border bg-surface p-6 text-sm">
           <h3 className="font-semibold text-fg">
             Sign in with email or Google to manage project settings
@@ -150,6 +154,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
             canEdit={canManage && hasProjectAdminScope}
           />
         </section>
+        <GitStatusSection key={currentProject.id} project={currentProject.id} />
         <div className="rounded-lg border border-border bg-surface p-6">
           <SlackSection projectRef={currentProject.slug} />
         </div>

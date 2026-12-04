@@ -8,6 +8,88 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.3
+
+**Upgrade.** Publishing from Git now requires approval by default for every
+organization, including existing ones. CI pushes wait for review while the
+current published versions keep running. A project Editor or Admin can approve
+the batch from **Project Settings → Git status**. Organization owners can turn
+**Publishing from Git needs approval** off in **Organization Settings → Security**
+and re-run CI for any commit still awaiting review to publish under the new
+policy. Upgrade the CLI to see
+whether a push was published or accepted for review.
+
+This release adds new migrations: core Postgres `0051_git_sync`,
+`0052_runner_group_proposals` and `0053_runner_group_proposal_intents`,
+Cloudflare D1 `1036_git_sync`, `1037_runner_group_proposals` and
+`1038_runner_group_proposal_intents`, and runner Postgres
+`0046_anthropic_unrestricted`. Open runner group-project proposals filed
+before this upgrade cannot be approved after it, so file them again after
+upgrading. Building the server from source now needs
+Node.js, which bundles the documentation into the server. The Docker image
+includes Node.js, so Docker installs need no change. The `detach` endpoint
+keeps accepting requests without an `Idempotency-Key`, so existing clients
+keep working.
+
+- **Git sync.** Review a folder's changes and publish or reject the whole batch
+  in Runbook. The editor can propose changes to Git-managed runbooks, add saved
+  drafts to a repository and propose published versions of detached runbooks.
+  GitHub Actions delivers proposals as pull requests. Project settings show
+  pushes, pending reviews, open proposals and detached runbooks.
+- **Secrets without hosts.** A `secret` credential can leave out `hosts`. It
+  has no placeholder delivery through the gateway, so an agent can use it only
+  when a project admin turns on real-value delivery for that agent. Each
+  handoff is audited, decision steps never get the real value, and revoking
+  the credential stops new sandboxes from receiving it.
+- **Multi-line secret values and file delivery.** Secret values can span
+  multiple lines, up to 16 KiB, for PEM keys and JSON service account keys.
+  Enter one with `runbook runner credential set --file`, or map the credential
+  to a file directly under `/run/secrets/` in the sandbox, with mode `0400`
+  by default, under the same project-admin and audit rules as real-value
+  delivery.
+- **Unrestricted Anthropic vault secrets.** Leaving **Hosts** empty on an
+  Anthropic-vault `secret` lets Anthropic substitute the secret into
+  requests to any destination the sandbox can reach, so the agent can send
+  it anywhere. Treat the value as exposed to the agent. Only an admin of
+  the vault's project can turn this on, in a Runbook browser session, after
+  acknowledging the exposure. An agent can propose it for that admin to
+  review and acknowledge, and that project admin can also revoke the
+  credential.
+- **Docs agents can read.** The docs site publishes `llms.txt`,
+  `llms-full.txt` and a Markdown copy of every page. The server bundles the
+  docs for its own release, so MCP `search_docs` and `read_doc` and
+  `runbook docs search` and `runbook docs read` answer with the version you
+  run, without internet access.
+- **Runner setup guide.** A new
+  [Runner setup guide](https://docs.therunbook.app/runner/setup-guide/) page
+  walks the whole runner setup in order and says who does each step. The
+  `therunbook` skill adds the same order as a checklist in
+  `references/runner-setup.md`, with the tool for each step.
+- **CLI for runner setup.** `runbook login --runner` adds `runner:read` and
+  `runner:admin` to the sign-in scopes. A missing-scope error names the scope
+  and the login flag that adds it. On macOS, the CLI prints a waiting line
+  before it reads the Keychain, so a piped command no longer looks hung.
+  `runbook runner secrets plan` lists the process secret keys an install
+  needs, without values, and `runbook runner secrets generate` writes fresh
+  token pairs to one file per process. `runbook runner doctor` checks an
+  install end to end and says what to fix and who can fix it.
+- **Signed macOS CLI.** When the release Apple secrets are configured, the
+  macOS CLI is signed with a Developer ID and notarized, so upgrades stop
+  asking for Keychain access again. Without them, it keeps the ad-hoc
+  signature as before.
+- **Agent proposals for runner changes.** An agent credential can file a
+  proposal for an eligible runner change whether or not a fresh MFA check
+  is required, and a person approves it in the browser. A write an agent
+  could already make directly still applies directly. Secret values and
+  join tokens stay person-only. When a person approves a runner
+  group-project proposal, the core applies the change it stored when the
+  proposal was filed. Runner status and `runbook runner doctor` report
+  each runner's `decision_contract`, so you can see whether agent approval
+  decisions are supported.
+- **Web.** The native runner is named **Runbook Runner** in the app and the
+  runner docs. Runner settings sub-navigation uses clearer section headings,
+  and native select controls show an inset chevron.
+
 ## 0.2.2
 
 - **Claude on Google Cloud egress on GKE.** The Anthropic Runner now reaches

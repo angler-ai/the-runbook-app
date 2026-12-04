@@ -613,12 +613,9 @@ impl Drainer {
         Ok(stats)
     }
 
-    /// STO1: run the orphan blob sweeper if object storage is configured and interval passed.
+    /// Expire Git bodies and sweep any orphan objects on the configured interval.
     pub async fn sweep_if_due(&mut self) -> Result<Option<DrainStats>, Error> {
         if self.stopping() {
-            return Ok(None);
-        }
-        if self.objects.is_none() {
             return Ok(None);
         }
         let due = self

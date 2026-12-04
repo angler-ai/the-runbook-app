@@ -38,7 +38,15 @@ COPY skills ./skills
 # UPD1: runbook-server's build.rs computes the rollback floor from these too.
 COPY auth/drizzle/pg ./auth/drizzle/pg
 
+FROM ${NODE_IMAGE} AS docs-node
 FROM rust-base AS builder
+# The shared docs converter needs Node only while compiling the bundle.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=docs-node /usr/local/bin/node /usr/local/bin/node
+COPY site/scripts/agent-docs.mjs ./site/scripts/agent-docs.mjs
+COPY site/src/content/docs ./site/src/content/docs
 ARG RUNBOOK_CACHE_ID=default
 # Cache mounts keep the registry and target dir between builds (local only;
 # nothing from them lands in the image except the two copied binaries).

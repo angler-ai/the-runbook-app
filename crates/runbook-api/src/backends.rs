@@ -135,6 +135,15 @@ pub trait Backends: Clone {
     }
     fn executions(&self) -> Self::Executions;
     fn authoring(&self) -> Self::Authoring;
+    /// Git sync needs the authoritative project writer. Hosts opt in when
+    /// their authoring factory implements the Git transaction ports.
+    fn git_authoring(
+        &self,
+        _request: &crate::Request,
+        _limits: &crate::authoring::AuthoringLimits,
+    ) -> impl Future<Output = Option<crate::problem::Response>> {
+        std::future::ready(None)
+    }
     fn archives(&self) -> Self::Archives;
     fn runners(&self) -> Self::Runners;
     /// Run a handler after the runner token and route have been authorized.

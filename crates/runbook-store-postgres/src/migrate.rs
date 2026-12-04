@@ -53,6 +53,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0048_project_slack_run_started.sql"),
     include_str!("../migrations/0049_runner_kind.sql"),
     include_str!("../migrations/0050_runner_group_all_projects.sql"),
+    include_str!("../migrations/0051_git_sync.sql"),
+    include_str!("../migrations/0052_runner_group_proposals.sql"),
+    include_str!("../migrations/0053_runner_group_proposal_intents.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

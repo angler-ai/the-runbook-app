@@ -1,4 +1,5 @@
 import type Docker from 'dockerode';
+import type { CredentialFile } from '@runbook/runner-shared/credential-source';
 import { createHash } from 'node:crypto';
 import { type Duplex, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -286,6 +287,15 @@ export class DockerSandboxBackend {
     } catch {
       throw unavailable();
     }
+  }
+
+  async writeCredentialFile(sandbox: DockerSandbox, target: CredentialFile, value: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const result = await this.exec(sandbox, {
+      argv: [TRUSTED_HELPER, 'secret-file', target.file, target.mode ?? '0400'],
+      cwd: '/workspace', timeout_s: 10, stdin: value,
+    }, signal, false, true);
+    if (result.exit_code !== 0) throw unavailable();
   }
 
   async exec(sandbox: DockerSandbox, request: ExecRequest, _signal?: AbortSignal, setup = false, probe = false): Promise<ExecResponse> {

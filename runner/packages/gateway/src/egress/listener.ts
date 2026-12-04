@@ -6,6 +6,7 @@ import { TLSSocket } from 'node:tls';
 import type { Socket } from 'node:net';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import type { EgressPolicy, MaterialPush } from '@runbook/runner-shared/contracts/internal';
+import { MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
 import type { SandboxCredentialVariable } from '@runbook/runner-shared/contracts/environments';
 import type { MaterialStore } from '../material.ts';
 import { sandboxCA } from './tls.ts';
@@ -119,13 +120,16 @@ export async function sandboxListener(options: {
     const secrets = secretReleases(allowedReleases(current));
     for (const variable of variables) {
       const release = secrets.get(variable.credential_id);
-      if (variable.value && release && options.audit && current.envValues?.includes(variable.credential_id)) {
+      if (claims.reach !== 'read' && variable.value && release && options.audit &&
+          current.envValues?.includes(variable.credential_id) &&
+          (!variable.file || Buffer.byteLength(release.value) <= MAX_GENERIC_SECRET_BYTES)) {
         // Every real value handed to a sandbox is audited first.
-        await options.audit('credential.env_injected', variable.credential_id, { variable: variable.name });
+        await options.audit('credential.env_injected', variable.credential_id, { variable: variable.name, ...(variable.file && { file: variable.file.file }) });
         env[variable.name] = release.value;
         continue;
       }
-      // Refused or unavailable real values fall back to a placeholder.
+      if (variable.placeholder === false || (release && !release.hosts.length)) continue;
+      // Hosted credentials may still use a placeholder when real-value delivery is unavailable.
       const placeholder = newPlaceholder();
       env[variable.name] = placeholder;
       if (variable.substitute || variable.value) placeholders.set(placeholder, variable.credential_id);

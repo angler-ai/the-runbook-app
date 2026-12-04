@@ -6,10 +6,11 @@ use crate::{
 use runbook_core::{
     credentials::SecretHash,
     runners::{
-        BOOTSTRAP_TTL_MS, GroupProjects, InstallRecord, JOIN_TOKEN_TTL_MS, NewInstall, NewRunner,
-        RunnerError, RunnerPrincipal, RunnerPurpose, RunnerStore, install_status,
-        join_token_hash_text, no_install,
+        BOOTSTRAP_TTL_MS, GROUP_PROJECTS_PROPOSAL_TTL_MS, GroupProjects, InstallRecord,
+        JOIN_TOKEN_TTL_MS, NewInstall, NewRunner, RunnerError, RunnerPrincipal, RunnerPurpose,
+        RunnerStore, install_status, join_token_hash_text, no_install,
     },
+    signing::GroupProjectsApproval,
 };
 use runbook_model::*;
 use tokio_postgres::Client;
@@ -467,7 +468,7 @@ impl RunnerStore for PostgresRunners {
         let mut runners = Vec::new();
         for row in c
             .query(
-                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind \
+                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1 \
                  FROM runbook.runner_runners WHERE install_id = $1 ORDER BY id",
                 &[&install.id.as_str()],
             )
@@ -483,6 +484,7 @@ impl RunnerStore for PostgresRunners {
                 status: row.get(4),
                 running: u32_of(row.get(5)),
                 capacity: u32_of(row.get(6)),
+                decision_contract: (row.get::<_, bool>(9)).then_some(RUNNER_DECISION_CONTRACT),
                 last_heartbeat_at: row.get(7),
             });
         }
@@ -546,6 +548,7 @@ impl RunnerStore for PostgresRunners {
         projects: &GroupProjects,
         actor: &str,
         now_ms: i64,
+        proposal_id: Option<&str>,
     ) -> Result<(), RunnerError> {
         let mut conn = self.conn().await?;
         conn.begin(crate::execution::READ_COMMITTED)
@@ -554,16 +557,26 @@ impl RunnerStore for PostgresRunners {
         let all = matches!(projects, GroupProjects::All);
         let result = async {
             let c = conn.client();
-            let found = c
-                .execute(
-                    "UPDATE runbook.runner_groups SET all_projects = $3 WHERE id = $1 AND org_id = $2",
-                    &[&group.as_str(), &org.as_str(), &all],
-                )
-                .await
-                .map_err(store)?;
-            if found == 0 {
+            if c.query_opt(
+                "SELECT id FROM runbook.runner_groups WHERE id = $1 AND org_id = $2 FOR UPDATE",
+                &[&group.as_str(), &org.as_str()],
+            ).await.map_err(store)?.is_none() {
                 return Err(RunnerError::NotFound);
             }
+            // A retry after the core committed must not replay access over a
+            // newer edit or emit another audit entry.
+            if let Some(proposal) = proposal_id
+                && c.query_opt(
+                    "SELECT 1 FROM runbook.runner_group_access_audit WHERE org_id = $1 AND proposal_id = $2",
+                    &[&org.as_str(), &proposal],
+                ).await.map_err(store)?.is_some()
+            {
+                return Ok(());
+            }
+            c.execute(
+                "UPDATE runbook.runner_groups SET all_projects = $2 WHERE id = $1",
+                &[&group.as_str(), &all],
+            ).await.map_err(store)?;
             c.execute(
                 "DELETE FROM runbook.runner_group_projects WHERE group_id = $1",
                 &[&group.as_str()],
@@ -581,8 +594,8 @@ impl RunnerStore for PostgresRunners {
             }
             c.execute(
                 "INSERT INTO runbook.runner_group_access_audit \
-                 (group_id, org_id, actor, all_projects, project_ids, occurred_at_ms) \
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                 (group_id, org_id, actor, all_projects, project_ids, occurred_at_ms, proposal_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
                 &[
                     &group.as_str(),
                     &org.as_str(),
@@ -590,6 +603,7 @@ impl RunnerStore for PostgresRunners {
                     &all,
                     &projects.audit_projects(),
                     &now_ms,
+                    &proposal_id,
                 ],
             )
             .await
@@ -604,6 +618,55 @@ impl RunnerStore for PostgresRunners {
                 Err(e)
             }
         }
+    }
+
+    async fn record_group_projects_proposal(
+        &self,
+        install: &RunnerInstallId,
+        proposal: &str,
+        change: &GroupProjectsApproval,
+        now_ms: i64,
+    ) -> Result<(), RunnerError> {
+        let change = serde_json::to_string(change).map_err(|_| {
+            RunnerError::Store(runbook_core::StoreError::Backend("postgres.encode_failed"))
+        })?;
+        let conn = self.conn().await?;
+        let inserted = conn.client().execute(
+            "WITH expired AS (
+                DELETE FROM runbook.runner_group_proposal_intents
+                WHERE install_id = $1 AND expires_at_ms <= $5 AND proposal_id <> $2
+             )
+             INSERT INTO runbook.runner_group_proposal_intents (install_id, proposal_id, change, expires_at_ms)
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            &[&install.as_str(), &proposal, &change, &(now_ms + GROUP_PROJECTS_PROPOSAL_TTL_MS), &now_ms],
+        ).await.map_err(store)?;
+        if inserted == 0 {
+            return Err(RunnerError::Conflict("runner.proposal_id_reused"));
+        }
+        Ok(())
+    }
+
+    async fn group_projects_proposal(
+        &self,
+        install: &RunnerInstallId,
+        proposal: &str,
+        now_ms: i64,
+    ) -> Result<Option<GroupProjectsApproval>, RunnerError> {
+        let conn = self.conn().await?;
+        conn.client()
+            .query_opt(
+                "SELECT change FROM runbook.runner_group_proposal_intents
+             WHERE install_id = $1 AND proposal_id = $2 AND expires_at_ms > $3",
+                &[&install.as_str(), &proposal, &now_ms],
+            )
+            .await
+            .map_err(store)?
+            .map(|row| {
+                serde_json::from_str(row.get::<_, &str>(0)).map_err(|_| {
+                    RunnerError::Store(runbook_core::StoreError::Backend("postgres.decode_failed"))
+                })
+            })
+            .transpose()
     }
 
     async fn install_of(&self, org: &OrganizationId) -> Result<Option<InstallRecord>, RunnerError> {

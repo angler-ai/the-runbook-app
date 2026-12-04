@@ -9,8 +9,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { startWorker, root } from './harness.mjs';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
 
 /** D1-only columns: admission_pool.revision fences admission batches (CF3 fix 3, 1005);
  * the runbook source digests and sizes of sources kept in R2 (CF11, 1010). */
@@ -30,7 +35,8 @@ const D1_ONLY_COLUMNS = {
   directory_request: ['sweep_after', 'sweep_failures'],
 };
 
-let worker;
+let mf;
+let temp;
 let db;
 let doDb;
 
@@ -63,8 +69,13 @@ function splitStatements(sql) {
 }
 
 before(async () => {
-  worker = await startWorker({ faults: false });
-  db = await worker.mf.getD1Database('DB');
+  temp = await mkdtemp(join(tmpdir(), 'runbook-schema-parity-'));
+  mf = new Miniflare(convertV4MiniflareOptions({
+    defaultPersistRoot: temp,
+    modules: [{ type: 'ESModule', path: 'index.js', contents: 'export default {};'}],
+    d1Databases: { DB: 'parity' },
+  }));
+  db = await mf.getD1Database('DB');
 
   // Apply D1 migrations to Miniflare D1
   const d1Dir = join(root, 'migrations', 'd1');
@@ -73,6 +84,7 @@ before(async () => {
     .sort();
 
   for (const file of files) {
+    if (file === '1036_git_sync.sql') await seedGitUpgrade();
     const sql = readFileSync(join(d1Dir, file), 'utf8');
     const stmts = splitStatements(sql);
     for (const stmt of stmts) {
@@ -91,7 +103,39 @@ before(async () => {
 
 after(async () => {
   doDb?.close();
-  await worker?.dispose();
+  await mf?.dispose();
+  if (temp) await rm(temp, { recursive: true, force: true });
+});
+
+async function seedGitUpgrade() {
+  await db.batch([
+    db.prepare("INSERT INTO organization (org_id, title) VALUES ('legacy', 'Legacy')"),
+    db.prepare(`INSERT INTO runbook
+      (org_id, project_id, runbook_id, slug, origin, archived, draft_source, draft_revision)
+      VALUES ('legacy', 'project', 'old', 'old', 'ui', 0, X'61', 1)`),
+    db.prepare(`INSERT INTO runbook_version
+      (org_id, project_id, runbook_id, version_id, number, commit_sha, semantic_hash,
+       snapshot_digest, snapshot_size, source, pins)
+      VALUES ('legacy', 'project', 'old', 'version', 1, 'old-sha',
+       zeroblob(32), zeroblob(32), 1, 'original', '{}')`),
+  ]);
+}
+
+test('populated D1 upgrade keeps the published version and enables required approval', async () => {
+  assert.deepEqual(await db.prepare(
+    "SELECT mode, revision FROM git_publish_policy WHERE org_id = 'legacy'",
+  ).first(), { mode: 'required', revision: 0 });
+  assert.deepEqual(await db.prepare(
+    "SELECT number, source, commit_sha FROM runbook_version WHERE version_id = 'version'",
+  ).first(), { number: 1, source: 'original', commit_sha: 'old-sha' });
+  assert.deepEqual(await db.prepare(
+    "SELECT git_detached, git_import_anchor FROM runbook WHERE runbook_id = 'old'",
+  ).first(), { git_detached: 1, git_import_anchor: null });
+
+  await db.prepare("INSERT INTO organization (org_id, title) VALUES ('new', 'New')").run();
+  assert.equal(await db.prepare(
+    "SELECT COALESCE((SELECT mode FROM git_publish_policy WHERE org_id = 'new'), 'required') AS mode",
+  ).first('mode'), 'required');
 });
 
 test('D1 schema migrations apply and match the PostgreSQL manifest exactly', async () => {
@@ -99,7 +143,7 @@ test('D1 schema migrations apply and match the PostgreSQL manifest exactly', asy
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
   const d1Tables = manifest.tables.filter((t) => t.target === 'd1');
-  assert.equal(d1Tables.length, 64, 'expected exactly 64 D1 tables in manifest');
+  assert.equal(d1Tables.length, 70, 'expected exactly 70 D1 tables in manifest');
 
   for (const table of d1Tables) {
     const info = await db.prepare(`PRAGMA table_info(${table.name})`).all();
