@@ -83,25 +83,16 @@ func functionIsolation(kube bool) error {
 		kill  = 0x80000000
 		deny  = 0x00050000 | uint32(syscall.EPERM)
 	)
-	var arch uint32
-	switch runtime.GOARCH {
-	case "amd64":
-		arch = 0xc000003e
-	case "arm64":
-		arch = 0xc00000b7
-	default:
-		return errors.New("unsupported function isolation architecture")
-	}
 	filter := []syscall.SockFilter{
 		{Code: ld, K: 4}, // seccomp_data.arch
-		{Code: jeq, Jt: 1, K: arch},
+		{Code: jeq, Jt: 1, K: auditArch},
 		{Code: ret, K: kill},
 		{Code: ld, K: 0},                   // seccomp_data.nr
 		{Code: jset, Jf: 1, K: 0x40000000}, // x32 ABI
 		{Code: ret, K: kill},
 	}
 	for _, call := range []uint32{
-		uint32(syscall.SYS_SETNS), uint32(syscall.SYS_UNSHARE),
+		sysSetns, uint32(syscall.SYS_UNSHARE),
 		uint32(syscall.SYS_PTRACE), 425, 426, 427, // io_uring
 	} {
 		filter = append(filter, syscall.SockFilter{Code: jeq, Jf: 1, K: call}, syscall.SockFilter{Code: ret, K: deny})

@@ -135,7 +135,7 @@ function openPage(
 }
 
 test.each([
-  ['/runner/overview', 'Setup checklist', 'heading'],
+  ['/runner/overview', 'Instances', 'table'],
   ['/runner/connections', 'Warehouse catalog', 'link'],
   ['/runner/connections/warehouse?tab=tools', 'Pinned tools', 'table'],
   ['/runner/models', 'Anthropic prices in USD per million tokens', 'table'],
@@ -1818,7 +1818,9 @@ test('side_nav_shows_configured_runners_with_status_dots', async () => {
   openPage('/tasks', undefined, twoRunnerReads, status);
   const nav = await runnersNav();
   const native = within(nav).getByRole('link', { name: /Runbook Runner/ });
-  expect(native).toHaveAttribute('href', `/runner/${fixture.group}/overview?project=operations`);
+  await waitFor(() =>
+    expect(native).toHaveAttribute('href', `/runner/${fixture.group}/overview?project=operations`),
+  );
   expect(within(native).getByRole('img', { name: 'Online' })).toHaveClass('bg-status-succeeded-fg');
   expect(native).toHaveAccessibleName(/Runbook Runner.*Online|Online.*Runbook Runner/);
   const claude = await within(nav).findByRole('link', { name: /Anthropic \(Google Cloud\)/ });
