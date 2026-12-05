@@ -74,3 +74,11 @@ jobs:
         run: |
           curl --fail --location --retry 3 https://static.crates.io/crates/cel-core/cel-core-0.5.1.crate -o "$RUNNER_TEMP/cel-core-0.5.1.crate"
           python3 vendor/cel-core-provenance/verify.py --archive "$RUNNER_TEMP/cel-core-0.5.1.crate"
+
+      - name: Build the core image for Docker validation
+        run: docker build -t "runbook-core-ci:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" .
+      - name: Validate all four function profiles in the built core image
+        run: |
+          image="runbook-core-ci:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker image rm "$image"' EXIT
+          RUNBOOK_SMOKE_IMAGE="$image" RUNBOOK_SMOKE_SKIP_BUILD=1 deploy/smoke/function_validation.sh

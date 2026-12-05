@@ -346,7 +346,9 @@ These are hard ceilings. An operator can lower any value.
 | Step time | 30 second default sandbox timeout, 5 minutes total with retries, 3 attempts max |
 | Data | 64 KiB stdin, 64 KiB stdout, 32 KiB stored stderr |
 | Egress per attempt | 8 connections, 32 requests, 256 KiB per request, 1 MiB per response, 4 MiB total, 15 seconds per call |
-| Admission | 2 sandboxes per project, 8 per organization, 1,000 admissions and 5,000 vCPU-seconds per project per day |
+| Queued draft tests | 2 per project and 8 per organization |
+| Published run concurrency | Runner worker capacity, `runner_max_sandbox_pods` on GKE, and policy limits |
+| Daily compute quota | 1,000 starts and 5,000 allocated vCPU-seconds per project, shared by draft tests and published runs |
 
 <Aside type="note" title="No runner yet">
 You can write, validate, and review function steps with no runner attached.

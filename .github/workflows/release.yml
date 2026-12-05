@@ -138,6 +138,13 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             ai.angler.runbook.rollback-floor=${{ env.FLOOR_POSTGRES }}
+      - name: Validate all four function profiles in the built core image
+        run: |
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+          deploy/smoke/function_validation.sh "$RUNNER_TEMP/image.tar"
       - name: The image digest
         id: image
         run: echo "digest=$(node scripts/release/release.mjs oci-digest "$RUNNER_TEMP/image.tar")" >> "$GITHUB_OUTPUT"
@@ -370,6 +377,12 @@ jobs:
       REPOSITORY: ${{ github.repository }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: release-source
+          sparse-checkout: scripts/release/push-image.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
@@ -401,18 +414,18 @@ jobs:
           done
       - name: Push the image by digest (untagged)
         run: |
-          skopeo copy --all --preserve-digests --digestfile pushed oci-archive:image/image.tar "docker://$IMAGE@$DIGEST"
+          bash release-source/scripts/release/push-image.sh --digestfile pushed oci-archive:image/image.tar "docker://$IMAGE@$DIGEST"
           [ "$(cat pushed)" = "$DIGEST" ] || { echo "pushed $(cat pushed), built $DIGEST" >&2; exit 1; }
-          skopeo copy --all --preserve-digests --digestfile pushed oci-archive:image/runner.tar "docker://$RUNNER_IMAGE@$RUNNER_DIGEST"
+          bash release-source/scripts/release/push-image.sh --digestfile pushed oci-archive:image/runner.tar "docker://$RUNNER_IMAGE@$RUNNER_DIGEST"
           [ "$(cat pushed)" = "$RUNNER_DIGEST" ]
-          skopeo copy --all --preserve-digests --digestfile pushed oci-archive:image/sandbox.tar "docker://$SANDBOX_IMAGE@$SANDBOX_DIGEST"
+          bash release-source/scripts/release/push-image.sh --digestfile pushed oci-archive:image/sandbox.tar "docker://$SANDBOX_IMAGE@$SANDBOX_DIGEST"
           [ "$(cat pushed)" = "$SANDBOX_DIGEST" ]
       - name: Push function images by digest
         run: |
           for kind in python312 python313 node24 node26; do
             key="${kind^^}_DIGEST"
             digest="${!key}"
-            skopeo copy --all --preserve-digests --digestfile pushed "oci-archive:image/function-$kind.tar" "docker://$FUNCTION_IMAGE-$kind@$digest"
+            bash release-source/scripts/release/push-image.sh --digestfile pushed "oci-archive:image/function-$kind.tar" "docker://$FUNCTION_IMAGE-$kind@$digest"
             [ "$(cat pushed)" = "$digest" ]
           done
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
@@ -459,10 +472,10 @@ jobs:
       - name: X.Y.Z, X.Y and latest
         run: |
           for ref in "$IMAGE:$VERSION" $EXTRA_TAGS; do
-            skopeo copy --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$ref"
+            bash release-source/scripts/release/push-image.sh "docker://$IMAGE@$DIGEST" "docker://$ref"
           done
           for tag in "$VERSION" $EXTRA_TAGS; do
             tag=${tag##*:}
-            skopeo copy --all --preserve-digests "docker://$RUNNER_IMAGE@$RUNNER_DIGEST" "docker://$RUNNER_IMAGE:$tag"
-            skopeo copy --all --preserve-digests "docker://$SANDBOX_IMAGE@$SANDBOX_DIGEST" "docker://$SANDBOX_IMAGE:$tag"
+            bash release-source/scripts/release/push-image.sh "docker://$RUNNER_IMAGE@$RUNNER_DIGEST" "docker://$RUNNER_IMAGE:$tag"
+            bash release-source/scripts/release/push-image.sh "docker://$SANDBOX_IMAGE@$SANDBOX_DIGEST" "docker://$SANDBOX_IMAGE:$tag"
           done

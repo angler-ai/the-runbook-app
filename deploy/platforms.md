@@ -15,6 +15,13 @@ Render, Kubernetes, ECS or a plain VM work the same way.
 > image the way a platform does. Treat each `gcloud`, `fly` and `kubectl`
 > command as a starting point and check it against your account.
 
+The core image includes syntax validators for Python 3.12, Python 3.13,
+Node 24 and Node 26. With a read-only root filesystem, mount a writable
+`/tmp` for the validators' temporary files. The supplied Compose stacks
+and GKE module already mount it. The validators work as UID 10001 with
+dropped capabilities, no privilege escalation and the runtime's default
+seccomp profile.
+
 ## What any platform needs
 
 | Need | What to give it |
@@ -175,7 +182,7 @@ PROJECT=my-project
 REGION=us-central1
 APP_HOST=runbooks.example.com                 # RUNBOOK_ORIGIN's host
 FILES_HOST=files.example-usercontent.com      # the user-content host
-VERSION=0.2.4
+VERSION=0.2.5
 IMAGE=$REGION-docker.pkg.dev/$PROJECT/runbook/runbook:$VERSION
 SA=runbook-run@$PROJECT.iam.gserviceaccount.com
 INSTANCE=$PROJECT:$REGION:runbook-db
@@ -305,7 +312,7 @@ kill_signal = "SIGTERM"   # Fly's default SIGINT works too
 kill_timeout = 10
 
 [build]
-  image = "registry.example.com/runbook:0.2.4"
+  image = "registry.example.com/runbook:0.2.5"
 
 [env]
   RUNBOOK_ORIGIN = "https://runbooks.example.com"
@@ -374,7 +381,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: runbook
-          image: registry.example.com/runbook:0.2.4
+          image: registry.example.com/runbook:0.2.5
           ports: [{containerPort: 8080}]
           envFrom: [{secretRef: {name: runbook}}, {configMapRef: {name: runbook}}]
           readinessProbe: {httpGet: {path: /health/ready, port: 8080}, periodSeconds: 5}

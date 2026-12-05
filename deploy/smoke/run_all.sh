@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 repo=$(cd ../.. && pwd)
 image=${RUNBOOK_SMOKE_IMAGE:-runbook-pilot:smoke}
-tests=(fresh_start web_ui sign_in uploads restart_keeps_state crash_recovers db_restart upgrade_same_volume external_db platform)
+tests=(fresh_start function_validation web_ui sign_in uploads restart_keeps_state crash_recovers db_restart upgrade_same_volume external_db platform)
 
 started=$SECONDS
 echo "building $image"

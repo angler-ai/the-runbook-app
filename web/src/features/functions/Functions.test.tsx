@@ -449,6 +449,22 @@ test('run details display exact snapshot pins even when the configured selector 
   expect(screen.getByText(digest)).toBeVisible();
 });
 
+test('receipt status distinguishes confirmed operations from completed receipts', async () => {
+  open('/p/operations/receipts');
+  server.use(
+    http.get(`*/v1/projects/${fixture.project.id}/function-receipts`, () =>
+      HttpResponse.json({ items: [] }),
+    ),
+  );
+  const status = within(await screen.findByRole('combobox', { name: 'Status' }));
+  expect(status.getByRole('option', { name: 'Operation recorded, outputs pending' })).toHaveValue(
+    'confirmed',
+  );
+  expect(status.getByRole('option', { name: /^Operation recorded$/ })).toHaveValue(
+    'completed',
+  );
+});
+
 test('looks up a linked receipt on the server and uses the latest revision after conflict', async () => {
   const path = '/p/operations/receipts?receipt=linked-receipt';
   const receipt = {

@@ -257,3 +257,36 @@ test('the OCI archive\'s image index digest is what the publish job must push', 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('image uploads retry permission_denied with bounded exponential backoff', (t) => {
+  const root = temp();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'skopeo'), `#!/bin/sh
+echo copy >> "$ATTEMPTS"
+count=$(wc -l < "$ATTEMPTS")
+[ "$count" -ge "$SUCCEEDS_ON" ] && exit 0
+echo 'denied: permission_denied: write_package' >&2
+exit 17
+`, { mode: 0o700 });
+  writeFileSync(join(root, 'sleep'), '#!/bin/sh\necho "$1" >> "$DELAYS"\n', { mode: 0o700 });
+  const push = fileURLToPath(new URL('../release/push-image.sh', import.meta.url));
+  for (const { succeedsOn, attempts, delays, status } of [
+    { succeedsOn: 1, attempts: 1, delays: [], status: 0 },
+    { succeedsOn: 3, attempts: 3, delays: [2, 4], status: 0 },
+    { succeedsOn: 7, attempts: 6, delays: [2, 4, 8, 16, 32], status: 17 },
+  ]) {
+    const log = join(root, `attempts-${succeedsOn}`);
+    const backoff = join(root, `delays-${succeedsOn}`);
+    writeFileSync(backoff, '');
+    const result = spawnSync(push, ['oci-archive:fixture.tar', 'docker://example.test/image@digest'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: `${root}:${process.env.PATH}`,
+        SUCCEEDS_ON: String(succeedsOn), ATTEMPTS: log, DELAYS: backoff,
+      },
+    });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, attempts);
+    assert.deepEqual(readFileSync(backoff, 'utf8').trim().split('\n').filter(Boolean).map(Number), delays);
+  }
+});

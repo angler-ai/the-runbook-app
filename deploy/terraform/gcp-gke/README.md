@@ -11,6 +11,58 @@ Terraform module to provision and run [The Runbook](https://github.com/angler-ai
 
 ---
 
+## Upgrading the GKE module
+
+### Upgrade from 0.2.3 or earlier
+
+For an existing runner gateway, patch the live Deployment before planning the
+upgrade. The Kubernetes Terraform provider merges defaults by list position.
+In 0.2.4 and 0.2.5, `VAULT_URL` precedes `GATEWAY_SANDBOX_HOST`; on 0.2.3
+their positions differ because `VAULT_URL` is absent. A direct apply can
+carry the gateway's Downward API `fieldRef` into the new literal entry and
+be rejected. A 0.2.4 install with the new order needs no patch.
+
+Run this with `kubectl` pointed at the target cluster and `jq` installed.
+Set `prefix` to the module's `name_prefix` (including any trailing hyphen).
+The patch checks the target entry and resource version before inserting the
+URL. It rolls the gateway Deployment once.
+
+```sh
+(
+  set -eu
+  prefix="" # Set this to your Terraform name_prefix.
+  namespace="${prefix}runbook-runner"
+  deployment="${prefix}runner-gateway"
+  live=$(kubectl -n "$namespace" get deployment "$deployment" -o json)
+  patch=$(printf '%s' "$live" | jq -c --arg url \
+    "http://${prefix}runner-vault.${namespace}.svc.cluster.local:8091" '
+    .metadata.resourceVersion as $rv
+    | .spec.template.spec.containers
+    | to_entries[] | select(.value.name == "gateway")
+    | .key as $container
+    | .value.env
+    | if any(.[]; .name == "VAULT_URL") then []
+      else
+        (to_entries[] | select(.value.name == "GATEWAY_SANDBOX_HOST") | .key) as $index
+        | "/spec/template/spec/containers/\($container)/env/\($index)" as $path
+        | [
+            {op: "test", path: "/metadata/resourceVersion", value: $rv},
+            {op: "test", path: ($path + "/name"), value: "GATEWAY_SANDBOX_HOST"},
+            {op: "add", path: $path, value: {name: "VAULT_URL", value: $url}}
+          ]
+      end')
+  test -n "$patch"
+  if [ "$patch" != '[]' ]; then
+    kubectl -n "$namespace" patch deployment "$deployment" --type=json -p "$patch"
+  fi
+  kubectl -n "$namespace" rollout status "deployment/$deployment" --timeout=180s
+)
+```
+
+Discard any Terraform plan saved before the patch. Run a fresh plan against
+the live cluster with refresh enabled and apply it. For installs without a
+runner gateway, use the normal upgrade procedure.
+
 ## Terraform state and credentials
 
 **With `manage_secret_values = true` (default), state and saved plans contain
@@ -259,7 +311,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.2.4"
+image              = "ghcr.io/angler-ai/runbook:0.2.5"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -332,7 +384,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: bootstrap
-          image: ghcr.io/angler-ai/runbook:0.2.4
+          image: ghcr.io/angler-ai/runbook:0.2.5
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -376,7 +428,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.4"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.2.5"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -449,7 +501,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.2.4`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.2.5`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:
@@ -563,7 +615,7 @@ runner_connection_presets = [{
 
 ### Google identity connections
 
-For PostgreSQL v0.2.4 native runners, add a unique `RUNNER_TOKEN_GATEWAY_VAULT`
+For native runners on PostgreSQL 0.2.4 and later, add a unique `RUNNER_TOKEN_GATEWAY_VAULT`
 to the gateway and vault startup secrets. Terraform supplies the internal
 `VAULT_URL` in the gateway pod. The gateway uses this peer for live function
 claim checks, receipt transitions and Google token minting.

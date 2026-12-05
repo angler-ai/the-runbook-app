@@ -23,6 +23,7 @@ import type { DirectoryNames } from '../context/names';
 export interface RunStepPanelProps {
   executionId: string;
   projectId?: string;
+  projectSlug?: string;
   node: OutlineNode;
   record: RunRecord | undefined;
   run: NodeOverlay | undefined;
@@ -365,7 +366,8 @@ export function RunStepPanel(props: RunStepPanelProps) {
           {node.function && (
             <RunFunctionDetails
               target={node.function}
-              project={props.projectId}
+              projectId={props.projectId}
+              projectSlug={props.projectSlug}
               section={record.section}
               step={record.step}
             />

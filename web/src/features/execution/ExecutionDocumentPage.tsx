@@ -717,6 +717,7 @@ export function ExecutionDocumentPage({
             documentAt={documentQuery.dataUpdatedAt}
             names={names}
             {...(compiler ? { compiler } : {})}
+            {...(projectSlug ? { projectSlug } : {})}
             {...(callHref ? { callHref } : {})}
             onShowDocument={() => setView('document')}
           />

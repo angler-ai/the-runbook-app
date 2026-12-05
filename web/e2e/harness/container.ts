@@ -133,6 +133,8 @@ export async function upContainer(options: {
   };
   delete env.RUNBOOK_TOKEN;
   delete env.RUNBOOK_WEB_DIR; // the image's default: the UI is on
+  // Compose uses the image's bundled syntax validators. Native-test paths
+  // belong to the host and are never forwarded to the server container.
   const container: Container = {
     project,
     image,

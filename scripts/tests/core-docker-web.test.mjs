@@ -56,3 +56,18 @@ test('the core image web stage copies every source the web UI imports from outsi
   assert.ok(sources.some((path) => path.startsWith('runner/packages/shared/src/')));
   for (const path of sources) assert.ok(copied(path), `web stage must copy ${path}`);
 });
+
+test('the core validators and runner functions use the same digest-pinned bases', () => {
+  const dockerfile = readFileSync(join(root, 'Dockerfile'), 'utf8');
+  for (const profile of ['python312', 'python313', 'node24', 'node26']) {
+    const runner = readFileSync(join(root, 'runner', `function-${profile}.Dockerfile`), 'utf8');
+    const pin = runner.match(/^FROM (\S+@sha256:[0-9a-f]{64})$/m)?.[1];
+    let coreBase = dockerfile.match(new RegExp(`^FROM (\\S+) AS validator-${profile}$`, 'm'))?.[1];
+    if (coreBase?.startsWith('${')) {
+      const arg = coreBase.slice(2, -1);
+      coreBase = dockerfile.match(new RegExp(`^ARG ${arg}=(\\S+)$`, 'm'))?.[1];
+    }
+    assert.ok(pin, `runner ${profile} must be pinned by digest`);
+    assert.equal(coreBase, pin, `core and runner ${profile} bases must match`);
+  }
+});

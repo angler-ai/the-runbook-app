@@ -8,6 +8,33 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.5
+
+- The core container includes the four built-in Python and Node versions.
+  Function library uploads, validation, draft saves and publishing can use
+  these syntax validators on Docker and GKE without interpreter setup.
+  Bundling the four validators adds about 266 MB to the core image, from
+  roughly 300 MB to 567 MB.
+- Run steps link to receipts using the project slug. The receipt filter
+  distinguishes confirmed writes with pending outputs from completed receipts.
+- Published functions use runner capacity, sandbox pod limits and policy
+  limits. The 2-per-project and 8-per-organization concurrency limits apply
+  to queued draft tests.
+- Release image uploads retry transient registry failures with backoff.
+
+**Upgrade.** GKE installs on 0.2.4 already have the required gateway
+environment order. For an install on 0.2.3 or earlier with a runner gateway,
+insert `VAULT_URL` immediately before `GATEWAY_SANDBOX_HOST` on the live
+Deployment before running a fresh Terraform plan and apply. Use the
+[one-time gateway patch](https://docs.therunbook.app/getting-started/gke/#upgrade-from-023-or-earlier)
+to preserve the Downward API field reference during the upgrade. Core-only
+GKE and Docker installs use their usual upgrade path.
+
+**Schema and rollback.** There are no database migrations in this release.
+PostgreSQL remains at migration `0059`, and the Cloudflare schemas are
+unchanged. There is no schema-imposed rollback floor. You can roll back from
+0.2.5 to 0.2.4 without restoring the database.
+
 ## 0.2.4
 
 **Upgrade.** This release adds PostgreSQL migrations `0054_functions`,
