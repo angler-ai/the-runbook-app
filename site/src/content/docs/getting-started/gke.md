@@ -22,12 +22,64 @@ Google Cloud:
 You need Terraform 1.9 or newer, an authenticated `gcloud`, and a VPC
 network and subnetwork.
 
+## Upgrading the GKE module
+
+### Upgrade from 0.2.3 or earlier
+
+For an existing runner gateway, patch the live Deployment before planning the
+upgrade. The Kubernetes Terraform provider merges defaults by list position.
+In 0.2.4 and 0.2.5, `VAULT_URL` precedes `GATEWAY_SANDBOX_HOST`; on 0.2.3
+their positions differ because `VAULT_URL` is absent. A direct apply can
+carry the gateway's Downward API `fieldRef` into the new literal entry and
+be rejected. A 0.2.4 install with the new order needs no patch.
+
+Run this with `kubectl` pointed at the target cluster and `jq` installed.
+Set `prefix` to the module's `name_prefix` (including any trailing hyphen).
+The patch checks the target entry and resource version before inserting the
+URL. It rolls the gateway Deployment once.
+
+```sh
+(
+  set -eu
+  prefix="" # Set this to your Terraform name_prefix.
+  namespace="${prefix}runbook-runner"
+  deployment="${prefix}runner-gateway"
+  live=$(kubectl -n "$namespace" get deployment "$deployment" -o json)
+  patch=$(printf '%s' "$live" | jq -c --arg url \
+    "http://${prefix}runner-vault.${namespace}.svc.cluster.local:8091" '
+    .metadata.resourceVersion as $rv
+    | .spec.template.spec.containers
+    | to_entries[] | select(.value.name == "gateway")
+    | .key as $container
+    | .value.env
+    | if any(.[]; .name == "VAULT_URL") then []
+      else
+        (to_entries[] | select(.value.name == "GATEWAY_SANDBOX_HOST") | .key) as $index
+        | "/spec/template/spec/containers/\($container)/env/\($index)" as $path
+        | [
+            {op: "test", path: "/metadata/resourceVersion", value: $rv},
+            {op: "test", path: ($path + "/name"), value: "GATEWAY_SANDBOX_HOST"},
+            {op: "add", path: $path, value: {name: "VAULT_URL", value: $url}}
+          ]
+      end')
+  test -n "$patch"
+  if [ "$patch" != '[]' ]; then
+    kubectl -n "$namespace" patch deployment "$deployment" --type=json -p "$patch"
+  fi
+  kubectl -n "$namespace" rollout status "deployment/$deployment" --timeout=180s
+)
+```
+
+Discard any Terraform plan saved before the patch. Run a fresh plan against
+the live cluster with refresh enabled and apply it. For installs without a
+runner gateway, use the normal upgrade procedure.
+
 ## 1. Build and push the image
 
 ```sh
 REGION="us-central1"
 PROJECT="my-gcp-project"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/runbook/server:0.2.4"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/runbook/server:0.2.5"
 gcloud artifacts repositories create runbook --repository-format=docker \
   --location="$REGION" --project="$PROJECT"
 gcloud auth configure-docker "$REGION-docker.pkg.dev"
@@ -49,7 +101,7 @@ network            = "default"
 subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
-image              = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.4"
+image              = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.5"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # "" if uploads are off
 auth_methods       = "email"

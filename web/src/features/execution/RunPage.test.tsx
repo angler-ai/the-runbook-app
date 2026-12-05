@@ -218,8 +218,13 @@ function renderRunWith(
     validateSearch: validateRunSearch,
     component: Page,
   });
+  const receipts = createRoute({
+    getParentRoute: () => root,
+    path: '/p/$project/receipts',
+    validateSearch: (search: Record<string, unknown>) => ({ step: String(search.step ?? '') }),
+  });
   const router = createRouter({
-    routeTree: root.addChildren([page]),
+    routeTree: root.addChildren([page, receipts]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -295,6 +300,40 @@ describe('the live execution graph', () => {
     expect(await screen.findByText('Older version · latest is v2')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: '1 of 7 steps done' })).toBeInTheDocument();
     expect(await screen.findByText('Started by Riley Chen')).toBeInTheDocument();
+  });
+
+  it('queries step receipts by project ID and links to the project slug', async () => {
+    const doc = waitingOnApproval();
+    const section = doc.sections.find((item) => item.path === 'preflight')!;
+    const filters: (string | null)[] = [];
+    server.use(
+      http.get('*/v1/projects/prj_1/function-receipts', ({ request }) => {
+        filters.push(new URL(request.url).searchParams.get('step_run_id'));
+        return HttpResponse.json({ items: [] });
+      }),
+    );
+    renderRunWith(`/x/${RUN_ID}`, () => doc, {
+      meta: { capabilities: { functions: true } },
+      compiler: {
+        ...compiler,
+        outline: async () => ({
+          outline: {
+            ...outline,
+            steps: outline.steps.map((node) =>
+              node.id === 'preflight' ? { ...node, function: { runtime: 'python' } } : node,
+            ),
+          },
+          diagnostics: [],
+        }),
+      },
+    });
+    fireEvent.click(
+      within(await card('preflight')).getByRole('button', { name: /^Preflight, Function step,/i }),
+    );
+    expect(
+      await screen.findByRole('link', { name: 'Find receipts for this step' }),
+    ).toHaveAttribute('href', `/p/ops/receipts?step=${section.step_run_id}`);
+    await waitFor(() => expect(filters).toEqual([section.step_run_id]));
   });
 
   it('shows the runner agent in the graph and step panel', async () => {

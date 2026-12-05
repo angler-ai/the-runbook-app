@@ -270,6 +270,8 @@ resource "kubernetes_manifest" "runner" {
           containers = concat([merge({
             name  = each.key
             image = var.runner_image
+            # Keep the released env sequence stable. Add entries at the end
+            # of the list, outside the sorted map and existing valueFrom entries.
             env = concat(
               [for name, value in local.runner_env[each.key] : { name = name, value = value }],
               each.key == "gateway" ? [{ name = "GATEWAY_SANDBOX_HOST", valueFrom = { fieldRef = { fieldPath = "status.podIP" } } }] : [],

@@ -6,17 +6,19 @@ import type { OutlineNode } from '../../ui/types';
 
 export function RunFunctionDetails({
   target,
-  project,
+  projectId,
+  projectSlug,
   section,
   step,
 }: {
   target: NonNullable<OutlineNode['function']>;
-  project?: string;
+  projectId?: string;
+  projectSlug?: string;
   section: Schemas['StepSection'];
   step?: Schemas['StepView'];
 }) {
   const enabled = useFunctionsAvailable();
-  const receipts = useReceipts(project, enabled, { step_run_id: section.step_run_id });
+  const receipts = useReceipts(projectId, enabled, { step_run_id: section.step_run_id });
   const pin = step?.function;
   const environment = pin?.environment;
   if (!enabled) return null;
@@ -69,13 +71,13 @@ export function RunFunctionDetails({
           </div>
         )}
       </dl>
-      {project && !receipts.isError && (
+      {projectSlug && !receipts.isError && (
         <>
           <h4 className="font-medium">Receipts</h4>
           <Link
             className="text-accent underline"
             to="/p/$project/receipts"
-            params={{ project }}
+            params={{ project: projectSlug }}
             search={{ receipt: single?.id, step: single ? undefined : section.step_run_id }}
           >
             {single ? receiptLabel(single.state) : 'Find receipts for this step'}

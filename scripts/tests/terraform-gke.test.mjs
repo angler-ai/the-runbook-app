@@ -272,7 +272,7 @@ override_data {
 }
 `;
 
-function planFixture(t, terraform, config, baseline = false) {
+function planFixture(t, terraform, config, baseline) {
   const dir = mkdtempSync(join(tmpdir(), 'runbook-gke-plan-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const run = (args, options) => {
@@ -284,11 +284,11 @@ function planFixture(t, terraform, config, baseline = false) {
   };
   const configFiles = (name) => name.endsWith('.tf') || name === '.terraform.lock.hcl';
   const files = baseline
-    ? run(['git', '-C', tfDir, 'ls-tree', '--name-only', '--full-tree', '78615e9f:deploy/terraform/gcp-gke']).trim().split('\n').filter(configFiles)
+    ? run(['git', '-C', tfDir, 'ls-tree', '--name-only', '--full-tree', `${baseline}:deploy/terraform/gcp-gke`]).trim().split('\n').filter(configFiles)
     : readdirSync(tfDir).filter(configFiles);
   for (const name of files) {
     const content = baseline
-      ? run(['git', '-C', tfDir, 'show', `78615e9f:deploy/terraform/gcp-gke/${name}`])
+      ? run(['git', '-C', tfDir, 'show', `${baseline}:deploy/terraform/gcp-gke/${name}`])
       : readFileSync(join(tfDir, name), 'utf8');
     // The Kubernetes mock does not use transport settings. Terraform 1.9
     // otherwise tries to index the mock cluster's unpopulated CA list.
@@ -323,9 +323,15 @@ ${['api', 'gateway', 'sandbox-ctl', 'vault', 'worker'].map((role) =>
     }
 `;
 
-test('default GKE plans retain the resource arguments from 78615e9f', (t) => {
+test('default GKE plans retain the resource arguments from v0.2.4', (t) => {
   const terraform = findTerraform();
   if (!terraform) return t.skip('terraform binary not found');
+  const baseline = 'refs/tags/v0.2.4';
+  const tag = spawnSync('git', ['show-ref', '--verify', '--quiet', baseline], {
+    cwd: tfDir, encoding: 'utf8',
+  });
+  if (tag.status === 1) return t.skip('GKE plan baseline tag v0.2.4 is unavailable');
+  assert.equal(tag.status, 0, tag.stderr || tag.error?.message);
 
   const runs = `
 run "core" {
@@ -340,135 +346,13 @@ run "runner" {
   }
 }
 `;
-  const before = planFixture(t, terraform, runs, true);
+  const before = planFixture(t, terraform, runs, baseline);
   const after = planFixture(t, terraform, runs);
   assert.equal(before.length, 2);
-  assert.equal(after.length, 2);
-  for (const [index, oldPlan] of before.entries()) {
-    // Adding count to the ingress creates an automatic state move. Compare
-    // the resource arguments independent of the optional singleton index.
-    const argumentsByAddress = (plan) => Object.fromEntries(plan.resource_changes
-      .filter((resource) => resource.mode === 'managed')
-      .map(({ address, change }) => [address.replace(/^(google_compute_global_address\.ingress_ip|kubernetes_manifest\.(?:backend_config|frontend_config|managed_certificate)|kubernetes_ingress_v1\.runbook_ingress)\[0\]$/, '$1'), change.after]));
-    const expected = argumentsByAddress(oldPlan);
-    // The mock does not apply the provider's implicit deletion protection.
-    const cluster = expected['google_container_cluster.autopilot[0]'];
-    assert.equal(cluster.deletion_protection, null);
-    cluster.deletion_protection = true;
-    const actual = argumentsByAddress(after[index]);
-    // Trace sampling (default 0.1, export off) now reaches the core and runner.
-    Object.assign(expected['kubernetes_config_map.runbook_config'].data, {
-      RUNBOOK_LOG_LEVEL: 'info', RUNBOOK_TRACE_SAMPLE_RATIO: '0.1',
-    });
-    for (const role of index === 1 ? ['api', 'vault', 'worker', 'sandbox-ctl', 'gateway'] : []) {
-      const roleEnv = expected[`kubernetes_manifest.runner["${role}"]`].manifest.spec.template.spec.containers[0].env;
-      // Plain values come first, sorted by name; valueFrom entries follow.
-      for (const entry of [{ name: 'RUNBOOK_LOG_LEVEL', value: 'info' }, { name: 'RUNBOOK_TRACE_SAMPLE_RATIO', value: '0.1' }]) {
-        const at = roleEnv.findIndex((item) => item.value === undefined || item.name > entry.name);
-        roleEnv.splice(at < 0 ? roleEnv.length : at, 0, entry);
-      }
-    }
-    // The runner's SQL proxy no longer exports built-in metrics.
-    for (const [address, resource] of Object.entries(expected)) {
-      if (!/^kubernetes_manifest\.runner(_database_migration)?\[/.test(address)) continue;
-      const pod = resource.manifest.spec.template.spec;
-      for (const container of [...(pod.initContainers ?? []), ...pod.containers]) {
-        if (container.name !== 'cloud-sql-proxy') continue;
-        container.args.splice(container.args.indexOf('--port=5432') + 1, 0, '--enable-builtin-metrics=false');
-      }
-    }
-    if (index === 1) {
-      const priorResource = expected['kubernetes_manifest.runner_database_migration[0]'];
-      priorResource.computed_fields = ['metadata.annotations', 'metadata.labels', 'spec.template.metadata.labels'];
-      const priorJob = priorResource.manifest;
-      const job = actual['kubernetes_manifest.runner_database_migration[0]'].manifest;
-      assert.notEqual(job.metadata.name, priorJob.metadata.name, 'immutable migration Job must be replaced');
-      priorJob.metadata.name = job.metadata.name;
-      priorJob.spec.template.spec.containers[0].env.splice(1, 0,
-        { name: 'RUNNER_DB_CORE_NAME', value: 'runbook' },
-        { name: 'RUNNER_DB_NAME', value: 'runbook_runner' });
-      priorJob.spec.template.spec.containers[0].env.push(
-        { name: 'RUNNER_DB_CONNECTION_LIMITS', value: '{"api":10,"bootstrap":2,"vault":5}' },
-        { name: 'RUNNER_DB_CORE_CONNECTIONS', value: '24' },
-        { name: 'RUNNER_INSTALL_GROUP_ID', value: 'fixture' },
-        { name: 'RUNNER_INSTALL_RUNNER_ID', value: 'fixture' },
-        { name: 'RUNNER_INSTALL_WORKER_CAPACITY', value: '1' });
-      const apiEnv = expected['kubernetes_manifest.runner["api"]'].manifest.spec.template.spec.containers[0].env;
-      apiEnv.push(
-        { name: 'RUNNER_DB_POOL_SIZE', value: '4' },
-        { name: 'RUNNER_RETENTION_LIVE_DAYS', value: '30' },
-        { name: 'RUNNER_RETENTION_ARCHIVE_DAYS', value: 'off' },
-        { name: 'RUNNER_RETENTION_ARCHIVE_STORE', value: 'gs://runbook-plan-fixture-rb-archives' },
-        { name: 'RUNNER_SANDBOX_IMAGE', value: `ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}` },
-        { name: 'RUNNER_SANDBOX_APPROVED_IMAGES', value: `ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}` },
-        { name: 'RUNNER_FUNCTION_IMAGES', value: '[]' },
-        { name: 'RUNNER_DECISION_GATEWAY_URL', value: 'http://runner-gateway.runbook-runner.svc.cluster.local:8092' },
-        { name: 'RUNNER_GKE_WORKER_URL', value: 'http://runner-worker.runbook-runner.svc.cluster.local:8094' },
-        { name: 'RUNNER_INSTALL_WORKER_CAPACITY', value: '1' });
-      apiEnv.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
-      // Allow the API to reach the gateway's private decision health endpoint.
-      const gatewayIngress = expected['kubernetes_network_policy_v1.runner["gateway"]'].spec[0].ingress;
-      const fromApi = structuredClone(gatewayIngress[0]);
-      fromApi.from[0].pod_selector[0].match_labels['runbook.dev/process'] = 'api';
-      gatewayIngress.unshift(fromApi);
-      // The gateway asks the vault to mint tokens for approved identities.
-      const gateway = expected['kubernetes_network_policy_v1.runner["gateway"]'].spec[0];
-      const vault = expected['kubernetes_network_policy_v1.runner["vault"]'].spec[0];
-      const fromGateway = structuredClone(vault.ingress[0]);
-      fromGateway.from[0].pod_selector[0].match_labels['runbook.dev/process'] = 'gateway';
-      vault.ingress.splice(1, 0, fromGateway);
-      const toVault = structuredClone(gateway.egress[0]);
-      toVault.to[0].pod_selector[0].match_labels['runbook.dev/process'] = 'vault';
-      toVault.ports[0].port = '8091';
-      gateway.egress.splice(1, 0, toVault);
-      const gatewayEnv = expected['kubernetes_manifest.runner["gateway"]'].manifest.spec.template.spec.containers[0].env;
-      gatewayEnv.splice(gatewayEnv.findIndex((item) => item.value === undefined), 0,
-        { name: 'VAULT_URL', value: 'http://runner-vault.runbook-runner.svc.cluster.local:8091' });
-      const vaultEnv = expected['kubernetes_manifest.runner["vault"]'].manifest.spec.template.spec.containers[0].env;
-      vaultEnv.push({ name: 'RUNNER_DB_POOL_SIZE', value: '4' });
-      vaultEnv.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
-      assert.deepEqual(actual['google_storage_bucket.runner_archives[0]'].lifecycle_rule, []);
-      delete actual['google_storage_bucket.runner_archives[0]'];
-      delete actual['google_storage_bucket_iam_member.runner_archive_api[0]'];
-      const approval = actual['kubernetes_config_map_v1.sandbox_images[0]'];
-      assert.deepEqual(Object.values(approval.data), [`ghcr.io/angler-ai/runbook-sandbox@sha256:${'c'.repeat(64)}`]);
-      assert.equal(approval.metadata[0].namespace, 'runbook-sandboxes');
-      delete actual['kubernetes_config_map_v1.sandbox_images[0]'];
-      expected['kubernetes_role_v1.sandbox_ctl[0]'].rule.push({
-        api_groups: [''], resource_names: ['sandbox-images'], resources: ['configmaps'], verbs: ['get'],
-      });
-      const admission = expected['kubernetes_manifest.sandbox_policy[0]'].manifest;
-      admission.spec.paramKind = { apiVersion: 'v1', kind: 'ConfigMap' };
-      expected['kubernetes_manifest.sandbox_policy_binding[0]'].manifest.spec.paramRef = {
-        name: 'sandbox-images', namespace: 'runbook-sandboxes', parameterNotFoundAction: 'Deny',
-      };
-      const prior = admission.spec.validations;
-      const image = prior.find(({ expression }) => expression.includes('c.image =='));
-      image.expression = image.expression.replace(/c\.image == '[^']+'/,
-        'params != null && has(params.data) && params.data.exists(k, params.data[k] == c.image)');
-      const scheduler = prior.find(({ expression }) => expression.includes('schedulerName'));
-      scheduler.expression = scheduler.expression.replace("== 'default-scheduler'",
-        "in ['default-scheduler', 'gke.io/optimize-utilization-scheduler']");
-      expected['kubernetes_limit_range_v1.sandbox[0]'].spec[0].limit[0].min.memory = '512Mi';
-      // Compare all legacy admission rules after unwrapping their function
-      // predicate, and check that the new branch has its own stage and limits.
-      const functionPod = "(has(object.metadata.labels) && 'runbook.dev/function' in object.metadata.labels && object.metadata.labels['runbook.dev/function'] == 'true')";
-      const agentPrefix = `${functionPod} || (`;
-      const functionPrefix = `!${functionPod} || (`;
-      const switchGuard = `request.operation == 'CREATE' || (${functionPod}) == (has(oldObject.metadata.labels) && 'runbook.dev/function' in oldObject.metadata.labels && oldObject.metadata.labels['runbook.dev/function'] == 'true')`;
-      const current = actual['kubernetes_manifest.sandbox_policy[0]'].manifest.spec;
-      assert.equal(current.validations.filter(({ expression }) => expression === switchGuard).length, 1);
-      const functionRules = current.validations.filter(({ expression }) => expression.startsWith(functionPrefix));
-      assert.ok(functionRules.some(({ expression }) => expression.includes("c.name == 'function-stage'")));
-      assert.ok(functionRules.some(({ expression }) => expression.includes("quantity('512Mi')")));
-      current.validations = current.validations
-        .filter(({ expression }) => expression !== switchGuard && !expression.startsWith(functionPrefix))
-        .map((rule) => rule.expression.startsWith(agentPrefix)
-          ? { ...rule, expression: rule.expression.slice(agentPrefix.length, -1) }
-          : rule);
-    }
-    assert.deepEqual(actual, expected);
-  }
+  const managedArguments = (plans) => plans.map((plan) => Object.fromEntries(plan.resource_changes
+    .filter(({ mode }) => mode === 'managed')
+    .map(({ address, change }) => [address, change.after])));
+  assert.deepEqual(managedArguments(after), managedArguments(before));
 });
 
 test('a prefixed, labeled runner plans without public ingress', (t) => {
@@ -925,4 +809,103 @@ run "anthropic_${selfHosted}_${platform.replace('-', '_')}_${dns}_${fqdnEnabled}
   assert.equal(job.restart_policy, 'Never');
   assert.deepEqual(job.container[0].args, ['anthropic-retention']);
   assert.equal(env(job.container[0]).RUNNER_RETENTION_LIVE_DAYS, '30');
+});
+
+
+test('GKE manifest workload lists only grow at the end of the released sequence', (t) => {
+  const terraform = findTerraform();
+  if (!terraform) return t.skip('terraform binary not found');
+  // Exclude tags on HEAD so release CI compares with the preceding release.
+  const tags = spawnSync('git', ['tag', '--merged', 'HEAD', '--no-contains', 'HEAD', '--sort=-version:refname'], {
+    cwd: tfDir, encoding: 'utf8',
+  });
+  assert.equal(tags.status, 0, tags.stderr || tags.error?.message);
+  const previous = tags.stdout.split('\n').find((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
+  if (!previous) return t.skip('no preceding release tag is available for the GKE workload baseline');
+  const baseline = `refs/tags/${previous}`;
+  const runnerPlan = (name, extra = '', enrollment = enrolledRunnerInputs) => `
+run "${name}" {
+  command = plan
+  variables {
+    runner_enabled = true
+    database_auth = "iam"
+    ${enrollment}
+    ${extra}
+  }
+}
+`;
+  const plans = `
+run "core" {
+  command = plan
+}
+` + runnerPlan('native') + runnerPlan('trace_and_identities', `
+    trace_export_enabled = true
+    runner_vault_vertex_enabled = true
+    runner_vertex_targets = { runbook-plan-fixture = ["global"] }
+    runner_google_identity_targets = {
+      writer = {
+        mode = "access_token"
+        bindings = [{ project_id = "fixture", group_id = "fixture", host = "api.example.com", scopes = ["scope"] }]
+      }
+    }
+  `) + runnerPlan('anthropic', `
+    runner_anthropic = {
+      enabled = true
+      platform = "google-cloud"
+      project = "claude-plan-fixture"
+      workspace_id = "wrkspc_fixture"
+      self_hosted = true
+      runner_id = "anthropic-id"
+      group_id = "anthropic-group"
+    }
+  `, enrolledRunnerInputs.replace('runner_secret_versions = {', `runner_secret_versions = {
+      anthropic = "projects/runbook-plan-fixture/secrets/anthropic/versions/1"
+      anthropic-sandbox = "projects/runbook-plan-fixture/secrets/anthropic-sandbox/versions/1"`));
+
+  function podSpecs(plan) {
+    const pods = {};
+    for (const { address, type, change } of plan.resource_changes) {
+      if (type !== 'kubernetes_manifest') continue;
+      const manifest = change.after.manifest;
+      const spec = manifest.spec;
+      const pod = manifest.kind === 'Pod' ? spec :
+        spec?.template?.spec ?? spec?.jobTemplate?.spec?.template?.spec;
+      if (pod) pods[address] = pod;
+    }
+    return pods;
+  }
+
+  function prefix(oldEntries = [], newEntries = [], label, identify = (entry) => entry) {
+    assert.deepEqual(newEntries.slice(0, oldEntries.length).map(identify), oldEntries.map(identify),
+      `${label}: append entries after the released sequence`);
+  }
+
+  const before = planFixture(t, terraform, plans, baseline).map(podSpecs);
+  const after = planFixture(t, terraform, plans).map(podSpecs);
+  assert.equal(before.length, 4);
+  assert.equal(after.length, before.length);
+  for (const [index, pods] of before.entries()) {
+    assert.ok(pods['kubernetes_manifest.migration_job']);
+    if (index > 0) {
+      assert.ok(pods['kubernetes_manifest.runner["gateway"]']);
+      assert.ok(pods['kubernetes_manifest.runner_database_migration[0]']);
+    }
+    for (const [address, prior] of Object.entries(pods)) {
+      const current = after[index][address];
+      assert.ok(current, `${address} was removed`);
+      prefix(prior.volumes, current.volumes, `${address} volumes`, ({ name }) => name);
+      for (const field of ['initContainers', 'containers']) {
+        prefix(prior[field], current[field], `${address} ${field}`, ({ name }) => name);
+        for (const [position, oldContainer] of (prior[field] ?? []).entries()) {
+          const newContainer = current[field][position];
+          const label = `${address} ${oldContainer.name}`;
+          prefix(oldContainer.env, newContainer.env, `${label} env`,
+            ({ name, valueFrom }) => [name, Object.keys(valueFrom ?? {}).sort()]);
+          prefix(oldContainer.volumeMounts, newContainer.volumeMounts, `${label} mounts`,
+            ({ name, mountPath }) => [name, mountPath]);
+          prefix(oldContainer.args, newContainer.args, `${label} args`);
+        }
+      }
+    }
+  }
 });

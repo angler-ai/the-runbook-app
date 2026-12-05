@@ -292,7 +292,7 @@ export const receiptLabel = (state: string) =>
   ({
     reserved: 'Reserved',
     sending: 'Sending',
-    confirmed: 'Operation recorded',
+    confirmed: 'Operation recorded, outputs pending',
     completed: 'Operation recorded',
     outcome_unknown: 'Outcome unknown',
     resolved_no_effect: 'No effect verified',

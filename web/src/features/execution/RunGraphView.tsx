@@ -143,6 +143,7 @@ export interface RunGraphViewProps {
   caps: Capabilities;
   documentAt: number;
   names: DirectoryNames;
+  projectSlug?: string;
   /** Where a call step's child runbook lives. */
   callHref?: (slug: string) => string | undefined;
   className?: string;
@@ -157,6 +158,7 @@ export function RunGraph({
   caps,
   documentAt,
   names,
+  projectSlug,
   callHref,
   className,
 }: RunGraphViewProps) {
@@ -243,6 +245,7 @@ export function RunGraph({
           key={record?.section.step_run_id ?? node.id}
           executionId={executionId}
           projectId={doc.header.project_id ?? undefined}
+          projectSlug={projectSlug}
           node={node}
           record={record}
           run={overlay.nodes.get(node.id)}
@@ -268,6 +271,7 @@ export function RunGraph({
       callHref,
       doc.header.status,
       doc.header.project_id,
+      projectSlug,
     ],
   );
 

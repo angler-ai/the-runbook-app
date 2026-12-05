@@ -97,6 +97,23 @@ RUN --mount=type=cache,id=runbook-npm-cache,target=/root/.npm,sharing=locked \
 COPY auth ./
 RUN npm run build
 
+# Keep these bases aligned with runner/function-*.Dockerfile.
+FROM node:24.12.0-bookworm-slim@sha256:7326fb2dbdce998edd72140946851be64ef4a643e8715e138ca467e8e9d92c99 AS validator-node24
+FROM ${NODE_IMAGE} AS validator-node26
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS validator-python312
+RUN rm -rf /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/ensurepip \
+ && find /usr/local/lib/python3.12 -type d -name __pycache__ -prune -exec rm -rf '{}' +
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS validator-python313
+RUN rm -rf /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/ensurepip \
+ && find /usr/local/lib/python3.13 -type d -name __pycache__ -prune -exec rm -rf '{}' +
+
+# Remove ELF debug and static symbol tables. The executable code and
+# dynamic symbols are unchanged, and the image needs no binutils at runtime.
+FROM rust:${RUST_VERSION}-slim-bookworm AS validator-node-binaries
+COPY --from=validator-node24 /usr/local/bin/node /out/node24
+COPY --from=validator-node26 /usr/local/bin/node /out/node26
+RUN strip --strip-unneeded /out/node24 /out/node26
+
 FROM ${BUN_IMAGE} AS bun
 
 FROM debian:bookworm-slim AS runtime
@@ -104,10 +121,22 @@ FROM debian:bookworm-slim AS runtime
 # libssl3: native-tls for Postgres. curl: the healthcheck only.
 # tini: PID 1 that forwards SIGTERM and reaps children.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates libssl3 curl tini \
+ && apt-get install -y --no-install-recommends ca-certificates libssl3 curl tini libstdc++6 libatomic1 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 runbook \
  && useradd --system --uid 10001 --gid runbook --home-dir /home/runbook --create-home --shell /usr/sbin/nologin runbook
+# Authoring uses only the standalone Node binaries and isolated Python
+# prefixes. Package managers and build tools stay out of the core image.
+COPY --from=validator-node-binaries /out/node24 /opt/runbook/validators/node24
+COPY --from=validator-node-binaries /out/node26 /opt/runbook/validators/node26
+COPY --from=validator-node24 /usr/local/LICENSE /opt/runbook/validators/licenses/node24
+COPY --from=validator-node26 /usr/local/LICENSE /opt/runbook/validators/licenses/node26
+COPY --from=validator-python312 /usr/local/bin/python3.12 /opt/runbook/validators/python312/bin/
+COPY --from=validator-python312 /usr/local/lib/libpython3.12.so.1.0 /opt/runbook/validators/python312/lib/
+COPY --from=validator-python312 /usr/local/lib/python3.12 /opt/runbook/validators/python312/lib/python3.12
+COPY --from=validator-python313 /usr/local/bin/python3.13 /opt/runbook/validators/python313/bin/
+COPY --from=validator-python313 /usr/local/lib/libpython3.13.so.1.0 /opt/runbook/validators/python313/lib/
+COPY --from=validator-python313 /usr/local/lib/python3.13 /opt/runbook/validators/python313/lib/python3.13
 COPY --from=builder /out/runbook-server /out/runbook /usr/local/bin/
 # Root-owned and read-only to the server user. Set RUNBOOK_WEB_DIR empty to
 # serve the API alone.
@@ -128,7 +157,11 @@ ENV RUNBOOK_LISTEN_PORT_FROM_ENV=1 \
     RUNBOOK_WEB_DIR=/usr/share/runbook/web \
     RUNBOOK_AUTH_COMMAND="/usr/local/bin/bun /usr/share/runbook/auth/dist/server.mjs" \
     BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-    HOME=/home/runbook
+    HOME=/home/runbook \
+    RUNBOOK_FUNCTION_PYTHON312=/opt/runbook/validators/python312/bin/python3.12 \
+    RUNBOOK_FUNCTION_PYTHON313=/opt/runbook/validators/python313/bin/python3.13 \
+    RUNBOOK_FUNCTION_NODE24=/opt/runbook/validators/node24 \
+    RUNBOOK_FUNCTION_NODE26=/opt/runbook/validators/node26
 # Numeric (the runbook user and group above), so Kubernetes' runAsNonRoot
 # can verify it without a runAsUser.
 USER 10001:10001
