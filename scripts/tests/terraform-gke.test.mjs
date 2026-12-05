@@ -296,9 +296,14 @@ function planFixture(t, terraform, config, baseline) {
       ? content.replace(/^  cluster_ca_cert\s*=.*$/m, '  cluster_ca_cert = ""')
       : content);
   }
-  const providers = join(tfDir, '.terraform', 'providers');
-  const init = [terraform, 'init', '-backend=false', '-input=false', '-lockfile=readonly', '-no-color'];
-  if (existsSync(providers)) init.push(`-plugin-dir=${providers}`);
+  const init = [terraform, 'init', '-backend=false', '-input=false', '-no-color'];
+  // Let registry init verify the baseline's ZIP checksums and record the
+  // unpacked checksums Terraform needs for test in the temporary lock file.
+  if (!baseline) {
+    init.push('-lockfile=readonly');
+    const providers = join(tfDir, '.terraform', 'providers');
+    if (existsSync(providers)) init.push(`-plugin-dir=${providers}`);
+  }
   run(init);
   mkdirSync(join(dir, 'tests'));
   writeFileSync(join(dir, 'tests', 'deployment.tftest.hcl'), planInputs + config);
