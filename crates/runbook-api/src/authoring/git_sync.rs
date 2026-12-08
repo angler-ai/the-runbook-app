@@ -779,6 +779,7 @@ fn audit_actor(principal: &Principal) -> GitActor {
         Principal::Human { user_id } => ("human", user_id.to_string()),
         Principal::Agent { sponsor } => ("agent", sponsor.to_string()),
         Principal::Service { token_id, .. } => ("service", token_id.to_string()),
+        Principal::GitSync { token_id, .. } => ("git_sync", token_id.to_string()),
     };
     GitActor {
         kind: kind.into(),

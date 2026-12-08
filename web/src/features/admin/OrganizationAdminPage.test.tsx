@@ -571,3 +571,107 @@ it('lets a browser-session owner change Git approval with the policy ETag', asyn
   expect(await screen.findByRole('button', { name: 'Require approval' })).toBeVisible();
   expect(writes).toEqual([['"git-policy-0"', { mode: 'off' }]]);
 });
+
+describe('Git sync tokens', () => {
+  it('clears the one-time secret when the create dialog closes', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    const secret = ['trb', 'gsy', 'S'.repeat(43)].join('_');
+    server.use(
+      http.post('*/v1/tokens', () =>
+        HttpResponse.json(
+          {
+            token: {
+              id: 'tok_gsy_1',
+              kind: 'git_sync',
+              name: 'Mirror CI',
+              scopes: ['runbooks:read', 'skills:read'],
+              projects: null,
+              all_projects: true,
+              user_id: null,
+              actor_kind: null,
+              project_id: null,
+              role: null,
+              created_by: 'usr_admin',
+              fresh_mfa_at_issue: true,
+              created_at_ms: Date.now(),
+              expires_at_ms: Date.now() + 86400000,
+              last_used_at_ms: null,
+            },
+            secret,
+          },
+          { status: 201 },
+        ),
+      ),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
+    await user.click(await screen.findByRole('button', { name: /new git sync token/i }));
+
+    await user.type(await screen.findByLabelText(/token name/i), 'Mirror CI');
+    await user.click(screen.getByRole('checkbox', { name: /all projects/i }));
+    await user.click(screen.getByRole('button', { name: /^create token$/i }));
+
+    const secretInput = (await screen.findByDisplayValue(secret)) as HTMLInputElement;
+    expect(secretInput.value).toBe(secret);
+
+    await user.click(screen.getByRole('button', { name: /^done$/i }));
+    await waitFor(() =>
+      expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument(),
+    );
+
+    // Reopening shows the empty form, never the cached secret.
+    await user.click(await screen.findByRole('button', { name: /new git sync token/i }));
+    expect(await screen.findByLabelText(/token name/i)).toHaveValue('');
+    expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument();
+  });
+
+  it('pages the token list beyond the first 100', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `tok_svc_${i}`,
+      kind: 'service',
+      name: `Service ${i}`,
+      role: 'viewer',
+      projects: ['prod'],
+      scopes: ['runbooks:read'],
+      expires_at_ms: null,
+      created_at_ms: Date.now(),
+      last_used_at_ms: null,
+    }));
+    const cursors: (string | null)[] = [];
+    server.use(
+      http.get('*/v1/tokens', ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        cursors.push(cursor);
+        if (cursor === null) {
+          return HttpResponse.json({ items: firstPage, next_cursor: 'tok_svc_99' });
+        }
+        return HttpResponse.json({
+          items: [
+            {
+              id: 'tok_gsy_late',
+              kind: 'git_sync',
+              name: 'Mirror page two',
+              role: null,
+              projects: null,
+              all_projects: true,
+              scopes: ['runbooks:read', 'skills:read'],
+              expires_at_ms: Date.now() + 86400000,
+              created_at_ms: Date.now(),
+              last_used_at_ms: null,
+            },
+          ],
+          next_cursor: null,
+        });
+      }),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
+    expect(await screen.findByText('Mirror page two')).toBeInTheDocument();
+    expect(cursors).toContain('tok_svc_99');
+  });
+});

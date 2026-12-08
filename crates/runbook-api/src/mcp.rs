@@ -744,7 +744,7 @@ pub async fn credential_kind<B: Backends>(backends: &B, r: &Request) -> Result<V
                 Err(e) => Err((e.status, e.code)),
             }
         }
-        TokenKind::Refresh => Err(INVALID),
+        TokenKind::Refresh | TokenKind::GitSync => Err(INVALID),
     }
 }
 

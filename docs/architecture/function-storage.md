@@ -96,3 +96,19 @@ and results, upload replay records and eligible function history. It preserves
 head versions, versions pinned by snapshots and receipt deduplication records.
 The draft-test table retains the current UTC day's accounting rows after their
 payloads expire.
+
+Migration `0061` builds the unique index and scans the table to validate
+the new `target_kind` check while holding an `ACCESS EXCLUSIVE` lock on
+`webhook_delivery`. PostgreSQL holds that lock until the migration
+transaction commits, blocking reads and writes. The time grows with the
+number of rows and the size of the data and indexes.
+
+In two local PostgreSQL 16 Docker runs with one million synthetic
+deliveries (558 MB of table data and 244 MB of existing indexes), the
+unique index build took 1.38 to 1.47 seconds and the check scan took 0.14
+seconds. The full locked portion of the migration took about 1.6 to 1.7
+seconds per million rows in this fixture, with no competing traffic and
+`fsync` off. Measure on a copy of the production table and its indexes to
+size the maintenance window. Drain webhook writers before applying the
+migration on a large delivery log. The migration runner applies each
+schema batch transactionally, so it cannot build this index concurrently.

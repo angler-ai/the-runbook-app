@@ -123,6 +123,7 @@ pub fn principal_key(principal: &Principal) -> String {
         Principal::Human { user_id } => format!("human:{user_id}"),
         Principal::Agent { sponsor } => format!("agent:{sponsor}"),
         Principal::Service { token_id, .. } => format!("service:{token_id}"),
+        Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
     }
 }
 pub fn operation(target: &ActorTarget, identity: &ActorReplay) -> Result<String, ApiError> {

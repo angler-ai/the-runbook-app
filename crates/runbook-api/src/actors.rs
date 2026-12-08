@@ -186,6 +186,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
             Principal::Human { user_id } => format!("human:{user_id}"),
             Principal::Agent { sponsor } => format!("agent:{sponsor}"),
             Principal::Service { token_id, .. } => format!("service:{token_id}"),
+            Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
         };
         let target = ActorTarget {
             operation: if admin_release { "admin_release" } else { op },

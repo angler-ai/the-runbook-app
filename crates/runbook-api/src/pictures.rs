@@ -133,7 +133,7 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<Reply, Failu
             }
             Some((user_id.clone(), *actor))
         }
-        CredentialPrincipal::Service { .. } => None,
+        CredentialPrincipal::Service { .. } | CredentialPrincipal::GitSync { .. } => None,
     };
 
     if r.path == ME {

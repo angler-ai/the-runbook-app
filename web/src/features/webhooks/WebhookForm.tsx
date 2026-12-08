@@ -4,6 +4,7 @@ import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
 import { EventPicker } from './EventPicker';
+import { StatusFilter, statusesFor } from './FunctionWebhooks';
 import { eventsOfSelection, selectionOf } from './events';
 import {
   friendlyWebhookError,
@@ -14,6 +15,7 @@ import {
 
 export interface WebhookFormProps {
   projectId: string;
+  supportsStatusFilter?: boolean;
   /** Present when editing; absent creates a new subscription. */
   webhook?: WebhookView;
   /** Runbooks the filter can name (empty selection means every runbook). */
@@ -22,12 +24,21 @@ export interface WebhookFormProps {
   onCancel(): void;
 }
 
-export function WebhookForm({ projectId, webhook, runbooks, onDone, onCancel }: WebhookFormProps) {
+export function WebhookForm({
+  projectId,
+  webhook,
+  runbooks,
+  onDone,
+  onCancel,
+  supportsStatusFilter,
+}: WebhookFormProps) {
   const [name, setName] = useState(webhook?.name ?? '');
   const [url, setUrl] = useState(webhook?.url ?? '');
   const [selected, setSelected] = useState<ReadonlySet<string>>(
     () => new Set(webhook ? selectionOf(webhook.events) : []),
   );
+  const [statuses, setStatuses] = useState<string[]>(webhook?.statuses ?? []);
+  const events = eventsOfSelection(selected);
   const [runbookIds, setRunbookIds] = useState<ReadonlySet<string>>(
     () => new Set(webhook?.runbooks ?? []),
   );
@@ -59,7 +70,10 @@ export function WebhookForm({ projectId, webhook, runbooks, onDone, onCancel }: 
     const body = {
       name: name.trim(),
       url: url.trim(),
-      events: eventsOfSelection(selected),
+      events,
+      ...(supportsStatusFilter
+        ? { statuses: statuses.filter((status) => statusesFor(events).includes(status)) }
+        : {}),
       runbooks: [...runbookIds],
       tags: tagsInput
         .split(',')
@@ -174,6 +188,9 @@ export function WebhookForm({ projectId, webhook, runbooks, onDone, onCancel }: 
         <legend className="text-xs font-medium text-fg">Events</legend>
         <EventPicker selected={selected} onChange={setSelected} disabled={pending} />
       </fieldset>
+      {supportsStatusFilter ? (
+        <StatusFilter events={events} values={statuses} onChange={setStatuses} disabled={pending} />
+      ) : null}
       {runbooks.length > 0 ? (
         <fieldset className="grid gap-2">
           <legend className="text-xs font-medium text-fg">Runbooks</legend>

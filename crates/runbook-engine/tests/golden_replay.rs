@@ -50,15 +50,27 @@ fn version_2_golden_log_replays_to_the_recorded_state() {
         runbook_spec::compile(&runbook_spec::parse(source).unwrap(), &directory).unwrap();
     let events: Vec<EventEnvelope> =
         serde_json::from_str(include_str!("fixtures/golden-v2/events.json")).unwrap();
+    let mut completion = None;
     let state = events
         .iter()
         .try_fold(
             ExecutionState::new(events[0].execution_id.clone(), Rc::new(compiled)),
-            |state, event| apply(&state, event),
+            |state, event| {
+                let after = apply(&state, event)?;
+                for intent in runbook_engine::notifications_for(event, &state, &after) {
+                    if intent.kind == "execution.completed" {
+                        completion = intent.function_context;
+                    }
+                }
+                Ok::<_, runbook_engine::EngineError>(after)
+            },
         )
         .unwrap();
     let expected: Value =
         serde_json::from_str(include_str!("fixtures/golden-v2/state.json")).unwrap();
     assert_eq!(summary(&state), expected);
     assert_eq!(state.engine_version, 2);
+    let context = completion.expect("legacy completion has a function projection");
+    assert_eq!(context.runbook_title, state.compiled().ir().metadata.title);
+    assert_eq!(context.run_title, state.title);
 }

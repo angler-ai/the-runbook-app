@@ -48,7 +48,7 @@ interface HeartbeatOptions {
 }
 
 async function runnerFunctionBindings(
-  { pool, orgId }: NonNullable<HeartbeatOptions['functionDirectory']>, runnerId: string,
+  { pool, orgId }: NonNullable<HeartbeatOptions['functionDirectory']>, runnerId: string, bodyAuth: boolean,
 ): Promise<NonNullable<FunctionRunnerCapability['bindings']>> {
   const { rows: [group] } = await pool.query<{ group_id: string; projects: string[] }>(
     `SELECT g.group_id, g.projects FROM groups g JOIN runners r ON r.group_id=g.group_id
@@ -57,7 +57,7 @@ async function runnerFunctionBindings(
   if (!group) return bindings;
   for (let offset = 0; offset < group.projects.length && Object.keys(bindings).length < 100; offset += 8) {
     const batch = await Promise.allSettled(group.projects.slice(offset, offset + 8).map(async (project) =>
-      [project, await functionBindingsForProject(pool, orgId, group.group_id, project)] as const));
+      [project, await functionBindingsForProject(pool, orgId, group.group_id, project, bodyAuth)] as const));
     for (const result of batch) {
       if (result.status !== 'fulfilled') continue;
       const [project, entries] = result.value;
@@ -121,9 +121,15 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
           !payload.environments.every(validEnvironmentPin) || !Array.isArray(payload.catalog)) return undefined;
       return payload as unknown as FunctionRunnerCapability;
     }).catch(() => undefined);
-    if (functions) delete functions.bindings;
+    const bodyAuth = Boolean(functions && functions.json_body_auth === true);
+    if (functions) {
+      delete functions.bindings;
+      // Only the worker-to-vault capability probe is trusted for selecting
+      // binding projections. Core receives the bindings, not this local flag.
+      delete functions.json_body_auth;
+    }
     if (functions && functions.environments.length && options.functionDirectory) {
-      functions.bindings = await runnerFunctionBindings(options.functionDirectory, runner.id).catch(() => ({}));
+      functions.bindings = await runnerFunctionBindings(options.functionDirectory, runner.id, bodyAuth).catch(() => ({}));
       // Keep the complete advertisement inside the core's capability limit.
       if (Buffer.byteLength(JSON.stringify(functions)) > 256 * 1024) delete functions.bindings;
     }

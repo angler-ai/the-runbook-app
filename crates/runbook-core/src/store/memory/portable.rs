@@ -95,6 +95,7 @@ impl MemoryExecutionStore {
     pub(crate) fn portable_receipts(&self) -> crate::portable::ProtectedReceiptBackup {
         let db = self.database.borrow();
         crate::portable::ProtectedReceiptBackup {
+            invocation_receipts: vec![],
             scope: self.scope.clone(),
             secret: db.receipts.secrets.get(&self.scope).copied(),
             writes_blocked: db

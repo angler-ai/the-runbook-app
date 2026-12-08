@@ -49,7 +49,10 @@ export function typeImpl(type: string): CredentialTypeImpl {
 export function credentialBinding(type: string, config: unknown, groups: Groups): Record<string, unknown> {
   const c = record(config);
   let binding = typeImpl(type).binding(config, groups);
-  if ((type === 'secret' || type === 'api-key') && c.request_policy !== undefined) {
+  if (c.auth_placement !== undefined && type !== 'api-key') {
+    throw new VaultError(400, 'credential.invalid', 'JSON body authentication requires an API key');
+  }
+  if ((type === 'secret' || type === 'api-key') && c.request_policy !== undefined && binding.auth_placement === undefined) {
     const header = type === 'secret' ? c.header_name ?? 'authorization' : binding.header_name;
     const format = type === 'secret' ? c.header_format ?? 'Bearer {}' : binding.header_format;
     if (typeof header !== 'string' || !/^[a-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(header) ||

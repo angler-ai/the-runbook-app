@@ -77,3 +77,12 @@ sent. Email and the in-app inbox carry the same notices.
 Delivery logs are kept for 90 days and then purged. The run's own record
 is unaffected.
 </Aside>
+
+## Function deliveries
+
+Function deliveries share the 24-hour retry window. A successful function exits
+with valid outputs. Transient errors can retry. A fenced write whose outcome is
+unknown stops and requires an operator to resolve its receipt.
+
+Open the invocation from its delivery row to inspect attempts, compute, and
+available receipt evidence. See [Operation receipts](/operating/receipts/).

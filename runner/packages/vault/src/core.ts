@@ -92,7 +92,7 @@ export class CoreGrants {
       response = await coreJson<GrantResponse>(
         { baseUrl: this.o.baseUrl, token: this.o.releaseToken, ...(this.o.fetch ? { fetch: this.o.fetch } : {}) },
         'POST',
-        `/v1/step-runs/${encodeURIComponent(stepRunId)}/grants`,
+        `/v1/${stepRunId.startsWith('inv_') ? 'function-invocations' : 'step-runs'}/${encodeURIComponent(stepRunId)}/grants`,
         request,
       );
     } catch (e) {
@@ -113,8 +113,11 @@ export class CoreGrants {
     try {
       return await coreJson<{ exchange_id: string } | undefined>(
         { baseUrl: this.o.baseUrl, token: this.o.releaseToken, fetch: this.o.fetch },
-        'POST', `/v1/step-runs/${encodeURIComponent(claim.sub)}/function-receipt/${action}`,
-        { claim: { id: claim.claim_id, generation: claim.generation }, ...data },
+        'POST', claim.function?.purpose.kind === 'invocation'
+          ? `/v1/function-invocations/${encodeURIComponent(claim.sub)}/receipt-${action}`
+          : `/v1/step-runs/${encodeURIComponent(claim.sub)}/function-receipt/${action}`,
+        { claim: { id: claim.claim_id, generation: claim.generation },
+          ...(claim.function?.purpose.kind === 'invocation' && { runner_id: claim.runner_id }), ...data },
       );
     } catch (error) {
       if (error instanceof CoreError && error.status >= 400 && error.status < 500) {
@@ -122,6 +125,14 @@ export class CoreGrants {
       }
       throw new VaultError(503, 'receipt.unavailable', 'the operation receipt is unavailable');
     }
+  }
+
+  async sourceExecution(claim: GrantClaims, action: 'detail' | 'report', continuation?: string) {
+    return coreJson<{ data_base64: string; continuation?: string }>(
+      { baseUrl: this.o.baseUrl, token: this.o.releaseToken, fetch: this.o.fetch },
+      'POST', `/v1/function-invocations/${encodeURIComponent(claim.sub)}/source-execution`,
+      { claim: { id: claim.claim_id, generation: claim.generation }, runner_id: claim.runner_id, action, continuation },
+    );
   }
 
   /** Record a revocation in the core (`credential.revoked`). Best effort. */

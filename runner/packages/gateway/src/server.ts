@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isCredentialPlaceholder, isVisibleAsciiToken } from '@runbook/runner-shared/credential-source';
+import { BODY_AUTH_CAPABILITY, bodyAuthPlacement, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { DELIVERIES } from '@runbook/runner-shared/contracts/core';
 import type { ClaimFence, MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import { createJsonServer, HttpError, type Route, type ServerOptions } from '@runbook/runner-shared/http';
@@ -35,20 +36,26 @@ export function createGatewayServer(options: Omit<ServerOptions, 'routes'>, stor
     routes: [
       {
         method: 'GET', path: '/internal/material/epoch', callers: ['vault'],
-        async handle() { return { status: 204, headers: epoch }; },
+        async handle() { return { status: 204, headers: { ...epoch, 'runbook-gateway-auth-placement': BODY_AUTH_CAPABILITY } }; },
       },
-      {
-        method: 'POST', path: '/internal/material', callers: ['vault'],
+      ...[false, true].map((bodyAuth): Route => ({
+        method: 'POST', path: bodyAuth ? '/internal/material/json-body-v1' : '/internal/material', callers: ['vault'],
         async handle({ body }) {
           const release = body as MaterialPush | undefined;
           if (release && id(release.release_id) && id(release.step_run_id) && id(release.credential_id) &&
               DELIVERIES.includes(release.delivery) && object(release.binding) &&
-              validMaterial(release) &&
+              (release.binding.auth_placement !== undefined) === bodyAuth && validMaterial(release) &&
               typeof release.expires_at === 'string' &&
               (release.step_run_id === `test:${release.release_id}`
-                ? release.claim_id === undefined && release.generation === undefined && release.runner_id === undefined
+                ? !bodyAuth && release.claim_id === undefined && release.generation === undefined && release.runner_id === undefined
                 : id(release.claim_id) && id(release.runner_id) && Number.isSafeInteger(release.generation))) {
             try {
+              if (bodyAuth) {
+                if (release.delivery !== 'proxy' || release.credential_type !== 'api-key' ||
+                    release.binding.header_name !== undefined || release.binding.header_format !== undefined ||
+                    Object.keys(release.material.fields).length !== 1 || !release.material.fields.key) throw new Error();
+                bodyAuthPlacement(release.binding.auth_placement, release.binding.hosts, parseRequestPolicy(release.binding.request_policy));
+              }
               store.put(release);
               return { status: 204, headers: epoch };
             } catch {
@@ -57,7 +64,7 @@ export function createGatewayServer(options: Omit<ServerOptions, 'routes'>, stor
           }
           throw new HttpError(400, 'material.invalid', 'invalid material push');
         },
-      },
+      })),
       {
         method: 'POST', path: '/internal/material/end-claim', callers: ['vault'],
         async handle({ body }) {

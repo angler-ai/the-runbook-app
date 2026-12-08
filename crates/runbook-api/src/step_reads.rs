@@ -164,7 +164,9 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<Value, Error
         .map_err(storage)?;
     let audience = match principal {
         Principal::Human { .. } => ActorKind::Human,
-        Principal::Agent { .. } | Principal::Service { .. } => ActorKind::Agent,
+        Principal::Agent { .. } | Principal::Service { .. } | Principal::GitSync { .. } => {
+            ActorKind::Agent
+        }
     };
     let scope = TenantScope {
         org_id: record.org_id.clone(),

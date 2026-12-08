@@ -294,6 +294,16 @@ impl FunctionStore for PostgresExecutionStore {
             &[&scope.org_id.as_str(),&scope.project_id.as_str(),&name,&i64::from(before.unwrap_or(u32::MAX)),&i64::from(limit.min(500))])
             .await.map_err(db)?.iter().map(|r|decode(r.get(0))).collect()
     }
+    async fn function_version_by_id(
+        &self,
+        function_id: &str,
+        version: u32,
+    ) -> Result<Option<FunctionVersion>, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        conn.client().query_opt("SELECT body FROM runbook.function_version WHERE org_id=$1 AND project_id=$2 AND function_id=$3 AND ordinal=$4",
+            &[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&function_id,&i64::from(version)])
+            .await.map_err(db)?.map(|r|decode(r.get(0))).transpose()
+    }
     async fn function_source(
         &self,
         pin: &FunctionVersionPin,
@@ -325,6 +335,11 @@ impl FunctionStore for PostgresExecutionStore {
                 JOIN runbook.function_head h USING (org_id,project_id,function_id)
                 WHERE v.org_id=$1 AND v.project_id=$2 AND v.created_at_ms<$3 AND v.ordinal<>h.ordinal
                 AND NOT EXISTS (SELECT 1 FROM runbook.function_pin p WHERE (p.org_id,p.project_id,p.function_id,p.ordinal)=(v.org_id,v.project_id,v.function_id,v.ordinal))
+                AND NOT EXISTS (SELECT 1 FROM runbook.function_invocation i WHERE (i.org_id,i.project_id,i.function_id,i.ordinal)
+                    =(v.org_id,v.project_id,v.function_id,v.ordinal))
+                AND NOT EXISTS (SELECT 1 FROM runbook.webhook_subscription s WHERE s.org_id=v.org_id AND s.project_id=v.project_id
+                    AND s.body::jsonb #>> '{target,version,function_id}'=v.function_id
+                    AND s.body::jsonb #>> '{target,version,version}'=v.ordinal::text)
                 AND NOT EXISTS (SELECT 1 FROM runbook.function_replay r WHERE (r.org_id,r.project_id,r.function_id,r.ordinal)=(v.org_id,v.project_id,v.function_id,v.ordinal))
                 ORDER BY v.created_at_ms,v.function_id,v.ordinal LIMIT $4)",
                 &[&scope.org_id.as_str(),&scope.project_id.as_str(),&before_ms,&i64::from(limit)]).await.map_err(db)?;
@@ -410,6 +425,15 @@ impl FunctionStore for PostgresAuthoringCatalog {
         pin: &FunctionVersionPin,
     ) -> Result<Option<String>, StoreError> {
         self.store.function_source(pin).await
+    }
+    async fn function_version_by_id(
+        &self,
+        function_id: &str,
+        version: u32,
+    ) -> Result<Option<FunctionVersion>, StoreError> {
+        self.store
+            .function_version_by_id(function_id, version)
+            .await
     }
     async fn function_usage(&self, id: &str) -> Result<Vec<FunctionUsage>, StoreError> {
         self.store.function_usage(id).await

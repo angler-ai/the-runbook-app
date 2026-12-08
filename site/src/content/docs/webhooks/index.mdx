@@ -115,3 +115,17 @@ agent](/agents/custom/#start-agents-from-a-webhook)).
   <LinkCard title="Verifying signatures" description="TypeScript, Python and Go, with a test vector." href="/webhooks/signatures/" />
   <LinkCard title="Delivery and retries" description="What counts as delivered, the backoff, and when a subscription is disabled." href="/webhooks/retries/" />
 </CardGrid>
+
+## Function targets
+
+On self-hosted PostgreSQL, choose **Function targets** to run a published project
+function on the native Runbook Runner. A browser review pins the function version,
+runtime, and declared connections. A newer library version appears as **Update
+available**. Review it before moving the pin.
+
+URL and function targets can filter `execution.completed` by `succeeded`,
+`failed`, or `cancelled`, and `step.blocked` by `blocked`. Filters run before
+delivery. Runbook and tag filters continue to apply.
+
+Follow [Page on-call when a run fails](/webhooks/page-on-call/) for complete
+PagerDuty and Slack examples.

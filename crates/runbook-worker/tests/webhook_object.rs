@@ -27,6 +27,8 @@ fn hook() -> WebhookId {
 }
 fn event() -> EventRecord {
     EventRecord {
+        invocation_origin: None,
+        function_event: None,
         event_id: "evt_1".into(),
         event_type: "execution.completed".into(),
         execution_id: None,

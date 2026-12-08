@@ -27,11 +27,12 @@ import {
 import { DeliveryTable, type DeliveryView } from '../../ui/webhooks/DeliveryTable';
 import { SubscriptionDetails, WebhookHealth } from '../../ui/webhooks/SubscriptionCard';
 import { MonoRef } from '../../ui/status/MonoRef';
-import { useMe } from '../../api/hooks';
+import { useMe, useMeta } from '../../api/hooks';
 import { useMyProjectRole } from '../execution/hooks';
 import { useOrgContext } from '../context/OrgContext';
 import { ListPaneHeading, ListPaneItem, ListPaneItems, SplitPane } from '../../ui/layout';
 import { useRunbookCatalog } from '../runbooks/hooks';
+import { FunctionWebhooks } from './FunctionWebhooks';
 import { WebhookForm } from './WebhookForm';
 import { RotateSecretDialog } from './RotateSecretDialog';
 import {
@@ -55,7 +56,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
   // Keep the selection in the URL. Outside a router (some tests) the
   // navigate function throws when called; the page then keeps its state
   // in memory only.
-  const syncUrl = (search: { webhook?: string; new?: string }) => {
+  const syncUrl = (search: { webhook?: string; new?: string; target?: string }) => {
     if (!navigate) return;
     try {
       void navigate({ to: '.', search, replace: true });
@@ -63,10 +64,17 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
       // No router: nothing to sync.
     }
   };
-  let pageSearch: { webhook?: string; new?: string } = {};
+  let pageSearch: {
+    webhook?: string;
+    new?: string;
+    review?: string;
+    invocation?: string;
+    function?: string;
+    target?: string;
+  } = {};
   try {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- same try pattern as useParams below
-    pageSearch = useSearch({ strict: false }) as { webhook?: string; new?: string };
+    pageSearch = useSearch({ strict: false }) as typeof pageSearch;
   } catch {
     // Rendered outside the router in some tests.
   }
@@ -91,7 +99,17 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
   const hasManageScope = Boolean(me.data?.credential.scopes?.includes('webhooks:manage'));
   const canManage = (isOrgAdmin || myRole === 'admin') && hasManageScope;
 
-  const webhooksQuery = useWebhooks(projectId, { enabled: hasManageScope });
+  const meta = useMeta();
+  const supportsFunctionTargets = meta.data?.capabilities?.function_webhook_targets === true;
+  const supportsStatusFilter = meta.data?.capabilities?.webhook_status_filters === true;
+  const [functionTab, setFunctionTab] = useState(false);
+  const showFunctionTargets =
+    supportsFunctionTargets &&
+    (functionTab ||
+      pageSearch.target === 'function' ||
+      Boolean(pageSearch.review || pageSearch.invocation || pageSearch.function));
+
+  const webhooksQuery = useWebhooks(projectId, { enabled: hasManageScope && !showFunctionTargets });
   const rawWebhooks = webhooksQuery.data?.items;
   const webhooks = useMemo(() => rawWebhooks ?? [], [rawWebhooks]);
 
@@ -201,6 +219,40 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
     );
   }
 
+  if (showFunctionTargets && projectId && hasManageScope) {
+    return (
+      <div className="grid gap-4">
+        <PageHeader
+          title="Webhooks"
+          description="Run a project function when a matching event occurs."
+        />
+        <div className="flex gap-2" aria-label="Webhook target type">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setFunctionTab(false);
+              syncUrl({});
+            }}
+          >
+            URL targets
+          </Button>
+          <Button variant="secondary" aria-pressed>
+            Function targets
+          </Button>
+        </div>
+        <FunctionWebhooks
+          p={projectId}
+          project={currentProject?.slug ?? projectId}
+          runbooks={catalogRunbooks}
+          reviewId={pageSearch.review}
+          subscriptionId={pageSearch.webhook}
+          invocationId={pageSearch.invocation}
+          functionName={pageSearch.function}
+        />
+      </div>
+    );
+  }
+
   if (webhooksQuery.isLoading || (!projectId && orgLoading)) {
     return (
       <div className="w-full">
@@ -248,6 +300,23 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
           ) : undefined
         }
       />
+
+      {supportsFunctionTargets && hasManageScope ? (
+        <div className="mt-4 flex gap-2" aria-label="Webhook target type">
+          <Button variant="secondary" aria-pressed>
+            URL targets
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setFunctionTab(true);
+              syncUrl({ target: 'function' });
+            }}
+          >
+            Function targets
+          </Button>
+        </div>
+      ) : null}
 
       {/* Permission notice if read-only */}
       {!canManage ? (
@@ -304,6 +373,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
           <h2 className="text-sm font-semibold text-fg mb-4">New webhook</h2>
           <WebhookForm
             projectId={projectId}
+            supportsStatusFilter={supportsStatusFilter}
             runbooks={catalogRunbooks}
             onDone={(id) => {
               setCreateOpen(false);
@@ -367,6 +437,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                     <h2 className="text-sm font-semibold text-fg mb-4">New webhook</h2>
                     <WebhookForm
                       projectId={projectId}
+                      supportsStatusFilter={supportsStatusFilter}
                       runbooks={catalogRunbooks}
                       onDone={(id) => {
                         setCreateOpen(false);
@@ -383,6 +454,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                     <WebhookForm
                       key={activeWebhook.id}
                       projectId={projectId}
+                      supportsStatusFilter={supportsStatusFilter}
                       webhook={activeWebhook}
                       runbooks={catalogRunbooks}
                       onDone={() => setEditing(false)}

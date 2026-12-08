@@ -325,6 +325,7 @@ mod tests {
         attach_receipts(
             &mut archive,
             portable::ProtectedReceiptBackup {
+                invocation_receipts: vec![],
                 scope: runbook_core::catalog::TenantScope {
                     org_id: "org_00000000000000000000000001".parse().unwrap(),
                     project_id: "prj_00000000000000000000000001".parse().unwrap(),

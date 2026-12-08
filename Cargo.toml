@@ -4,10 +4,14 @@ exclude = ["vendor/cel-core"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+
+[workspace.metadata.runbook]
+# Older binaries cannot read the new webhook or credential kinds.
+rollback-floor = "0.2.6"
 
 # CF5: the api Worker's build (`worker-build --profile worker`, see
 # cloudflare/scripts/build-worker.mjs). Size over speed: the compressed

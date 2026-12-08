@@ -34,10 +34,10 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
   const queues = new Map<string, ReadyQueue>();
   const pending = new Map<string, Promise<ReadyQueue>>();
 
-  async function core(path: string, body?: unknown, signal = AbortSignal.timeout(10_000)) {
+  async function core(path: string, body?: unknown, signal = AbortSignal.timeout(10_000), token = options.token) {
     const response = await fetchWithTrace(`${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}${path}`, {
       method: body ? 'POST' : 'GET',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${options.token}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: 'error', signal,
     });
@@ -45,8 +45,8 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
     return response;
   }
 
-  async function refresh(group: string, project?: string) {
-    const key = JSON.stringify([group, project]);
+  async function refresh(group: string, project?: string, invocationAccess?: { worker: string; token: string }) {
+    const key = JSON.stringify([group, project, invocationAccess?.worker]);
     const existing = pending.get(key);
     if (existing) return existing;
     const operation = (async () => {
@@ -74,6 +74,20 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         }
       } while (cursor);
 
+      if (invocationAccess) {
+        const query = new URLSearchParams({ group, protocol: '1' });
+        if (project) query.set('project', project);
+        const invocations = await core(`/function-invocations?${query}`, undefined, signal, invocationAccess.token)
+          .then((response) => response.json() as Promise<{ items: Array<{
+            invocation_id: string; project_id: string; execution_id: string; ready_at: number; function: ReadyItem['function'];
+          }> }>).catch(() => undefined);
+        for (const item of invocations?.items ?? []) {
+          if (!/^inv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(item.invocation_id)) continue;
+          items.push({ step_run_id: item.invocation_id, execution_id: item.execution_id,
+            project_id: item.project_id, ready_at: new Date(item.ready_at).toISOString(), max_cost_usd: null,
+            agent_id: FUNCTION_SENTINEL, kind: 'function', function: item.function });
+        }
+      }
       if (project === undefined) await db.query(
         'DELETE FROM budget_waiting WHERE group_id = $1 AND updated_at < $2 AND NOT (step_run_id = ANY($3))',
         [group, refreshStartedAt, items.map(({ step_run_id }) => step_run_id)],
@@ -93,15 +107,18 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
 
   const routes: Route[] = [
     { method: 'POST', path: '/internal/admission', callers: ['worker', 'anthropic'],
-      async handle({ body, runnerId }) {
-        const value = body as { free_slots?: number; decision_contract?: unknown; function_protocol_version?: unknown } | undefined;
+      async handle({ body, runnerId, caller }) {
+        const value = body as { free_slots?: number; decision_contract?: unknown; function_protocol_version?: unknown; invocation_protocol_version?: unknown; ready_claim_token?: unknown } | undefined;
         if (!runnerId) throw new HttpError(403, 'scheduler.runner_required', 'runner authentication required');
         if (!value || !Number.isSafeInteger(value.free_slots) || value.free_slots! < 0) {
           throw new HttpError(400, 'scheduler.invalid', 'invalid admission request');
         }
         const { rows: [runner] } = await db.query<Runner>('SELECT runner_id, group_id, capacity FROM runners WHERE runner_id = $1', [runnerId]);
         if (!runner) throw new HttpError(404, 'scheduler.runner_unavailable', 'runner unavailable');
-        const queue = await refresh(runner.group_id);
+        const token = value.ready_claim_token;
+        const invocationAccess = caller === 'worker' && value.invocation_protocol_version === 1 &&
+          typeof token === 'string' && /^[A-Za-z0-9_.~-]{1,256}$/.test(token) ? { worker: runnerId, token } : undefined;
+        const queue = await refresh(runner.group_id, undefined, invocationAccess);
         await attributeLegacySlots(db, options.orgId, options.requireDefaultEnvironment);
         const now = new Date();
         await reapSlots(db, now);
@@ -109,6 +126,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         const waiting: { step_run_id: string; reason: WaitingReason; detail?: string }[] = [];
         for (const item of queue.ordered()) {
           if (items.length >= Math.min(value.free_slots!, runner.capacity)) break;
+          if (item.step_run_id.startsWith('inv_') && !invocationAccess) continue;
           if (item.kind === 'decision' && value.decision_contract !== DECISION_CONTRACT) continue;
           if (item.kind === 'function' && (value.function_protocol_version !== FUNCTION_PROTOCOL ||
               item.agent_id !== FUNCTION_SENTINEL || item.function?.group_id !== runner.group_id ||
@@ -133,7 +151,7 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
                 const stepCap = item.max_cost_usd ?? Number(policy.agent_max_cost_usd);
                 return { agentVersionId: FUNCTION_SENTINEL, context: {
                   orgId: options.orgId, groupId: runner.group_id, runnerId: runner.runner_id, projectId: item.project_id,
-                  agentId: FUNCTION_SENTINEL, runId: item.execution_id, stepId: item.step_run_id, timeZone: policy.time_zone,
+                  agentId: FUNCTION_SENTINEL, runId: item.step_run_id.startsWith('inv_') ? item.step_run_id : item.execution_id, stepId: item.step_run_id, timeZone: policy.time_zone,
                   environmentId: environment ? pin.environment_id : undefined,
                   names: { org: 'Organization', group: policy.group_name, agent: 'Functions', environment: environment?.name },
                   alerts: configuredAlerts(policy, item.project_id, undefined, environment?.current),
@@ -183,13 +201,14 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
             if (!result) continue;
             if ('reason' in result) {
               const budget = result.budget;
-              waiting.push({ step_run_id: item.step_run_id, reason: result.reason, ...(budget && { detail: budget.detail }) });
+              if (!item.step_run_id.startsWith('inv_')) waiting.push({ step_run_id: item.step_run_id, reason: result.reason, ...(budget && { detail: budget.detail }) });
               if (budget) await db.query(
                 `INSERT INTO budget_waiting(step_run_id,group_id,project_id,scope,budget_key,period,detail,cap,execution_id)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (step_run_id) DO UPDATE SET
                    group_id=EXCLUDED.group_id,project_id=EXCLUDED.project_id,scope=EXCLUDED.scope,
                    budget_key=EXCLUDED.budget_key,period=EXCLUDED.period,detail=EXCLUDED.detail,cap=EXCLUDED.cap,execution_id=EXCLUDED.execution_id,updated_at=now()`,
-                [item.step_run_id, runner.group_id, item.project_id, budget.scope, budget.key, budget.period, budget.detail, budget.cap, item.execution_id]);
+                [item.step_run_id, runner.group_id, item.project_id, budget.scope, budget.key, budget.period, budget.detail, budget.cap,
+                  item.step_run_id.startsWith('inv_') ? item.step_run_id : item.execution_id]);
               else await db.query('DELETE FROM budget_waiting WHERE step_run_id = $1', [item.step_run_id]);
             } else {
               queue.admitted(item);

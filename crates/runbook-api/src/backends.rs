@@ -153,6 +153,89 @@ pub trait Backends: Clone {
         std::future::ready(Ok(Default::default()))
     }
 
+    fn find_invocation(
+        &self,
+        _org: &OrganizationId,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<runbook_core::webhooks::FunctionInvocation>, StoreError>>
+    {
+        std::future::ready(Ok(None))
+    }
+
+    fn due_invocations(
+        &self,
+        _org: &runbook_model::OrganizationId,
+        _projects: &[String],
+        _group: &str,
+    ) -> impl Future<Output = Result<Vec<(runbook_core::webhooks::FunctionInvocation, i64)>, StoreError>>
+    {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn claim_invocation(
+        &self,
+        _invocation: &runbook_core::webhooks::FunctionInvocation,
+        _worker: &runbook_model::RunnerId,
+        _claim_id: &runbook_model::ClaimId,
+    ) -> impl Future<Output = Result<runbook_core::webhooks::InvocationClaim, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn deny_invocation_admission(
+        &self,
+        _invocation: &runbook_core::webhooks::FunctionInvocation,
+        _reason: &'static str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn live_invocation(
+        &self,
+        _invocation: &runbook_core::webhooks::FunctionInvocation,
+        _worker: &runbook_model::RunnerId,
+        _claim_id: &runbook_model::ClaimId,
+        _generation: u64,
+    ) -> impl Future<Output = Result<runbook_core::webhooks::InvocationClaim, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn heartbeat_invocation(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+    ) -> impl Future<Output = Result<i64, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn report_invocation(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+        _outcome: runbook_core::webhooks::InvocationOutcome,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
+    fn invocation_operation(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+    ) -> impl Future<Output = Result<Option<runbook_model::function::FunctionOperation>, StoreError>>
+    {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn invocation_receipt_action(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+        _action: runbook_core::operation_receipts::ReceiptAction,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn audit_invocation_read(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+        _action: runbook_core::function_source_read::ReadAction,
+        _bytes: Option<usize>,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
     fn queue_function_test(
         &self,
         _scope: &TenantScope,
@@ -195,6 +278,25 @@ pub trait Backends: Clone {
         std::future::ready(Err(StoreError::NotFound))
     }
 
+    fn invocation_report_replayed(
+        &self,
+        _invocation: &runbook_core::webhooks::FunctionInvocation,
+        _worker: &runbook_model::RunnerId,
+        _claim: &runbook_model::ClaimId,
+        _generation: u64,
+        _digest: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        std::future::ready(Ok(false))
+    }
+    fn record_invocation_cost(
+        &self,
+        _job: &runbook_core::webhooks::FunctionInvocation,
+        _claim: &runbook_model::ClaimId,
+        _runner: &runbook_model::RunnerId,
+        _cost: &runbook_model::StepCost,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
     fn receipt_detail_retention_ms(&self, _project: &runbook_model::ProjectId) -> i64 {
         runbook_core::operation_receipts::RECEIPT_DETAIL_MS
     }

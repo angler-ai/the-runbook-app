@@ -47,7 +47,7 @@ export async function main(): Promise<void> {
   const runners = config.runners ?? [];
   const runnerStates = new RunnerStates();
   const log = createLogger('api');
-  const verifier = new CapabilityVerifier({ coreUrl, runnerIds: runners.map(({ id }) => id) });
+  const verifier = new CapabilityVerifier({ coreUrl, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: runners.map(({ id }) => id) });
   let alertDelivery: Promise<void> | undefined;
   const flushAlerts = () => {
     alertDelivery ??= deliverBudgetAlerts(ledger, { coreUrl, installId, token })

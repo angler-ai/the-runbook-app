@@ -162,6 +162,23 @@ pub fn resolve_environment(
     Ok((*latest).clone())
 }
 
+/// Review requires a worker that can run standalone invocations on this pin.
+pub fn group_serves_invocations(
+    registry: &RunnerStatusView,
+    group: &str,
+    pin: &FunctionEnvironmentPin,
+    now: i64,
+) -> bool {
+    native_workers(registry, group, now).any(|worker| {
+        serves(worker, pin)
+            && worker
+                .functions
+                .as_ref()
+                .and_then(|facts| facts.invocation_protocol_version)
+                == Some(1)
+    })
+}
+
 fn serves(worker: &RunnerView, pin: &FunctionEnvironmentPin) -> bool {
     worker.status == "ready"
         && worker.capacity > 0
@@ -254,6 +271,14 @@ pub fn check_bindings(
         .all(|(name, wanted)| current.get(name).is_some_and(|live| &live.pin == wanted))
 }
 
+pub fn webhook_binding_allowed(binding: &ReviewedBinding) -> bool {
+    binding.pin.privilege != FunctionConnectionPrivilege::Destructive
+        && binding_consistent(binding)
+        && binding.rules["request_policy"]["routes"]
+            .as_array()
+            .is_some_and(|routes| routes.iter().all(|route| route["effect"] != "destructive"))
+}
+
 pub fn test_binding(binding: &ReviewedBinding) -> bool {
     binding.pin.privilege == FunctionConnectionPrivilege::Read && !binding.pin.permits_mutation
 }
@@ -344,6 +369,7 @@ mod tests {
                 decision_contract: None,
                 last_heartbeat_at: Some(100_000),
                 functions: Some(FunctionRunnerCapability {
+                    invocation_protocol_version: None,
                     protocol_version: 1,
                     environments: vec![release.pin.clone()],
                     catalog: vec![release.clone()],

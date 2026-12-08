@@ -1300,6 +1300,9 @@ async fn sync_dry_run_needs_only_read_access() {
 #[path = "authoring/git_sync.rs"]
 mod git_sync;
 
+#[path = "authoring/git_sync_token.rs"]
+mod git_sync_token;
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; owned databases only"]
 async fn function_routes_scope_reads_and_keep_draft_test_admission_browser_only() {

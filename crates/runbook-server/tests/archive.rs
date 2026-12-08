@@ -195,6 +195,8 @@ async fn scenario(source: &database::TestDatabase, target: &database::TestDataba
                 name: "Pager".into(),
                 url: "https://hooks.example.test/x".into(),
                 events: vec!["*".into()],
+                statuses: vec![],
+                target: Default::default(),
                 runbooks: vec![],
                 tags: vec![],
                 enabled: true,

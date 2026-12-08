@@ -92,6 +92,10 @@ async function upgrade(core, org, version, sandboxImage) {
   vault.RUNNER_INSTALL_ID = api.RUNNER_INSTALL_ID;
   vault.RUNNER_ALLOWED_RUNNER_IDS = api.RUNNER_ALLOWED_RUNNER_IDS;
   migrate.RUNNER_VERSION = version;
+  if (process.env.RUNNER_CORE_PUBLIC_URL) {
+    const publicCore = endpoint(process.env.RUNNER_CORE_PUBLIC_URL, 'RUNNER_CORE_PUBLIC_URL', false);
+    for (const role of RUNNER_ROLES) environments[role].RUNNER_CORE_PUBLIC_URL = publicCore;
+  }
   for (const role of ['worker', 'gateway', 'sandbox-ctl']) environments[role].API_URL = apiInternal;
   if (sandboxImage) {
     for (const role of ['worker', 'sandbox-ctl']) environments[role].RUNNER_SANDBOX_IMAGE = sandboxImage;
@@ -233,6 +237,9 @@ async function setup() {
   const database = (role) => `postgres://runner_${role}:${passwords[role]}@runner-postgres:5432/runner`;
   const shared = {
     CORE_URL: core, RUNNER_INSECURE_CORE_HTTP: String(insecureCore), RUNNER_INSECURE_INTERNAL_HTTP: 'true',
+    ...(process.env.RUNNER_CORE_PUBLIC_URL && {
+      RUNNER_CORE_PUBLIC_URL: endpoint(process.env.RUNNER_CORE_PUBLIC_URL, 'RUNNER_CORE_PUBLIC_URL', false),
+    }),
   };
   const identity = { RUNNER_INSTALL_ID: install, RUNNER_GROUP_ID: record.group, RUNNER_CAPACITY: capacity };
   const urls = {

@@ -171,7 +171,9 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                 };
                 let caller = match &record.principal {
                     CredentialPrincipal::User { user_id, .. } => s.users.get(user_id),
-                    CredentialPrincipal::Service { .. } => None,
+                    CredentialPrincipal::Service { .. } | CredentialPrincipal::GitSync { .. } => {
+                        None
+                    }
                 };
                 let target = p
                     .get("user")
@@ -190,6 +192,7 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                 Principal::Human { user_id } => format!("human:{user_id}"),
                 Principal::Agent { sponsor } => format!("agent:{sponsor}"),
                 Principal::Service { token_id, .. } => format!("service:{token_id}"),
+                Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
             };
             let replay = if r.method == "POST" {
                 let key = r

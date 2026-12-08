@@ -25,6 +25,8 @@ pub fn subscription(scope: &TenantScope, n: u32, at: i64) -> Subscription {
         name: format!("hook {n}"),
         url: format!("https://hooks.example/{n}"),
         events: vec!["*".into()],
+        statuses: vec![],
+        target: Default::default(),
         runbooks: vec![],
         tags: vec![],
         enabled: true,
@@ -43,6 +45,8 @@ pub fn subscription(scope: &TenantScope, n: u32, at: i64) -> Subscription {
 }
 pub fn event(id: &str, at: i64) -> EventRecord {
     EventRecord {
+        invocation_origin: None,
+        function_event: None,
         event_id: id.into(),
         event_type: "approval.requested".into(),
         execution_id: Some("exe_00000000000000000000000001".parse().unwrap()),

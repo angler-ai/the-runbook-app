@@ -6,6 +6,7 @@ import { JwksCache, verifyJwt } from './jwt.ts';
 
 interface Options {
   coreUrl: string;
+  issuer?: string;
   fetch?: typeof fetch;
   now?: () => number;
   runnerIds: readonly string[];
@@ -48,7 +49,7 @@ export class CapabilityVerifier {
     const now = Math.floor((this.options.now ?? Date.now)() / 1000);
     try {
       const grant = await verifyJwt<GrantClaims>(this.jwks, token, {
-        typ: JWT_TYP_GRANT, iss: this.options.coreUrl, aud: (aud) => aud.startsWith('runner:'), now,
+        typ: JWT_TYP_GRANT, iss: this.options.issuer ?? this.options.coreUrl, aud: (aud) => aud.startsWith('runner:'), now,
       });
       if (grant.kind === 'capability' && hasGrantPolicy(grant) && grant.exp > now && grant.exp - now <= LEASE_SECONDS + JWT_SKEW_SECONDS &&
           grant.aud === `runner:${grant.runner_id}` &&

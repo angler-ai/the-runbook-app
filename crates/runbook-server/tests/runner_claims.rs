@@ -1017,6 +1017,8 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 .unwrap_or_else(|| panic!("missing {node}: {view}"))["id"].as_str().unwrap().to_owned()
         };
         let native_claim = async |step: &str, name: &str| {
+            // Model the runner's periodic heartbeat while the fixture waits for claim expiry.
+            beat(2, "b", "available").await;
             f.call("POST", &format!("/v1/step-runs/{step}/claim"), &reg.claim,
                 json!({"session_id":name,"actor":{"kind":"agent","agent_name":name},"function_protocol_version":1})).await
         };
@@ -1045,8 +1047,17 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             let reply = f.call("POST", &format!("/v1/projects/{}/runbooks/native-function/triggers/alert", f.project),
                 &f.token, json!({"request_id":key})).await;
             assert!(matches!(reply.status,200 | 201),"{}",reply.body);
-            f.drain().await;
-            reply.body["execution"]["id"].as_str().unwrap().to_owned()
+            let execution_id = reply.body["execution"]["id"].as_str().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                loop {
+                    f.drain().await;
+                    if execution(f, execution_id).await["status"] != "queued" {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }).await.expect("inbound webhook source stays queued");
+            execution_id.to_owned()
         };
         let exe = webhook("normal").await;
         assert_eq!(webhook("normal").await, exe);
@@ -1224,6 +1235,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             "runtime":"node@26","environment":"tools","inputs":{},"preview":true,
             "contract":{"inputs":{},"outputs":{},"connections":["inspect","mutate"]},
             "connections":{"inspect":"d".repeat(64),"mutate":binding_hash}});
+        beat(2, "b", "available").await;
         let preview = test(draft.clone(), 923).await;
         assert_eq!(preview.status, 200, "{}", preview.body);
         assert_eq!(preview.body["eligible_connections"], json!(["inspect"]));
@@ -1368,5 +1380,286 @@ async fn function_authoring_without_a_runner_and_keyed_agent_review() {
         assert!(diagnostics.iter().any(|item| item["code"] == "spec.keyed_agent_unavailable"
             && item["message"].as_str().is_some_and(|message| message.contains("receipt gate"))));
         assert!(refused.body["review_token"].is_null());
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
+    use runbook_api::{Credential, Request, ResolvedSession, router::Router, session::MfaMethod};
+    use runbook_core::{
+        auth_links::{AuthLinkStore, LinkRequest},
+        catalog::TenantScope,
+        directory::{DirectoryCommit, DirectoryMutation, DirectoryStore},
+        function_store::{
+            FunctionOrigin, FunctionPolicy, FunctionReplay, FunctionStore, FunctionUpload,
+        },
+    };
+    use runbook_model::{
+        ActorRef,
+        function::{FunctionVersionPin, RuntimeFamily, RuntimeProfile},
+    };
+    use runbook_server::backends::{PostgresBackends, router_config};
+    use runbook_spec::functions::{FunctionLibraryEntry, parse_typescript_contract, source_digest};
+    use runbook_store_postgres::{PostgresDirectory, PostgresExecutionStore};
+
+    with_fixture(async |f| {
+        let reg = f.register_runner(URL).await;
+        f.allow_project(&reg).await;
+        let store = PostgresExecutionStore::new(f.config.database.clone(), TenantScope {
+            org_id: f.org.clone(), project_id: f.project.clone(),
+        });
+        store.set_function_policy(0, FunctionPolicy {
+            enabled: true, group_id: Some(reg.group.clone()), ..Default::default()
+        }).await.unwrap();
+        let pin = json!({"environment_id":"node-webhook","environment_version":1,"profile":"node@26",
+            "release":"26.8.1","image_digest":format!("sha256:{}", "a".repeat(64))});
+        let heartbeat = f.call("POST", &format!("/v1/runner-installs/{}/heartbeat", reg.install), &reg.directory,
+            json!({"groups":[],"runners":[{"id":reg.runner,"status":"ready","capacity":1,"running":0,
+                "functions":{"protocol_version":1,"invocation_protocol_version":1,
+                    "environments":[pin],"catalog":[{"pin":pin,"name":"node@26","status":"available"}]}}]})).await;
+        assert_eq!(heartbeat.status, 204, "{}", heartbeat.body);
+
+        let directory = PostgresDirectory::new(f.config.database.clone());
+        let other = f.member("Other reviewer", Some("admin")).await;
+        for (user, who) in [(&f.user, "owner"), (&other, "other")] {
+            let email = format!("{who}@example.test");
+            let revision = directory.snapshot(&f.org).await.unwrap().revision;
+            directory.commit(DirectoryCommit {
+                org_id: f.org.clone(), expected_revision: revision,
+                mutations: vec![DirectoryMutation::BindVerifiedEmail { user_id: user.clone(), email: email.clone() }],
+            }).await.unwrap();
+            directory.link_identity(&f.org, LinkRequest {
+                auth_user_id: who.into(), verified_email: email, user_id: user.clone(),
+                name: who.into(), invitation: None, now_ms: now_ms(),
+            }).await.unwrap();
+        }
+
+        let docs = include_str!("../../../site/src/content/docs/webhooks/page-on-call.mdx");
+        let python = docs.split_once("```python\n").unwrap().1;
+        let contract = python.strip_prefix("\"\"\"").unwrap().split_once("\"\"\"").unwrap().0
+            .replace("connections: [pagerduty-events]", "connections: []");
+        let upload = async |ordinal: u32, expected_head: Option<FunctionVersionPin>| {
+            let source = format!("/* {contract}*/\nconsole.log(JSON.stringify({{outputs:{{action:'v{ordinal}'}}}}));");
+            let entry = FunctionLibraryEntry {
+                name: "page-oncall".into(), reference: Some("page-oncall.ts".into()),
+                family: RuntimeFamily::Node, profiles: [RuntimeProfile::Node26].into(),
+                contract: parse_typescript_contract(&source).unwrap(),
+                version: FunctionVersionPin {
+                    function_id: "fn_00000000000000000000000001".into(), version: ordinal,
+                    digest: source_digest(&source),
+                },
+            };
+            let replay = FunctionReplay { key: format!("publish-{ordinal}"), fingerprint: [ordinal as u8; 32] };
+            store.put_function(FunctionUpload {
+                expected_head, entry, source, author: ActorRef::Human { user_id: f.user.clone() }, origin: FunctionOrigin::App,
+            }, &replay).await.unwrap().entry.version
+        };
+        let first = upload(1, None).await;
+        let root = format!("/v1/projects/{}/webhook-targets", f.project);
+        let prepare = async || f.call("POST", &format!("{root}/function-review"), &f.token, json!({
+            "function_name":"page-oncall","name":"Page on-call","events":["execution.completed"],
+            "statuses":["failed"],"read_source_execution":true
+        })).await;
+        let router = Router::new(PostgresBackends::new(&f.config,
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)), None), router_config(&f.config));
+        let confirm = async |review: &Value, who: &str, fresh: bool, n: i64, revision: Option<String>, action: Option<&str>| {
+            router.handle(Request {
+                method: "POST".into(),
+                path: format!("{root}/function-review/confirm"),
+                query: Default::default(),
+                credential: Some(Credential::Session(ResolvedSession {
+                    auth_user_id: who.into(), email: format!("{who}@example.test"), email_verified: true,
+                    name: None, picture_url: None, session_id: format!("review-{who}"),
+                    expires_at_ms: now_ms() + 60_000, mfa_enrolled: Some(true),
+                    mfa_verified_at: fresh.then(now_ms), mfa_method: fresh.then_some(MfaMethod::Totp),
+                    principal: None, scopes: None,
+                })),
+                idempotency_key: Some(format!("confirm-{n}")), body: json!({"review_id":review,"operation":action}),
+                request_id: format!("req_{n:026}"), new_id: format!("{n:026}"), if_match: revision, client_ip: None,
+            }).await
+        };
+
+        let reviewed = prepare().await;
+        assert_eq!(reviewed.status, 200, "{}", reviewed.body);
+        assert_eq!(reviewed.body["target"]["statuses"], json!(["failed"]));
+        assert_eq!(reviewed.body["target"]["read_source_execution"], true);
+        let reviewed_id = &reviewed.body["id"];
+        let mfa = confirm(reviewed_id, "owner", false, 701, None, None).await;
+        assert_eq!(mfa.body["code"], "auth.mfa_step_up", "{}", mfa.body);
+        let foreign = confirm(reviewed_id, "other", true, 702, None, None).await;
+        assert_eq!(foreign.status, 404, "{}", foreign.body);
+        let second = upload(2, Some(first)).await;
+        let stale = confirm(reviewed_id, "owner", true, 703, None, None).await;
+        assert_eq!(stale.body["code"], "function.review_stale", "{}", stale.body);
+        let next = prepare().await;
+        assert_eq!(next.status, 200, "{}", next.body);
+        let applied = confirm(&next.body["id"], "owner", true, 704, None, None).await;
+        assert_eq!(applied.status, 201, "{}", applied.body);
+        assert_eq!(applied.body["version"]["version"], 2);
+        let replay = confirm(&next.body["id"], "owner", true, 704, None, None).await;
+        assert_eq!(replay.body, applied.body);
+        upload(3, Some(second)).await;
+        let target = f.call("GET", &format!("{root}/{}", applied.body["id"].as_str().unwrap()), &f.token, Value::Null).await;
+        assert_eq!(target.body["version"]["version"], 2);
+        assert_eq!(target.body["update_available"], true);
+
+        let runbook = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"webhook-source","title":"Webhook source"},
+            "spec":{"inputs":{"details":{"type":"list","items":{"type":"string"},"required":true}},
+                "steps":[{"id":"fail","end":{"status":"failed"}}]}});
+        let published = f.publish(&f.token, &runbook.to_string()).await;
+        assert_eq!(published.status, 201, "{}", published.body);
+        let started = f.call("POST", &format!("/v1/projects/{}/executions", f.project), &f.token,
+            json!({"runbook":published.body["__runbook_id"],"inputs":{"details":vec!["a".repeat(65_500); 4]}})).await;
+        assert_eq!(started.status, 201, "{}", started.body);
+        let execution_id = started.body["id"].as_str().unwrap();
+        f.drain().await;
+        let ready = format!("/v1/runner-installs/{}/function-invocations", reg.install);
+        let allowed = format!("{ready}?protocol=1&group={}", reg.group);
+        let denied = f.call("GET", &allowed, &reg.directory, Value::Null).await;
+        assert_eq!(denied.status, 403, "{}", denied.body);
+        let wrong_group = f.call("GET", &format!("{ready}?protocol=1&group=foreign"), &reg.claim, Value::Null).await;
+        assert_eq!(wrong_group.status, 403, "{}", wrong_group.body);
+        let listed = f.call("GET", &allowed, &reg.claim, Value::Null).await;
+        assert_eq!(listed.status, 200, "{}", listed.body);
+        let id = listed.body["items"][0]["invocation_id"].as_str().unwrap();
+        let path = format!("/v1/function-invocations/{id}");
+        let claimed = f.call("POST", &format!("{path}/claim"), &reg.claim,
+            json!({"invocation_protocol_version":1})).await;
+        assert_eq!(claimed.status, 200, "{}", claimed.body);
+        let artifact_query = |claim: &Value| format!(
+            "claim_id={}&generation={}",
+            claim["id"].as_str().unwrap(),
+            claim["generation"].as_u64().unwrap(),
+        );
+        let artifact = f.call("GET", &format!("{path}/function-artifact?{}", artifact_query(&claimed.body)),
+            &reg.claim, Value::Null).await;
+        assert_eq!(artifact.status, 200, "{}", artifact.body);
+        assert_eq!(artifact.body["inputs"]["event"]["runbook_slug"], "webhook-source");
+        assert_eq!(artifact.body["inputs"]["event"]["execution_id"], execution_id);
+        let source = format!("{path}/source-execution");
+        let payload = json!({"action":"detail","runner_id":reg.runner,
+            "claim":{"id":claimed.body["id"],"generation":claimed.body["generation"]}});
+        let mut forbidden_read = payload.clone();
+        forbidden_read["execution_id"] = json!("exe_00000000000000000000000002");
+        let denied = f.call("POST", &source, &reg.release, forbidden_read).await;
+        assert_eq!(denied.status, 403);
+        let first_page = f.call("POST", &source, &reg.release, payload.clone()).await;
+        assert_eq!(first_page.status, 200, "{}", first_page.body["code"]);
+        assert!(first_page.body["continuation"].is_string());
+        let mut continuation = payload.clone();
+        continuation["continuation"] = first_page.body["continuation"].clone();
+        let worker = runbook_server::http::Worker::start(f.config.clone()).unwrap();
+        let replica = Fixture {
+            app: runbook_server::http::router(worker.client()),
+            config: f.config.clone(),
+            worker,
+            token: f.token.clone(),
+            org: f.org.clone(),
+            user: f.user.clone(),
+            project: f.project.clone(),
+        };
+        let next = replica.call("POST", &source, &reg.release, continuation).await;
+        assert_eq!(next.status, 200, "{}", next.body["code"]);
+        assert!(next.body["continuation"].is_null());
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut full = STANDARD.decode(first_page.body["data_base64"].as_str().unwrap()).unwrap();
+        full.extend(STANDARD.decode(next.body["data_base64"].as_str().unwrap()).unwrap());
+        let detail: Value = serde_json::from_slice(&full).unwrap();
+        assert_eq!(detail["id"], execution_id);
+        assert_eq!(detail["inputs"]["details"].as_array().unwrap().len(), 4);
+
+        let unknown = f.call("POST", &format!("/v1/runner-installs/{}/events", reg.install), &reg.directory,
+            json!({"kind":"runner.budget_threshold","data":{
+                "runner_id":reg.runner, "step_run_id":"inv_00000000000000000000000099",
+            }})).await;
+        assert_eq!(unknown.code(), "function.invocation_origin_invalid");
+
+        let report = f.call("POST", &format!("{path}/report"), &reg.claim,
+            json!({"status":"succeeded","claim":payload["claim"],"outputs":{"action":"checked"},
+                "function":{"protocol_version":1}})).await;
+        assert_eq!(report.status, 200, "{}", report.body);
+        let history = format!("/v1/projects/{}/function-invocations/{id}", f.project);
+        let finished = f.call("GET", &history, &f.token, Value::Null).await;
+        assert_eq!(finished.body["status"], "succeeded", "{}", finished.body);
+        let delivery = finished.body["delivery"]["id"].as_str().unwrap();
+        let original = &finished.body["delivery"]["event_id"];
+        let target_id = applied.body["id"].as_str().unwrap();
+        let reviewed_target = f.call("GET", &format!("{root}/{target_id}"), &f.token, Value::Null).await;
+        let revision = reviewed_target.headers["etag"].clone();
+        let pending = f.request("POST", &format!("{root}/{target_id}/deliveries/{delivery}/redeliver"),
+            Some(&f.token), &[("if-match",&revision)], json!({})).await;
+        assert_eq!(pending.status, 200, "{}", pending.body);
+        let unaware = confirm(&pending.body["id"], "owner", true, 706, Some(revision.clone()), None).await;
+        assert_eq!(unaware.body["code"], "webhooks.review_operation_required");
+        let replayed = confirm(&pending.body["id"], "owner", true, 706, Some(revision), Some("redeliver")).await;
+        assert_eq!(pending.body["operation"], "redeliver");
+        assert_eq!(pending.body["redelivery"]["delivery_id"], delivery);
+        assert_eq!(pending.body["redelivery"]["event_id"], *original);
+        assert_eq!(pending.body["redelivery"]["event_type"], "execution.completed");
+        assert_eq!(pending.body["redelivery"]["status"], "failed");
+        assert_eq!(pending.body["redelivery"]["execution_id"], execution_id);
+        assert_eq!(replayed.status, 202, "{}", replayed.body);
+        assert_eq!(replayed.body["event_id"], *original);
+        assert_eq!(replayed.body["redelivery_of"], delivery);
+        assert_ne!(replayed.body["invocation_id"], id);
+
+        let second_id = replayed.body["invocation_id"].as_str().unwrap();
+        let second = format!("/v1/function-invocations/{second_id}");
+        let invalid = f.call("POST", &format!("{second}/claim"), &reg.claim,
+            json!({"invocation_protocol_version":1})).await;
+        assert_eq!(invalid.status, 200, "{}", invalid.body);
+        f.sql().await.client().execute(
+            "UPDATE runbook.function_invocation
+             SET body=(body::jsonb #- '{event,created_at}')::text WHERE invocation_id=$1",
+            &[&second_id],
+        ).await.unwrap();
+        let artifact = f.call("GET", &format!("{second}/function-artifact?{}", artifact_query(&invalid.body)),
+            &reg.claim, Value::Null).await;
+        assert_eq!(artifact.code(), "function.invalid_input", "{}", artifact.body);
+        let history = format!("/v1/projects/{}/function-invocations/{second_id}", f.project);
+        let finished = f.call("GET", &history, &f.token, Value::Null).await;
+        assert_eq!(finished.body["status"], "failed", "{}", finished.body);
+        assert_eq!(finished.body["delivery"]["failure"], "function.invalid_input");
+
+        use runbook_core::{credentials::{CredentialPrincipal, CredentialRecord, CredentialStore, Scope, TokenKind, encode_secret, secret_hash},
+            webhooks::{FunctionWebhookChange, WebhookReplay, WebhookStore}};
+        use runbook_store_postgres::{PostgresCredentials, PostgresWebhooks};
+        let target_id = target_id.parse().unwrap();
+        let scope = TenantScope { org_id: f.org.clone(), project_id: f.project.clone() };
+        let webhooks = PostgresWebhooks::new(f.config.database.clone());
+        let current = webhooks.get_subscription(&scope, &target_id).await.unwrap().unwrap();
+        let mut changed = current.clone();
+        if let runbook_core::webhooks::SubscriptionTarget::Function(target) = &mut changed.target {
+            target.execution.environment.image_digest = format!("sha256:{}", "d".repeat(64));
+        }
+        let fence = webhooks.confirm_function_target(&scope, FunctionWebhookChange {
+            subscription: changed, previous_revision: Some(current.revision), policy_revision: 1,
+            selected_head: false, replay: WebhookReplay { key: "fenced".into(), request_hash:[0;32],
+                response: Value::Null, created_at_ms: now_ms() }, actor:f.user.clone(),
+        }).await;
+        assert_eq!(fence.unwrap_err(), runbook_core::StoreError::InvalidBatch("function.review_stale"));
+
+        let secret = encode_secret(TokenKind::Service, [91; 32]);
+        PostgresCredentials::new(f.config.database.clone()).insert(CredentialRecord {
+            id: "tok_00000000000000000000000091".parse().unwrap(), kind: TokenKind::Service,
+            hash: secret_hash(&secret), principal: CredentialPrincipal::Service { project_id: f.project.clone(),
+                role: runbook_model::ProjectRole::Admin }, org_id:f.org.clone(), scopes:[Scope::WebhooksManage].into(),
+            projects:None, expires_at:None, revoked_at:None, last_used_at:None,
+        }).await.unwrap();
+        let target_path = format!("{root}/{target_id}");
+        let revision = format!("\"webhook-{}\"",current.revision);
+        let enable = f.request("PATCH", &target_path, Some(&secret), &[("if-match",&revision)], json!({"enabled":true})).await;
+        assert_eq!(enable.code(), "webhooks.protected_operation_required");
+        let stop = f.request("PATCH", &target_path, Some(&secret), &[("if-match",&revision)], json!({"enabled":false})).await;
+        assert_eq!(stop.status, 200, "{}", stop.body);
+        let delete = f.request("DELETE", &target_path, Some(&secret), &[("if-match",&stop.headers["etag"])], Value::Null).await;
+        assert_eq!(delete.status, 204, "{}", delete.body);
+        assert_eq!(f.call("GET", &target_path, &f.token, Value::Null).await.status,404);
+
+
+
+
     }).await;
 }

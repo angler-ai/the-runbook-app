@@ -44,6 +44,7 @@ pub fn verify_vault_statement(public: &str, signature: &str, fields: &[&str]) ->
 pub const GRANT_TYP: &str = "rb-grant+jwt";
 /// JWT `typ` of a signed direct function publication review.
 pub const FUNCTION_REVIEW_TYP: &str = "rb-function-review+jwt";
+pub const WEBHOOK_REVIEW_TYP: &str = "rb-webhook-review+jwt";
 /// JWT `typ` of a user assertion forwarded through the runner proxy.
 pub const USER_TYP: &str = "rb-user+jwt";
 /// The only accepted algorithm.
@@ -82,7 +83,9 @@ impl KeyPurpose {
         }
     }
     fn accepts(self, typ: &str) -> bool {
-        self.typ() == typ || (self == Self::UserAssertion && typ == FUNCTION_REVIEW_TYP)
+        self.typ() == typ
+            || (self == Self::UserAssertion
+                && matches!(typ, FUNCTION_REVIEW_TYP | WEBHOOK_REVIEW_TYP))
     }
 }
 

@@ -1208,3 +1208,70 @@ fn function_archive_restore_is_fenced() {
 fn function_admission_requires_a_native_store() {
     run(runbook_store_conformance::functions::memory_refuses_native_function_claims());
 }
+
+#[test]
+fn native_webhook_methods_fail_closed_on_the_memory_store() {
+    use runbook_core::webhooks::{
+        InvocationFilter, WebhookReplay, WebhookStore, memory::MemoryWebhooks,
+    };
+    let scope = runbook_store_conformance::scope(1);
+    let store = MemoryWebhooks::new(10_000);
+    let sub = runbook_store_conformance::webhooks::subscription(&scope, 1, 0);
+    let actor = "usr_00000000000000000000000001".parse().unwrap();
+    run(async {
+        store
+            .create_subscription(&scope, sub.clone(), 20, None)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .stop_function_target(&scope, "operator", sub.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .delete_function_target(&scope, "operator", &sub.id, sub.revision)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .prepare_function_target(
+                    &scope,
+                    &actor,
+                    WebhookReplay {
+                        key: "memory-test".into(),
+                        request_hash: [0; 32],
+                        created_at_ms: 0,
+                        response: serde_json::Value::Null,
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .list_invocations(&scope, InvocationFilter::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .invocation_detail(&scope, "inv_unavailable")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .get_subscription(&scope, &sub.id)
+                .await
+                .unwrap()
+                .unwrap(),
+            sub
+        );
+        Ok(())
+    });
+}

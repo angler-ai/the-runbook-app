@@ -123,6 +123,8 @@ async fn delete_removes_the_runs_webhook_rows() {
             name: "hook".into(),
             url: "https://hooks.example/1".into(),
             events: vec!["*".into()],
+            statuses: vec![],
+            target: Default::default(),
             runbooks: vec![],
             tags: vec![],
             enabled: true,
@@ -142,6 +144,8 @@ async fn delete_removes_the_runs_webhook_rows() {
             .create_subscription(&scope(1), subscription.clone(), 20, None)
             .await?;
         let event = |run: u8, n: u32| EventRecord {
+            invocation_origin: None,
+            function_event: None,
             event_id: format!("evt_{n}"),
             event_type: "approval.requested".into(),
             execution_id: Some(id(run)),

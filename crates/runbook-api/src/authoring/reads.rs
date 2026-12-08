@@ -164,13 +164,26 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     .version_data(rb, selector(r, &p["version"])?)
                     .await
                     .map_err(|e| store_error(r, e))?;
+                // Dependency pins are opt-in: only mirror pull asks, so a
+                // snapshot restore failure cannot break ordinary reads.
+                let dependencies =
+                    if r.query.get("dependencies").map(String::as_str) == Some("true") {
+                        version_dependencies(r, store, catalog, &v).await?
+                    } else {
+                        None
+                    };
+                // A Git sync token reads published versions only.
+                if principal.starts_with("git-sync:") && v.number.is_none() {
+                    return Err(error(r, 404, "resource.not_found"));
+                }
                 let mut answer = response(
                     200,
                     json!(VersionSourceView {
                         version: v.view(rb),
                         source: v.source,
                         semantic_hash: hex(&v.semantic_hash),
-                        snapshot_digest: hex(&v.snapshot_digest)
+                        snapshot_digest: hex(&v.snapshot_digest),
+                        dependencies
                     }),
                 );
                 if v.number.is_some() {
@@ -749,6 +762,130 @@ spec:
             json!([{"id": "notify", "title": "Notify", "kind": "task", "steps": []}])
         );
     }
+}
+
+/// Mirror pull: the pinned dependencies of one published version, at the
+/// paths its YAML declares. Restores the version snapshot for the YAML
+/// references and library pins; skill pins ride on the version record.
+async fn version_dependencies<S: AuthoringStore>(
+    r: &Request,
+    store: &S,
+    catalog: &S::Catalog,
+    v: &VersionRecord,
+) -> Result<Option<VersionDependenciesView>, Error> {
+    if v.number.is_none() || (v.pins.skills.is_empty() && v.source.is_empty()) {
+        return Ok(None);
+    }
+    let bytes = catalog
+        .get(&BlobKey::Shared {
+            hash: v.snapshot_digest,
+        })
+        .await
+        .map_err(|e| store_error(r, e))?;
+    let compiled =
+        runbook_spec::restore(&bytes).map_err(|_| error(r, 503, "storage.unavailable"))?;
+    if compiled.hash() != &v.semantic_hash {
+        return Err(error(r, 503, "storage.unavailable"));
+    }
+    let ir = compiled.ir();
+    let mut functions = Vec::new();
+    if !ir.functions.is_empty() {
+        // Resolve each pin by library ID and ordinal, never by current
+        // head: a pinned version stays servable after its head moves.
+        let functions_store = store.functions();
+        use runbook_core::function_store::FunctionStore;
+        let mut pins: std::collections::BTreeMap<
+            String,
+            runbook_model::function::FunctionVersionPin,
+        > = std::collections::BTreeMap::new();
+        for (_, task) in ir.tasks() {
+            if let Some(step) = &task.function
+                && let runbook_spec::functions::FunctionSource::Library {
+                    alias,
+                    version: Some(pin),
+                } = &step.source
+            {
+                pins.insert(alias.clone(), pin.clone());
+            }
+        }
+        // Library heads, for aliases no step uses.
+        let heads: Vec<runbook_spec::functions::FunctionLibraryEntry> = match &functions_store {
+            Some(store) => store
+                .function_heads()
+                .await
+                .map_err(|e| store_error(r, e))?
+                .into_iter()
+                .map(|version| version.entry)
+                .collect(),
+            None => Vec::new(),
+        };
+        for (alias, path) in &ir.functions {
+            let Some(pin) = pins.get(alias) else {
+                // An unused alias has no pin, and unused aliases are valid.
+                // Mirror it at the library head so the folder round-trips
+                // through push, which collects declared paths. When the
+                // library entry is gone, there is nothing to export.
+                let Ok(entry) = runbook_spec::functions::resolve_function_reference(&heads, path)
+                else {
+                    continue;
+                };
+                functions.push(VersionFunctionDependency {
+                    path: path.clone(),
+                    name: entry.name.clone(),
+                    version: entry.version.version,
+                    digest: entry.version.digest.clone(),
+                });
+                continue;
+            };
+            let Some(functions_store) = &functions_store else {
+                return Err(error(r, 422, "function.pin_unresolvable"));
+            };
+            let Some(version) = functions_store
+                .function_version_by_id(&pin.function_id, pin.version)
+                .await
+                .map_err(|e| store_error(r, e))?
+            else {
+                return Err(error(r, 422, "function.pin_unresolvable"));
+            };
+            if version.entry.version.digest != pin.digest {
+                return Err(error(r, 422, "function.pin_unresolvable"));
+            }
+            functions.push(VersionFunctionDependency {
+                path: path.clone(),
+                name: version.entry.name.clone(),
+                version: pin.version,
+                digest: pin.digest.clone(),
+            });
+        }
+        functions.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    let mut skills = Vec::new();
+    for (reference, hash) in &v.pins.skills {
+        let path = ir
+            .skills
+            .get(reference)
+            .cloned()
+            .unwrap_or_else(|| reference.clone());
+        if path.starts_with("skill://") {
+            continue;
+        }
+        let name = catalog
+            .skill_version(hash)
+            .await
+            .map_err(|e| store_error(r, e))?
+            .map(|version| version.name)
+            .unwrap_or_default();
+        skills.push(VersionSkillDependency {
+            path,
+            name,
+            hash: hex(hash),
+        });
+    }
+    skills.sort_by(|a, b| a.path.cmp(&b.path));
+    if functions.is_empty() && skills.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(VersionDependenciesView { functions, skills }))
 }
 
 #[cfg(test)]

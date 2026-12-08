@@ -722,6 +722,7 @@ pub async fn function_backup_fixture() -> (
     (
         archive,
         portable::ProtectedReceiptBackup {
+            invocation_receipts: Vec::new(),
             scope,
             secret: Some(entry.initial_secret),
             writes_blocked: false,

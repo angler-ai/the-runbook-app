@@ -113,3 +113,51 @@ export function parseRequestPolicy(value: unknown): RequestPolicy {
   if (new Set(routes.map(({ id }) => id)).size !== routes.length) throw new Error('duplicate request policy route ID');
   return value as unknown as RequestPolicy;
 }
+
+export const BODY_AUTH_CAPABILITY = 'json-body-v1';
+
+export function objectPointer(value: string): string[] {
+  if (value.length > 512 || !/^\/(?:[^~/\p{Cc}]|~[01])+(?:\/(?:[^~/\p{Cc}]|~[01])+){0,11}$/u.test(value)) {
+    throw new Error('invalid JSON object pointer');
+  }
+  return value.slice(1).split('/').map((part) => part.replaceAll('~1', '/').replaceAll('~0', '~'));
+}
+
+export function bodyAuthPlacement(raw: unknown, hosts: unknown, policy: RequestPolicy) {
+  const invalid = () => new Error('invalid JSON body authentication placement');
+  if (!closed(raw, ['kind', 'origin', 'method', 'path', 'pointer', 'response_fields']) ||
+      raw.kind !== 'json_body' || !Array.isArray(hosts) || hosts.length !== 1 ||
+      typeof hosts[0] !== 'string' || !/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(hosts[0]) ||
+      raw.origin !== `https://${hosts[0]}` || typeof raw.pointer !== 'string' ||
+      typeof raw.method !== 'string' || typeof raw.path !== 'string' ||
+      !jsonObject(raw.response_fields) || Object.keys(raw.response_fields).length > 16) throw invalid();
+  if (new URL(raw.origin).hostname !== hosts[0] || /^\d+(?:\.\d+){3}$/.test(hosts[0])) throw invalid();
+  const route = policy.routes[0];
+  if (policy.routes.length !== 1 || !route?.body || route.path !== raw.path || route.method !== raw.method ||
+      /[{}]/.test(raw.path) || Object.keys(route.query ?? {}).length || route.require_observed?.length ||
+      Object.keys(route.remember ?? {}).length) throw invalid();
+
+  const slot = objectPointer(raw.pointer);
+  let node: unknown = route.body;
+  for (const part of slot) {
+    if (!jsonObject(node) || !Object.hasOwn(node, part)) throw invalid();
+    node = node[part];
+  }
+  function countSlots(value: unknown): number {
+    if (Array.isArray(value)) return value.reduce<number>((count, entry) => count + countSlots(entry), 0);
+    if (!jsonObject(value)) return 0;
+    if (Object.hasOwn(value, '$credential')) return 1;
+    return Object.values(value).reduce<number>((count, entry) => count + countSlots(entry), 0);
+  }
+  if (!closed(node, ['$credential']) || node.$credential !== true || countSlots(route.body) !== 1 ||
+      Object.hasOwn(route.parameters ?? {}, slot[0]!)) throw invalid();
+
+  const response_fields = Object.fromEntries(Object.entries(raw.response_fields).map(([key, schema]) => {
+    objectPointer(key);
+    if (!validParameter(schema)) throw invalid();
+    return [key, schema as Parameter];
+  }));
+  const paths = Object.keys(response_fields);
+  if (paths.some((p) => paths.some((q) => p !== q && q.startsWith(p + '/')))) throw invalid();
+  return { kind: 'json_body' as const, origin: raw.origin, method: raw.method, path: raw.path, pointer: raw.pointer, response_fields };
+}

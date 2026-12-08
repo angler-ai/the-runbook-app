@@ -191,7 +191,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                     "content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}
                 },
                 "401":problem_response("Authentication required.", &[]),
-                "403":problem_response("Permission or credential type required.", &["auth.scope_missing", git_error::BROWSER_REQUIRED]),
+                "403":problem_response("Permission or credential type required.", &["auth.scope_missing", "tokens.project_not_covered", git_error::BROWSER_REQUIRED]),
                 "404":problem_response("Unknown project or resource.", &["resource.not_found"]),
                 "503":problem_response("Temporary storage failure.", &[git_error::UNAVAILABLE])
             }

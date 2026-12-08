@@ -292,8 +292,8 @@ mod tests {
         assert_eq!(floor([a, b], meta).as_deref(), Some("0.10.5"));
         let other = "[package.metadata.runbook]\nrollback-floor = \"9.9.9\"\n";
         assert_eq!(floor([a], other).as_deref(), Some("0.2.0"));
-        // This checkout: no contract migration yet.
-        assert_eq!(rollback_floor(), None);
+        // New webhook and credential semantics require 0.2.6 code.
+        assert_eq!(rollback_floor(), Some("0.2.6"));
     }
     /// UPD1 re-check #5: the floor parsers agree on one fixture (the JS
     /// migration check and update.mjs read the same file).

@@ -170,7 +170,8 @@ func functionBroker(ctx context.Context, rawURL, secret string, denied *atomic.B
 				_, _ = io.WriteString(w, payload)
 			}
 			if r.Method != "POST" || r.URL.RawQuery != "" ||
-				(r.URL.Path != "/v1/request" && r.URL.Path != "/v1/record_receipt") {
+				(r.URL.Path != "/v1/request" && r.URL.Path != "/v1/record_receipt" && r.URL.Path != "/v1/credential_placeholder" &&
+					r.URL.Path != "/v1/source_execution") {
 				fail(403, `{"code":"policy_denied","message":"unsupported SDK operation"}`)
 				return
 			}

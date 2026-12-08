@@ -58,6 +58,8 @@ async fn concurrent_creates_cannot_exceed_the_limit() {
             name: format!("hook {n}"),
             url: "https://hooks.example/x".into(),
             events: vec!["*".into()],
+            statuses: vec![],
+            target: Default::default(),
             runbooks: vec![],
             tags: vec![],
             enabled: true,
@@ -118,6 +120,8 @@ async fn purge_removes_old_unreferenced_events_and_expired_replays() {
             name: "hook".into(),
             url: "https://hooks.example/1".into(),
             events: vec!["*".into()],
+            statuses: vec![],
+            target: Default::default(),
             runbooks: vec![],
             tags: vec![],
             enabled: true,
@@ -137,6 +141,8 @@ async fn purge_removes_old_unreferenced_events_and_expired_replays() {
             .await
             .unwrap();
         let event = |id: &str, at: i64| EventRecord {
+            invocation_origin: None,
+            function_event: None,
             event_id: id.into(),
             event_type: "step.completed".into(),
             execution_id: Some("exe_00000000000000000000000001".parse().unwrap()),
@@ -245,6 +251,8 @@ async fn completion_and_subscription_delete_do_not_deadlock() {
             name: "hook".into(),
             url: "https://hooks.example/1".into(),
             events: vec!["*".into()],
+            statuses: vec![],
+            target: Default::default(),
             runbooks: vec![],
             tags: vec![],
             enabled: true,
@@ -264,6 +272,8 @@ async fn completion_and_subscription_delete_do_not_deadlock() {
             .await
             .unwrap();
         let event = EventRecord {
+            invocation_origin: None,
+            function_event: None,
             event_id: "evt_1".into(),
             event_type: "step.completed".into(),
             execution_id: None,

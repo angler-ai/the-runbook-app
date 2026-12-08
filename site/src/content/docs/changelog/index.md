@@ -8,6 +8,64 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.2.6
+
+Released 2026-12-07.
+
+- **Function webhooks.** A webhook subscription can run a reviewed project
+  function on the native Runner instead of posting to a URL. Creating or
+  changing one, and sending a delivery again, goes through a browser review
+  with MFA by a project function publisher. The function's version, runtime
+  and connections are pinned at review. Each delivery links to an invocation
+  record with its attempts, logs, compute and operation receipt, and a write
+  happens at most once per subscription and event. See **Page on-call when a
+  run fails** for complete PagerDuty and Slack setups.
+- **Status filters.** Webhook subscriptions, URL and function alike, can match
+  only some run outcomes, for example `execution.completed` with status
+  `failed`. Events that don't match create no delivery.
+- **Source run reads.** A function webhook can opt in, at review, to read the
+  details and report of the run that triggered it through the function SDK.
+  It can't read any other run.
+- **JSON body authentication.** A managed API key connection can place its
+  secret in a reviewed JSON body field instead of a header, for providers such
+  as PagerDuty. The function never receives the secret.
+- **Git sync tokens.** A new read-only token kind (`trb_gsy_`) covers an
+  explicit project list or every project in the organization, for mirroring
+  runbooks to Git. Create one in **Organization Settings → Tokens** or with
+  `runbook token create --kind git-sync`. Its scopes are fixed
+  (`runbooks:read`, `skills:read`), it can only call the mirror pull and
+  dry-run routes, and it always expires: 180 days by default, at most one
+  year. Only organization owners and admins create one, with the usual MFA
+  step-up for credential issuance.
+- **Complete mirror pull.** `runbook sync pull` now writes each published
+  runbook's pinned function files and skill folders beside its YAML, so the
+  mirror is a tree `runbook sync push` accepts unchanged. Output is
+  deterministic. A path two runbooks pin differently fails with both runbooks
+  named. New `--prune` deletes mirror files the catalog no longer writes. See
+  **Mirror the app to Git** in the Git sync docs.
+- **Function links.** A function step links to its code: a run opens the exact
+  version it ran, and the editor opens the pinned or latest version.
+- The function editor highlights multi-line Python f-strings correctly.
+- Existing service tokens, URL webhooks, `sync push`, proposals and two-way
+  Git sync are unchanged. On the Cloudflare edition, function webhooks, status
+  filters and Git sync tokens return 501 `edition.unsupported`.
+
+**Upgrade.** Finish upgrading every core replica before creating a function
+webhook or the first Git sync token: an older binary cannot read the new
+target or credential kinds. Native Runners that run function webhooks need
+`RUNNER_CORE_PUBLIC_URL` set.
+
+**Schema and rollback.** This release adds PostgreSQL migrations 0060 to 0062.
+They are additive: 0.2.5 keeps reading and writing URL webhooks on the new
+schema. Adding a unique key and check to `webhook_delivery` holds an exclusive
+lock on that table for about 1.7 seconds per million delivery rows, measured
+locally on synthetic rows with `fsync` off. Expect longer on a production
+database under load (see the function storage notes). The rollback floor is
+0.2.6: 0.2.5 would ignore status filters, read function targets as URL
+subscriptions, and fail to list tokens once a Git sync token exists, so `deploy/update.sh`
+asks for `--restore-backup` or `--no-rollback` when upgrading, and a rollback to
+0.2.5 means restoring the backup taken before the upgrade.
+
 ## 0.2.5
 
 - The core container includes the four built-in Python and Node versions.

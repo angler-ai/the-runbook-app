@@ -1049,6 +1049,29 @@
         ],
         "type": "object"
       },
+      "ConfirmFunctionWebhookReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionWebhookReviewOperation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for redelivery so a client must acknowledge the send."
+          },
+          "review_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "review_id"
+        ],
+        "type": "object"
+      },
       "ConnectedAppPage": {
         "properties": {
           "items": {
@@ -1250,6 +1273,14 @@
             "default": null,
             "description": "Personal tokens only (D26): `agent` records agent provenance with the\ncaller as sponsor. Agent-kind tokens never carry `tokens:manage`."
           },
+          "all_projects": {
+            "default": null,
+            "description": "Git sync tokens only: cover every project in the organization,\nincluding projects created later. Exactly one of this and a\nnon-empty `projects` list is required for that kind.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "expires_at_ms": {
             "default": null,
             "description": "UTC epoch milliseconds. Personal tokens: at most one year ahead and\nnever after the calling personal token's expiry (default 90 days,\ncapped the same way). Service tokens: optional.",
@@ -1361,6 +1392,12 @@
             "description": "Only events of these runbooks; empty means every runbook.",
             "items": {
               "$ref": "#/components/schemas/RunbookId"
+            },
+            "type": "array"
+          },
+          "statuses": {
+            "items": {
+              "type": "string"
             },
             "type": "array"
           },
@@ -3187,6 +3224,109 @@
         ],
         "type": "string"
       },
+      "FunctionInvocationPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FunctionInvocationView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "FunctionInvocationReceiptView": {
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "provider_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolution": true,
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sent_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "revision",
+          "etag"
+        ],
+        "type": "object"
+      },
+      "FunctionInvocationView": {
+        "properties": {
+          "attempts": {
+            "items": true,
+            "type": "array"
+          },
+          "compute": {
+            "items": {
+              "$ref": "#/components/schemas/StepCost"
+            },
+            "type": "array"
+          },
+          "deadline_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/DeliveryView"
+          },
+          "execution": {
+            "$ref": "#/components/schemas/FunctionExecutionPin"
+          },
+          "function_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/FunctionVersionPin"
+          }
+        },
+        "required": [
+          "id",
+          "function_name",
+          "version",
+          "execution",
+          "status",
+          "deadline_at_ms",
+          "delivery",
+          "attempts",
+          "compute"
+        ],
+        "type": "object"
+      },
       "FunctionRunnerCapability": {
         "additionalProperties": false,
         "description": "Exact images registered by a trusted native runner for function claims.",
@@ -3214,6 +3354,14 @@
               "$ref": "#/components/schemas/FunctionEnvironmentPin"
             },
             "type": "array"
+          },
+          "invocation_protocol_version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "protocol_version": {
             "format": "uint32",
@@ -3248,6 +3396,180 @@
           "function_id",
           "version",
           "digest"
+        ],
+        "type": "object"
+      },
+      "FunctionWebhookRedelivery": {
+        "properties": {
+          "delivery_id": {
+            "$ref": "#/components/schemas/DeliveryId"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "execution_id": {
+            "$ref": "#/components/schemas/ExecutionId"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "delivery_id",
+          "event_id",
+          "event_type",
+          "status",
+          "execution_id"
+        ],
+        "type": "object"
+      },
+      "FunctionWebhookReviewOperation": {
+        "enum": [
+          "create",
+          "update",
+          "enable",
+          "redeliver"
+        ],
+        "type": "string"
+      },
+      "FunctionWebhookReviewRequest": {
+        "additionalProperties": false,
+        "description": "A proposed function subscription, resolved to immutable pins during review.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "function_name": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "read_source_execution": {
+            "default": false,
+            "type": "boolean"
+          },
+          "runbooks": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RunbookId"
+            },
+            "type": "array"
+          },
+          "runtime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "statuses": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "subscription_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "function_name",
+          "events"
+        ],
+        "type": "object"
+      },
+      "FunctionWebhookReviewView": {
+        "properties": {
+          "applied": true,
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/FunctionWebhookReviewOperation"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookTargetView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "redelivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionWebhookRedelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/WebhookTargetView"
+          },
+          "target_etag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verification_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "verification_path",
+          "expires_at_ms",
+          "operation",
+          "target"
         ],
         "type": "object"
       },
@@ -4590,6 +4912,11 @@
           {
             "const": "service",
             "description": "`trb_svc_`: one project, explicit scopes and role, not tied to a person.",
+            "type": "string"
+          },
+          {
+            "const": "git_sync",
+            "description": "`trb_gsy_`: read-only mirror token over an explicit project list or\nevery project in the organization. Fixed scopes, expiry required.",
             "type": "string"
           }
         ]
@@ -6034,6 +6361,28 @@
             "description": "Omitted reuses the original run's version, including a preview."
           }
         },
+        "type": "object"
+      },
+      "ResolveInvocationReceiptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "provider_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "reason"
+        ],
         "type": "object"
       },
       "ResumeBrief": {
@@ -8370,6 +8719,25 @@
         },
         "type": "object"
       },
+      "StopFunctionWebhookRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Only false is allowed. Enabling a function target requires review.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "SupersededBy": {
         "description": "LANG3: a run cancelled because a newer run took its concurrency key.",
         "properties": {
@@ -8759,6 +9127,11 @@
               }
             ],
             "description": "Personal tokens: `human` or `agent` (D26)."
+          },
+          "all_projects": {
+            "default": false,
+            "description": "Git sync tokens: true when coverage is every project in the\norganization. The explicit list travels in `projects` when false.",
+            "type": "boolean"
           },
           "created_at_ms": {
             "format": "int64",
@@ -9248,6 +9621,15 @@
               "null"
             ]
           },
+          "statuses": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "tags": {
             "items": {
               "type": "string"
@@ -9417,6 +9799,24 @@
         ],
         "type": "string"
       },
+      "VersionDependenciesView": {
+        "description": "One published version's pinned function and skill dependencies, at the\nproject-relative paths its YAML declares.",
+        "properties": {
+          "functions": {
+            "items": {
+              "$ref": "#/components/schemas/VersionFunctionDependency"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/VersionSkillDependency"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "VersionDiffView": {
         "properties": {
           "added_steps": {
@@ -9477,6 +9877,35 @@
         ],
         "type": "object"
       },
+      "VersionFunctionDependency": {
+        "properties": {
+          "digest": {
+            "description": "Lowercase hexadecimal SHA-256 of the pinned source.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The project library name the pin resolves to.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The `spec.functions` path as written, for example `./functions/x.py`.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The pinned library version number.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "version",
+          "digest"
+        ],
+        "type": "object"
+      },
       "VersionId": {
         "pattern": "^rbv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "type": "string"
@@ -9494,6 +9923,28 @@
           }
         ]
       },
+      "VersionSkillDependency": {
+        "properties": {
+          "hash": {
+            "description": "The pinned skill folder hash, lowercase hexadecimal.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The skill name at the pinned version.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The `spec.skills` path as written, for example `./skills/checks`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "hash"
+        ],
+        "type": "object"
+      },
       "VersionSourceView": {
         "description": "Any stored version: preview versions have an rbv_ ID but no number, and\nnever count as latest. Branch and commit identify Git previews.",
         "properties": {
@@ -9508,6 +9959,17 @@
               "string",
               "null"
             ]
+          },
+          "dependencies": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionDependenciesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mirror pull: the pinned dependencies this published version names,\nso a client can write them beside the YAML. Absent from servers\nthat predate mirror pull, and when the version has none."
           },
           "runbook_id": {
             "$ref": "#/components/schemas/RunbookId"
@@ -9650,6 +10112,363 @@
         ],
         "type": "object"
       },
+      "WebhookTargetDeliveryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookTargetDeliveryView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "WebhookTargetDeliveryView": {
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryAttemptView"
+            },
+            "type": "array"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "execution_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/DeliveryId"
+          },
+          "invocation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "next_attempt_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "redelivery_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeliveryState"
+          },
+          "webhook_id": {
+            "$ref": "#/components/schemas/WebhookId"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "webhook_id",
+          "event_id",
+          "event_type",
+          "state",
+          "created_at_ms",
+          "attempts"
+        ],
+        "type": "object"
+      },
+      "WebhookTargetPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookTargetView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "WebhookTargetView": {
+        "oneOf": [
+          {
+            "properties": {
+              "admin_notice": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WebhookNotice"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Set when the system disabled this subscription; stays until an admin\nre-enables or deletes it."
+              },
+              "created_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "disabled_at_ms": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "disabled_reason": {
+                "description": "Why the system disabled this subscription (`delivery_failing`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "events": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "failing_since_ms": {
+                "description": "Start of the current run of failed attempts; cleared by a success.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "$ref": "#/components/schemas/WebhookId"
+              },
+              "kind": {
+                "const": "url",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "previous_secret_expires_at_ms": {
+                "description": "While set, deliveries also carry a signature from the previous secret.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "project_id": {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              "runbooks": {
+                "items": {
+                  "$ref": "#/components/schemas/RunbookId"
+                },
+                "type": "array"
+              },
+              "secret_rotated_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "statuses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "updated_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "project_id",
+              "name",
+              "url",
+              "events",
+              "runbooks",
+              "tags",
+              "enabled",
+              "created_at_ms",
+              "updated_at_ms",
+              "secret_rotated_at_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "admin_notice": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WebhookNotice"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "binding_rules": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "contract": true,
+              "created_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "disabled_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "events": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "execution": {
+                "$ref": "#/components/schemas/FunctionExecutionPin"
+              },
+              "failing_since_ms": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "function_name": {
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/WebhookId"
+              },
+              "kind": {
+                "const": "function",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "project_id": {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              "read_source_execution": {
+                "type": "boolean"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runbooks": {
+                "items": {
+                  "$ref": "#/components/schemas/RunbookId"
+                },
+                "type": "array"
+              },
+              "statuses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "update_available": {
+                "type": "boolean"
+              },
+              "updated_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "version": {
+                "$ref": "#/components/schemas/FunctionVersionPin"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "project_id",
+              "name",
+              "function_name",
+              "version",
+              "execution",
+              "binding_rules",
+              "read_source_execution",
+              "update_available",
+              "revision",
+              "enabled",
+              "events",
+              "statuses",
+              "runbooks",
+              "tags",
+              "created_at_ms",
+              "updated_at_ms"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "WebhookView": {
         "properties": {
           "admin_notice": {
@@ -9725,6 +10544,12 @@
           "secret_rotated_at_ms": {
             "format": "int64",
             "type": "integer"
+          },
+          "statuses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "tags": {
             "items": {
@@ -12727,6 +13552,1617 @@
         "x-implementation": "postgres"
       }
     },
+    "/v1/function-invocations/{id}/claim": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__claim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:claim"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/function-artifact": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_function-invocations__id__function-artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:claim"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/grants": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__grants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:release"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/heartbeat": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__heartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:claim"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/receipt-confirm": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__receipt-confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:release"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/receipt-send": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__receipt-send",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:release"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/release": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__release",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:claim"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/report": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:claim"
+        ]
+      }
+    },
+    "/v1/function-invocations/{id}/source-execution": {
+      "post": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "post_v1_function-invocations__id__source-execution",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:release"
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "description": "Implemented on Postgres (B1, experimental). Any live personal or service credential reads its own identity: user id/name (absent for service tokens), organization id/title/role, team id/slug memberships, and the credential kind, actor kind, scopes, project restriction and expiry. Identity derives only from the stored credential record and directory snapshot. Revoked, expired, execution and refresh credentials return 401. Scopes are reported, not required, on this route.",
@@ -14415,6 +16851,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -14525,6 +16962,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -18837,6 +21275,647 @@
         ]
       }
     },
+    "/v1/projects/{p}/function-invocations": {
+      "get": {
+        "description": "Read function invocations and their delivery outcomes. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__function_invocations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "function",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subscription",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "queued",
+                "running",
+                "retry_wait",
+                "succeeded",
+                "failed",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionInvocationPage"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read function invocations and their delivery outcomes.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-invocations/{invocation}": {
+      "get": {
+        "description": "Read function invocations and their delivery outcomes. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__function_invocations__invocation_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invocation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionInvocationView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read function invocations and their delivery outcomes.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-invocations/{invocation}/receipt": {
+      "get": {
+        "description": "Read function invocations and their delivery outcomes. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__function_invocations__invocation__receipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invocation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionInvocationReceiptView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read function invocations and their delivery outcomes.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/function-invocations/{invocation}/receipt/resolve": {
+      "post": {
+        "description": "Read subscriptions. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "post_v1_projects__p__function_invocations__invocation__receipt_resolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invocation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target ETag required for changes to an existing function subscription.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveInvocationReceiptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionInvocationReceiptView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_reused",
+              "webhooks.secret_already_issued",
+              "webhooks.limit_reached",
+              "webhooks.conflict"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid",
+              "webhooks.name_invalid",
+              "webhooks.events_invalid",
+              "webhooks.runbooks_invalid",
+              "webhooks.tags_invalid",
+              "webhooks.url_invalid",
+              "webhooks.url_https_required",
+              "webhooks.url_credentials",
+              "webhooks.target_forbidden",
+              "webhooks.target_unresolved"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read subscriptions. Views never include secret material.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
     "/v1/projects/{p}/function-policy": {
       "get": {
         "description": "PostgreSQL-only function operation.",
@@ -18893,7 +21972,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -19095,7 +22178,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -19289,7 +22376,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -19508,7 +22599,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -19721,7 +22816,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -19965,7 +23064,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -20148,7 +23251,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -20323,7 +23430,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -20526,7 +23637,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -20709,7 +23824,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -20892,7 +24011,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -21092,7 +24215,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -21283,7 +24410,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -21490,6 +24621,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -21641,6 +24773,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -21806,6 +24939,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -21912,6 +25046,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -22048,6 +25183,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -22212,6 +25348,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -22350,6 +25487,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -23514,7 +26652,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -23736,7 +26876,9 @@
             },
             "description": "Required scope missing; no mutation.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -24115,7 +27257,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -24331,7 +27475,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -24547,7 +27693,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -24764,7 +27912,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -25154,7 +28304,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -26555,6 +29707,1448 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/projects/{p}/webhook-targets": {
+      "get": {
+        "description": "Read subscriptions. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__webhook_targets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetPage"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read subscriptions. Views never include secret material.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/webhook-targets/function-review": {
+      "post": {
+        "description": "Prepare an expiring review of a pinned function webhook target. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "post_v1_projects__p__webhook_targets_function_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target ETag required for changes to an existing function subscription.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionWebhookReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionWebhookReviewView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_reused",
+              "webhooks.secret_already_issued",
+              "webhooks.limit_reached",
+              "webhooks.conflict"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid",
+              "webhooks.name_invalid",
+              "webhooks.events_invalid",
+              "webhooks.runbooks_invalid",
+              "webhooks.tags_invalid",
+              "webhooks.url_invalid",
+              "webhooks.url_https_required",
+              "webhooks.url_credentials",
+              "webhooks.target_forbidden",
+              "webhooks.target_unresolved"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Prepare an expiring review of a pinned function webhook target.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/webhook-targets/function-review/confirm": {
+      "post": {
+        "description": "Confirm the displayed configuration change or explicitly send a reviewed event again in the browser with the same principal. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "post_v1_projects__p__webhook_targets_function_review_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target ETag required for changes to an existing function subscription.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmFunctionWebhookReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetDeliveryView"
+                }
+              }
+            },
+            "description": "Redelivery queued"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_reused",
+              "webhooks.secret_already_issued",
+              "webhooks.limit_reached",
+              "webhooks.conflict",
+              "webhooks.review_operation_required"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid",
+              "webhooks.name_invalid",
+              "webhooks.events_invalid",
+              "webhooks.runbooks_invalid",
+              "webhooks.tags_invalid",
+              "webhooks.url_invalid",
+              "webhooks.url_https_required",
+              "webhooks.url_credentials",
+              "webhooks.target_forbidden",
+              "webhooks.target_unresolved"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Confirm the displayed configuration change or explicitly send a reviewed event again in the browser with the same principal.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/webhook-targets/function-review/{review}": {
+      "get": {
+        "description": "Read the same-principal review and its confirmation status. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__webhook_targets_function_review__review_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "review",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionWebhookReviewView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read the same-principal review and its confirmation status.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/webhook-targets/{id}": {
+      "delete": {
+        "description": "Stop and delete the function target. Invocation history and receipt evidence stay available within their retention windows. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "delete_v1_projects__p__webhook_targets__id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target ETag required for changes to an existing function subscription.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Stop and delete the function target. Invocation history and receipt evidence stay available within their retention windows.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      },
+      "get": {
+        "description": "Read subscriptions. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__webhook_targets__id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read subscriptions. Views never include secret material.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      },
+      "patch": {
+        "description": "Rename or disable a function webhook target. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "patch_v1_projects__p__webhook_targets__id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target ETag required for changes to an existing function subscription.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopFunctionWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid",
+              "webhooks.name_invalid",
+              "webhooks.events_invalid",
+              "webhooks.runbooks_invalid",
+              "webhooks.tags_invalid",
+              "webhooks.url_invalid",
+              "webhooks.url_https_required",
+              "webhooks.url_credentials",
+              "webhooks.target_forbidden",
+              "webhooks.target_unresolved"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Rename or disable a function webhook target.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/webhook-targets/{id}/deliveries": {
+      "get": {
+        "description": "Read subscriptions. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__webhook_targets__id__deliveries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque next_cursor from the previous page (newest first).",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTargetDeliveryPage"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid_query"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read subscriptions. Views never include secret material.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
+    "/v1/projects/{p}/webhook-targets/{id}/deliveries/{d}/redeliver": {
+      "post": {
+        "description": "Read subscriptions. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "post_v1_projects__p__webhook_targets__id__deliveries__d__redeliver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "d",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target ETag required for changes to an existing function subscription.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionWebhookReviewView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_reused",
+              "webhooks.secret_already_issued",
+              "webhooks.limit_reached",
+              "webhooks.conflict"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available on the PostgreSQL edition.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read subscriptions. Views never include secret material.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
     "/v1/projects/{p}/webhooks": {
       "get": {
         "description": "Read subscriptions. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
@@ -27916,7 +32510,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -28504,7 +33100,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -28699,7 +33297,9 @@
             },
             "description": "Required scope missing; no mutation.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -28912,7 +33512,9 @@
             },
             "description": "Required scope missing; no mutation.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -29134,6 +33736,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -29319,6 +33922,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -29496,6 +34100,7 @@
             "description": "Permission or credential type required.",
             "x-error-codes": [
               "auth.scope_missing",
+              "tokens.project_not_covered",
               "git_sync.browser_required"
             ]
           },
@@ -29881,7 +34486,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -30075,7 +34684,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -30297,7 +34910,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -30513,7 +35128,9 @@
             },
             "description": "Required scope missing; no mutation.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -30720,7 +35337,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -30869,6 +35488,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "true adds the version's pinned function and skill dependencies (mirror pull). An unresolvable function pin is 422 function.pin_unresolvable.",
+            "in": "query",
+            "name": "dependencies",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -30932,7 +35560,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -31010,7 +35640,9 @@
               }
             },
             "description": "Stable problem details and X-Request-ID.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "function.pin_unresolvable"
+            ]
           },
           "428": {
             "content": {
@@ -31138,7 +35770,9 @@
             },
             "description": "Stable problem details and X-Request-ID.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {
@@ -31744,6 +36378,185 @@
         "x-implementation": "implemented",
         "x-required-principal": "directory_token",
         "x-required-scopes": []
+      }
+    },
+    "/v1/runner-installs/{ri}/function-invocations": {
+      "get": {
+        "description": "PostgreSQL-only function operation.",
+        "operationId": "get_v1_runner-installs__ri__function-invocations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ri",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PostgreSQL function response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Available only on self-hosted PostgreSQL.",
+            "x-error-codes": [
+              "edition.unsupported"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-edition": "postgres",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runner:directory"
+        ]
       }
     },
     "/v1/runner-installs/{ri}/group-project-proposals/{proposal}/apply": {
@@ -36013,7 +40826,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -36215,7 +41032,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -36421,7 +41242,11 @@
               }
             },
             "description": "Function request rejected.",
-            "x-error-codes": []
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
           },
           "404": {
             "content": {
@@ -38650,7 +43475,9 @@
             },
             "description": "Required scope missing; no mutation.",
             "x-error-codes": [
-              "auth.scope_missing"
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
             ]
           },
           "404": {

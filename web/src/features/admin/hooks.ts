@@ -320,9 +320,67 @@ export function useServiceTokens(options?: { enabled?: boolean }) {
     queryKey: ['tokens', 'service'],
     enabled: signedIn() && (options?.enabled ?? true),
     queryFn: async (): Promise<TokenView[]> => {
-      const { data } = await api.GET('/v1/tokens', {});
-      const allTokens = (data?.items ?? []) as TokenView[];
+      const allTokens = await fetchAllPages<TokenView>(async (cursor) => {
+        const { data } = await api.GET('/v1/tokens', {
+          params: { query: { limit: 100, ...(cursor ? { cursor } : {}) } },
+        });
+        return data as Page<TokenView>;
+      });
       return allTokens.filter((t) => t.kind === 'service');
+    },
+  });
+}
+
+export function useGitSyncTokens(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ['tokens', 'git-sync'],
+    enabled: signedIn() && (options?.enabled ?? true),
+    queryFn: async (): Promise<TokenView[]> => {
+      const allTokens = await fetchAllPages<TokenView>(async (cursor) => {
+        const { data } = await api.GET('/v1/tokens', {
+          params: { query: { limit: 100, ...(cursor ? { cursor } : {}) } },
+        });
+        return data as Page<TokenView>;
+      });
+      return allTokens.filter((t) => t.kind === 'git_sync');
+    },
+  });
+}
+
+export interface CreateGitSyncTokenInput {
+  name: string;
+  /** Project IDs for explicit coverage; empty when `allProjects` is set. */
+  projects: string[];
+  allProjects: boolean;
+  expires_at_ms: number;
+}
+
+export function useCreateGitSyncToken() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: CreateGitSyncTokenInput): Promise<TokenSecretView> => {
+      const { data } = await api.POST('/v1/tokens', {
+        params: {
+          header: {
+            'Idempotency-Key': crypto.randomUUID(),
+          },
+        },
+        body: {
+          kind: 'git_sync',
+          name: input.name.trim(),
+          projects: input.allProjects ? null : input.projects,
+          all_projects: input.allProjects,
+          scopes: null,
+          expires_at_ms: input.expires_at_ms,
+          actor_kind: null,
+          role: null,
+          user_id: null,
+        },
+      });
+      return data as TokenSecretView;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tokens', 'git-sync'] });
     },
   });
 }
@@ -347,6 +405,7 @@ export function useCreateServiceToken() {
         },
         body: {
           kind: 'service',
+          all_projects: null,
           name: input.name.trim(),
           projects: [input.project],
           role: input.role,
@@ -374,6 +433,7 @@ export function useRevokeToken() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['tokens', 'service'] });
+      void queryClient.invalidateQueries({ queryKey: ['tokens', 'git-sync'] });
       void queryClient.invalidateQueries({ queryKey: ['tokens'] });
     },
   });

@@ -233,16 +233,19 @@ fn versions_list_and_get() {
 #[test]
 fn webhook_get_and_run_reads() {
     let (o, seen) = run(
-        vec![Reply::json(
-            200,
-            json!({"id":WHK,"name":"n","url":"https://x","events":["*"],"enabled":true}),
-        )],
+        vec![
+            Reply::json(200, json!({"capabilities":{}})),
+            Reply::json(
+                200,
+                json!({"id":WHK,"name":"n","url":"https://x","events":["*"],"enabled":true}),
+            ),
+        ],
         &["webhook", "get", WHK, "--project", "ops", "--json"],
         None,
     );
     assert_eq!(json_out(&o)["id"], WHK);
     assert_eq!(
-        line(&seen[0]),
+        line(&seen[1]),
         format!("GET /v1/projects/ops/webhooks/{WHK}")
     );
 
@@ -394,4 +397,24 @@ fn agents_delete_and_versions() {
         line(&seen[0]),
         format!("DELETE /v1/runners/{INSTALL}/proxy/runner/v1/projects/{project}/agents/a1")
     );
+}
+
+#[test]
+fn function_webhook_reads_use_the_additive_routes_when_supported() {
+    let (o, seen) = run(
+        vec![
+            Reply::json(
+                200,
+                json!({"capabilities":{"function_webhook_targets":true}}),
+            ),
+            Reply::json(
+                200,
+                json!({"items":[{"id":WHK,"kind":"function","function_name":"page-oncall"}]}),
+            ),
+        ],
+        &["webhook", "list", "--project", "ops", "--json"],
+        None,
+    );
+    assert_eq!(json_out(&o)["items"][0]["kind"], "function");
+    assert_eq!(line(&seen[1]), "GET /v1/projects/ops/webhook-targets");
 }

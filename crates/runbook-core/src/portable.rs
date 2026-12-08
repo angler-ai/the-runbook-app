@@ -198,10 +198,17 @@ struct EventRow {
 /// A webhook subscription without its signing secrets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookRow {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::webhooks::SubscriptionTarget::is_url"
+    )]
+    pub target: crate::webhooks::SubscriptionTarget,
     pub id: WebhookId,
     pub name: String,
     pub url: String,
     pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<String>,
     pub runbooks: Vec<RunbookId>,
     pub tags: Vec<String>,
     pub enabled: bool,
@@ -218,9 +225,11 @@ impl WebhookRow {
     pub fn from_subscription(s: &Subscription) -> Self {
         Self {
             id: s.id.clone(),
+            target: s.target.clone(),
             name: s.name.clone(),
             url: s.url.clone(),
             events: s.events.clone(),
+            statuses: s.statuses.clone(),
             runbooks: s.runbooks.clone(),
             tags: s.tags.clone(),
             enabled: s.enabled,
@@ -239,12 +248,14 @@ impl WebhookRow {
         Subscription {
             id: self.id.clone(),
             scope: scope.clone(),
+            target: self.target.clone(),
             name: self.name.clone(),
             url: self.url.clone(),
             events: self.events.clone(),
+            statuses: self.statuses.clone(),
             runbooks: self.runbooks.clone(),
             tags: self.tags.clone(),
-            enabled: self.enabled,
+            enabled: self.enabled && self.target.is_url(),
             secret: SealedSecret(UNSET_SECRET.into()),
             previous_secret: None,
             created_at_ms: self.created_at_ms,
@@ -675,6 +686,19 @@ fn ndjson<T: Serialize>(
 /// Encode a project with the host's creation time. Deterministic: the same
 /// content and time always produce the same bytes.
 pub fn encode(data: &ProjectData, created_at_ms: i64) -> Result<Archive, PortableError> {
+    encode_with_function_context(data, created_at_ms, true)
+}
+
+/// Keep frozen-edition archives compatible with their existing outbox format.
+pub fn encode_legacy(data: &ProjectData, created_at_ms: i64) -> Result<Archive, PortableError> {
+    encode_with_function_context(data, created_at_ms, false)
+}
+
+fn encode_with_function_context(
+    data: &ProjectData,
+    created_at_ms: i64,
+    include_function_context: bool,
+) -> Result<Archive, PortableError> {
     let mut data = data.clone();
     normalize(&mut data);
     let d = &data.directory;
@@ -683,6 +707,11 @@ pub fn encode(data: &ProjectData, created_at_ms: i64) -> Result<Archive, Portabl
     let mut runs = Vec::new();
     for run in &r.runs {
         let mut unit = run.clone();
+        if !include_function_context {
+            for intent in unit.slice.run.outbox.values_mut() {
+                intent.function_context = None;
+            }
+        }
         for event in std::mem::take(&mut unit.slice.run.events) {
             events.push(EventRow {
                 execution_id: run.slice.run.projection.execution_id.clone(),

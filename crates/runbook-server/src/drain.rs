@@ -159,6 +159,7 @@ pub struct Drainer {
     directory: PostgresDirectory,
     settings: DrainSettings,
     webhooks: PostgresWebhooks,
+    runners: runbook_store_postgres::PostgresRunners,
     notify: PostgresNotify,
     mail: Option<crate::email::NativeMail>,
     warned_no_mail: bool,
@@ -183,6 +184,7 @@ impl Drainer {
         Self {
             directory: PostgresDirectory::new(config.database.clone()),
             webhooks: PostgresWebhooks::new(config.database.clone()),
+            runners: runbook_store_postgres::PostgresRunners::new(config.database.clone()),
             notify: PostgresNotify::new(config.database.clone()),
             mail: config.email.clone().map(crate::email::NativeMail::new),
             warned_no_mail: false,
@@ -606,35 +608,52 @@ impl Drainer {
         stats.emails_sent += sent;
         stats.email_digests += digests;
         stats.delivery_errors += mail_errors;
-        let Some(sealer) = &self.sealer else {
-            return Ok(stats);
-        };
         let scopes = tenant_scopes(&self.config.database)
             .await
             .map_err(|_| Error("drain.scopes_unavailable"))?;
+        use runbook_core::{runners::RunnerStore, webhooks::WebhookStore};
+        let now_ms = self.webhooks.webhook_time_ms().await.unwrap_or_default();
+        let mut registries = std::collections::BTreeMap::new();
         for scope in scopes {
             if self.stopping() {
                 break;
             }
-            match deliver_due(
-                &self.webhooks,
-                &self.transport,
-                sealer,
-                &scope,
-                self.delivery,
-            )
-            .await
-            {
-                Ok(done) => {
-                    stats.deliveries_claimed += done.claimed;
-                    stats.delivered += done.delivered;
-                    stats.delivery_retries += done.retried;
-                    stats.delivery_failures += done.failed;
-                    stats.delivery_errors += done.errors;
+            if let Some(sealer) = &self.sealer {
+                match deliver_due(
+                    &self.webhooks,
+                    &self.transport,
+                    sealer,
+                    &scope,
+                    self.delivery,
+                )
+                .await
+                {
+                    Ok(done) => {
+                        stats.deliveries_claimed += done.claimed;
+                        stats.delivered += done.delivered;
+                        stats.delivery_retries += done.retried;
+                        stats.delivery_failures += done.failed;
+                        stats.delivery_errors += done.errors;
+                    }
+                    Err(_) => stats.delivery_errors += 1,
                 }
-                Err(_) => stats.delivery_errors += 1,
             }
             // Delivery-log retention, one bounded batch per tenant per round.
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                registries.entry(scope.org_id.clone())
+            {
+                let registry = self.runners.status(&scope.org_id, now_ms).await.ok();
+                entry.insert(registry);
+            }
+            let runner_registry = registries.get(&scope.org_id).and_then(Option::as_ref);
+            if self
+                .webhooks
+                .sweep_invocations(&scope, PURGE_BATCH as u32, runner_registry)
+                .await
+                .is_err()
+            {
+                stats.delivery_errors += 1;
+            }
             match purge_expired_log(&self.webhooks, &scope, PURGE_BATCH).await {
                 Ok(purged) => stats.purged += purged,
                 Err(_) => stats.delivery_errors += 1,

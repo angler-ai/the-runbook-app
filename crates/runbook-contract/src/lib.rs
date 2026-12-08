@@ -48,6 +48,10 @@ pub fn openapi() -> Value {
     register!(requests; CreateTokenRequest, TokenView, TokenSecretView, TokenPage);
     register!(requests; CreateWebhookRequest, UpdateWebhookRequest, WebhookView, WebhookSecretView,
         WebhookPage, DeliveryView, DeliveryPage, UndeliveredNotification);
+    register!(requests; FunctionWebhookReviewRequest, ConfirmFunctionWebhookReviewRequest,
+        StopFunctionWebhookRequest, WebhookTargetView, WebhookTargetPage, FunctionWebhookReviewView,
+        WebhookTargetDeliveryView, WebhookTargetDeliveryPage, FunctionInvocationView, FunctionInvocationPage,
+        FunctionInvocationReceiptView, ResolveInvocationReceiptRequest);
     register!(requests; DiscoveryView, MetaView, ApiLimits, OrganizationView, DirectoryUserView, ProjectView, TeamView, ProjectVariables, ProjectVariable,
         DirectoryPage<OrganizationView>, DirectoryPage<DirectoryUserView>, DirectoryPage<ProjectView>, DirectoryPage<TeamView>, DirectoryPage<ProjectMemberRequest>, DirectoryPage<TeamMemberRequest>);
     register!(requests; DraftWriteView, RunbookCatalogView, VersionSourceView, VersionDiffView, SkillUploadRequest, SkillVersionView, DirectoryPage<RunbookCatalogView>, DirectoryPage<VersionView>, DirectoryPage<SkillVersionView>);

@@ -67,14 +67,19 @@ without inline constraints (nullable, or `NOT NULL` with a `DEFAULT`);
   types, sequences, views...), `CREATE OR REPLACE`, `REVOKE`, `DELETE`,
   `TRUNCATE`, `INSERT OR REPLACE` / `REPLACE INTO`, `UPDATE ... = NULL`,
   dynamic SQL (`DO`, `EXECUTE`, `CALL`), a call to any other function, and
-  a new constraint or unique index on an existing table.
+  a new constraint or unique index on an existing table, except for the
+  narrowly checked PostgreSQL additions below.
 - **unprovable** (needs a contract annotation, or `-- expand-only: <why the
   previous release keeps working>`, which a reviewer then checks): creating
   a function, `WITH`, an `UPDATE` backfill, an upsert, a new enum value (see
   "New values"), any trigger on an existing table, DDL named inside a
   string, and any statement the check does not know. `expand-only` never
   covers a statement whose text (strings and bodies too) names `DROP`,
-  `DELETE`, `TRUNCATE`, `ALTER` or `RENAME`.
+  `DELETE`, `TRUNCATE`, `ALTER` or `RENAME`, with two PostgreSQL exceptions
+  for a single additive `ALTER TABLE` action. A new text column's literal
+  default must appear in its own `CHECK (column IN (...))` list, or a new
+  `UNIQUE` column list must include the unchanged primary key established by
+  the original table definition. Both require an `expand-only` reason.
 
 Tables (and views and indexes) created earlier in the same file are new,
 matched by kind and by qualified name with its quoting and case

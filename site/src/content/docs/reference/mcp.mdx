@@ -38,6 +38,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`get_execution`](#get_execution) | Execution status, result, progress and the resume brief (completed work, approval decisions and comments, ready steps). approval_agents lists approvals a runner agent may decide and its state (may_decide, reviewing, abstained, decided); eligible people can decide first. The data block includes url (API) and web_url (run page). Recorded values are returned inside a RUNBOOK DATA block. CLI: runbook run get &#60;exe&#62; --json. |
 | [`get_execution_report`](#get_execution_report) | Read an execution's report: its sections, outputs and verdicts. Needs executions:read. |
 | [`get_function`](#get_function) | Read a function and its source. Omit version to read the current head. Needs runbooks:read. |
+| [`get_function_invocation`](#get_function_invocation) | Read a webhook function invocation and its available attempt evidence. Needs webhooks:manage. |
 | [`get_next_steps`](#get_next_steps) | The resume brief: ready steps for agents (references only; their rendered titles are in the RUNBOOK DATA block), completed work and next_action (claim_ready_work, wait or exit). CLI: runbook step next &#60;exe&#62; --json. |
 | [`get_org_security`](#get_org_security) | Read the organization's sign-in security policy. Organization owners only. |
 | [`get_project_slack`](#get_project_slack) | Show whether the project posts notifications to Slack, and where (a webhook URL is never shown). |
@@ -68,6 +69,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`label_runner_mcp_tools`](#label_runner_mcp_tools) | Replace the tool labels for an MCP server. Requires runner:admin. |
 | [`link_runner_vault`](#link_runner_vault) | Link a vault made in the Claude Console, name it and share it with projects. A linked vault can't be named default (each project's own vault). Runbook keeps its metadata only and never edits it; link it again to refresh that metadata. Requires a human org owner with runner:admin. |
 | [`list_execution_evidence`](#list_execution_evidence) | List an execution's evidence files with their step run, type, size and state. Needs executions:read. |
+| [`list_function_invocations`](#list_function_invocations) | List webhook function invocations and their delivery outcomes. Needs webhooks:manage. |
 | [`list_function_versions`](#list_function_versions) | List immutable function versions, newest first. Pass next_before as before to continue. Needs runbooks:read. |
 | [`list_functions`](#list_functions) | List the latest project function versions. Needs runbooks:read. |
 | [`list_invitations`](#list_invitations) | List the organization's invitations. Organization owners and admins, with a person's own credential. |
@@ -423,6 +425,17 @@ Hints: read-only.
 | `project` | string | yes | Project ID or slug |
 | `version` | integer |  |  |
 
+### `get_function_invocation`
+
+Read a webhook function invocation and its available attempt evidence. Needs webhooks:manage.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `invocation_id` | string | yes | Invocation ID |
+| `project` | string | yes | Project ID or slug |
+
 ### `get_next_steps`
 
 The resume brief: ready steps for agents (references only; their rendered titles are in the RUNBOOK DATA block), completed work and next_action (claim_ready_work, wait or exit). CLI: runbook step next &#60;exe&#62; --json.
@@ -750,6 +763,16 @@ Hints: read-only.
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `execution_id` | string | yes | Execution ID (exe_…) |
+
+### `list_function_invocations`
+
+List webhook function invocations and their delivery outcomes. Needs webhooks:manage.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `project` | string | yes | Project ID or slug |
 
 ### `list_function_versions`
 
@@ -1603,6 +1626,7 @@ Change a webhook subscription; omitted fields are unchanged. Enabling resets its
 | `name` | string |  | New name |
 | `project` | string | yes | Project ID or slug |
 | `runbooks` | array of string |  | Only events of these runbooks (rb_ IDs; empty clears) |
+| `statuses` | array of string |  | Only events with these source statuses (empty clears) |
 | `tags` | array of string |  | Only executions with these tags (empty clears) |
 | `url` | string |  | New HTTPS endpoint |
 | `webhook_id` | string | yes | Webhook ID (whk_…) |

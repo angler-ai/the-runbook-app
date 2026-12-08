@@ -223,8 +223,16 @@ function renderRunWith(
     path: '/p/$project/receipts',
     validateSearch: (search: Record<string, unknown>) => ({ step: String(search.step ?? '') }),
   });
+  const functions = createRoute({
+    getParentRoute: () => root,
+    path: '/p/$project/functions/$function',
+    validateSearch: (search: Record<string, unknown>) => {
+      const parsed = typeof search.version === 'string' ? Number(search.version) : NaN;
+      return Number.isInteger(parsed) && parsed > 0 ? { version: parsed } : {};
+    },
+  });
   const router = createRouter({
-    routeTree: root.addChildren([page, receipts]),
+    routeTree: root.addChildren([page, receipts, functions]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -334,6 +342,71 @@ describe('the live execution graph', () => {
       await screen.findByRole('link', { name: 'Find receipts for this step' }),
     ).toHaveAttribute('href', `/p/ops/receipts?step=${section.step_run_id}`);
     await waitFor(() => expect(filters).toEqual([section.step_run_id]));
+  });
+
+  it('links a function step to the pinned version that ran', async () => {
+    const digest = 'sha256:' + 'b'.repeat(64);
+    server.use(
+      http.get('*/v1/projects/prj_1/functions', () =>
+        HttpResponse.json({
+          items: [
+            {
+              entry: {
+                name: 'reply',
+                reference: 'functions/reply.py',
+                family: 'python',
+                version: { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
+              },
+              author: { kind: 'human', user_id: RIVER },
+              created_at_ms: 1,
+            },
+          ],
+        }),
+      ),
+      http.get('*/v1/projects/prj_1/function-receipts', () =>
+        HttpResponse.json({ items: [] }),
+      ),
+    );
+    renderRunWith(`/x/${RUN_ID}`, () => {
+      const doc = waitingOnApproval();
+      const section = doc.sections.find((item) => item.path === 'preflight')!;
+      const step = doc.header.steps.find((item) => item.id === section.step_run_id)!;
+      step.function = {
+        environment: {
+          environment_id: 'tools-node',
+          environment_version: 4,
+          profile: 'node@26',
+          release: '26.8.1',
+          image_digest: digest,
+        },
+        environment_name: 'Incident tools',
+        version: { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
+        source_digest: 'a'.repeat(64),
+      };
+      return doc;
+    }, {
+      meta: { capabilities: { functions: true } },
+      compiler: {
+        ...compiler,
+        outline: async () => ({
+          outline: {
+            ...outline,
+            steps: outline.steps.map((node) =>
+              node.id === 'preflight'
+                ? { ...node, function: { runtime: 'python', alias: 'reply' } }
+                : node,
+            ),
+          },
+          diagnostics: [],
+        }),
+      },
+    });
+    fireEvent.click(
+      within(await card('preflight')).getByRole('button', { name: /^Preflight, Function step,/i }),
+    );
+    const panel = await screen.findByRole('complementary', { name: 'Step details' });
+    const link = await within(panel).findByRole('link', { name: 'reply v3' });
+    expect(link).toHaveAttribute('href', '/p/ops/functions/reply?version=3');
   });
 
   it('shows the runner agent in the graph and step panel', async () => {

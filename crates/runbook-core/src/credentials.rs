@@ -19,6 +19,7 @@ pub enum TokenKind {
     Service,
     Execution,
     Refresh,
+    GitSync,
 }
 impl TokenKind {
     fn prefix(self) -> &'static str {
@@ -27,6 +28,7 @@ impl TokenKind {
             Self::Service => "trb_svc_",
             Self::Execution => "trb_exe_",
             Self::Refresh => "trb_exr_",
+            Self::GitSync => "trb_gsy_",
         }
     }
 }
@@ -63,6 +65,7 @@ pub fn parse_secret(secret: &str) -> Result<(TokenKind, SecretBytes), AuthError>
         TokenKind::Service,
         TokenKind::Execution,
         TokenKind::Refresh,
+        TokenKind::GitSync,
     ]
     .into_iter()
     .find(|k| secret.starts_with(k.prefix()))
@@ -100,6 +103,38 @@ pub enum CredentialPrincipal {
         project_id: ProjectId,
         role: ProjectRole,
     },
+    /// A read-only mirror credential. It holds no role of its own:
+    /// authorization caps it at Viewer in each covered project, and the API
+    /// allows it only on the mirror and dry-run read routes.
+    GitSync {
+        coverage: GitSyncCoverage,
+    },
+}
+
+/// Which projects a Git sync token covers. Resolved against the live
+/// directory on every request, so `All` includes projects created later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitSyncCoverage {
+    /// Exactly these projects.
+    Projects(std::collections::BTreeSet<ProjectId>),
+    /// Every project in the token's organization.
+    All,
+}
+impl GitSyncCoverage {
+    pub fn covers(&self, project: &ProjectId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Projects(set) => set.contains(project),
+        }
+    }
+    /// The explicit project list, when coverage is not `All`.
+    pub fn projects(&self) -> Option<&std::collections::BTreeSet<ProjectId>> {
+        match self {
+            Self::All => None,
+            Self::Projects(set) => Some(set),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Principal {
@@ -110,6 +145,10 @@ pub enum Principal {
         sponsor: UserId,
     },
     Service {
+        token_id: TokenId,
+        project_id: ProjectId,
+    },
+    GitSync {
         token_id: TokenId,
         project_id: ProjectId,
     },
@@ -214,6 +253,11 @@ impl CredentialRecord {
                 Ok(())
             }
             (TokenKind::Service, CredentialPrincipal::Service { .. }) => Ok(()),
+            (TokenKind::GitSync, CredentialPrincipal::GitSync { .. })
+                if self.expires_at.is_some() =>
+            {
+                Ok(())
+            }
             _ => Err(CredentialError::Invalid("kind or principal")),
         }
     }
@@ -288,6 +332,18 @@ pub fn authorize(
             (
                 *role,
                 Principal::Service {
+                    token_id: r.id.clone(),
+                    project_id: project.clone(),
+                },
+            )
+        }
+        CredentialPrincipal::GitSync { coverage } => {
+            if !coverage.covers(project) {
+                return Err(AuthError::Forbidden);
+            }
+            (
+                ProjectRole::Viewer,
+                Principal::GitSync {
                     token_id: r.id.clone(),
                     project_id: project.clone(),
                 },
@@ -435,6 +491,20 @@ pub fn authorize_directory_read(
                 project_id: project_id.clone(),
             })
         }
+        CredentialPrincipal::GitSync { coverage } => {
+            let Some(project_id) = coverage
+                .projects()
+                .and_then(|set| set.iter().next())
+                .cloned()
+                .or_else(|| s.projects.keys().next().cloned())
+            else {
+                return Err(AuthError::Forbidden);
+            };
+            Ok(Principal::GitSync {
+                token_id: r.id.clone(),
+                project_id,
+            })
+        }
     }
 }
 pub fn directory_project_visible(
@@ -458,5 +528,6 @@ pub fn directory_project_visible(
                     .contains_key(&(project.clone(), user_id.clone())))
         }),
         CredentialPrincipal::Service { project_id, .. } => project_id == project,
+        CredentialPrincipal::GitSync { coverage } => coverage.covers(project),
     }
 }

@@ -90,6 +90,7 @@ export function useCreatePersonalToken() {
         },
         body: {
           kind: 'personal',
+          all_projects: null,
           name: input.name,
           scopes: input.scopes,
           expires_at_ms: input.expires_at_ms,

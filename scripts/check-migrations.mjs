@@ -352,6 +352,38 @@ const HIDDEN_DDL = /\b(?:DROP|TRUNCATE|RENAME|ALTER|EXECUTE|DELETE|UPDATE)\b/i;
 // What expand-only can never vouch for (re-check #3): a statement whose text,
 // strings and dollar-quoted bodies included, names one of these.
 const DESTRUCTIVE_WORDS = /\b(?:DROP|DELETE|TRUNCATE|ALTER|RENAME)\b/i;
+
+// These exact PostgreSQL ADD forms can be proved compatible with old writes.
+// Keep all other ALTER statements subject to the ordinary contract rules.
+function compatiblePostgresConstraint(action, table, earlier) {
+  const plainName = '[a-z_][a-z_0-9]*';
+  const literal = "'[a-z_0-9]+'";
+  const column = new RegExp(String.raw`^ADD COLUMN (${plainName}) TEXT NOT NULL DEFAULT (${literal}) CHECK \((${plainName}) IN \((${literal}(?:,\s*${literal})*)\)\)$`, 'i').exec(action);
+  if (column) {
+    return column[1].toLowerCase() === column[3].toLowerCase()
+      && column[4].split(',').map((v) => v.trim()).includes(column[2]);
+  }
+
+  const unique = new RegExp(String.raw`^ADD CONSTRAINT ${plainName} UNIQUE \((${plainName}(?:,\s*${plainName})*)\)$`, 'i').exec(action);
+  if (!unique) return false;
+  const columns = unique[1].toLowerCase().split(',').map((v) => v.trim());
+  const tableDdl = new RegExp(String.raw`^(CREATE|ALTER|DROP) TABLE (?:IF (?:NOT )?EXISTS )?(?:ONLY )?(${NAME})(?:\s|\(|$)`, 'iu');
+  const inlineKey = new RegExp(String.raw`^(${plainName}) TEXT PRIMARY KEY$`, 'i');
+  for (const statement of earlier.toReversed()) {
+    const sql = statement.scan.replace(/\s+/g, ' ').trim();
+    const ddl = tableDdl.exec(sql);
+    if (!ddl || qualified(ddl[2]) !== qualified(table)) continue;
+    // A later ALTER or DROP makes the original key insufficient evidence.
+    if (ddl[1].toUpperCase() !== 'CREATE') return false;
+    const body = new RegExp(String.raw`^CREATE TABLE ${NAME}\s*\((.*)\)$`, 'isu').exec(sql)?.[1];
+    if (body === undefined || body.includes('"')) return false;
+    return topLevel(body).some((part) => {
+      const key = inlineKey.exec(part)?.[1];
+      return key !== undefined && columns.includes(key.toLowerCase());
+    });
+  }
+  return false;
+}
 // Functions with no effect beyond their value; any other call (query_to_xml,
 // dblink_exec, a project function) can run SQL, so it is a contract change.
 const PLAIN_FUNCTIONS = new Set(
@@ -435,14 +467,15 @@ export function findings(sql, dialect = 'postgres', { history = '' } = {}) {
   const before = new Map();
   // Indexes and triggers dropped here and created again as they were.
   const replacing = new Set();
-  for (const s of statements(history, dialect)) {
+  const historical = statements(history, dialect);
+  for (const s of historical) {
     const d = definition(s.scan);
     if (d) before.set(`${d.kind}:${d.name}`, d);
   }
   for (const [index, s] of parsed.entries()) {
     const t = s.scan.replace(/\s+/g, ' ').trim();
-    const flag = (kind, rule) =>
-      out.push({ line: s.line, kind, rule, statement: s.text.replace(/\s+/g, ' ').slice(0, 120), text: s.text, comments: s.comments });
+    const flag = (kind, rule, expandText = s.text) =>
+      out.push({ line: s.line, kind, rule, statement: s.text.replace(/\s+/g, ' ').slice(0, 120), text: s.text, comments: s.comments, expandText });
     const contract = (rule) => flag('contract', rule);
     const unprovable = (rule) => flag('unprovable', rule);
     const own = definition(s.scan);
@@ -517,7 +550,13 @@ export function findings(sql, dialect = 'postgres', { history = '' } = {}) {
     } else if ((m = new RegExp(String.raw`^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${NAME})\s+(.*)$`, 'isu').exec(t))) {
       if (!isNew('TABLE', m[1])) {
         const problems = [...new Set(topLevel(m[2]).map(alterTableAction).filter(Boolean))];
-        for (const rule of problems) contract(rule);
+        const action = s.text.replace(/\s+/g, ' ').trim().slice(t.length - m[2].length);
+        if (problems.length && dialect === 'postgres' && !DESTRUCTIVE_WORDS.test(action)
+            && compatiblePostgresConstraint(action, m[1], [...historical, ...parsed.slice(0, index)])) {
+          flag('unprovable', 'a compatible PostgreSQL constraint needs its expand-only reason', action);
+        } else {
+          for (const rule of problems) contract(rule);
+        }
       }
     } else if (/^ALTER\s+TYPE\b.*\bADD\s+VALUE\b/i.test(t)) {
       unprovable('a new value: the previous release must already read it (CONTRIBUTING.md, new values)');
@@ -602,7 +641,7 @@ export function check({ root, version, directories = DIRECTORIES, baseline = BAS
         if (!contracts.length && expands.length) {
           if (f.kind === 'contract') {
             errors.push(`${file}:${f.line}: ${f.rule}; expand-only does not cover it: it needs \`-- contract(unused-since X.Y.Z): ...\`.`);
-          } else if (DESTRUCTIVE_WORDS.test(f.text)) {
+          } else if (DESTRUCTIVE_WORDS.test(f.expandText)) {
             errors.push(
               `${file}:${f.line}: expand-only cannot cover a statement that names DROP, DELETE, TRUNCATE, ALTER or RENAME ` +
                 '(in its text, strings or body): it needs `-- contract(unused-since X.Y.Z): ...`.',

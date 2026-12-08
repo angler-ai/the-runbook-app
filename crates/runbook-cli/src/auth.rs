@@ -225,7 +225,7 @@ pub fn browser_target_url<'a>(
     Some(candidate)
 }
 
-fn try_open_browser(url: &str) {
+pub(crate) fn try_open_browser(url: &str) {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "windows")]

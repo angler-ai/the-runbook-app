@@ -64,6 +64,7 @@ fn intent(kind: &str, recipients: Vec<RecipientRef>) -> NotificationIntent {
             group_id: None,
         }],
         params: None,
+        function_context: None,
         detail: None,
     }
 }

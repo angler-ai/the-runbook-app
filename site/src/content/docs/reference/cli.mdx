@@ -1549,7 +1549,8 @@ runbook token create [OPTIONS]
 - `--scope <SCOPES>`: Narrow to a scope (repeat for each) Repeatable.
 - `--project <PROJECTS>`: Narrow to a project ID or slug (repeat) Repeatable.
 - `--expires-in <EXPIRES>`: Lifetime: &#60;n&#62;d or &#60;n&#62;h, at most 365d
-- `--kind <KIND>`: Token kind: personal or service (default personal)
+- `--kind <KIND>`: Token kind: personal, service, or git-sync (default personal)
+- `--all-projects`: Git sync tokens only: cover every project in the organization, including ones created later
 - `--role <ROLE>`: Role for service token: viewer, operator, editor, admin (default operator)
 - `--agent`: Agent-kind token (D26): agent provenance with you as sponsor; never casts human approvals
 - `--user <USER>`: Must be you: the server never issues tokens for another user (usr_…)
@@ -1637,7 +1638,7 @@ runbook webhook <COMMAND>
 
 - [`list`](#runbook-webhook-list): List a project's webhook subscriptions
 - [`get`](#runbook-webhook-get): Show one subscription (never its secret)
-- [`create`](#runbook-webhook-create): Create a subscription (prints its signing secret once)
+- [`create`](#runbook-webhook-create): Create a URL subscription or request function review
 - [`update`](#runbook-webhook-update): Update a subscription; omitted options are unchanged
 - [`delete`](#runbook-webhook-delete): Delete a subscription and its delivery log
 - [`test`](#runbook-webhook-test): Send a webhook.test event to a subscription
@@ -1677,7 +1678,7 @@ runbook webhook get <ID> [OPTIONS]
 
 ### `runbook webhook create`
 
-Create a subscription (prints its signing secret once)
+Create a URL subscription or request function review
 
 ```text
 runbook webhook create [OPTIONS]
@@ -1686,8 +1687,15 @@ runbook webhook create [OPTIONS]
 **Options**
 
 - `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
-- `--url <URL>`: HTTPS endpoint Required.
+- `--url <URL>`: HTTPS endpoint
+- `--function <FUNCTION>`: Project function to review
+- `--version <FUNCTION_VERSION>`
+- `--runtime <RUNTIME>`
+- `--environment <ENVIRONMENT>`
+- `--read-source-execution`: Allow the function to read the source execution
+- `--no-browser`: Print the review URL without opening a browser
 - `--event <EVENTS>`: Event type, or * for all (repeat for each) Required. Repeatable.
+- `--status <STATUSES>`: Match these source event statuses (repeat) Repeatable.
 - `--name <NAME>`: Subscription name (default: the URL)
 - `--runbook <RUNBOOKS>`: Only events of this runbook (rb_…; repeat) Repeatable.
 - `--tag <TAGS>`: Only executions with this tag (repeat) Repeatable.
@@ -1713,12 +1721,18 @@ runbook webhook update <ID> [OPTIONS]
 - `--name <NAME>`: New name
 - `--url <URL>`: New HTTPS endpoint
 - `--event <EVENTS>`: Replace the event types (repeat) Repeatable.
+- `--status <STATUSES>`: Replace the source status filter (repeat) Repeatable.
+- `--clear-status`: Remove the source status filter
 - `--runbook <RUNBOOKS>`: Replace the runbook filter (rb_…; repeat) Repeatable.
 - `--clear-runbooks`: Remove the runbook filter
 - `--tag <TAGS>`: Replace the tag filter (repeat) Repeatable.
 - `--clear-tags`: Remove the tag filter
 - `--enable`: Enable (and reset delivery health)
 - `--disable`: Disable
+- `--update-available`: Review the latest version of the pinned function
+- `--read-source-execution`: Allow source execution reads
+- `--deny-source-execution`: Remove permission to read the source execution
+- `--no-browser`: Print the review URL without opening a browser
 - `--json`: Output response as JSON
 
 ### `runbook webhook delete`
@@ -1793,6 +1807,7 @@ runbook webhook redeliver <DELIVERY> [OPTIONS]
 - `--webhook <WEBHOOK>`: Webhook ID the delivery belongs to (whk_…) Required.
 - `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--no-browser`: Print the review URL without opening a browser
 - `--json`: Output response as JSON
 
 ### `runbook webhook rotate-secret`
@@ -3539,6 +3554,7 @@ runbook function <COMMAND>
 - [`get`](#runbook-function-get): Read a project function's source
 - [`versions`](#runbook-function-versions): List immutable versions of a project function
 - [`usage`](#runbook-function-usage): List runbook versions that use a project function
+- [`invocation`](#runbook-function-invocation): Read function webhook invocations
 
 ### `runbook function push`
 
@@ -3624,6 +3640,54 @@ runbook function usage <NAME> [OPTIONS]
 - `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
 - `--json`: Output response as JSON
 
+### `runbook function invocation`
+
+Read function webhook invocations
+
+```text
+runbook function invocation <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-function-invocation-list): List invocations for a project
+- [`get`](#runbook-function-invocation-get): Read an invocation and its attempts
+
+#### `runbook function invocation list`
+
+List invocations for a project
+
+```text
+runbook function invocation list [OPTIONS]
+```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+- `--function <FUNCTION>`
+- `--subscription <SUBSCRIPTION>`
+- `--status <STATUS>`
+- `--cursor <CURSOR>`
+- `--limit <LIMIT>`
+
+#### `runbook function invocation get`
+
+Read an invocation and its attempts
+
+```text
+runbook function invocation get <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug (default: default) Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+
 ## `runbook sync`
 
 Sync a repository folder of runbooks with a project (push from CI, pull to start)
@@ -3680,6 +3744,7 @@ runbook sync pull <DIR> [OPTIONS]
 
 - `--project <PROJECT>`: Project ID or slug (default: the context's project, else `default`) Environment: `RUNBOOK_PROJECT`.
 - `--each-project`: Every project you can read, each into DIR/&#60;project-slug&#62;/ (--project is ignored)
+- `--prune`: Delete files in each pulled project folder that the current mirror did not write
 - `--json`: Output what was written as JSON
 
 ### `runbook sync proposals`

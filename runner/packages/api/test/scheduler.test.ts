@@ -92,6 +92,51 @@ it.skipIf(!hasTestDatabase)('admission and release use the authenticated runner 
   }
 });
 
+it.skipIf(!hasTestDatabase)('admits webhook invocations only to capable native workers and holds spend under the invocation', async () => {
+  const db = await createTestDatabase();
+  const pool = db.pool('scheduler');
+  const invocationId = 'inv_00000000000000000000000001';
+  const execute = {
+    invocation_id: invocationId, execution_id: 'source-run', project_id: 'p', ready_at: Date.now(),
+    function: { group_id: 'g', connections: {}, environment: {
+      environment_id: 'builtin:python@3.12', environment_version: 1,
+      profile: 'python@3.12', release: '3.12.16', image_digest: `sha256:${'0'.repeat(64)}`,
+    } },
+  };
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (new URL(url).pathname.endsWith('/function-invocations')) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer worker-claim');
+      return Response.json({ items: [execute] });
+    }
+    return Response.json({ items: [] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    const admin = db.admin();
+    await admin.query(`INSERT INTO groups(group_id,name,projects) VALUES ('g','group','["p"]')`);
+    await admin.query("INSERT INTO runners(runner_id,group_id,name,capacity) VALUES ('r','g','runner',2)");
+    const [admission] = scheduler({ db: pool, coreUrl: 'https://core.example', installId: 'install', token: 'directory', orgId: 'org' }).routes;
+    const native = { runnerId: 'r', params: {}, body: { free_slots: 1, invocation_protocol_version: 1,
+      function_protocol_version: 1, ready_claim_token: 'worker-claim' } };
+    expect((await admission!.handle({ ...native, caller: 'anthropic' })).body).toEqual({ items: [] });
+    expect((await admission!.handle({ ...native, caller: 'worker', body: { free_slots: 1, function_protocol_version: 1 } })).body)
+      .toEqual({ items: [] });
+    expect(fetcher.mock.calls.some(([url]) => url.includes('/function-invocations?'))).toBe(false);
+    expect((await admission!.handle({ ...native, caller: 'worker' })).body).toEqual({
+      items: [{ step_run_id: invocationId, kind: 'function', slot_id: expect.any(String) }],
+    });
+    const result = await pool.query(`SELECT s.execution_id, r.status FROM slots s
+      JOIN ledger_reservations r ON r.id=s.admission_reservation_id`);
+    expect(result.rows).toEqual([{ execution_id: invocationId, status: 'reserved' }]);
+    const [slot] = (await pool.query<{ id: string }>('SELECT id FROM slots')).rows;
+    expect(await releaseSlot(pool, 'r', slot!.id)).toBe(true);
+    expect((await admission!.handle({ ...native, caller: 'worker' })).body).toEqual({ items: [] });
+  } finally {
+    vi.unstubAllGlobals();
+    await db.drop();
+  }
+});
+
 it.skipIf(!hasTestDatabase)('enforces configured run and daily spend caps at admission and reserve and project concurrency at admission', async () => {
   const db = await createTestDatabase();
   const admin = db.admin();

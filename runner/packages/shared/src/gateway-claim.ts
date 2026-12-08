@@ -14,13 +14,13 @@ interface GatewayFunctionClaim {
   claim_id: string;
   generation: number;
   deadline_ms: number;
-  purpose: { kind: 'published' | 'draft_test' };
+  purpose: { kind: 'published' | 'draft_test' } | { kind: 'invocation'; invocation_id: string };
   execution: { group_id: string; connections: Record<string, ReviewedConnection> };
 }
 
 /** Only callers with verified claims may consume these signed gateway facts. */
 export function gatewayClaim(claims: Pick<GrantClaims, 'project_id' | 'group_id' | 'reach'> &
-  Partial<Pick<GrantClaims, 'claim_id' | 'generation' | 'step_deadline_ms'>>) {
+  Partial<Pick<GrantClaims, 'claim_id' | 'generation' | 'step_deadline_ms' | 'sub'>>) {
   const input = claims as typeof claims & {
     function?: GatewayFunctionClaim;
     operation?: { reference: string; provider_ref?: string };
@@ -30,7 +30,8 @@ export function gatewayClaim(claims: Pick<GrantClaims, 'project_id' | 'group_id'
     if (!fn || fn.protocol_version !== 1 || fn.project_id !== claims.project_id || fn.claim_id !== claims.claim_id ||
         fn.generation !== claims.generation || fn.deadline_ms !== claims.step_deadline_ms ||
         !Number.isSafeInteger(fn.deadline_ms) || fn.execution?.group_id !== claims.group_id ||
-        !['published', 'draft_test'].includes(fn.purpose?.kind) || !jsonObject(fn.execution.connections) ||
+        !['published', 'draft_test', 'invocation'].includes(fn.purpose?.kind) ||
+        (fn.purpose.kind === 'invocation' && (!fn.purpose.invocation_id || fn.purpose.invocation_id !== claims.sub)) || !jsonObject(fn.execution.connections) ||
         Object.keys(fn.execution.connections).length > 8 ||
         !Object.values(fn.execution.connections).every((pin) => pin && typeof pin.connection_id === 'string' &&
           /^[a-f0-9]{64}$/.test(pin.fingerprint) && ['read', 'write', 'destructive'].includes(pin.privilege) &&

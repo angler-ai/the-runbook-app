@@ -542,6 +542,48 @@ pub(crate) async fn events<B: Backends>(
             .map_err(|e| api(actor_error(e)))?;
         return Ok((204, Value::Null));
     }
+    let native_origin = request.data["step_run_id"]
+        .as_str()
+        .or_else(|| request.data["execution_id"].as_str())
+        .filter(|id| id.starts_with("inv_"));
+    let originating_invocation = if let Some(id) = native_origin {
+        let Some(invocation) = backends
+            .find_invocation(&runner.org_id, id)
+            .await
+            .map_err(crate::runners::storage)?
+        else {
+            return Err((422, "function.invocation_origin_invalid"));
+        };
+        let worker: RunnerId = serde_json::from_value(request.data["runner_id"].clone())
+            .map_err(|_| (422, "function.invocation_origin_invalid"))?;
+        let group = backends
+            .runners()
+            .runner_group(&runner.install_id, &worker)
+            .await
+            .map_err(runner_error)?
+            .ok_or((422, "function.invocation_origin_invalid"))?;
+        if group.as_str() != invocation.target.execution.group_id {
+            return Err((422, "function.invocation_origin_invalid"));
+        }
+        Some(invocation)
+    } else {
+        None
+    };
+    if request.kind == "runner.task_cost"
+        && let Some(job) = &originating_invocation
+    {
+        let claim: ClaimId = serde_json::from_value(request.data["claim_id"].clone())
+            .map_err(|_| (422, "request.invalid"))?;
+        let worker: RunnerId = serde_json::from_value(request.data["runner_id"].clone())
+            .map_err(|_| (422, "request.invalid"))?;
+        let cost: StepCost = serde_json::from_value(request.data["cost"].clone())
+            .map_err(|_| (422, "request.invalid"))?;
+        backends
+            .record_invocation_cost(job, &claim, &worker, &cost)
+            .await
+            .map_err(crate::runners::storage)?;
+        return Ok((204, Value::Null));
+    }
     if request.kind == "runner.task_cost" {
         let data: RunnerTaskCost =
             serde_json::from_value(request.data).map_err(|_| (422, "request.invalid"))?;
@@ -591,6 +633,14 @@ pub(crate) async fn events<B: Backends>(
         .await
         .map_err(crate::runners::storage)?;
     let mut data = request.data.clone();
+    if originating_invocation.is_some() {
+        let object = data.as_object_mut().ok_or((422, "request.invalid"))?;
+        for field in ["step_run_id", "execution_id"] {
+            if object.get(field).and_then(Value::as_str) == native_origin {
+                object.remove(field);
+            }
+        }
+    }
     let mut event_key = r.new_id.as_str();
     if oauth {
         let invalid = (422, "request.invalid");
@@ -679,6 +729,7 @@ pub(crate) async fn events<B: Backends>(
             project_id: project.clone(),
         };
         let event = ProjectEvent {
+            invocation_origin: originating_invocation.as_ref().map(|job| job.id.clone()),
             event_id: if budget {
                 derived_id(
                     "evt_",

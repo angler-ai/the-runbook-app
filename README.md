@@ -141,7 +141,7 @@ same runbook tools, approvals, budgets and audit.
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.2.5
+## Upgrade to v0.2.6
 
 1. Back up and update the core and sign-in service together. Use
    `deploy/update.sh` for Docker Compose or `npm run update` from
@@ -175,7 +175,8 @@ If you're upgrading from 0.1.x, also complete the following v0.2.0 steps.
    with `RUNNER_CONNECTION_PRESETS` (or Terraform's
    `runner_connection_presets`).
 
-See the [v0.2.5 release notes](https://docs.therunbook.app/changelog/#025),
+See the [v0.2.6 release notes](https://docs.therunbook.app/changelog/#026),
+[v0.2.5 release notes](https://docs.therunbook.app/changelog/#025),
 [v0.2.4 release notes](https://docs.therunbook.app/changelog/#024),
 [v0.2.3 release notes](https://docs.therunbook.app/changelog/#023),
 [v0.2.2 release notes](https://docs.therunbook.app/changelog/#022),

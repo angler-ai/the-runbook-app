@@ -16,14 +16,16 @@ export interface CoreRequestOptions {
 export type CoreRequest = <T>(options: CoreRequestOptions, method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string, body?: unknown) => Promise<T>;
 
-const path = (step: string, action = '') => `/v1/step-runs/${encodeURIComponent(step)}${action}`;
+const path = (step: string, action = '') =>
+  `/v1/${step.startsWith('inv_') ? 'function-invocations' : 'step-runs'}/${encodeURIComponent(step)}${action}`;
 
 /** The runner's core-route calls for one claimed step run. `runner` names this runner in the claim session. */
 export function coreClient(request: CoreRequest, runner: string) {
   return {
     claim: (step: string, signal: AbortSignal, kind?: Admission['kind']) => request<ClaimResponse>({ signal, idempotencyKey: randomUUID() },
       'POST', path(step, '/claim'), { session_id: `runner:${runner}`, actor: { kind: 'agent', agent_name: runner },
-        ...(kind === 'function' && { function_protocol_version: FUNCTION_PROTOCOL }) }),
+        ...(kind === 'function' && { function_protocol_version: FUNCTION_PROTOCOL }),
+        ...(step.startsWith('inv_') && { invocation_protocol_version: 1 }) }),
     functionArtifact: (step: string, claim: Claim, signal: AbortSignal) => {
       const query = new URLSearchParams({ claim_id: claim.id, generation: String(claim.generation) });
       return request<FunctionArtifact>({ signal, maxResponseBytes: 1536 * 1024 }, 'GET', path(step, `/function-artifact?${query}`));

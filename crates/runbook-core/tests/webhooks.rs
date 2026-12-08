@@ -303,6 +303,8 @@ impl Env {
             name: format!("hook {n}"),
             url: format!("https://hooks.example/{n}"),
             events: events.iter().map(|e| e.to_string()).collect(),
+            statuses: vec![],
+            target: Default::default(),
             runbooks: vec![],
             tags: vec![],
             enabled: true,
@@ -1493,5 +1495,72 @@ fn the_delivery_log_is_purged_after_ninety_days_keeping_human_verdicts() {
     assert_eq!(
         ready(webhooks::purge_expired_log(&env.webhooks, &scope(), 500)).unwrap(),
         0
+    );
+}
+
+#[test]
+fn status_filter_uses_the_committed_event_status_and_preserves_url_body() {
+    let env = Env::new(FLAGSHIP);
+    env.subscribe(1, &["execution.completed"], |s| {
+        s.statuses = vec!["failed".into()]
+    });
+    env.subscribe(2, &["execution.completed"], |s| {
+        s.statuses = vec!["succeeded".into()]
+    });
+    let mut subscriptions = ready(env.webhooks.list_subscriptions(&scope())).unwrap();
+    let at = subscriptions.iter().map(|s| s.created_at_ms).max().unwrap() + 1;
+    let intent = runbook_engine::NotificationIntent {
+        event_id: "evt_failed".into(),
+        kind: "execution.completed".into(),
+        execution_id: exe(),
+        sequence: 30,
+        at_ms: at,
+        step_run_ids: vec![],
+        recipients: vec![],
+        reason: None,
+        link: format!("https://runbook.example/v1/executions/{}", exe()),
+        ready_steps: vec![],
+        params: None,
+        detail: Some(
+            serde_json::json!({"status":"failed","result":{"private":"original URL value"}}),
+        ),
+        function_context: Some(runbook_engine::FunctionEventContext {
+            runbook_title: "Pinned title".into(),
+            run_title: "Original title".into(),
+            failed_step_path: Some("deploy".into()),
+            failed_step_title: Some("Deploy".into()),
+            terminal_error_code: Some("test.failure".into()),
+            terminal_error_message: Some("failed\n".repeat(300)),
+        }),
+    };
+    let meta = webhooks::ExecutionMeta {
+        id: exe(),
+        title: "Later title".into(),
+        runbook_slug: Some("deploy-api".into()),
+        runbook_id: "rb_00000000000000000000000001".parse().unwrap(),
+        version_id: "rbv_00000000000000000000000001".parse().unwrap(),
+        version: Some(1),
+        url: intent.link.clone(),
+        tags: vec![],
+    };
+    let (event, deliveries) =
+        webhooks::plan_fan_out(&scope(), &intent, &meta, &subscriptions).unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].subscription_id, whk(1));
+    let projected = event.function_event.unwrap();
+    assert_eq!(projected["run_title"], "Original title");
+    assert_eq!(projected["failed_step_path"], "deploy");
+    assert_eq!(projected["runbook_slug"], "deploy-api");
+    assert!(projected["terminal_error_message"].as_str().unwrap().len() <= 1024);
+    assert!(projected.get("result").is_none());
+    let url: Value = serde_json::from_str(&event.body).unwrap();
+    assert_eq!(url["data"]["result"]["private"], "original URL value");
+    assert!(url.get("function_event").is_none());
+    subscriptions[0].tags = vec!["production".into()];
+    assert!(
+        webhooks::plan_fan_out(&scope(), &intent, &meta, &subscriptions)
+            .unwrap()
+            .1
+            .is_empty()
     );
 }

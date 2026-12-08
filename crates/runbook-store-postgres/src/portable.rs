@@ -120,7 +120,10 @@ pub async fn export_project_with_receipts(
         let receipts = c.query("SELECT body FROM runbook.operation_receipt WHERE org_id=$1 AND project_id=$2 ORDER BY runbook_id,node_id,key_hmac",
             &[&scope.org_id.as_str(),&scope.project_id.as_str()]).await.map_err(sql)?
             .iter().map(|r| decode(r.get(0)).map_err(store)).collect::<Result<_,_>>()?;
-        Ok((data, runbook_core::portable::ProtectedReceiptBackup { scope: scope.clone(), secret, writes_blocked, receipts }))
+        let invocation_receipts = c.query("SELECT body FROM runbook.invocation_receipt WHERE org_id=$1 AND project_id=$2 ORDER BY subscription_id,key_hmac",
+            &[&scope.org_id.as_str(),&scope.project_id.as_str()]).await.map_err(sql)?
+            .iter().map(|r| decode(r.get(0)).map_err(store)).collect::<Result<_,_>>()?;
+        Ok((data, runbook_core::portable::ProtectedReceiptBackup { scope: scope.clone(), secret, writes_blocked, receipts, invocation_receipts }))
     }.await;
     finish(connection, result).await
 }
@@ -309,7 +312,7 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
     for row in c
         .query(
             "SELECT body FROM runbook.webhook_subscription \
-             WHERE org_id = $1 AND project_id = $2",
+             WHERE org_id = $1 AND project_id = $2 AND deleted_at_ms IS NULL",
             &tenant,
         )
         .await
@@ -431,6 +434,7 @@ const SCOPED_TABLES: &[&str] = &[
     "function_policy",
     "function_head",
     "operation_dedup_secret",
+    "function_invocation",
     "function_draft_test",
 ];
 
@@ -708,6 +712,10 @@ async fn write_project(
         for mut receipt in backup.receipts.iter().cloned() {
             receipt.after_restore();
             crate::operation_receipts::write(c, scope, &receipt).await?;
+        }
+        for mut receipt in backup.invocation_receipts.iter().cloned() {
+            receipt.after_restore();
+            crate::operation_receipts::invocation::write(c, scope, &receipt).await?;
         }
     }
     crate::memory_entries::import(c, &rows.memory)

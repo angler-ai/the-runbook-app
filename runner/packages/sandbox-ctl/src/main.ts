@@ -35,7 +35,7 @@ export async function main(): Promise<void> {
         labels: sandboxLabels(process.env.RUNNER_SANDBOX_LABELS),
       }) }
     : await dockerBackend(image, config.dockerSocket!);
-  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, runnerIds: (config.runners ?? []).map(({ id }) => id) });
+  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: (config.runners ?? []).map(({ id }) => id) });
   const log = createLogger('sandbox-ctl');
   const compute = computeClient(config);
   const seed = () => localDigest ? compute.seedEnvironment(localDigest) : Promise.resolve();

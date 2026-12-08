@@ -569,3 +569,147 @@ fn views_carry_metadata_never_secrets() {
     let text = serde_json::to_string(&v).unwrap();
     assert!(!text.contains("hash") && !text.contains("secret"), "{text}");
 }
+
+fn git_sync_request(projects: Option<Vec<String>>, all: bool) -> CreateTokenRequest {
+    CreateTokenRequest {
+        kind: Some(ManagedTokenKind::GitSync),
+        projects,
+        all_projects: Some(all),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn git_sync_issuance_fixes_read_only_scopes_and_coverage() {
+    let owner = pat(
+        1,
+        1,
+        ActorKind::Human,
+        &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+    );
+    let (record, _) = issue(&owner, git_sync_request(strings(&["api"]), false)).unwrap();
+    assert_eq!(record.kind, TokenKind::GitSync);
+    assert_eq!(
+        record.scopes,
+        [Scope::RunbooksRead, Scope::SkillsRead]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(
+        record.principal,
+        CredentialPrincipal::GitSync {
+            coverage: GitSyncCoverage::Projects([project(1)].into()),
+        }
+    );
+    // Default expiry is 180 days.
+    assert_eq!(record.expires_at, Some(NOW + 180 * DAY));
+    record.validate().unwrap();
+
+    let (all_record, _) = issue(&owner, git_sync_request(None, true)).unwrap();
+    assert_eq!(
+        all_record.principal,
+        CredentialPrincipal::GitSync {
+            coverage: GitSyncCoverage::All,
+        }
+    );
+    let view = view(&all_record, &TokenMetadata::default());
+    assert_eq!(view.kind, ManagedTokenKind::GitSync);
+    assert!(view.all_projects);
+}
+
+#[test]
+fn git_sync_issuance_rejects_bad_coverage_and_wide_requests() {
+    let owner = pat(
+        1,
+        1,
+        ActorKind::Human,
+        &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+    );
+    // Both coverage forms.
+    assert!(issue(&owner, git_sync_request(strings(&["api"]), true)).is_err());
+    // Neither coverage form.
+    assert!(issue(&owner, git_sync_request(None, false)).is_err());
+    // Caller-chosen scopes are refused: the set is fixed by the server.
+    let mut wide = git_sync_request(strings(&["api"]), false);
+    wide.scopes = Some(vec!["runbooks:publish".into()]);
+    assert!(issue(&owner, wide).is_err());
+    // Even naming exactly the fixed pair is refused.
+    let mut exact = git_sync_request(strings(&["api"]), false);
+    exact.scopes = Some(vec!["runbooks:read".into(), "skills:read".into()]);
+    assert!(issue(&owner, exact).is_err());
+    // A caller without the fixed scopes cannot mint the token.
+    let no_read = pat(3, 1, ActorKind::Human, &[Scope::TokensManage]);
+    assert!(issue(&no_read, git_sync_request(strings(&["api"]), false)).is_err());
+    // A plain member cannot create one at all.
+    let member = pat(
+        4,
+        2,
+        ActorKind::Human,
+        &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+    );
+    assert!(issue(&member, git_sync_request(strings(&["api"]), false)).is_err());
+}
+
+#[test]
+fn git_sync_expiry_is_capped_at_one_year() {
+    let owner = pat(
+        1,
+        1,
+        ActorKind::Human,
+        &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+    );
+    let mut request = git_sync_request(strings(&["api"]), false);
+    request.expires_at_ms = Some(NOW + 400 * DAY);
+    assert!(issue(&owner, request).is_err());
+    let mut request = git_sync_request(strings(&["api"]), false);
+    request.expires_at_ms = Some(NOW + 30 * DAY);
+    let (record, _) = issue(&owner, request).unwrap();
+    assert_eq!(record.expires_at, Some(NOW + 30 * DAY));
+}
+
+#[test]
+fn git_sync_authorization_is_read_only_within_coverage() {
+    let s = snapshot();
+    let (record, _) = issue(
+        &pat(
+            1,
+            1,
+            ActorKind::Human,
+            &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+        ),
+        git_sync_request(strings(&["api"]), false),
+    )
+    .unwrap();
+    assert!(matches!(
+        authorize(&record, &s, NOW, &project(1), Scope::RunbooksRead),
+        Ok(Principal::GitSync { .. })
+    ));
+    // Outside coverage.
+    assert_eq!(
+        authorize(&record, &s, NOW, &project(2), Scope::RunbooksRead),
+        Err(AuthError::Forbidden)
+    );
+    // Never publish, never executions, even inside coverage.
+    assert_eq!(
+        authorize(&record, &s, NOW, &project(1), Scope::RunbooksPublish),
+        Err(AuthError::Forbidden)
+    );
+    assert_eq!(
+        authorize(&record, &s, NOW, &project(1), Scope::ExecutionsRead),
+        Err(AuthError::Forbidden)
+    );
+    // All-projects coverage includes projects created after issuance.
+    let (all_record, _) = issue(
+        &pat(
+            1,
+            1,
+            ActorKind::Human,
+            &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+        ),
+        git_sync_request(None, true),
+    )
+    .unwrap();
+    assert!(authorize(&all_record, &s, NOW, &project(2), Scope::RunbooksRead).is_ok());
+    assert!(directory_project_visible(&all_record, &s, &project(2)));
+    assert!(!directory_project_visible(&record, &s, &project(2)));
+}

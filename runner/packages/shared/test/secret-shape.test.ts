@@ -39,6 +39,9 @@ describe('secret-shaped config values', () => {
     for (const shape of ['xoxb-FAKE-1234-fake', 'AKIAFAKEFAKEFAKEFAKE', 'github_pat_FAKE_fake_FAKE_fake12']) {
       expect(findSecretShapedValues({ v: shape }), shape).toHaveLength(1);
     }
+    // The Git sync mirror token prefix is a Runbook credential too.
+    const gsy = ['trb', 'gsy', 'A'.repeat(43)].join('_');
+    expect(findSecretShapedValues({ v: gsy })).toEqual([{ path: 'v', reason: 'known-prefix' }]);
   });
 
   it('leaves ordinary config alone', () => {

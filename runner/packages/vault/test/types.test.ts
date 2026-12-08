@@ -38,6 +38,23 @@ describe('credential types', () => {
     }
   });
 
+  it('normalizes body placement independently of legacy header bindings', () => {
+    const config = {
+      hosts: ['api.example.com'],
+      auth_placement: { kind: 'json_body', origin: 'https://api.example.com', method: 'POST', path: '/publish',
+        pointer: '/nested/key~1slot', response_fields: { '/ok': { type: 'boolean' } } },
+      request_policy: { version: 1, max_requests: 1, routes: [
+        { id: 'publish', method: 'POST', path: '/publish', effect: 'write',
+          body: { nested: { 'key/slot': { $credential: true }, other: 4 } } },
+      ] },
+    };
+    expect(credentialBinding('api-key', config, 'all')).toEqual({ ...config, groups: 'all' });
+    expect(() => credentialBinding('api-key', { ...config, header_name: 'authorization' }, 'all')).toThrow();
+    for (const placement of [{ origin: 'https://other.example.com' }, { path: '/other' }, { method: 'GET' }, { pointer: '/nested/key~2slot' }]) {
+      expect(() => credentialBinding('api-key', { ...config, auth_placement: { ...config.auth_placement, ...placement } }, 'all')).toThrow();
+    }
+  });
+
   it('api_key_binding_includes_hosts_and_header_format', () => {
     const binding = credentialBinding('api-key', DATADOG_CONFIG, 'all');
     expect(binding).toEqual({

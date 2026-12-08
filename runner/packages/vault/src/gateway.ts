@@ -2,6 +2,7 @@ import { traceFetch } from '@runbook/runner-shared/telemetry';
 // The vault's client for the gateway's internal routes: material is pushed
 // there (and deleted there), never returned to a caller (design §7.5).
 import type { ClaimFence, GatewayTestRequest, GatewayTestResponse, MaterialPush, McpDiscoveryRequest } from '@runbook/runner-shared/contracts/internal';
+import { BODY_AUTH_CAPABILITY } from '@runbook/runner-shared/request-policy';
 import { VaultError } from './errors.ts';
 
 export interface GatewayOptions {
@@ -43,8 +44,20 @@ export class GatewayClient {
     return res.headers.get('runbook-gateway-epoch') ?? undefined;
   }
 
+  async supportsBodyAuth(): Promise<boolean> {
+    const probe = await this.call('GET', '/internal/material/epoch', undefined, 2_000);
+    await probe.body?.cancel();
+    return probe.ok && probe.headers.get('runbook-gateway-auth-placement') === BODY_AUTH_CAPABILITY;
+  }
+
   async push(material: MaterialPush): Promise<string | undefined> {
-    const res = await this.call('POST', '/internal/material', material);
+    const bodyAuth = material.binding.auth_placement !== undefined;
+    if (bodyAuth) {
+      if (!await this.supportsBodyAuth()) {
+        throw new VaultError(502, 'release.gateway_unsupported', 'the gateway does not support JSON body authentication');
+      }
+    }
+    const res = await this.call('POST', bodyAuth ? '/internal/material/json-body-v1' : '/internal/material', material);
     await res.arrayBuffer();
     if (!res.ok) throw new VaultError(502, 'release.gateway_unavailable', 'the gateway refused the material');
     return res.headers.get('runbook-gateway-epoch') ?? undefined;

@@ -105,7 +105,7 @@ resource "kubernetes_cron_job_v1" "runner_anthropic_retention" {
               args  = ["anthropic-retention"]
 
               dynamic "env" {
-                for_each = merge(local.runner_env.anthropic, {
+                for_each = merge(local.runner_env.anthropic, local.runner_core_env, {
                   RUNNER_ROLE                = "anthropic-retention"
                   RUNNER_RETENTION_LIVE_DAYS = var.runner_retention_live_days
                 })

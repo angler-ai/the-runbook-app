@@ -537,9 +537,23 @@ function functionRoute<const Path extends string>(path: Path) {
   });
 }
 
+const functionDetailRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/functions/$function',
+  validateSearch: (search: Record<string, unknown>): { version?: number } => {
+    const raw = search.version;
+    const parsed = typeof raw === 'string' ? Number(raw) : typeof raw === 'number' ? raw : NaN;
+    return Number.isInteger(parsed) && parsed > 0 ? { version: parsed } : {};
+  },
+  component: lazyRouteComponent(
+    () => import('../features/functions/FunctionsPage'),
+    'FunctionRoute',
+  ),
+});
+
 const functionRoutes = [
   functionRoute('/p/$project/functions'),
-  functionRoute('/p/$project/functions/$function'),
+  functionDetailRoute,
   functionRoute('/p/$project/functions/create/$language'),
 ] as const;
 
@@ -559,9 +573,22 @@ const functionReceiptsRoute = createRoute({
 const projectWebhooksRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/webhooks',
-  validateSearch: (search: Record<string, unknown>): { webhook?: string; new?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    webhook?: string;
+    new?: string;
+    review?: string;
+    invocation?: string;
+    function?: string;
+    target?: string;
+  } => ({
     ...(typeof search.webhook === 'string' ? { webhook: search.webhook } : {}),
     ...(typeof search.new === 'string' ? { new: search.new } : {}),
+    ...(typeof search.review === 'string' ? { review: search.review } : {}),
+    ...(typeof search.invocation === 'string' ? { invocation: search.invocation } : {}),
+    ...(typeof search.function === 'string' ? { function: search.function } : {}),
+    ...(typeof search.target === 'string' ? { target: search.target } : {}),
   }),
   component: WebhooksPage,
 });

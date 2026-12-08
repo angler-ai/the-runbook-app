@@ -79,7 +79,7 @@ runner gateway, use the normal upgrade procedure.
 ```sh
 REGION="us-central1"
 PROJECT="my-gcp-project"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/runbook/server:0.2.5"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/runbook/server:0.2.6"
 gcloud artifacts repositories create runbook --repository-format=docker \
   --location="$REGION" --project="$PROJECT"
 gcloud auth configure-docker "$REGION-docker.pkg.dev"
@@ -101,7 +101,7 @@ network            = "default"
 subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
-image              = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.5"
+image              = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.2.6"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # "" if uploads are off
 auth_methods       = "email"

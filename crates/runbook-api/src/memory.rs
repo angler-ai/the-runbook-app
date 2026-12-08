@@ -449,6 +449,7 @@ async fn principal<B: Backends>(
             sponsor_user_id: sponsor,
         },
         Principal::Service { token_id, .. } => MemorySource::Service { token_id },
+        Principal::GitSync { token_id, .. } => MemorySource::Service { token_id },
     };
     let request: SaveMemoryRequest = parse_body(&r.body)?;
     let steps = step_keys(&store, runbook).await?;

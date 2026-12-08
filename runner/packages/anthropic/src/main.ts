@@ -548,7 +548,7 @@ export async function main(): Promise<void> {
     method, route, body), runnerId);
   const coordinator = createCoordinator({
     runnerId, groupId: required(config.groupId, 'RUNNER_GROUP_ID'), owner, capacity, clients, core,
-    api: anthropicApi(clients.request), verifier: new CapabilityVerifier({ coreUrl, runnerIds: [runnerId] }),
+    api: anthropicApi(clients.request), verifier: new CapabilityVerifier({ coreUrl, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: [runnerId] }),
     platform: providerPlatforms(clients.request, { policy: platformPolicy() }), redaction: await loadRedaction(),
     install: { orgId: required(process.env.RUNNER_ORG_ID, 'RUNNER_ORG_ID'),
       installId: required(process.env.RUNNER_INSTALL_ID, 'RUNNER_INSTALL_ID') },

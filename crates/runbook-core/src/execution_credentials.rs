@@ -358,6 +358,7 @@ fn issuer_label(family: &CredentialFamily) -> String {
     match &family.issuer {
         CredentialPrincipal::User { user_id, .. } => format!("user:{user_id}"),
         CredentialPrincipal::Service { .. } => format!("service:{}", family.issuer_token_id),
+        CredentialPrincipal::GitSync { .. } => format!("git-sync:{}", family.issuer_token_id),
     }
 }
 

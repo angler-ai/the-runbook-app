@@ -83,6 +83,7 @@ export function validFunctionClaim(value: unknown): value is FunctionClaimCapabi
   const { purpose, execution } = value;
   const draft = purpose.kind === 'draft_test';
   if (draft ? typeof purpose.draft_digest !== 'string' || !hexDigest.test(purpose.draft_digest)
+    : purpose.kind === 'invocation' ? !text(purpose.invocation_id)
     : purpose.kind !== 'published' || !text(purpose.version_id)) return false;
   if (!text(execution.group_id) || !validEnvironmentPin(execution.environment) || !record(execution.connections) ||
     (execution.environment_name !== undefined && !text(execution.environment_name))) return false;
@@ -90,7 +91,7 @@ export function validFunctionClaim(value: unknown): value is FunctionClaimCapabi
   return bindings.length <= 8 && bindings.every(([name, binding]) =>
     text(name) && record(binding) && text(binding.connection_id) && typeof binding.fingerprint === 'string' &&
     hexDigest.test(binding.fingerprint) && typeof binding.permits_mutation === 'boolean' &&
-    (binding.privilege === 'read' ? !binding.permits_mutation : !draft && ['write', 'destructive'].includes(String(binding.privilege))));
+    (binding.privilege === 'read' ? !binding.permits_mutation : !draft && (binding.privilege === 'write' || (purpose.kind !== 'invocation' && binding.privilege === 'destructive'))));
 }
 
 export function validProcessInput(value: unknown): boolean {

@@ -11,6 +11,9 @@ pub enum ManagedTokenKind {
     Personal,
     /// `trb_svc_`: one project, explicit scopes and role, not tied to a person.
     Service,
+    /// `trb_gsy_`: read-only mirror token over an explicit project list or
+    /// every project in the organization. Fixed scopes, expiry required.
+    GitSync,
 }
 
 /// Every field narrows the caller's credential; nothing can widen it.
@@ -44,6 +47,11 @@ pub struct CreateTokenRequest {
     /// Service tokens only: the project role granted, at most the caller's.
     #[serde(default)]
     pub role: Option<ProjectRole>,
+    /// Git sync tokens only: cover every project in the organization,
+    /// including projects created later. Exactly one of this and a
+    /// non-empty `projects` list is required for that kind.
+    #[serde(default)]
+    pub all_projects: Option<bool>,
     /// Must be the caller when present: the API never issues tokens for
     /// another user (local bootstrap is not an API feature).
     #[serde(default)]
@@ -69,6 +77,10 @@ pub struct TokenView {
     /// Service tokens: the project and its granted role.
     pub project_id: Option<ProjectId>,
     pub role: Option<ProjectRole>,
+    /// Git sync tokens: true when coverage is every project in the
+    /// organization. The explicit list travels in `projects` when false.
+    #[serde(default)]
+    pub all_projects: bool,
     /// Who issued it through `/v1/tokens`; null for bootstrap credentials.
     pub created_by: Option<UserId>,
     pub created_at_ms: Option<i64>,

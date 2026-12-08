@@ -127,7 +127,7 @@ pub(crate) async fn receipt<B: Backends>(
     ))
 }
 
-fn decode_digest(value: &str) -> Option<[u8; 32]> {
+pub(super) fn decode_digest(value: &str) -> Option<[u8; 32]> {
     if value.len() != 64
         || !value
             .bytes()

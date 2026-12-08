@@ -192,7 +192,11 @@ fn authoring_operations_declare_scopes_typed_payloads_and_implemented_status() {
         );
         assert_eq!(
             operation["responses"]["403"]["x-error-codes"],
-            json!(["auth.scope_missing"])
+            json!([
+                "auth.scope_missing",
+                "auth.forbidden",
+                "tokens.project_not_covered"
+            ])
         );
         assert_eq!(
             operation["responses"]["403"]["content"]["application/problem+json"]["schema"]["$ref"],

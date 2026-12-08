@@ -3,6 +3,18 @@ use runbook_model::{ExecutionId, ReadyWork, RecipientRef, ReportStatus, StepRunI
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Server-only context captured at the event sequence. Outbound URL payloads
+/// never serialize this projection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FunctionEventContext {
+    pub runbook_title: String,
+    pub run_title: String,
+    pub failed_step_path: Option<String>,
+    pub failed_step_title: Option<String>,
+    pub terminal_error_code: Option<String>,
+    pub terminal_error_message: Option<String>,
+}
+
 /// A replayable notification fact. Delivery and credentials belong to the host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NotificationIntent {
@@ -27,6 +39,8 @@ pub struct NotificationIntent {
         with = "optional_stored_value"
     )]
     pub detail: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_context: Option<FunctionEventContext>,
 }
 
 /// Project a committed event against the state immediately after that event.
@@ -49,6 +63,7 @@ pub fn notification_for(
         link: state.url.clone(),
         ready_steps: vec![],
         params: None,
+        function_context: None,
         detail: None,
     };
     match &event.event {
@@ -218,7 +233,65 @@ pub fn notification_for(
         }
         _ => return None,
     }
+    if matches!(intent.kind.as_str(), "execution.completed" | "step.blocked") {
+        let failed = state.status == runbook_model::ExecutionStatus::Failed;
+        let mut faults = state.runtime_errors.iter();
+        let fault = faults.next().filter(|_| failed && faults.next().is_none());
+        let mut failed_steps = state.steps.iter().filter(|step| {
+            matches!(
+                step.status,
+                runbook_model::StepStatus::Failed | runbook_model::StepStatus::TimedOut
+            )
+        });
+        let step = failed_steps
+            .next()
+            .filter(|_| failed && failed_steps.next().is_none());
+        let causal_path = fault
+            .map(|fault| fault.step_id.as_str())
+            .filter(|path| !path.is_empty());
+        let identified =
+            step.filter(|step| fault.is_none() || causal_path == Some(step.step_id.as_str()));
+        intent.function_context = Some(FunctionEventContext {
+            runbook_title: state.compiled().ir().metadata.title.clone(),
+            run_title: state.title.clone(),
+            failed_step_path: identified.map(|step| step.step_id.clone()),
+            failed_step_title: identified.and_then(|step| crate::step_title(state, step)),
+            terminal_error_code: fault.map(|fault| fault.code.clone()),
+            terminal_error_message: failed
+                .then(|| terminal_error_message(state.terminal_reason.as_deref()))
+                .flatten(),
+        });
+    }
     Some(intent)
+}
+
+/// A runbook can supply a terminal reason. The webhook projection exposes
+/// only server-defined reasons because authored text may contain run data.
+fn terminal_error_message(reason: Option<&str>) -> Option<String> {
+    let message = match reason? {
+        "timeout" | "limit.execution_duration" => "The execution exceeded its time limit.",
+        "cleanup.timeout" => "Cleanup exceeded its time limit.",
+        "limit.step_runs_exceeded" => "The execution reached its step-run limit.",
+        crate::OUTPUTS_TOO_LARGE => "The execution outputs exceeded the size limit.",
+        crate::RUN_SIZE_EXCEEDED => "The execution exceeded its storage limit.",
+        crate::QUIESCE_FAULT => "The execution could not finish safely.",
+        _ => return None,
+    };
+    Some(message.into())
+}
+
+#[cfg(test)]
+mod function_projection_tests {
+    use super::terminal_error_message;
+
+    #[test]
+    fn terminal_message_omits_authored_and_interpolated_run_data() {
+        assert!(terminal_error_message(Some("Failed for account 12345")).is_none());
+        assert_eq!(
+            terminal_error_message(Some("timeout")).as_deref(),
+            Some("The execution exceeded its time limit.")
+        );
+    }
 }
 
 /// Every catalog intent one committed event produces: the event's own notice
@@ -263,6 +336,7 @@ pub fn notifications_for(
             link: after.url.clone(),
             ready_steps: vec![],
             params: None,
+            function_context: None,
             detail: Some(serde_json::json!({
                 "status": step.status,
                 "verdict": step.verdict,

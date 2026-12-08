@@ -12,13 +12,16 @@ use runbook_core::{
     StoreError,
     catalog::TenantScope,
     webhooks::{
-        AttemptCompletion, AttemptRecord, DeliveryLease, DeliveryRecord, EventRecord, Subscription,
-        WebhookReplay, WebhookStore,
+        AttemptCompletion, AttemptRecord, DeliveryLease, DeliveryRecord, EventRecord,
+        FunctionWebhookChange, InvocationFilter, StoredInvocation, Subscription, WebhookReplay,
+        WebhookStore,
     },
 };
 use runbook_model::{DeliveryId, DeliveryState, ExecutionId, WebhookId};
 use std::{cell::Cell, rc::Rc};
 use tokio_postgres::Client;
+
+mod invocations;
 
 const NOW_MS: &str = "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
 
@@ -90,6 +93,29 @@ async fn put_replay(
         Err(e) => Err(db(e)),
     }
 }
+async fn read_replay(
+    c: &Client,
+    scope: &TenantScope,
+    key: &str,
+    now: i64,
+) -> Result<Option<WebhookReplay>, StoreError> {
+    let (org, project) = tenant(scope);
+    c.query_opt(
+        "SELECT body FROM runbook.webhook_replay WHERE org_id = $1 AND project_id = $2 \
+             AND replay_key = $3 AND created_at_ms > $4",
+        &[
+            &org,
+            &project,
+            &key,
+            &(now - runbook_core::start::REPLAY_RETENTION_MS),
+        ],
+    )
+    .await
+    .map_err(db)?
+    .map(|r| decode(r.get(0)))
+    .transpose()
+}
+
 /// Serializes a run's deletion against fan-out of its events: deletion
 /// takes this exclusively, recording an event of that run takes it shared.
 const RUN_EVENTS_LOCK: &str = "hashtextextended('webhook_run:' || $1, 0)";
@@ -130,7 +156,7 @@ async fn lock_subscription(
     let (org, project) = tenant(scope);
     c.query_opt(
         "SELECT body FROM runbook.webhook_subscription \
-         WHERE subscription_id = $1 AND org_id = $2 AND project_id = $3 FOR UPDATE",
+         WHERE subscription_id = $1 AND org_id = $2 AND project_id = $3 AND deleted_at_ms IS NULL FOR UPDATE",
         &[&id.as_str(), &org, &project],
     )
     .await
@@ -155,8 +181,8 @@ async fn insert_delivery(
     let (org, project) = tenant(scope);
     c.execute(
         "INSERT INTO runbook.webhook_delivery (delivery_id, org_id, project_id, subscription_id, \
-         event_id, redelivery_of, state, next_attempt_at_ms, created_at_ms, body) \
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 FROM runbook.webhook_subscription s \
+         event_id, redelivery_of, state, next_attempt_at_ms, created_at_ms, body, target_kind) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM runbook.webhook_subscription s \
          WHERE s.subscription_id = $4 AND s.org_id = $2 AND s.project_id = $3",
         &[
             &delivery.id.as_str(),
@@ -169,6 +195,11 @@ async fn insert_delivery(
             &delivery.next_attempt_at_ms,
             &delivery.created_at_ms,
             &encode(delivery)?,
+            &if delivery.function_generation.is_some() {
+                "function"
+            } else {
+                "url"
+            },
         ],
     )
     .await
@@ -199,7 +230,495 @@ async fn attempts(c: &Client, id: &str) -> Result<Vec<AttemptRecord>, StoreError
     .collect()
 }
 
+async fn write_function_audit(
+    c: &Client,
+    scope: &TenantScope,
+    actor: &str,
+    reference: &str,
+    action: &str,
+    now: i64,
+) -> Result<(), StoreError> {
+    let (org, project) = tenant(scope);
+    c.execute("INSERT INTO runbook.function_webhook_audit (org_id,project_id,reference,actor,action,time_ms)
+        VALUES ($1,$2,$3,$4,$5,$6)", &[&org,&project,&reference,&actor,&action,&now])
+        .await.map_err(db)?;
+    Ok(())
+}
+
+/// Match the heartbeat writer's install/group/worker lock order. Hold the
+/// group lock across validation so access edits cannot race a confirmation.
+async fn check_reviewed_runner(
+    c: &Client,
+    scope: &TenantScope,
+    target: &runbook_core::webhooks::FunctionWebhookTarget,
+    policy: &runbook_core::function_store::FunctionPolicy,
+    check_environment_head: bool,
+) -> Result<(), StoreError> {
+    use runbook_core::function_admission as admission;
+    let stale = StoreError::InvalidBatch("function.review_stale");
+    let pin = &target.execution;
+    if !policy.enabled
+        || policy.group_id.as_deref() != Some(pin.group_id.as_str())
+        || (policy.writes_blocked && pin.connections.values().any(|p| p.permits_mutation))
+    {
+        return Err(stale);
+    }
+    let org = scope.org_id.as_str();
+    let install: String = c
+        .query_opt(
+            "SELECT id FROM runbook.runner_installs WHERE org_id=$1 FOR SHARE",
+            &[&org],
+        )
+        .await
+        .map_err(db)?
+        .ok_or_else(|| stale.clone())?
+        .get(0);
+    c.query_opt(
+        "SELECT id FROM runbook.runner_groups WHERE install_id=$1 AND id=$2 FOR SHARE",
+        &[&install, &pin.group_id],
+    )
+    .await
+    .map_err(db)?
+    .ok_or_else(|| stale.clone())?;
+    c.query("SELECT id FROM runbook.runner_runners WHERE install_id=$1 AND group_id=$2 ORDER BY id FOR SHARE",
+        &[&install,&pin.group_id]).await.map_err(db)?;
+    let now = now_ms(c).await?;
+    let registry = crate::runners::registry_status(c, &scope.org_id, now)
+        .await
+        .map_err(|_| StoreError::Backend("runner.unavailable"))?;
+    if !admission::group_allows(&registry, &scope.project_id, &pin.group_id)
+        || admission::image_retired(&registry, &pin.group_id, &pin.environment)
+        || !admission::group_serves_invocations(&registry, &pin.group_id, &pin.environment, now)
+        || (check_environment_head
+            && !admission::resolve_environment(
+                &registry,
+                &scope.project_id,
+                Some(&pin.group_id),
+                pin.environment.profile,
+                pin.environment_name.as_deref(),
+                now,
+            )
+            .is_ok_and(|entry| entry.pin == pin.environment))
+    {
+        return Err(stale);
+    }
+    let bindings = admission::group_bindings(&registry, &scope.project_id, &pin.group_id, now);
+    if !pin.connections.iter().all(|(name, reviewed)| {
+        bindings.get(name).is_some_and(|live| {
+            &live.pin == reviewed
+                && admission::webhook_binding_allowed(live)
+                && target.binding_rules.get(name) == Some(&live.rules)
+        })
+    }) {
+        return Err(stale);
+    }
+    Ok(())
+}
+
+async fn tombstone_function_target(
+    c: &Client,
+    scope: &TenantScope,
+    mut subscription: Subscription,
+    now: i64,
+) -> Result<(), StoreError> {
+    let old = subscription.clone();
+    subscription.enabled = false;
+    subscription.updated_at_ms = now;
+    subscription.revision += 1;
+    subscription.revise_target(&old, now)?;
+    invocations::fence_subscription_receipts(c, scope, &subscription.id, now).await?;
+    invocations::cancel_subscription_invocations(c, scope, &mut subscription, now).await?;
+    write_subscription(c, &subscription).await?;
+    let (org, project) = tenant(scope);
+    c.execute(
+        "UPDATE runbook.webhook_subscription SET deleted_at_ms=$4
+        WHERE org_id=$1 AND project_id=$2 AND subscription_id=$3",
+        &[&org, &project, &subscription.id.as_str(), &now],
+    )
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+async fn invocation_receipt(
+    c: &Client,
+    invocation: &runbook_core::webhooks::FunctionInvocation,
+) -> Result<Option<runbook_core::operation_receipts::invocation::InvocationReceipt>, StoreError> {
+    use crate::operation_receipts::{invocation as sql, secret};
+    use runbook_core::operation_receipts::invocation::InvocationReceiptId;
+    let Some(key) = secret(c, &invocation.scope).await? else {
+        return Ok(None);
+    };
+    let id =
+        InvocationReceiptId::for_event(&invocation.subscription_id, &invocation.event_id, &key);
+    sql::read(c, &invocation.scope, &id).await
+}
+
 impl WebhookStore for PostgresWebhooks {
+    async fn invocation_receipt(
+        &self,
+        invocation: &runbook_core::webhooks::FunctionInvocation,
+    ) -> Result<Option<runbook_core::operation_receipts::invocation::InvocationReceipt>, StoreError>
+    {
+        let conn = self.pool.get().await.map_err(connection)?;
+        invocation_receipt(conn.client(), invocation).await
+    }
+
+    async fn resolve_invocation_receipt(
+        &self,
+        invocation: &runbook_core::webhooks::FunctionInvocation,
+        revision: u64,
+        resolution: runbook_core::operation_receipts::ReceiptResolution,
+        action: runbook_core::operation_receipts::ResolutionAction,
+        mut replay: WebhookReplay,
+    ) -> Result<runbook_core::operation_receipts::invocation::InvocationReceipt, StoreError> {
+        self.transaction(async |c| {
+            use crate::operation_receipts::invocation as sql;
+            let scope = &invocation.scope;
+            crate::operation_receipts::lock(c, scope).await?;
+            let now = now_ms(c).await?;
+            if let Some(saved) = read_replay(c, scope, &replay.key, now).await? {
+                if saved.request_hash != replay.request_hash {
+                    return Err(StoreError::InvalidBatch("request.idempotency_key_reused"));
+                }
+                return serde_json::from_value(saved.response)
+                    .map_err(|_| StoreError::Backend("postgres.decode_failed"));
+            }
+            let mut receipt = invocation_receipt(c, invocation)
+                .await?
+                .ok_or(StoreError::NotFound)?;
+            let active = match receipt.owner.as_ref() {
+                Some(owner) => sql::live_key(c, scope, owner, now).await?.is_some(),
+                None => false,
+            };
+            let actor = resolution.actor.clone();
+            let previous = receipt.revision;
+            receipt.resolve(revision, resolution, action, active, now)?;
+            if receipt.revision != previous {
+                sql::write(c, scope, &receipt).await?;
+                write_function_audit(
+                    c,
+                    scope,
+                    actor.as_str(),
+                    &invocation.id,
+                    "receipt_resolved",
+                    now,
+                )
+                .await?;
+            }
+            replay.created_at_ms = now;
+            replay.response = serde_json::to_value(&receipt)
+                .map_err(|_| StoreError::Backend("postgres.encode_failed"))?;
+            put_replay(c, scope, Some(replay)).await?;
+            Ok(receipt)
+        })
+        .await
+    }
+
+    async fn redeliver_function_target(
+        &self,
+        scope: &TenantScope,
+        subscription: &Subscription,
+        event: &EventRecord,
+        delivery: &DeliveryRecord,
+        replay: WebhookReplay,
+        actor: &runbook_model::UserId,
+    ) -> Result<(), StoreError> {
+        self.transaction(async |c| {
+            let stale = || StoreError::InvalidBatch("function.review_stale");
+            crate::publish::lock_project_catalog(c, scope).await?;
+            let policy = crate::functions::policy(c, scope).await?;
+            check_reviewed_runner(c, scope, subscription.target.function().ok_or_else(stale)?, &policy, false).await?;
+            crate::operation_receipts::lock(c, scope).await?;
+            let current = lock_subscription(c, scope, &subscription.id).await?.ok_or_else(stale)?;
+            let target = current.target.function().filter(|_| current.enabled).ok_or_else(stale)?;
+            if current.revision != subscription.revision || delivery.event_id != event.event_id
+                || delivery.subscription_id != current.id || delivery.function_generation != Some(target.authorization_generation)
+            {
+                return Err(stale());
+            }
+            let original = delivery.redelivery_of.as_ref().ok_or_else(stale)?;
+            let (org, project) = tenant(scope);
+            let row = c.query_opt(
+                "SELECT i.body FROM runbook.function_invocation i JOIN runbook.webhook_delivery d USING (delivery_id)
+                 WHERE i.org_id=$1 AND i.project_id=$2 AND i.delivery_id=$3 AND i.subscription_id=$4
+                   AND d.event_id=$5 AND d.state<>'pending'",
+                &[&org,&project,&original.as_str(),&current.id.as_str(),&event.event_id],
+            ).await.map_err(db)?.ok_or_else(stale)?;
+            let original: runbook_core::webhooks::FunctionInvocation = decode(row.get(0))?;
+            if original.target.version != target.version
+                || original.target.execution != target.execution
+                || original.target.sponsor != target.sponsor
+                || original.target.read_source_execution != target.read_source_execution
+                || original.target.reviewed_runbooks != target.reviewed_runbooks
+            {
+                return Err(stale());
+            }
+            if let Some(receipt) = invocation_receipt(c, &original).await?
+                && matches!(receipt.state, runbook_core::operation_receipts::ReceiptState::OutcomeUnknown
+                    | runbook_core::operation_receipts::ReceiptState::Sending)
+            {
+                return Err(StoreError::InvalidBatch("receipt.outcome_unknown"));
+            }
+            put_replay(c, scope, Some(replay)).await?;
+            invocations::insert(c, scope, delivery, event, target).await?;
+            write_function_audit(c, scope, actor.as_str(), delivery.id.as_str(), "redelivered", now_ms(c).await?).await
+        }).await
+    }
+
+    async fn prepare_function_target(
+        &self,
+        scope: &TenantScope,
+        actor: &runbook_model::UserId,
+        review: WebhookReplay,
+    ) -> Result<(), StoreError> {
+        self.transaction(async |c| {
+            write_function_audit(
+                c,
+                scope,
+                actor.as_str(),
+                &review.key,
+                "prepared",
+                review.created_at_ms,
+            )
+            .await?;
+            put_replay(c, scope, Some(review)).await
+        })
+        .await
+    }
+
+    async fn confirm_function_target(
+        &self,
+        scope: &TenantScope,
+        change: FunctionWebhookChange,
+    ) -> Result<(), StoreError> {
+        let FunctionWebhookChange {
+            mut subscription,
+            previous_revision,
+            policy_revision,
+            selected_head,
+            replay,
+            actor,
+        } = change;
+        let Some(target) = subscription.target.function().cloned() else {
+            return Err(StoreError::InvalidBatch("function.review_stale"));
+        };
+        if subscription.scope != *scope || target.sponsor != actor {
+            return Err(StoreError::InvalidBatch("function.review_stale"));
+        }
+        self.transaction(async |c| {
+            let stale = || StoreError::InvalidBatch("function.review_stale");
+            crate::publish::lock_project_catalog(c, scope).await?;
+            let policy = crate::functions::policy(c, scope).await?;
+            if policy.revision != policy_revision {
+                return Err(stale());
+            }
+            check_reviewed_runner(c, scope, &target, &policy, true).await?;
+            let (org, project) = tenant(scope);
+            let pin = &target.version;
+            let valid = c.query_opt(
+                "SELECT 1 FROM runbook.function_head h JOIN runbook.function_version v
+                    USING (org_id,project_id,function_id)
+                 WHERE h.org_id=$1 AND h.project_id=$2 AND h.name=$3
+                   AND v.function_id=$4 AND v.ordinal=$5 AND v.digest=$6
+                   AND (NOT $7 OR h.ordinal=v.ordinal)",
+                &[&org,&project,&target.function_name,&pin.function_id,&i64::from(pin.version),&pin.digest,&selected_head],
+            ).await.map_err(db)?.is_some();
+            if !valid {
+                return Err(stale());
+            }
+            let now = now_ms(c).await?;
+            put_replay(c, scope, Some(replay)).await?;
+            if let Some(revision) = previous_revision {
+                let old = lock_subscription(c, scope, &subscription.id).await?.ok_or_else(stale)?;
+                if old.revision != revision || old.target.is_url() {
+                    return Err(stale());
+                }
+                subscription.revise_target(&old, now)?;
+                subscription.revision = revision.checked_add(1).ok_or_else(stale)?;
+                write_subscription(c, &subscription).await?;
+            } else {
+                c.execute("SELECT pg_advisory_xact_lock(hashtextextended('webhooks:' || $1 || ':' || $2, 0))",
+                    &[&org,&project]).await.map_err(db)?;
+                let count: i64 = c.query_one(
+                    "SELECT count(*) FROM runbook.webhook_subscription WHERE org_id=$1 AND project_id=$2 AND deleted_at_ms IS NULL",
+                    &[&org,&project],
+                ).await.map_err(db)?.get(0);
+                if uint(count)? >= runbook_core::webhooks::SUBSCRIPTION_LIMIT as u64 {
+                    return Err(StoreError::InvalidBatch("webhooks.limit_reached"));
+                }
+                c.execute("INSERT INTO runbook.webhook_subscription (subscription_id,org_id,project_id,created_at_ms,body)
+                        VALUES ($1,$2,$3,$4,$5)",
+                    &[&subscription.id.as_str(),&org,&project,&subscription.created_at_ms,&encode(&subscription)?])
+                    .await.map_err(db)?;
+            }
+            write_function_audit(c, scope, actor.as_str(), subscription.id.as_str(), "confirmed", now).await
+        }).await
+    }
+
+    async fn stop_function_target(
+        &self,
+        scope: &TenantScope,
+        actor: &str,
+        mut subscription: Subscription,
+    ) -> Result<Subscription, StoreError> {
+        self.transaction(async |c| {
+            let old = lock_subscription(c, scope, &subscription.id)
+                .await?
+                .filter(|row| !row.target.is_url())
+                .ok_or(StoreError::NotFound)?;
+            if subscription.scope != *scope
+                || old.revision != subscription.revision
+                || old.target != subscription.target
+                || (!old.enabled && subscription.enabled)
+            {
+                return Err(StoreError::InvalidBatch("function.review_stale"));
+            }
+            let now = now_ms(c).await?;
+            subscription.revise_target(&old, now)?;
+            subscription.revision += 1;
+            subscription.updated_at_ms = now;
+            write_subscription(c, &subscription).await?;
+            let action = if old.enabled && !subscription.enabled {
+                "disabled"
+            } else {
+                "renamed"
+            };
+            write_function_audit(c, scope, actor, subscription.id.as_str(), action, now).await?;
+            Ok(subscription)
+        })
+        .await
+    }
+
+    async fn delete_function_target(
+        &self,
+        scope: &TenantScope,
+        actor: &str,
+        id: &WebhookId,
+        revision: u64,
+    ) -> Result<(), StoreError> {
+        self.transaction(async |c| {
+            crate::operation_receipts::lock(c, scope).await?;
+            let subscription = lock_subscription(c, scope, id)
+                .await?
+                .filter(|s| !s.target.is_url())
+                .ok_or(StoreError::NotFound)?;
+            if subscription.revision != revision {
+                return Err(StoreError::InvalidBatch("function.review_stale"));
+            }
+            let now = now_ms(c).await?;
+            tombstone_function_target(c, scope, subscription, now).await?;
+            write_function_audit(c, scope, actor, id.as_str(), "deleted", now).await
+        })
+        .await
+    }
+
+    async fn list_invocations(
+        &self,
+        scope: &TenantScope,
+        filter: InvocationFilter,
+    ) -> Result<Vec<StoredInvocation>, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        let (org, project) = tenant(scope);
+        let (at, before) = filter
+            .before
+            .as_ref()
+            .map_or((None, None), |(at, id)| (Some(*at), Some(id)));
+        let rows = conn.client().query(
+            "SELECT body,delivery,status FROM (
+                SELECT i.body,d.body AS delivery,d.created_at_ms,i.invocation_id,
+                  CASE WHEN d.state='delivered' THEN 'succeeded'
+                       WHEN d.state='failed' AND d.body::jsonb->>'failure' IN ('subscription_disabled','target_superseded') THEN 'cancelled'
+                       WHEN d.state='failed' THEN 'failed'
+                       WHEN i.claim_id IS NOT NULL THEN 'running'
+                       WHEN coalesce((d.body::jsonb->>'attempts')::int,0)>0 THEN 'retry_wait'
+                       ELSE 'queued' END AS status
+                FROM runbook.function_invocation i JOIN runbook.webhook_delivery d USING (delivery_id)
+                WHERE i.org_id=$1 AND i.project_id=$2
+                  AND ($3::text IS NULL OR i.body::jsonb #>> '{target,function_name}'=$3)
+                  AND ($4::text IS NULL OR i.subscription_id=$4)
+                  AND ($5::bigint IS NULL OR (d.created_at_ms,i.invocation_id)<($5,$6::text))
+            ) listed WHERE $7::text IS NULL OR status=$7
+            ORDER BY created_at_ms DESC,invocation_id DESC LIMIT $8",
+            &[&org,&project,&filter.function,&filter.subscription.as_ref().map(WebhookId::as_str),
+              &at,&before,&filter.status,&(filter.limit.min(101) as i64)],
+        ).await.map_err(db)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StoredInvocation {
+                    invocation: decode(row.get(0))?,
+                    delivery: decode(row.get(1))?,
+                    status: row.get(2),
+                    attempts: Vec::new(),
+                    evidence: Vec::new(),
+                    compute: Vec::new(),
+                })
+            })
+            .collect()
+    }
+
+    async fn invocation_detail(
+        &self,
+        scope: &TenantScope,
+        id: &str,
+    ) -> Result<Option<StoredInvocation>, StoreError> {
+        let Some(invocation) = self
+            .lookup_invocation(&scope.org_id, id)
+            .await?
+            .filter(|invocation| invocation.scope == *scope)
+        else {
+            return Ok(None);
+        };
+        let Some((delivery, attempts)) = self.delivery(scope, &invocation.delivery_id).await?
+        else {
+            return Ok(None);
+        };
+        let conn = self.pool.get().await.map_err(connection)?;
+        let c = conn.client();
+        let (org, project) = tenant(scope);
+        let mut active = false;
+        let mut evidence = Vec::new();
+        for row in c
+            .query(
+                "SELECT generation, runner_id, body FROM runbook.function_invocation_attempt
+             WHERE org_id=$1 AND project_id=$2 AND invocation_id=$3 ORDER BY generation",
+                &[&org, &project, &id],
+            )
+            .await
+            .map_err(db)?
+        {
+            let outcome: serde_json::Value = decode(row.get(2))?;
+            active = outcome.is_null();
+            evidence.push(serde_json::json!({"generation":row.get::<_,i64>(0),"runner_id":row.get::<_,Option<String>>(1),
+                "logs":outcome.get("logs"),"outputs":outcome.get("outputs"),"failure":outcome.get("failure")}));
+        }
+        let compute = c.query("SELECT body FROM runbook.function_invocation_compute WHERE org_id=$1 AND project_id=$2 AND invocation_id=$3",
+            &[&org,&project,&id]).await.map_err(db)?.into_iter().map(|row| decode(row.get(0))).collect::<Result<_,_>>()?;
+        let status = match delivery.state {
+            DeliveryState::Delivered => "succeeded",
+            DeliveryState::Failed
+                if matches!(
+                    delivery.failure.as_deref(),
+                    Some("subscription_disabled" | "target_superseded")
+                ) =>
+            {
+                "cancelled"
+            }
+            DeliveryState::Failed => "failed",
+            DeliveryState::Pending if active => "running",
+            DeliveryState::Pending if delivery.attempts > 0 => "retry_wait",
+            DeliveryState::Pending => "queued",
+        };
+        Ok(Some(StoredInvocation {
+            invocation,
+            delivery,
+            attempts,
+            status: status.into(),
+            evidence,
+            compute,
+        }))
+    }
+
     async fn webhook_time_ms(&self) -> Result<i64, StoreError> {
         let conn = self.pool.get().await.map_err(connection)?;
         now_ms(conn.client()).await
@@ -212,7 +731,7 @@ impl WebhookStore for PostgresWebhooks {
         let (org, project) = tenant(scope);
         conn.client()
             .query(
-                "SELECT body FROM runbook.webhook_subscription WHERE org_id = $1 AND project_id = $2 \
+                "SELECT body FROM runbook.webhook_subscription WHERE org_id = $1 AND project_id = $2 AND deleted_at_ms IS NULL \
                  ORDER BY created_at_ms, subscription_id",
                 &[&org, &project],
             )
@@ -232,7 +751,7 @@ impl WebhookStore for PostgresWebhooks {
         conn.client()
             .query_opt(
                 "SELECT body FROM runbook.webhook_subscription \
-                 WHERE subscription_id = $1 AND org_id = $2 AND project_id = $3",
+                 WHERE subscription_id = $1 AND org_id = $2 AND project_id = $3 AND deleted_at_ms IS NULL",
                 &[&id.as_str(), &org, &project],
             )
             .await
@@ -261,7 +780,7 @@ impl WebhookStore for PostgresWebhooks {
             .map_err(db)?;
             let count: i64 = c
                 .query_one(
-                    "SELECT count(*) FROM runbook.webhook_subscription WHERE org_id = $1 AND project_id = $2",
+                    "SELECT count(*) FROM runbook.webhook_subscription WHERE org_id = $1 AND project_id = $2 AND deleted_at_ms IS NULL",
                     &[&org, &project],
                 )
                 .await
@@ -312,6 +831,7 @@ impl WebhookStore for PostgresWebhooks {
             }
             put_replay(c, scope, replay).await?;
             let mut subscription = subscription;
+            subscription.revise_target(&stored, now_ms(c).await?)?;
             subscription.revision += 1;
             write_subscription(c, &subscription).await
         })
@@ -323,6 +843,14 @@ impl WebhookStore for PostgresWebhooks {
         id: &WebhookId,
     ) -> Result<bool, StoreError> {
         self.transaction(async |c| {
+            crate::operation_receipts::lock(c, scope).await?;
+            let Some(subscription) = lock_subscription(c, scope, id).await? else {
+                return Ok(false);
+            };
+            if !subscription.target.is_url() {
+                tombstone_function_target(c, scope, subscription, now_ms(c).await?).await?;
+                return Ok(true);
+            }
             let (org, project) = tenant(scope);
             Ok(c.execute(
                 "DELETE FROM runbook.webhook_subscription \
@@ -342,22 +870,7 @@ impl WebhookStore for PostgresWebhooks {
     ) -> Result<Option<WebhookReplay>, StoreError> {
         let conn = self.pool.get().await.map_err(connection)?;
         let c = conn.client();
-        let now = now_ms(c).await?;
-        let (org, project) = tenant(scope);
-        c.query_opt(
-            "SELECT body FROM runbook.webhook_replay WHERE org_id = $1 AND project_id = $2 \
-             AND replay_key = $3 AND created_at_ms > $4",
-            &[
-                &org,
-                &project,
-                &key,
-                &(now - runbook_core::start::REPLAY_RETENTION_MS),
-            ],
-        )
-        .await
-        .map_err(db)?
-        .map(|r| decode(r.get(0)))
-        .transpose()
+        read_replay(c, scope, key, now_ms(c).await?).await
     }
     async fn record_event(
         &self,
@@ -403,7 +916,16 @@ impl WebhookStore for PostgresWebhooks {
                 if delivery.event_id != event.event_id {
                     return Err(StoreError::InvalidBatch("webhooks.invalid_delivery"));
                 }
-                insert_delivery(c, scope, delivery).await?;
+                if delivery.function_generation.is_some() {
+                    let Some(subscription) = lock_subscription(c, scope, &delivery.subscription_id).await? else { continue; };
+                    let Some(target) = subscription.target.function() else { continue; };
+                    if !subscription.enabled || Some(target.authorization_generation) != delivery.function_generation {
+                        continue;
+                    }
+                    invocations::insert(c, scope, delivery, &event, target).await?;
+                } else {
+                    insert_delivery(c, scope, delivery).await?;
+                }
             }
             Ok(true)
         })
@@ -415,7 +937,7 @@ impl WebhookStore for PostgresWebhooks {
         delivery: DeliveryRecord,
         replay: Option<WebhookReplay>,
     ) -> Result<(), StoreError> {
-        if delivery.redelivery_of.is_none() {
+        if delivery.redelivery_of.is_none() || delivery.function_generation.is_some() {
             return Err(StoreError::InvalidBatch("webhooks.duplicate"));
         }
         self.transaction(async |c| {
@@ -475,7 +997,7 @@ impl WebhookStore for PostgresWebhooks {
                     "SELECT d.delivery_id, d.generation, d.body, e.body FROM runbook.webhook_delivery d \
                      JOIN runbook.webhook_event e USING (org_id, project_id, event_id) \
                      WHERE d.org_id = $1 AND d.project_id = $2 AND d.state = 'pending' \
-                     AND d.next_attempt_at_ms <= $3 \
+                     AND d.target_kind = 'url' AND d.next_attempt_at_ms <= $3 \
                      AND (d.lease_deadline_at_ms IS NULL OR d.lease_deadline_at_ms <= $3) \
                      ORDER BY d.next_attempt_at_ms, d.delivery_id LIMIT $4 \
                      FOR UPDATE OF d SKIP LOCKED",
@@ -702,7 +1224,9 @@ impl WebhookStore for PostgresWebhooks {
                      JOIN runbook.webhook_event e USING (org_id, project_id, event_id) \
                      WHERE d.org_id = $1 AND d.project_id = $2 AND d.state <> 'pending' \
                      AND d.created_at_ms < $3 \
-                     AND NOT COALESCE((e.body::jsonb ->> 'human')::boolean, false) \
+                     AND (NOT COALESCE((e.body::jsonb ->> 'human')::boolean, false)
+                       OR EXISTS (SELECT 1 FROM runbook.webhook_subscription s
+                           WHERE s.subscription_id=d.subscription_id AND s.deleted_at_ms IS NOT NULL)) \
                      ORDER BY d.created_at_ms, d.delivery_id LIMIT $4 \
                      FOR UPDATE OF d SKIP LOCKED",
                     &[&org, &project, &before_ms, &limit],
@@ -763,6 +1287,14 @@ impl WebhookStore for PostgresWebhooks {
                 )
                 .await
                 .map_err(db)?;
+            removed += c.execute(
+                "DELETE FROM runbook.webhook_subscription WHERE subscription_id IN (
+                    SELECT s.subscription_id FROM runbook.webhook_subscription s
+                    WHERE s.org_id=$1 AND s.project_id=$2 AND s.deleted_at_ms<$3
+                    AND NOT EXISTS (SELECT 1 FROM runbook.webhook_delivery d WHERE d.subscription_id=s.subscription_id)
+                    ORDER BY s.deleted_at_ms,s.subscription_id LIMIT $4 FOR UPDATE SKIP LOCKED)",
+                &[&org,&project,&before_ms,&limit],
+            ).await.map_err(db)?;
             usize::try_from(removed).map_err(|_| StoreError::Backend("postgres.count_overflow"))
         })
         .await

@@ -39,6 +39,7 @@ pub mod credentials;
 pub mod directory_operations;
 
 pub mod authoring;
+pub mod function_source_read;
 pub mod function_store;
 pub mod operation_receipts;
 

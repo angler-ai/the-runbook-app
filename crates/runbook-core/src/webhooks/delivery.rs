@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 pub struct ExecutionMeta {
     pub id: ExecutionId,
     pub title: String,
+    pub runbook_slug: Option<String>,
     pub runbook_id: RunbookId,
     pub version_id: VersionId,
     pub version: Option<u32>,
@@ -198,6 +199,8 @@ pub fn plan_fan_out(
     let body = serde_json::to_string(&envelope(scope, intent, meta))
         .map_err(|_| StoreError::Backend("webhooks.encode_failed"))?;
     let event = EventRecord {
+        invocation_origin: None,
+        function_event: project_function_event(scope, intent, meta),
         event_id: intent.event_id.clone(),
         event_type: intent.kind.clone(),
         execution_id: Some(meta.id.clone()),
@@ -228,11 +231,24 @@ fn first_deliveries(
     tags: &[String],
     subscriptions: &[Subscription],
 ) -> Result<Vec<DeliveryRecord>, StoreError> {
+    let status = event_status(event);
     let mut deliveries = vec![];
     for subscription in subscriptions {
         if subscription.scope != *scope
             || subscription.created_at_ms > event.created_at_ms
+            || subscription.target.function().is_some_and(|target| {
+                event.invocation_origin.is_some()
+                    || event.function_event.is_none()
+                    || target.effective_at_ms > event.created_at_ms
+                    || target.reviewed_runbooks.as_ref().is_some_and(|allowed| {
+                        runbook.is_none_or(|runbook| !allowed.contains(runbook))
+                    })
+            })
             || !subscription.matches(&event.event_type, runbook, tags)
+            || !(subscription.statuses.is_empty()
+                || status
+                    .as_ref()
+                    .is_some_and(|s| subscription.statuses.contains(s)))
         {
             continue;
         }
@@ -276,6 +292,8 @@ pub fn plan_project_fan_out(
     }))
     .map_err(|_| StoreError::Backend("webhooks.encode_failed"))?;
     let record = EventRecord {
+        invocation_origin: event.invocation_origin.clone(),
+        function_event: None,
         event_id: event.event_id.clone(),
         event_type: event.event_type.clone(),
         execution_id: None,
@@ -303,6 +321,10 @@ pub fn new_delivery(
     at_ms: i64,
 ) -> DeliveryRecord {
     DeliveryRecord {
+        function_generation: subscription
+            .target
+            .function()
+            .map(|target| target.authorization_generation),
         id,
         subscription_id: subscription.id.clone(),
         event_id: event.event_id.clone(),
@@ -338,6 +360,8 @@ pub fn test_event(
     }))
     .map_err(|_| StoreError::Backend("webhooks.encode_failed"))?;
     Ok(EventRecord {
+        invocation_origin: None,
+        function_event: None,
         event_id,
         event_type: TEST_EVENT.into(),
         execution_id: None,
@@ -595,7 +619,9 @@ where
         let completion = match &subscription {
             // Disabled subscriptions receive nothing further, except an
             // explicitly requested test.
-            Some(s) if s.enabled || lease.delivery.event_type == TEST_EVENT => {
+            Some(s)
+                if s.target.is_url() && (s.enabled || lease.delivery.event_type == TEST_EVENT) =>
+            {
                 match signed_request(sealer, s, &lease) {
                     Ok(request) => {
                         let result = transport.post(request).await;
@@ -642,4 +668,127 @@ where
         }
     }
     Ok(stats)
+}
+
+fn statuses_for(event_type: &str) -> &'static [&'static str] {
+    match event_type {
+        "execution.completed" => &["succeeded", "failed", "cancelled"],
+        "step.blocked" => &["blocked"],
+        _ => &[],
+    }
+}
+
+pub fn valid_status_filter(events: &[String], statuses: &[String]) -> bool {
+    statuses.is_empty()
+        || (events.iter().all(|event| !statuses_for(event).is_empty())
+            && statuses.iter().enumerate().all(|(index, status)| {
+                !statuses[..index].contains(status)
+                    && events
+                        .iter()
+                        .any(|event| statuses_for(event).contains(&status.as_str()))
+            }))
+}
+
+pub fn event_status(event: &EventRecord) -> Option<String> {
+    match event.event_type.as_str() {
+        "step.blocked" => Some("blocked".into()),
+        "execution.completed" => {
+            let envelope = serde_json::from_str::<Value>(&event.body).ok()?;
+            let status = envelope["data"]["status"].as_str()?;
+            statuses_for(&event.event_type)
+                .contains(&status)
+                .then(|| status.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn project_function_event(
+    scope: &TenantScope,
+    intent: &NotificationIntent,
+    meta: &ExecutionMeta,
+) -> Option<Value> {
+    let (status, step) = match intent.kind.as_str() {
+        "execution.completed" => (intent.detail.as_ref()?.get("status")?.as_str()?, None),
+        "step.blocked" => ("blocked", Some(intent.step_run_ids.first()?)),
+        _ => return None,
+    };
+    if !statuses_for(&intent.kind).contains(&status) {
+        return None;
+    }
+
+    let mut event = json!({
+        "id": intent.event_id, "type": intent.kind, "version": 1,
+        "created_at": rfc3339(intent.at_ms), "project": scope.project_id,
+        "execution_id": meta.id, "runbook_id": meta.runbook_id, "status": status,
+    });
+    let fields = event.as_object_mut()?;
+    if let Some(step) = step {
+        fields.insert("step_run_id".into(), json!(step));
+    }
+    let context = intent.function_context.as_ref();
+    let mut add = |name: &str, text: Option<&str>, max_bytes: usize| {
+        let Some(text) = text else {
+            return;
+        };
+        let redacted = redact_lines(vec![text.to_owned()]).join(" ");
+        let value: String = redacted.chars().filter(|c| !c.is_control()).collect();
+        let mut len = value.len().min(max_bytes);
+        while !value.is_char_boundary(len) {
+            len -= 1;
+        }
+        if len != 0 {
+            fields.insert(name.to_owned(), json!(&value[..len]));
+        }
+    };
+    add("runbook_slug", meta.runbook_slug.as_deref(), 256);
+    add(
+        "runbook_title",
+        context.map(|ctx| ctx.runbook_title.as_str()),
+        512,
+    );
+    add(
+        "run_title",
+        context
+            .map(|ctx| ctx.run_title.as_str())
+            .or(Some(meta.title.as_str())),
+        512,
+    );
+    if status == "failed" {
+        add(
+            "failed_step_path",
+            context.and_then(|ctx| ctx.failed_step_path.as_deref()),
+            512,
+        );
+        add(
+            "failed_step_title",
+            context.and_then(|ctx| ctx.failed_step_title.as_deref()),
+            512,
+        );
+        add(
+            "terminal_error_code",
+            context.and_then(|ctx| ctx.terminal_error_code.as_deref()),
+            128,
+        );
+        add(
+            "terminal_error_message",
+            context.and_then(|ctx| ctx.terminal_error_message.as_deref()),
+            1024,
+        );
+    }
+    let web_url = runbook_model::execution_web_url(&meta.url, &meta.id);
+    if web_url.len() <= 2048
+        && let Some(authority) = web_url
+            .strip_prefix("https://")
+            .and_then(|url| url.split_once('/'))
+            .map(|(authority, _)| authority)
+        && !authority.is_empty()
+        && !authority.contains(['@', '?', '#', char::from(92)])
+        && !web_url
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        fields.insert("run_web_url".into(), json!(web_url));
+    }
+    Some(event)
 }

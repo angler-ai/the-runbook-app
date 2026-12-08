@@ -354,9 +354,17 @@ run "runner" {
   const before = planFixture(t, terraform, runs, baseline);
   const after = planFixture(t, terraform, runs);
   assert.equal(before.length, 2);
+  // 0.2.6 deliberately appends RUNNER_CORE_PUBLIC_URL to each runner
+  // process's env; the append-only workload test checks its position.
+  const addedSince = new Set(['RUNNER_CORE_PUBLIC_URL']);
+  const withoutAdded = (value) => Array.isArray(value)
+    ? value.filter((entry) => !addedSince.has(entry?.name)).map(withoutAdded)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, withoutAdded(inner)]))
+      : value;
   const managedArguments = (plans) => plans.map((plan) => Object.fromEntries(plan.resource_changes
     .filter(({ mode }) => mode === 'managed')
-    .map(({ address, change }) => [address, change.after])));
+    .map(({ address, change }) => [address, withoutAdded(change.after)])));
   assert.deepEqual(managedArguments(after), managedArguments(before));
 });
 

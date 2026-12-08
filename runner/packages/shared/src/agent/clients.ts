@@ -106,7 +106,9 @@ export function workerClients(config: Config, fetcher = fetch, functionSupport =
   return {
     ...deps,
     admit: (free_slots: number) => request<AdmissionResponse>('api', '/internal/admission', { body: { free_slots, decision_contract: DECISION_CONTRACT,
-      ...(functionSupport && { function_protocol_version: FUNCTION_PROTOCOL }) } }),
+      ...(functionSupport && { function_protocol_version: FUNCTION_PROTOCOL }),
+      ...(functionSupport && config.corePublicUrl && { invocation_protocol_version: 1,
+        ready_claim_token: core.token }) } }),
     request,
     logs: agent.logs,
     checklist: agent.checklist,
