@@ -136,7 +136,7 @@ locals {
   }
   runner_env = { for role in local.runner_processes :
     role => {
-      for name, value in merge(local.runner_common_env, local.runner_role_env[role], local.runner_core_env, contains(local.trace_runner_roles, role) ? local.trace_environment : local.trace_sampling_environment, {
+      for name, value in merge(local.runner_common_env, local.runner_role_env[role], contains(local.trace_runner_roles, role) ? local.trace_environment : local.trace_sampling_environment, {
         RUNNER_ROLE            = role
         RUNNER_SECRET_ENV_FILE = "/runbook/secrets/process.json"
         }, {
@@ -278,7 +278,9 @@ resource "kubernetes_manifest" "runner" {
               [for entry in [
                 { name = "RUNNER_ANTHROPIC_POD_IP", valueFrom = { fieldRef = { fieldPath = "status.podIP" } } },
                 { name = "RUNNER_ANTHROPIC_OWNER", value = "$(RUNNER_ANTHROPIC_POD_IP):${local.runner_services.anthropic.peer}" },
-              ] : entry if each.key == "anthropic"]
+              ] : entry if each.key == "anthropic"],
+              # Added in 0.2.6, after every entry released in 0.2.5.
+              [for name, value in local.runner_core_env : { name = name, value = value }]
             )
             securityContext = merge(local.runner_security, { runAsUser = 10001, runAsGroup = 10001 })
             resources = {
