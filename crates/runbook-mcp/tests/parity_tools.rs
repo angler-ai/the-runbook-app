@@ -278,7 +278,13 @@ fn project_and_webhook_writes_use_their_routes() {
         let mut b = fake(|_| reply(json!({"id": "x", "status": "cancelled"})));
         let result = call_tool(&mut b, tool, &args);
         ok(&result);
-        let [call] = b.calls.as_slice() else {
+        let calls = if matches!(tool, "update_webhook" | "test_webhook") {
+            assert_eq!(b.calls[0].path, "/v1/meta");
+            &b.calls[1..]
+        } else {
+            b.calls.as_slice()
+        };
+        let [call] = calls else {
             panic!("{tool}: {:?}", b.calls)
         };
         assert_eq!(call.method, method, "{tool}");
@@ -444,4 +450,50 @@ fn secret_is_an_accepted_credential_type() {
             .unwrap()
             .contains("secret: a generic secret the gateway substitutes")
     );
+}
+
+#[test]
+fn function_webhook_mutations_require_a_browser_review() {
+    let mut b = fake(|call| match call.path.as_str() {
+        "/v1/meta" => reply(json!({"capabilities":{"function_webhook_targets":true}})),
+        _ => reply(json!({"kind":"function","id":WHK})),
+    });
+    let outcome = call_tool(
+        &mut b,
+        "update_webhook",
+        &json!({"project":"ops","webhook_id":WHK,"enabled":true}),
+    );
+    assert_eq!(outcome["isError"], true);
+    assert!(
+        text(&outcome).contains("webhooks.protected_operation_required"),
+        "{outcome}"
+    );
+    assert_eq!(b.calls.len(), 2);
+    assert!(b.calls.iter().all(|call| call.method == "GET"));
+}
+
+#[test]
+fn operators_can_disable_function_targets_through_mcp() {
+    let mut b = fake(|call| {
+        if call.path == "/v1/meta" {
+            return reply(json!({"capabilities":{"function_webhook_targets":true}}));
+        }
+        HttpReply {
+            body: json!({"id":WHK,"kind":"function","enabled":false}),
+            etag: Some("\"webhook-2\"".into()),
+        }
+    });
+    ok(&call_tool(
+        &mut b,
+        "update_webhook",
+        &json!({"project":"ops","webhook_id":WHK,"enabled":false}),
+    ));
+    let patch = &b.calls[2];
+    assert_eq!(patch.method, "PATCH");
+    assert_eq!(patch.if_match.as_deref(), Some("\"webhook-2\""));
+    assert_eq!(
+        patch.path,
+        format!("/v1/projects/ops/webhook-targets/{WHK}")
+    );
+    assert_eq!(patch.body.as_ref(), Some(&json!({"enabled":false})));
 }

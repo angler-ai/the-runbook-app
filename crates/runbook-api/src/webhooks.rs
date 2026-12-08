@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, future::Future};
 
+mod function_targets;
+pub(crate) use function_targets::recognizes as recognizes_function_targets;
+
 /// Host capabilities the portable service cannot have: entropy, the secret
 /// sealer, the self-hosted setting and DNS vetting of targets.
 pub trait WebhookHost {
@@ -47,9 +50,10 @@ pub struct WebhookService<D, C, W, H> {
 }
 
 pub fn recognizes(path: &str) -> bool {
-    WEBHOOK_ROUTES
-        .iter()
-        .any(|r| crate::directory::match_path(r.path, path).is_some())
+    recognizes_function_targets(path)
+        || WEBHOOK_ROUTES
+            .iter()
+            .any(|r| crate::directory::match_path(r.path, path).is_some())
 }
 
 type Failure = (u16, &'static str);
@@ -163,6 +167,7 @@ where
                     .await
                     .map_err(store_failure)?
                     .iter()
+                    .filter(|subscription| subscription.target.is_url())
                     .map(Subscription::view)
                     .collect();
                 Ok((200, json!(WebhookPage { items })))
@@ -174,6 +179,7 @@ where
                     .get_subscription(&scope, &id)
                     .await
                     .map_err(store_failure)?
+                    .filter(|subscription| subscription.target.is_url())
                     .ok_or(NOT_FOUND)?;
                 match (route.method, route.path) {
                     ("GET", "/v1/projects/{p}/webhooks/{id}") => {
@@ -231,6 +237,7 @@ where
             Principal::Human { user_id } => format!("human:{user_id}"),
             Principal::Agent { sponsor } => format!("agent:{sponsor}"),
             Principal::Service { token_id, .. } => format!("service:{token_id}"),
+            Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
         };
         let mut framed: Vec<Value> = operation.iter().map(|p| json!(p)).collect();
         framed.push(json!(who));
@@ -312,6 +319,7 @@ where
             name: request.name,
             url: request.url,
             events: request.events,
+            statuses: request.statuses,
             runbooks: request.runbooks,
             tags: request.tags,
         };
@@ -328,6 +336,8 @@ where
             name: fields.name,
             url: fields.url,
             events: fields.events,
+            statuses: fields.statuses,
+            target: Default::default(),
             runbooks: fields.runbooks,
             tags: fields.tags,
             enabled: request.enabled,
@@ -381,6 +391,7 @@ where
             name: request.name.unwrap_or(subscription.name.clone()),
             url: request.url.unwrap_or(subscription.url.clone()),
             events: request.events.unwrap_or(subscription.events.clone()),
+            statuses: request.statuses.unwrap_or(subscription.statuses.clone()),
             runbooks: request.runbooks.unwrap_or(subscription.runbooks.clone()),
             tags: request.tags.unwrap_or(subscription.tags.clone()),
         };
@@ -398,6 +409,7 @@ where
         subscription.name = fields.name;
         subscription.url = fields.url;
         subscription.events = fields.events;
+        subscription.statuses = fields.statuses;
         subscription.runbooks = fields.runbooks;
         subscription.tags = fields.tags;
         subscription.updated_at_ms = now;
@@ -595,6 +607,7 @@ struct Fields {
     name: String,
     url: String,
     events: Vec<String>,
+    statuses: Vec<String>,
     runbooks: Vec<RunbookId>,
     tags: Vec<String>,
 }
@@ -616,6 +629,9 @@ impl Fields {
             })
         {
             return Err((422, "webhooks.events_invalid"));
+        }
+        if !webhooks::valid_status_filter(&self.events, &self.statuses) {
+            return Err((422, "webhooks.statuses_invalid"));
         }
         if self.runbooks.len() > LIST_MAX {
             return Err((422, "webhooks.runbooks_invalid"));

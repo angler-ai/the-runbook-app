@@ -55,6 +55,7 @@ tempfile = "3"
 # The agent-loop end-to-end test (tests/agent_loop_e2e.rs) runs the real
 # server on an owned PostgreSQL database.
 runbook-server = { path = "../runbook-server" }
+runbook-api = { path = "../runbook-api" }
 runbook-store-postgres = { path = "../runbook-store-postgres" }
 tokio = { version = "=1.54.1", features = ["rt", "time", "macros"] }
 # MCP1: normalizes IDs and nonces in the stdio/HTTP parity trace; already

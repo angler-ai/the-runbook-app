@@ -22,6 +22,8 @@ pub enum FunctionCommands {
     Versions(VersionsArgs),
     #[command(about = "List runbook versions that use a project function")]
     Usage(NamedArgs),
+    #[command(subcommand, about = "Read function webhook invocations")]
+    Invocation(InvocationCommands),
 }
 
 #[derive(Args, Debug)]
@@ -34,6 +36,37 @@ pub struct ProjectArgs {
     project: Option<String>,
     #[arg(long, help = "Output response as JSON")]
     json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum InvocationCommands {
+    #[command(about = "List invocations for a project")]
+    List(InvocationList),
+    #[command(about = "Read an invocation and its attempts")]
+    Get(InvocationGet),
+}
+
+#[derive(Args, Debug)]
+pub struct InvocationList {
+    #[command(flatten)]
+    project: ProjectArgs,
+    #[arg(long)]
+    function: Option<String>,
+    #[arg(long)]
+    subscription: Option<String>,
+    #[arg(long)]
+    status: Option<String>,
+    #[arg(long)]
+    cursor: Option<String>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
+    limit: Option<u32>,
+}
+
+#[derive(Args, Debug)]
+pub struct InvocationGet {
+    id: String,
+    #[command(flatten)]
+    project: ProjectArgs,
 }
 
 #[derive(Args, Debug)]
@@ -83,6 +116,8 @@ impl FunctionCommands {
             Self::Get(a) => &a.function.project,
             Self::Versions(a) => &a.function.project,
             Self::Usage(a) => &a.project,
+            Self::Invocation(InvocationCommands::List(a)) => &a.project,
+            Self::Invocation(InvocationCommands::Get(a)) => &a.project,
         }
     }
 
@@ -101,6 +136,9 @@ fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
     let path = format!("/v1/projects/{project}/functions");
     let json = command.is_json();
     let client = crate::cliutil::client(env)?;
+    if let FunctionCommands::Invocation(invocation) = &command {
+        return read_invocation(&client, project, invocation, json);
+    }
     let get = |path: &str, query: &[(String, String)]| {
         client
             .send(&Request {
@@ -137,6 +175,7 @@ fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
                 &query,
             )?
         }
+        FunctionCommands::Invocation(_) => unreachable!(),
         FunctionCommands::Usage(a) => get(&format!("{}/usage", named(&path, &a.name)?), &[])?,
     };
     let body = &reply.body;
@@ -144,6 +183,7 @@ fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
         print_json(body);
     } else {
         match command {
+            FunctionCommands::Invocation(_) => unreachable!(),
             FunctionCommands::Get(_) => {
                 print!(
                     "{}",
@@ -175,6 +215,73 @@ fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
                 }
                 if let Some(before) = body["next_before"].as_u64() {
                     println!("Next page: --before {before}");
+                }
+            }
+        }
+    }
+    Ok(OK)
+}
+
+fn read_invocation(
+    client: &ApiClient,
+    project: &str,
+    command: &InvocationCommands,
+    json_out: bool,
+) -> Exit<i32> {
+    if !crate::webhooks::function_webhook_capability(client)? {
+        return Err(usage(
+            "This server does not support function webhook invocations",
+        ));
+    }
+    let base = format!("/v1/projects/{project}/function-invocations");
+    let body = match command {
+        InvocationCommands::Get(args) => {
+            if args.id.len() != 30
+                || !args.id.starts_with("inv_")
+                || !args
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Err(usage("invalid invocation ID"));
+            }
+            client.get_json(&format!("{base}/{}", args.id))
+        }
+        InvocationCommands::List(args) => {
+            let limit = args.limit.map(|n| n.to_string());
+            let query = [
+                ("function", args.function.as_deref()),
+                ("subscription", args.subscription.as_deref()),
+                ("status", args.status.as_deref()),
+                ("cursor", args.cursor.as_deref()),
+                ("limit", limit.as_deref()),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
+            .collect::<Vec<_>>();
+            client.get_json_query(&base, &query)
+        }
+    }
+    .map_err(|e| api_failed_json(e, json_out))?;
+    if json_out {
+        print_json(&body);
+    } else {
+        let print = |row: &serde_json::Value| {
+            println!(
+                "{}  {}  {}",
+                row["id"].as_str().unwrap_or(""),
+                row["status"].as_str().unwrap_or(""),
+                row["function_name"].as_str().unwrap_or("")
+            )
+        };
+        match command {
+            InvocationCommands::Get(_) => print(&body),
+            InvocationCommands::List(_) => {
+                for row in body["items"].as_array().into_iter().flatten() {
+                    print(row);
+                }
+                if let Some(cursor) = body["next_cursor"].as_str() {
+                    println!("Next page: --cursor {cursor}");
                 }
             }
         }

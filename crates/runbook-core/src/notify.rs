@@ -313,6 +313,7 @@ mod tests {
             link: "https://runs.example.test/x/exe_1".into(),
             ready_steps: vec![],
             params: None,
+            function_context: None,
             detail: None,
         }
     }

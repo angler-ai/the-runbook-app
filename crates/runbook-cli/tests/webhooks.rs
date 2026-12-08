@@ -16,6 +16,10 @@ fn delivery(state: &str) -> Value {
     json!({"id":WHD,"webhook_id":WHK,"event_id":"evt_1","event_type":"webhook.test","execution_id":null,
         "state":state,"created_at_ms":1,"next_attempt_at_ms":null,"redelivery_of":null,"failure":null,"attempts":[]})
 }
+fn legacy_meta() -> Reply {
+    Reply::json(200, json!({"capabilities":{}}))
+}
+
 fn base(project: &str) -> String {
     format!("/v1/projects/{project}/webhooks")
 }
@@ -159,7 +163,9 @@ fn list_prints_subscriptions_or_json() {
     let home = tempfile::tempdir().unwrap();
     let page = json!({"items":[view()]});
     let (host, server) = serve(vec![
+        legacy_meta(),
         Reply::json(200, page.clone()),
+        legacy_meta(),
         Reply::json(200, page.clone()),
     ]);
     let o = cli(
@@ -184,7 +190,7 @@ fn list_prints_subscriptions_or_json() {
     );
     assert_eq!(serde_json::from_str::<Value>(&out(&o)).unwrap(), page);
     assert_eq!(
-        line(&server.join().unwrap()[0]),
+        line(&server.join().unwrap()[1]),
         format!("GET {}", base("ops"))
     );
 }
@@ -192,7 +198,12 @@ fn list_prints_subscriptions_or_json() {
 #[test]
 fn update_sends_only_the_given_fields() {
     let home = tempfile::tempdir().unwrap();
-    let (host, server) = serve(vec![Reply::json(200, view()), Reply::json(200, view())]);
+    let (host, server) = serve(vec![
+        legacy_meta(),
+        Reply::json(200, view()),
+        legacy_meta(),
+        Reply::json(200, view()),
+    ]);
     let o = cli(
         &host,
         home.path(),
@@ -235,13 +246,13 @@ fn update_sends_only_the_given_fields() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(serde_json::from_str::<Value>(&out(&o)).unwrap(), view());
     let seen = server.join().unwrap();
-    assert_eq!(line(&seen[0]), format!("PATCH {}/{WHK}", base("ops")));
+    assert_eq!(line(&seen[1]), format!("PATCH {}/{WHK}", base("ops")));
     assert_eq!(
-        body_of(&seen[0]),
+        body_of(&seen[1]),
         json!({"events":["step.blocked"],"enabled":false,"tags":[]})
     );
     assert_eq!(
-        body_of(&seen[1]),
+        body_of(&seen[3]),
         json!({"name":"new","url":URL,"enabled":true,"runbooks":[RB]})
     );
 }
@@ -250,8 +261,10 @@ fn update_sends_only_the_given_fields() {
 fn delete_test_and_redeliver() {
     let home = tempfile::tempdir().unwrap();
     let (host, server) = serve(vec![
+        legacy_meta(),
         Reply::empty(204),
         Reply::json(202, delivery("pending")),
+        legacy_meta(),
         Reply::json(202, delivery("pending")),
     ]);
     let o = cli(
@@ -294,21 +307,21 @@ fn delete_test_and_redeliver() {
         delivery("pending")
     );
     let seen = server.join().unwrap();
-    assert_eq!(line(&seen[0]), format!("DELETE {}/{WHK}", base("ops")));
-    assert_eq!(line(&seen[1]), format!("POST {}/{WHK}/test", base("ops")));
-    assert!(header(&seen[1], "idempotency-key").is_some());
+    assert_eq!(line(&seen[1]), format!("DELETE {}/{WHK}", base("ops")));
+    assert_eq!(line(&seen[2]), format!("POST {}/{WHK}/test", base("ops")));
+    assert!(header(&seen[2], "idempotency-key").is_some());
     assert_eq!(
-        line(&seen[2]),
+        line(&seen[4]),
         format!("POST {}/{WHK}/deliveries/{WHD}/redeliver", base("ops"))
     );
-    assert!(header(&seen[2], "idempotency-key").is_some());
+    assert!(header(&seen[4], "idempotency-key").is_some());
 }
 
 #[test]
 fn deliveries_page_through_the_log() {
     let home = tempfile::tempdir().unwrap();
     let page = json!({"items":[delivery("failed")],"next_cursor":"5.whd_next"});
-    let (host, server) = serve(vec![Reply::json(200, page)]);
+    let (host, server) = serve(vec![legacy_meta(), Reply::json(200, page)]);
     let o = cli(
         &host,
         home.path(),
@@ -335,7 +348,7 @@ fn deliveries_page_through_the_log() {
     assert!(out(&o).contains("next: 5.whd_next"), "{}", out(&o));
     let seen = server.join().unwrap();
     assert_eq!(
-        line(&seen[0]),
+        line(&seen[1]),
         format!(
             "GET {}/{WHK}/deliveries?limit=10&cursor=9.whd_x",
             base("ops")
@@ -404,4 +417,76 @@ fn reaching_the_subscription_limit_exits_4() {
         None,
     );
     assert_eq!(o.status.code(), Some(4));
+}
+
+#[test]
+fn function_invocation_list_get_and_capability_fallback() {
+    const INV: &str = "inv_01JABCDEFGHJKMNPQRSTVWXYZ5";
+    let home = tempfile::tempdir().unwrap();
+    let meta = || {
+        Reply::json(
+            200,
+            json!({"capabilities":{"function_webhook_targets":true}}),
+        )
+    };
+    let invocation = json!({"id":INV,"function_name":"notify","status":"failed"});
+    let (host, server) = serve(vec![
+        meta(),
+        Reply::json(200, json!({"items":[invocation]})),
+        meta(),
+        Reply::json(200, invocation.clone()),
+        legacy_meta(),
+    ]);
+    let list = cli(
+        &host,
+        home.path(),
+        &[
+            "function",
+            "invocation",
+            "list",
+            "--project",
+            "ops",
+            "--function",
+            "notify",
+            "--status",
+            "failed",
+            "--limit",
+            "5",
+            "--json",
+        ],
+        &token(),
+        None,
+    );
+    assert_eq!(list.status.code(), Some(0), "{}", err(&list));
+    assert_eq!(
+        serde_json::from_str::<Value>(&out(&list)).unwrap()["items"][0],
+        invocation
+    );
+    let get = cli(
+        &host,
+        home.path(),
+        &["function", "invocation", "get", INV, "--project", "ops"],
+        &token(),
+        None,
+    );
+    assert_eq!(get.status.code(), Some(0), "{}", err(&get));
+    assert!(out(&get).contains("failed  notify"));
+    let old = cli(
+        &host,
+        home.path(),
+        &["function", "invocation", "list", "--project", "ops"],
+        &token(),
+        None,
+    );
+    assert_eq!(old.status.code(), Some(2), "{}", err(&old));
+    assert!(err(&old).contains("does not support function webhook invocations"));
+    let seen = server.join().unwrap();
+    assert_eq!(
+        line(&seen[1]),
+        "GET /v1/projects/ops/function-invocations?function=notify&status=failed&limit=5"
+    );
+    assert_eq!(
+        line(&seen[3]),
+        format!("GET /v1/projects/ops/function-invocations/{INV}")
+    );
 }

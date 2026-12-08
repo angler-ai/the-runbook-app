@@ -139,6 +139,8 @@ fn subscribe(webhooks: &MemoryWebhooks, scope: &TenantScope) {
             name: "hook".into(),
             url: "https://hooks.example/runbook".into(),
             events: vec![webhooks::ALL_EVENTS.into()],
+            statuses: vec![],
+            target: Default::default(),
             runbooks: vec![],
             tags: vec![],
             enabled: true,

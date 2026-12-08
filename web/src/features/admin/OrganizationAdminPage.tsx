@@ -23,6 +23,7 @@ import {
   useOrganizationUsers,
   useRemoveTeamMember,
   useRevokeInvitation,
+  useGitSyncTokens,
   useRevokeToken,
   useServiceTokens,
   useTeamMembers,
@@ -34,6 +35,7 @@ import {
 import { InviteMemberDialog } from './InviteMemberDialog';
 import { CreateTeamDialog } from './CreateTeamDialog';
 import { CreateServiceTokenDialog } from './CreateServiceTokenDialog';
+import { CreateGitSyncTokenDialog } from './CreateGitSyncTokenDialog';
 import {
   FolderKanban,
   Key,
@@ -120,6 +122,8 @@ export function OrganizationAdminPage() {
   const invitationsQuery = useInvitations(orgId, { enabled: hasProjectAdminScope });
   const teamsQuery = useTeams(orgId, { enabled: hasProjectAdminScope });
   const serviceTokensQuery = useServiceTokens({ enabled: hasTokensManageScope });
+  const gitSyncTokensQuery = useGitSyncTokens({ enabled: hasTokensManageScope });
+  const [createGitSyncTokenOpen, setCreateGitSyncTokenOpen] = useState(false);
 
   // Mutations
   const updateUserMutation = useUpdateOrganizationUser(orgId);
@@ -130,6 +134,7 @@ export function OrganizationAdminPage() {
   const invitations = (invitationsQuery.data ?? []).filter((i) => i.state === 'pending');
   const teams = teamsQuery.data ?? [];
   const serviceTokens = serviceTokensQuery.data ?? [];
+  const gitSyncTokens = gitSyncTokensQuery.data ?? [];
   // A service token needs issuance proof whenever the organization requires
   // MFA for any role. Token managers are owners or admins, whom every
   // required setting covers, so their own requirement says whether it is on.
@@ -622,6 +627,103 @@ export function OrganizationAdminPage() {
               </table>
             </div>
           )}
+
+          {hasTokensManageScope ? (
+            <>
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-fg">Git sync tokens</h2>
+                  <p className="text-xs text-fg-muted">
+                    Read-only credentials for mirroring published runbooks to Git. They cannot
+                    publish or change anything.
+                  </p>
+                </div>
+                <Button
+                  onClick={() => setCreateGitSyncTokenOpen(true)}
+                  size="sm"
+                  className="gap-1.5"
+                >
+                  <Plus className="size-3.5" />
+                  <span>New Git sync token</span>
+                </Button>
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-border bg-surface">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
+                      <th scope="col" className="px-4 py-2.5 font-semibold">
+                        Name
+                      </th>
+                      <th scope="col" className="px-4 py-2.5 font-semibold">
+                        Coverage
+                      </th>
+                      <th scope="col" className="px-4 py-2.5 font-semibold">
+                        Last used
+                      </th>
+                      <th scope="col" className="px-4 py-2.5 font-semibold">
+                        Expires
+                      </th>
+                      <th scope="col" className="px-4 py-2.5 font-semibold text-right">
+                        Actions
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {gitSyncTokens.map((token) => (
+                      <tr
+                        key={token.id}
+                        className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
+                      >
+                        <td className="px-4 py-3 font-medium text-fg">
+                          <div className="flex flex-col">
+                            <span>{token.name}</span>
+                            <span className="font-mono text-2xs text-fg-muted">{token.id}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-fg">
+                          {token.all_projects
+                            ? 'All projects'
+                            : (token.projects?.join(', ') ?? 'No projects')}
+                        </td>
+                        <td className="px-4 py-3 text-fg-muted">
+                          {token.last_used_at_ms
+                            ? formatRelativeTime(token.last_used_at_ms)
+                            : 'Never'}
+                        </td>
+                        <td className="px-4 py-3 text-fg-muted">
+                          {token.expires_at_ms
+                            ? formatRelativeTime(token.expires_at_ms)
+                            : 'Never'}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={revokeTokenMutation.isPending}
+                            onClick={() => void revokeTokenMutation.mutateAsync(token.id)}
+                            aria-label={`Revoke ${token.name}`}
+                          >
+                            Revoke
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                    {gitSyncTokens.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-6 text-center text-fg-muted">
+                          No Git sync tokens configured.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-xs text-fg-muted">
+                Revoking a Git sync token stops mirroring for every project it covers until CI
+                stores a new one.
+              </p>
+            </>
+          ) : null}
         </TabsContent>
       </Tabs>
 
@@ -642,6 +744,10 @@ export function OrganizationAdminPage() {
       <InviteMemberDialog open={inviteOpen} onOpenChange={setInviteOpen} />
       <CreateTeamDialog open={createTeamOpen} onOpenChange={setCreateTeamOpen} />
       <CreateServiceTokenDialog open={createTokenOpen} onOpenChange={setCreateTokenOpen} />
+      <CreateGitSyncTokenDialog
+        open={createGitSyncTokenOpen}
+        onOpenChange={setCreateGitSyncTokenOpen}
+      />
     </div>
   );
 }

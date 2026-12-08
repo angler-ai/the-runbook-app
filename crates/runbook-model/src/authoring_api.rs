@@ -68,6 +68,43 @@ pub struct VersionSourceView {
     pub source: String,
     pub semantic_hash: String,
     pub snapshot_digest: String,
+    /// Mirror pull: the pinned dependencies this published version names,
+    /// so a client can write them beside the YAML. Absent from servers
+    /// that predate mirror pull, and when the version has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<VersionDependenciesView>,
+}
+
+/// One published version's pinned function and skill dependencies, at the
+/// project-relative paths its YAML declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionDependenciesView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<VersionFunctionDependency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<VersionSkillDependency>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionFunctionDependency {
+    /// The `spec.functions` path as written, for example `./functions/x.py`.
+    pub path: String,
+    /// The project library name the pin resolves to.
+    pub name: String,
+    /// The pinned library version number.
+    pub version: u32,
+    /// Lowercase hexadecimal SHA-256 of the pinned source.
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionSkillDependency {
+    /// The `spec.skills` path as written, for example `./skills/checks`.
+    pub path: String,
+    /// The skill name at the pinned version.
+    pub name: String,
+    /// The pinned skill folder hash, lowercase hexadecimal.
+    pub hash: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VersionDiffView {
@@ -368,6 +405,76 @@ pub struct StepOutline {
 
 /// Public PostgreSQL function operations (including runner-token routes).
 pub const FUNCTION_ROUTES: &[PublicRoute] = &[
+    PublicRoute {
+        method: "GET",
+        path: "/v1/runner-installs/{ri}/function-invocations",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/claim",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/heartbeat",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/report",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/release",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/function-invocations/{id}/function-artifact",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/grants",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/receipt-send",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/receipt-confirm",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/function-invocations/{id}/source-execution",
+        request: None,
+        response: None,
+        status: 200,
+    },
     PublicRoute {
         method: "GET",
         path: "/v1/projects/{p}/functions",

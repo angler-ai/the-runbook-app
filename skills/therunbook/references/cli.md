@@ -218,6 +218,8 @@ a slug.
 
 | MCP tool | CLI command | Notes |
 | --- | --- | --- |
+| `list_function_invocations` | `runbook function invocation list --project <p> --json` | List webhook function invocations. |
+| `get_function_invocation` | `runbook function invocation get <invocation> --project <p> --json` | Read an invocation and its attempts. |
 | `list_webhooks` | `runbook webhook list --project <p> --json` | |
 | `get_webhook` | `runbook webhook get <id> --project <p> --json` | Never shows the signing secret. |
 | `update_webhook` | `runbook webhook update <id> --project <p> [--url <u>] [--event <e>] [--enable] [--disable] --json` | Omitted fields are unchanged. Enabling resets its delivery health. |

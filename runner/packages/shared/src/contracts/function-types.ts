@@ -1,5 +1,6 @@
 // Wire shapes also consumed by the browser.
 export const FUNCTION_PROTOCOL = 1;
+export const SOURCE_READ_CURSOR_BYTES = 91;
 
 export type RuntimeProfile = 'python@3.12' | 'python@3.13' | 'node@24' | 'node@26';
 export interface FunctionRuntime {
@@ -30,7 +31,8 @@ export interface FunctionExecutionPin {
 export interface FunctionClaimCapability {
   protocol_version: typeof FUNCTION_PROTOCOL;
   project_id: string;
-  purpose: { kind: 'published'; version_id: string } | { kind: 'draft_test'; draft_digest: string };
+  purpose: { kind: 'published'; version_id: string } | { kind: 'draft_test'; draft_digest: string }
+    | { kind: 'invocation'; invocation_id: string };
   claim_id: string;
   generation: number;
   code_digest: string;
@@ -54,6 +56,8 @@ export interface FunctionCatalogEntry {
   default?: boolean;
 }
 export interface FunctionRunnerCapability {
+  invocation_protocol_version?: 1;
+  json_body_auth?: true;
   protocol_version: typeof FUNCTION_PROTOCOL;
   environments: FunctionEnvironmentPin[];
   catalog?: FunctionCatalogEntry[];

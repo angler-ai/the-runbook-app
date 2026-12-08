@@ -176,6 +176,10 @@ where
     let meta = crate::webhooks::ExecutionMeta {
         id: id.clone(),
         title: summary.title.clone(),
+        runbook_slug: store
+            .read_runbook(&record.runbook_id)
+            .await?
+            .map(|runbook| runbook.slug),
         runbook_id: record.runbook_id.clone(),
         version_id: record.version_id.clone(),
         version: record.version.map(std::num::NonZeroU32::get),

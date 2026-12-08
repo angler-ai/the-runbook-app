@@ -74,6 +74,14 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
           method: 'POST', path: '/internal/egress/google-token', callers: ['gateway'],
           async handle({ body }) { return { body: await releases.googleToken(body as never) }; },
         },
+        {
+          method: 'GET', path: '/internal/functions/capabilities', callers: ['worker'],
+          async handle() { return { body: { json_body_auth: await releases.bodyAuthAvailable() } }; },
+        },
+        {
+          method: 'POST', path: '/internal/egress/source-execution', callers: ['gateway'],
+          async handle({ body }) { return { body: await releases.sourceExecution(body as never) }; },
+        },
         ...(['send', 'confirm'] as const).map((action): Route => ({
           method: 'POST', path: `/internal/egress/receipt/${action}`, callers: ['gateway'],
           async handle({ body }) {

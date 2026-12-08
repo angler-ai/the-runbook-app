@@ -78,14 +78,19 @@ describe.skipIf(!hasTestDatabase)('ledger (Postgres)', () => {
     expect((await pool.query('SELECT actual_usd,overrun_usd FROM ledger_reservations WHERE id=$1', [hold.reservation_id])).rows)
       .toEqual([{ actual_usd: '1.250000', overrun_usd: '0.250000' }]);
   });
-  it('retries a project threshold with its original occurrence and audience', async () => {
+  it.each(['task', 'invocation'])('retries a %s threshold with its original occurrence, audience and origin', async (kind) => {
     const eventsDb = await createTestDatabase();
     const pool = eventsDb.pool('scheduler');
     try {
-      const ctx = { ...context('project-alert'), caps: { 'project:month': 1 }, alerts: { project: 50 } };
-      const hold = await reserve(pool, ctx, 0.75, 'model');
+      const stepId = kind === 'invocation' ? 'inv_00000000000000000000000001' : 'step';
+      const ctx = { ...context('project-alert'), stepId, caps: { 'project:month': 1 }, alerts: { project: 50 } };
+      const hold = await reserve(pool, ctx, 0.75, kind === 'invocation' ? 'compute' : 'model');
       if (!('reservation_id' in hold)) throw new Error('reservation refused');
       await settle(pool, { reservation_id: hold.reservation_id, actual_usd: 0.75, usage: {} });
+      if (kind === 'invocation') {
+        // Normalize older durable rows using the authenticated runner column.
+        await pool.query("UPDATE budget_event_outbox SET data=data - 'runner_id'");
+      }
       const events: unknown[] = [];
       const options = { coreUrl: 'https://core.example', installId: 'install', token: 'directory',
         fetch: (async (_url: string, init: RequestInit) => {
@@ -97,7 +102,9 @@ describe.skipIf(!hasTestDatabase)('ledger (Postgres)', () => {
       await deliverBudgetAlerts(pool, options, new Date(now + 30_001));
       expect(events).toEqual([expect.objectContaining({ data: expect.objectContaining({
         project_id: ctx.projectId, occurred_at_ms: expect.any(Number), event_id: expect.any(String),
+        ...(kind === 'invocation' && { step_run_id: stepId, runner_id: ctx.runnerId }),
       }) }), events[0]]);
+      if (kind === 'task') expect(events[0]).not.toHaveProperty('data.step_run_id');
     } finally {
       await eventsDb.drop();
     }

@@ -15,7 +15,8 @@
 //!   leaves the minted one valid (revoke each; the issuer is recorded as a
 //!   user, not a parent token).
 use super::{
-    ActorKind, AuthError, CredentialPrincipal, CredentialRecord, Scope, SecretHash, TokenKind,
+    ActorKind, AuthError, CredentialPrincipal, CredentialRecord, GitSyncCoverage, Scope,
+    SecretHash, TokenKind,
 };
 use crate::directory::{DirectorySnapshot, OrgRole};
 use runbook_model::{
@@ -24,6 +25,8 @@ use runbook_model::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Default Git sync token lifetime when the request names none.
+pub const DEFAULT_GIT_SYNC_LIFETIME_MS: i64 = 180 * 86_400_000;
 /// PRD §9: personal access tokens last at most one year.
 pub const MAX_PERSONAL_LIFETIME_MS: i64 = 365 * 86_400_000;
 /// Clients compute expiry from their own clock; allow this much skew.
@@ -216,8 +219,17 @@ pub fn plan_issue(
             .filter(|scope| !agent || **scope != Scope::TokensManage)
             .copied()
             .collect(),
+        // A Git sync token carries a fixed read-only set, chosen by the server.
+        None if kind == ManagedTokenKind::GitSync => [Scope::RunbooksRead, Scope::SkillsRead]
+            .into_iter()
+            .collect(),
         None => return Err(IssueError::Invalid("scopes")),
     };
+    // The Git sync scope set is fixed by the server. Caller-supplied scopes
+    // are refused even when they name exactly the fixed pair.
+    if kind == ManagedTokenKind::GitSync && request.scopes.is_some() {
+        return Err(IssueError::Invalid("scopes"));
+    }
     if scopes.is_empty()
         || (agent && kind == ManagedTokenKind::Personal && scopes.contains(&Scope::TokensManage))
     {
@@ -338,6 +350,62 @@ pub fn plan_issue(
                 last_used_at: None,
             }
         }
+        ManagedTokenKind::GitSync => {
+            if !manager.org_admin() {
+                return Err(IssueError::Forbidden);
+            }
+            if request.role.is_some() || request.actor_kind.is_some() {
+                return Err(IssueError::Invalid("role"));
+            }
+            let coverage = match (request.all_projects, &projects, request.projects.is_some()) {
+                (Some(true), _, false) => GitSyncCoverage::All,
+                (Some(true), _, true) => return Err(IssueError::Invalid("projects")),
+                (_, Some(set), true) if !set.is_empty() => GitSyncCoverage::Projects(set.clone()),
+                _ => return Err(IssueError::Invalid("projects")),
+            };
+            // The creator must hold at least read access in each covered
+            // project that exists today. Coverage never exceeds the creator.
+            let covered: Vec<ProjectId> = match &coverage {
+                GitSyncCoverage::All => s.projects.keys().cloned().collect(),
+                GitSyncCoverage::Projects(set) => set.iter().cloned().collect(),
+            };
+            for project in &covered {
+                let own = s
+                    .project_role(project, &manager.user_id)
+                    .ok_or(IssueError::ExceedsCaller("role"))?;
+                if !crate::identity::role_allows(own, crate::identity::ProjectAction::Read) {
+                    return Err(IssueError::ExceedsCaller("role"));
+                }
+            }
+            let limit = now.saturating_add(MAX_PERSONAL_LIFETIME_MS);
+            let expires_at = match request.expires_at_ms {
+                Some(t) => {
+                    if t > limit.saturating_add(CLOCK_SKEW_MS) {
+                        return Err(IssueError::Invalid("expires_at_ms"));
+                    }
+                    if caller.expires_at.is_some_and(|c| t > c) {
+                        return Err(IssueError::ExceedsCaller("expires_at_ms"));
+                    }
+                    t
+                }
+                None => {
+                    let default = now.saturating_add(DEFAULT_GIT_SYNC_LIFETIME_MS);
+                    caller.expires_at.map_or(default, |c| c.min(default))
+                }
+            };
+            CredentialRecord {
+                id,
+                kind: TokenKind::GitSync,
+                hash,
+                principal: CredentialPrincipal::GitSync { coverage },
+                org_id: s.org_id.clone(),
+                scopes,
+                projects: None,
+                expires_at: Some(expires_at),
+                revoked_at: None,
+                last_used_at: None,
+            }
+        }
     };
     record.validate().map_err(|_| IssueError::Invalid("kind"))?;
     Ok((record, meta))
@@ -352,7 +420,9 @@ pub fn listed(manager: &Manager, record: &CredentialRecord) -> bool {
     }
     match &record.principal {
         CredentialPrincipal::User { user_id, .. } => user_id == &manager.user_id,
-        CredentialPrincipal::Service { .. } => manager.org_admin(),
+        CredentialPrincipal::Service { .. } | CredentialPrincipal::GitSync { .. } => {
+            manager.org_admin()
+        }
     }
 }
 
@@ -391,6 +461,39 @@ fn scope_name(scope: &Scope) -> String {
 
 /// Metadata only: never the secret or its hash.
 pub fn view(record: &CredentialRecord, meta: &TokenMetadata) -> TokenView {
+    let (kind, user_id, actor_kind, project_id, role, all_projects, view_projects) =
+        view_fields(record);
+    TokenView {
+        id: record.id.clone(),
+        kind,
+        name: meta.name.clone(),
+        scopes: record.scopes.iter().map(scope_name).collect(),
+        projects: view_projects,
+        user_id,
+        actor_kind,
+        project_id,
+        role,
+        all_projects,
+        created_by: meta.created_by.clone(),
+        fresh_mfa_at_issue: meta.fresh_mfa_at_issue,
+        created_at_ms: meta.created_at,
+        expires_at_ms: record.expires_at,
+        last_used_at_ms: record.last_used_at,
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn view_fields(
+    record: &CredentialRecord,
+) -> (
+    ManagedTokenKind,
+    Option<UserId>,
+    Option<runbook_model::ActorKind>,
+    Option<ProjectId>,
+    Option<ProjectRole>,
+    bool,
+    Option<Vec<ProjectId>>,
+) {
     let (kind, user_id, actor_kind, project_id, role) = match &record.principal {
         CredentialPrincipal::User { user_id, actor } => (
             ManagedTokenKind::Personal,
@@ -409,24 +512,30 @@ pub fn view(record: &CredentialRecord, meta: &TokenMetadata) -> TokenView {
             Some(project_id.clone()),
             Some(*role),
         ),
+        CredentialPrincipal::GitSync { .. } => (ManagedTokenKind::GitSync, None, None, None, None),
     };
-    TokenView {
-        id: record.id.clone(),
+    let (all_projects, view_projects) = match &record.principal {
+        CredentialPrincipal::GitSync { coverage } => match coverage {
+            GitSyncCoverage::All => (true, None),
+            GitSyncCoverage::Projects(set) => {
+                (false, Some(set.iter().cloned().collect::<Vec<_>>()))
+            }
+        },
+        _ => (
+            false,
+            record
+                .projects
+                .as_ref()
+                .map(|p| p.iter().cloned().collect::<Vec<_>>()),
+        ),
+    };
+    (
         kind,
-        name: meta.name.clone(),
-        scopes: record.scopes.iter().map(scope_name).collect(),
-        projects: record
-            .projects
-            .as_ref()
-            .map(|p| p.iter().cloned().collect()),
         user_id,
         actor_kind,
         project_id,
         role,
-        created_by: meta.created_by.clone(),
-        fresh_mfa_at_issue: meta.fresh_mfa_at_issue,
-        created_at_ms: meta.created_at,
-        expires_at_ms: record.expires_at,
-        last_used_at_ms: record.last_used_at,
-    }
+        all_projects,
+        view_projects,
+    )
 }

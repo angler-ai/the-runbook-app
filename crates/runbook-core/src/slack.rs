@@ -386,6 +386,7 @@ mod tests {
             link: "/x/exe_00000000000000000000000001".into(),
             ready_steps: vec![],
             params: None,
+            function_context: None,
             detail: None,
         }
     }

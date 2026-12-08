@@ -4,6 +4,7 @@
 // path, sent to the first host) and the allowed groups. The test request is
 // in the binding because Test sends the key there: changing it means
 // entering the secret again.
+import { bodyAuthPlacement, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { VaultError } from '../errors.ts';
 import type { CredentialTypeImpl } from './index.ts';
 import { canonicalGroups, type Groups, headerName, hosts, invalid, record, string } from './common.ts';
@@ -34,6 +35,19 @@ export const apiKey: CredentialTypeImpl = {
   deliveries: ['proxy'],
   binding(config: unknown, groups: Groups) {
     const c = record(config);
+    if (c.auth_placement !== undefined) {
+      if (c.header_name !== undefined || c.header_format !== undefined || c.test !== undefined) {
+        throw invalid('JSON body authentication cannot use a header or connection test');
+      }
+      const boundHosts = hosts(c.hosts, 'hosts');
+      try {
+        const request_policy = parseRequestPolicy(c.request_policy);
+        const auth_placement = bodyAuthPlacement(c.auth_placement, boundHosts, request_policy);
+        return { hosts: boundHosts, auth_placement, request_policy, groups: canonicalGroups(groups) };
+      } catch {
+        throw invalid('invalid JSON body authentication placement');
+      }
+    }
     const format = string(c.header_format, 'header_format', 128);
     if (format.split('{}').length !== 2) throw invalid('header_format must contain {} exactly once');
     if (/[\r\n]/.test(format)) throw invalid('header_format must be one line');
@@ -46,6 +60,7 @@ export const apiKey: CredentialTypeImpl = {
     };
   },
   testRequest(binding, config) {
+    if (binding.auth_placement !== undefined) throw invalid('JSON body authentication requires a reviewed function request');
     // Only the bound test request is ever sent; a config that asks for
     // another one (the binding was not recomputed from it) is refused.
     const bound = binding.test as TestRequestSpec | undefined;

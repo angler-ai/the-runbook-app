@@ -24,8 +24,9 @@ export async function main(): Promise<void> {
   const vertexIdentity = new VertexIdentity({ targets: vertexTargets(process.env.RUNNER_VERTEX_TARGETS) });
   const kek = await createKek(required(config.kek, 'RUNNER_KEK_PROVIDER'));
   const pool = openPool('vault', required(config.databaseUrl, 'RUNNER_DATABASE_URL'));
-  const issuer = required(config.coreUrl, 'CORE_URL');
-  const baseUrl = config.vaultCoreUrl ?? issuer;
+  const coreUrl = required(config.coreUrl, 'CORE_URL');
+  const issuer = config.corePublicUrl ?? coreUrl;
+  const baseUrl = config.vaultCoreUrl ?? coreUrl;
   const vault = await Vault.create({
     pool,
     kek,

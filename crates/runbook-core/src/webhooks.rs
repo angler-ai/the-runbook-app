@@ -11,10 +11,12 @@
 //! (encrypted) form. Signing needs the raw secret, so the delivery worker
 //! opens it transiently; it never enters a view, a body, a log or an error.
 mod delivery;
+mod invocation;
 pub mod memory;
 mod signing;
 mod target;
 pub use delivery::*;
+pub use invocation::*;
 pub use signing::*;
 pub use target::*;
 
@@ -111,11 +113,15 @@ pub struct PreviousSecret {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subscription {
+    #[serde(default, skip_serializing_if = "SubscriptionTarget::is_url")]
+    pub target: SubscriptionTarget,
     pub id: WebhookId,
     pub scope: TenantScope,
     pub name: String,
     pub url: String,
     pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<String>,
     pub runbooks: Vec<RunbookId>,
     pub tags: Vec<String>,
     pub enabled: bool,
@@ -142,6 +148,34 @@ pub struct Subscription {
     pub notice: Option<WebhookNotice>,
 }
 impl Subscription {
+    /// Preserve the authorized generation on display-only edits and move it
+    /// forward when an edit changes which events or authority can execute.
+    pub fn revise_target(&mut self, previous: &Self, now_ms: i64) -> Result<(), StoreError> {
+        if self.target.is_url() != previous.target.is_url() {
+            return Err(StoreError::InvalidBatch("webhooks.conflict"));
+        }
+        if let (Some(old), SubscriptionTarget::Function(new)) =
+            (previous.target.function(), &mut self.target)
+        {
+            new.authorization_generation = old.authorization_generation;
+            new.effective_at_ms = old.effective_at_ms;
+            if *old != **new
+                || previous.enabled != self.enabled
+                || previous.events != self.events
+                || previous.statuses != self.statuses
+                || previous.runbooks != self.runbooks
+                || previous.tags != self.tags
+            {
+                new.authorization_generation = old
+                    .authorization_generation
+                    .checked_add(1)
+                    .ok_or(StoreError::InvalidBatch("webhooks.conflict"))?;
+                new.effective_at_ms = now_ms;
+            }
+        }
+        Ok(())
+    }
+
     pub fn view(&self) -> WebhookView {
         WebhookView {
             id: self.id.clone(),
@@ -149,6 +183,7 @@ impl Subscription {
             name: self.name.clone(),
             url: self.url.clone(),
             events: self.events.clone(),
+            statuses: self.statuses.clone(),
             runbooks: self.runbooks.clone(),
             tags: self.tags.clone(),
             enabled: self.enabled,
@@ -246,6 +281,10 @@ impl Subscription {
 /// One envelope, shared by every delivery of the event (and redeliveries).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_event: Option<serde_json::Value>,
     pub event_id: String,
     pub event_type: String,
     pub execution_id: Option<ExecutionId>,
@@ -258,6 +297,8 @@ pub struct EventRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_generation: Option<u64>,
     pub id: DeliveryId,
     pub subscription_id: WebhookId,
     pub event_id: String,
@@ -360,6 +401,86 @@ pub struct WebhookReplay {
 /// subscription or delivery reads as absent. Implementations keep each call
 /// atomic; futures need not be Send.
 pub trait WebhookStore {
+    fn prepare_function_target(
+        &self,
+        _scope: &TenantScope,
+        _actor: &runbook_model::UserId,
+        _review: WebhookReplay,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn confirm_function_target(
+        &self,
+        _scope: &TenantScope,
+        _change: FunctionWebhookChange,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn list_invocations(
+        &self,
+        _scope: &TenantScope,
+        _filter: InvocationFilter,
+    ) -> impl Future<Output = Result<Vec<StoredInvocation>, StoreError>> {
+        std::future::ready(Ok(Vec::new()))
+    }
+    fn invocation_detail(
+        &self,
+        _scope: &TenantScope,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<StoredInvocation>, StoreError>> {
+        std::future::ready(Ok(None))
+    }
+    fn invocation_receipt(
+        &self,
+        _invocation: &FunctionInvocation,
+    ) -> impl Future<
+        Output = Result<
+            Option<crate::operation_receipts::invocation::InvocationReceipt>,
+            StoreError,
+        >,
+    > {
+        std::future::ready(Ok(None))
+    }
+    fn resolve_invocation_receipt(
+        &self,
+        _invocation: &FunctionInvocation,
+        _revision: u64,
+        _resolution: crate::operation_receipts::ReceiptResolution,
+        _action: crate::operation_receipts::ResolutionAction,
+        _replay: WebhookReplay,
+    ) -> impl Future<Output = Result<crate::operation_receipts::invocation::InvocationReceipt, StoreError>>
+    {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn redeliver_function_target(
+        &self,
+        _scope: &TenantScope,
+        _subscription: &Subscription,
+        _event: &EventRecord,
+        _delivery: &DeliveryRecord,
+        _replay: WebhookReplay,
+        _actor: &runbook_model::UserId,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn stop_function_target(
+        &self,
+        _scope: &TenantScope,
+        _actor: &str,
+        _subscription: Subscription,
+    ) -> impl Future<Output = Result<Subscription, StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+    fn delete_function_target(
+        &self,
+        _scope: &TenantScope,
+        _actor: &str,
+        _id: &WebhookId,
+        _revision: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::NotFound))
+    }
+
     fn webhook_time_ms(&self) -> impl Future<Output = Result<i64, StoreError>>;
     fn list_subscriptions(
         &self,
@@ -489,6 +610,8 @@ pub async fn purge_expired_log<W: WebhookStore>(
 /// fanned out by the drain like an execution's intents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_origin: Option<String>,
     pub event_id: String,
     pub event_type: String,
     pub at_ms: i64,
@@ -507,6 +630,7 @@ pub fn published_event(
     at_ms: i64,
 ) -> ProjectEvent {
     ProjectEvent {
+        invocation_origin: None,
         event_id: derived_id(
             "evt_",
             at_ms,

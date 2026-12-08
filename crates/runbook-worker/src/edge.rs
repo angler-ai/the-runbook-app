@@ -822,6 +822,9 @@ async fn target(
                 } => format!("human:{user_id}"),
                 CredentialPrincipal::User { user_id, .. } => format!("agent:{user_id}"),
                 CredentialPrincipal::Service { .. } => format!("service:{}", record.id),
+                // A Git sync token can never start a run; the object's router
+                // refuses it, so there is no saved start to look up.
+                CredentialPrincipal::GitSync { .. } => return Ok(None),
             };
             let framed = serde_json::to_vec(&json!(["execution.start", principal, key]))
                 .map_err(|_| StoreError::Backend("start.key"))?;

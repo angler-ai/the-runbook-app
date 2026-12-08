@@ -30,6 +30,7 @@ pub fn recognizes(path: &str) -> bool {
     path == JWKS_PATH
         || path.starts_with("/v1/runner-installs/")
         || path.starts_with("/v1/runner/decisions/")
+        || path.starts_with("/v1/function-invocations/")
         || org_runner_path(path)
         || crate::grants::recognizes(path)
         || crate::runner_proxy::recognizes(path)

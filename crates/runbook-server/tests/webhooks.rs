@@ -1104,6 +1104,7 @@ async fn delivery_connects_only_to_the_vetted_address() {
 async fn unresolved_targets_retry_and_forbidden_targets_fail() {
     use runbook_core::webhooks::{DeliveryRecord, TargetPolicy, WebhookTransport, complete};
     let record = DeliveryRecord {
+        function_generation: None,
         id: "whd_00000000000000000000000001".parse().unwrap(),
         subscription_id: "whk_00000000000000000000000001".parse().unwrap(),
         event_id: "evt_00000000000000000000000001".into(),
@@ -1135,4 +1136,42 @@ async fn unresolved_targets_retry_and_forbidden_targets_fail() {
         completion.failure.as_deref(),
         Some("webhooks.target_forbidden")
     );
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn additive_webhook_target_routes_preserve_the_url_contract() {
+    with_fixture(self_hosted(), async |f| {
+        let meta = f.call("GET", "/v1/meta", Value::Null, None).await;
+        assert_eq!(meta.body["capabilities"]["function_webhook_targets"], true);
+        assert_eq!(meta.body["capabilities"]["webhook_status_filters"], true);
+        let root = format!("/v1/projects/{}", f.project);
+        let url = Receiver::start();
+        let created = f
+            .call(
+                "POST",
+                &format!("{root}/webhooks"),
+                json!({"name":"Filtered URL","url":url.url(),"events":["execution.completed"],"statuses":["failed"]}),
+                Some("filtered-url"),
+            )
+            .await;
+        assert_eq!(created.status, 201, "{}", created.body);
+        assert!(created.body["secret"].as_str().unwrap().starts_with("whsec_"));
+        let id = created.body["webhook"]["id"].as_str().unwrap();
+        let target = f.call("GET", &format!("{root}/webhook-targets/{id}"), Value::Null, None).await;
+        assert_eq!(target.status, 200, "{}", target.body);
+        assert_eq!(target.body["kind"], "url");
+        assert_eq!(target.body["statuses"], json!(["failed"]));
+        assert!(target.body.get("secret").is_none());
+        let legacy = f.call("GET", &format!("{root}/webhooks/{id}"), Value::Null, None).await;
+        assert_eq!(legacy.status, 200);
+        assert!(legacy.body.get("kind").is_none());
+        let invocations = f.call("GET", &format!("{root}/function-invocations"), Value::Null, None).await;
+        assert_eq!(invocations.status, 200, "{}", invocations.body);
+        assert_eq!(invocations.body["items"], json!([]));
+        let confirm = format!("{root}/webhook-targets/function-review/confirm");
+        assert!(runbook_api::mfa::sensitive("POST", &confirm));
+        let blocked = f.call("POST", &confirm, json!({"review_id":"missing"}), Some("confirm")).await;
+        assert_eq!(blocked.status, 403, "{}", blocked.body);
+    }).await;
 }

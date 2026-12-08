@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory } from '@tanstack/react-router';
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -414,6 +419,117 @@ test('opens the published library pin and previews its update before review', as
   expect(screen.getByText('greet · Version 1 (published pin)')).toBeVisible();
 });
 
+test('links the builder step to the published pin and the draft step to the head', async () => {
+  const runbook = 'rb_greet';
+  const prior = { ...functionVersion.entry.version, version: 1, digest: 'older' };
+  const draft = [
+    'apiVersion: therunbook.app/v1',
+    'kind: Runbook',
+    'metadata: { id: greet, title: Greet }',
+    'spec:',
+    '  functions: { greet: ./functions/greet.py }',
+    '  steps:',
+    '    - id: greet',
+    '      title: Greet a visitor',
+    '      with: { name: Ada }',
+    '      run: { function: greet }',
+  ].join('\n');
+  open('/p/operations/runbooks/' + runbook + '/editor');
+  server.use(
+    http.get('*/v1/runbooks/' + runbook, () =>
+      HttpResponse.json({
+        runbook_id: runbook,
+        slug: 'greet',
+        title: 'Greet',
+        latest_version: 1,
+        origin: 'direct',
+      }),
+    ),
+    http.get('*/v1/runbooks/' + runbook + '/draft', () =>
+      HttpResponse.json(
+        { source: draft, revision: 1, diagnostics: [] },
+        { headers: { etag: '"r1"' } },
+      ),
+    ),
+    http.get('*/v1/runbooks/' + runbook + '/versions/1', () =>
+      HttpResponse.json({ source: draft, runbook_version: 1, runbook_version_id: 'rbv_old' }),
+    ),
+    http.get(libraryUrl + '/greet/usage', () =>
+      HttpResponse.json({
+        items: [{ runbook_id: runbook, version_id: 'rbv_old', node_id: 'greet', pin: prior }],
+      }),
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /^Greet a visitor, Function step/ }));
+  const pinLink = await screen.findByRole('link', {
+    name: 'greet · Version 1 (published pin)',
+  });
+  expect(pinLink).toHaveAttribute(
+    'href',
+    `/p/${fixture.project.id}/functions/greet?version=1`,
+  );
+});
+
+test('links a draft builder step to the function head without a version', async () => {
+  const runbook = 'rb_greet';
+  const draft = [
+    'apiVersion: therunbook.app/v1',
+    'kind: Runbook',
+    'metadata: { id: greet, title: Greet }',
+    'spec:',
+    '  functions: { greet: ./functions/greet.py }',
+    '  steps:',
+    '    - id: greet',
+    '      title: Greet a visitor',
+    '      with: { name: Ada }',
+    '      run: { function: greet }',
+  ].join('\n');
+  open('/p/operations/runbooks/' + runbook + '/editor');
+  server.use(
+    http.get('*/v1/runbooks/' + runbook, () =>
+      HttpResponse.json({ runbook_id: runbook, slug: 'greet', title: 'Greet', origin: 'direct' }),
+    ),
+    http.get('*/v1/runbooks/' + runbook + '/draft', () =>
+      HttpResponse.json(
+        { source: draft, revision: 1, diagnostics: [] },
+        { headers: { etag: '"r1"' } },
+      ),
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /^Greet a visitor, Function step/ }));
+  const headLink = await screen.findByRole('link', { name: 'greet · Version 2' });
+  expect(headLink).toHaveAttribute('href', `/p/${fixture.project.id}/functions/greet`);
+});
+
+test('shows no function link for an inline builder step', async () => {
+  const runbook = 'rb_greet';
+  const draft = [
+    'apiVersion: therunbook.app/v1',
+    'kind: Runbook',
+    'metadata: { id: greet, title: Greet }',
+    'spec:',
+    '  steps:',
+    '    - id: greet',
+    '      title: Greet a visitor',
+    "      run: { runtime: python@3.12, script: \"print('hi')\" }",
+  ].join('\n');
+  open('/p/operations/runbooks/' + runbook + '/editor');
+  server.use(
+    http.get('*/v1/runbooks/' + runbook, () =>
+      HttpResponse.json({ runbook_id: runbook, slug: 'greet', title: 'Greet', origin: 'direct' }),
+    ),
+    http.get('*/v1/runbooks/' + runbook + '/draft', () =>
+      HttpResponse.json(
+        { source: draft, revision: 1, diagnostics: [] },
+        { headers: { etag: '"r1"' } },
+      ),
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /^Greet a visitor, Function step/ }));
+  expect(await screen.findByLabelText(/Language/)).toBeVisible();
+  expect(document.querySelector('a[href*="/functions/greet"]')).toBeNull();
+});
+
 test('run details display exact snapshot pins even when the configured selector differs', async () => {
   server.use(http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { functions: true } })));
   const digest = 'sha256:' + 'b'.repeat(64);
@@ -447,6 +563,138 @@ test('run details display exact snapshot pins even when the configured selector 
   expect(screen.getByText('Incident tools · Version 4')).toBeVisible();
   expect(screen.getByText('reply · Version 3')).toBeVisible();
   expect(screen.getByText(digest)).toBeVisible();
+});
+
+function renderRunFunctionDetails({
+  listStatus = 200,
+  policyEnabled = true,
+  inline = false,
+} = {}) {
+  sessionStore.setCookieSession();
+  const digest = 'sha256:' + 'b'.repeat(64);
+  const { step, section } = stepRun('reply', {
+    status: 'succeeded',
+    step: {
+      function: {
+        environment: {
+          environment_id: 'tools-node',
+          environment_version: 4,
+          profile: 'node@26',
+          release: '26.8.1',
+          image_digest: digest,
+        },
+        environment_name: 'Incident tools',
+        version: inline
+          ? null
+          : { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
+        source_digest: 'a'.repeat(64),
+      },
+    },
+  });
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { functions: true } })),
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        ...fixture.fixtureMe,
+        credential: {
+          ...fixture.fixtureMe.credential,
+          scopes: ['runbooks:read', 'project:admin'],
+        },
+      }),
+    ),
+    http.get(`*/v1/projects/${fixture.project.id}/functions`, () =>
+      listStatus === 200
+        ? HttpResponse.json({
+            items: [
+              {
+                entry: {
+                  name: 'reply',
+                  reference: 'functions/reply.py',
+                  family: 'python',
+                  version: { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
+                },
+                author: { kind: 'human', user_id: fixture.fixtureUser.id },
+                created_at_ms: 1,
+              },
+            ],
+          })
+        : HttpResponse.json({ code: 'auth.forbidden' }, { status: listStatus }),
+    ),
+    http.get(`*/v1/projects/${fixture.project.id}/function-policy`, () =>
+      HttpResponse.json({
+        enabled: policyEnabled,
+        editors_can_publish: false,
+        group_id: null,
+        revision: 1,
+        writes_blocked: false,
+      }),
+    ),
+    http.get(`*/v1/projects/${fixture.project.id}/function-receipts`, () =>
+      HttpResponse.json({ items: [] }),
+    ),
+  );
+  const rootRoute = createRootRoute({
+    component: () => (
+      <RunFunctionDetails
+        target={{ runtime: 'node', alias: inline ? undefined : 'reply', environment: 'tools' }}
+        projectId={fixture.project.id}
+        projectSlug="operations"
+        step={step}
+        section={section}
+      />
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  });
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+test('run details link to the exact pinned function version that ran', async () => {
+  renderRunFunctionDetails();
+  const link = await screen.findByRole('link', { name: 'reply v3' });
+  expect(link).toHaveAttribute('href', '/p/operations/functions/reply?version=3');
+});
+
+test('run details show the function name without a link when the library cannot be read', async () => {
+  renderRunFunctionDetails({ listStatus: 403 });
+  expect(await screen.findByText('reply · Version 3')).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'reply v3' })).toBeNull();
+});
+
+test('run details show the function name without a link when the beta is off', async () => {
+  renderRunFunctionDetails({ policyEnabled: false });
+  expect(await screen.findByText('reply · Version 3')).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'reply v3' })).toBeNull();
+});
+
+test('run details show inline code without a function link', async () => {
+  renderRunFunctionDetails({ inline: true });
+  expect(await screen.findByText('Inline code')).toBeVisible();
+  expect(screen.queryByRole('link', { name: /reply/ })).toBeNull();
+});
+
+test('opens the pinned version read only from the version search param', async () => {
+  open(root + '/greet?version=1');
+  const editor = await screen.findByRole('textbox', { name: 'python code' });
+  await waitFor(() => expect(editor).toHaveValue(source + '# first version'));
+  expect(editor).toHaveAttribute('readonly');
+  expect(screen.getByText('Version 1 (read only)')).toBeVisible();
+});
+
+test('ignores an invalid version search param and opens the head draft', async () => {
+  open(root + '/greet?version=nope');
+  const editor = await screen.findByRole('textbox', { name: 'python code' });
+  await waitFor(() => expect(editor).toHaveValue(source));
+  expect(editor).not.toHaveAttribute('readonly');
+  expect(screen.getByText('Latest version 2')).toBeVisible();
 });
 
 test('receipt status distinguishes confirmed operations from completed receipts', async () => {

@@ -157,7 +157,9 @@ mod checklist;
 pub use checklist::update_checklist;
 
 mod notification;
-pub use notification::{NotificationIntent, notification_for, notifications_for};
+pub use notification::{
+    FunctionEventContext, NotificationIntent, notification_for, notifications_for,
+};
 mod work_notifications;
 pub use work_notifications::{
     AgentAvailability, ApprovalRequest, ApprovalRequestSnapshot, WorkReason,

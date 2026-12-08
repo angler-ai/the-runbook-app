@@ -1,0 +1,397 @@
+---
+title: Page on-call when a run fails
+description: Run a function webhook that sends a PagerDuty event or a Slack message for a failed Runbook execution.
+sidebar:
+  order: 4
+---
+
+Create a function webhook on self-hosted PostgreSQL to send a PagerDuty alert or
+a Slack message when a run fails. The examples subscribe to `execution.completed`
+and filter for `failed`. Successful runs create no delivery or receipt for this
+subscription.
+
+Use a separate `step.blocked` subscription with status `blocked` for early
+warnings. Subscribing to both can send two alerts for the same run because
+they are different events.
+
+1. Enable Functions and attach an eligible native group with the approved Python runtime/environment. Configure one of the managed write connections below and enter the provider credential using the runner vault UI. Start on a PagerDuty test service or a Slack test channel.
+2. Save the selected code as a library file. Use **Test run** with the fixture to check input handling. A failed-run fixture stops at the missing receipt-key check in a draft test. The gateway enforces draft write denial independently. A success fixture returns `{"outputs":{"action":"skipped"}}`. Draft tests do not post to the provider.
+3. Create and confirm the subscription using the CLI or Webhooks form. Trigger a controlled failed run in the selected test scope. Inspect the delivery, invocation and receipt. A confirmed PagerDuty receipt means Events API acceptance. The PagerDuty service's escalation policy controls whether anyone is paged.
+
+### PagerDuty
+
+Create an Events API v2 integration on the PagerDuty service. Store its routing key in a managed API key connection called `pagerduty-events`, with **Write** effect and the managed **JSON body field** auth placement at `/routing_key`. The configuration below describes the connection binding and its request policy. Enter the key in the vault prompt only. A write connection requires a pinned review. [PagerDuty integration and routing key](https://docs.pagerduty.com/developer/events-api-v2-overview)
+
+Save this metadata as `pagerduty.json`. Replace the group and project IDs before creating the connection.
+
+```json
+{
+  "name": "pagerduty-events",
+  "type": "api-key",
+  "label": "write",
+  "groups": [
+    "GROUP_ID"
+  ],
+  "sharing": {
+    "projects": [
+      "PROJECT_ID"
+    ]
+  },
+  "config": {
+    "hosts": [
+      "events.pagerduty.com"
+    ],
+    "auth_placement": {
+      "kind": "json_body",
+      "pointer": "/routing_key",
+      "origin": "https://events.pagerduty.com",
+      "method": "POST",
+      "path": "/v2/enqueue",
+      "response_fields": {
+        "/status": {
+          "type": "string",
+          "max_length": 32
+        },
+        "/dedup_key": {
+          "type": "string",
+          "max_length": 80
+        }
+      }
+    },
+    "request_policy": {
+      "version": 1,
+      "max_requests": 1,
+      "max_requests_per_minute": 30,
+      "routes": [
+        {
+          "id": "trigger",
+          "method": "POST",
+          "path": "/v2/enqueue",
+          "effect": "write",
+          "parameters": {
+            "summary": {
+              "type": "string",
+              "max_length": 200
+            },
+            "dedup_key": {
+              "type": "string",
+              "max_length": 80
+            }
+          },
+          "body": {
+            "routing_key": {
+              "$credential": true
+            },
+            "event_action": "trigger",
+            "dedup_key": {
+              "$parameter": "dedup_key"
+            },
+            "payload": {
+              "severity": "critical",
+              "source": "Runbook",
+              "summary": {
+                "$parameter": "summary"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+```sh
+runbook runner credential create --file pagerduty.json --json
+runbook runner credential set "$CREDENTIAL_ID" key
+```
+
+Use the returned credential ID as `CREDENTIAL_ID`. Enter the key at the vault prompt and approve any requested change to the connection.
+
+Save as `page-oncall.py`. The request body passed to the SDK contains the policy's flat parameters. The generic gateway renders the policy template and fills its credential slot. PagerDuty requires this value in its JSON request body. [PagerDuty Events API](https://docs.pagerduty.com/developer/api/reference/events-v2/send-event/create-v2-event) The stable operation reference is opaque, so hash it into a bounded PagerDuty dedup key. A recovered provider reference bypasses the write and lets the function return its normal typed output.
+
+```python
+"""runbook-function:v1
+inputs:
+  event:
+    type: object
+    required: true
+    properties:
+      id: { type: string, required: true }
+      type: { type: string, required: true }
+      version: { type: integer, required: true }
+      created_at: { type: datetime, required: true }
+      project: { type: string, required: true }
+      execution_id: { type: string, required: true }
+      runbook_id: { type: string, required: true }
+      status: { type: string, required: true }
+      step_run_id: { type: string }
+      runbook_slug: { type: string }
+      runbook_title: { type: string }
+      run_title: { type: string }
+      run_web_url: { type: string }
+      failed_step_path: { type: string }
+      failed_step_title: { type: string }
+      terminal_error_code: { type: string }
+      terminal_error_message: { type: string }
+outputs:
+  action: { type: string, required: true }
+  provider_ref: { type: string }
+connections: [pagerduty-events]
+"""
+import hashlib
+import json
+import sys
+
+import runbook_http
+
+
+def main():
+    request = json.load(sys.stdin)
+    event = request["inputs"]["event"]
+    if event["type"] != "execution.completed" or event["status"] != "failed":
+        print(json.dumps({"outputs": {"action": "skipped"}}))
+        return
+
+    operation = request.get("operation")
+    if not operation:
+        raise SystemExit("A receipt key is required")
+    provider_ref = operation.get("provider_ref")
+    if not provider_ref:
+        digest = hashlib.sha256(operation["reference"].encode("utf-8")).hexdigest()
+        dedup_key = f"runbook-{digest}"
+        response = runbook_http.request(
+            "pagerduty-events",
+            "POST",
+            "https://events.pagerduty.com/v2/enqueue",
+            {"json": {
+                "summary": f"Runbook execution {event['execution_id']} failed",
+                "dedup_key": dedup_key,
+            }},
+        )
+        if response.status != 202 or not response.exchange_id:
+            raise SystemExit("PagerDuty did not accept the event")
+        body = response.json()
+        if body.get("status") != "success" or body.get("dedup_key") != dedup_key:
+            raise SystemExit("PagerDuty event confirmation was invalid")
+        provider_ref = dedup_key
+        runbook_http.record_receipt(response.exchange_id, provider_ref)
+
+    print(json.dumps({"outputs": {"action": "accepted", "provider_ref": provider_ref}}))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+runbook function push ./page-oncall.py --project operations
+runbook webhook create --project operations --name "Page on-call" \
+  --function page-oncall --event execution.completed --status failed --tag production
+```
+
+### Slack variant
+
+Create a Slack app with the bot scope `chat:write`, install it and invite the bot to the chosen channel. Store its token in the Runbook vault under `slack-run-alerts`. Use the existing managed API-key auth header with `Bearer {}`. Replace the example channel ID in the request policy with the channel's ID. The destination is fixed by reviewed configuration. Turn off link and media unfurls and use plain text with Slack markup disabled. [Slack chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/)
+
+Save this metadata as `slack.json`. Replace the group and project IDs before creating the connection.
+
+```json
+{
+  "name": "slack-run-alerts",
+  "type": "api-key",
+  "label": "write",
+  "groups": [
+    "GROUP_ID"
+  ],
+  "sharing": {
+    "projects": [
+      "PROJECT_ID"
+    ]
+  },
+  "config": {
+    "hosts": [
+      "slack.com"
+    ],
+    "header_name": "Authorization",
+    "header_format": "Bearer {}",
+    "request_policy": {
+      "version": 1,
+      "max_requests": 1,
+      "max_requests_per_minute": 30,
+      "routes": [
+        {
+          "id": "post-alert",
+          "method": "POST",
+          "path": "/api/chat.postMessage",
+          "effect": "write",
+          "parameters": {
+            "text": {
+              "type": "string",
+              "max_length": 200
+            }
+          },
+          "body": {
+            "channel": "C0123456789",
+            "text": {
+              "$parameter": "text"
+            },
+            "mrkdwn": false,
+            "unfurl_links": false,
+            "unfurl_media": false
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+```sh
+runbook runner credential create --file slack.json --json
+runbook runner credential set "$CREDENTIAL_ID" key
+```
+
+Use the returned credential ID as `CREDENTIAL_ID`. Enter the key at the vault prompt and approve any requested change to the connection.
+
+Save as `post-run-failure.py`. Slack can report an application error in a 200 response. Confirm only when `ok` is true and Slack returns a channel and message timestamp. A Slack `ok: false`, a lost response, or any provider response that the function cannot verify and confirm after the send fence leaves the receipt as **Outcome unknown**. Check provider evidence and resolve the receipt before sending again. Keep raw provider responses out of logs. [Operation receipts](/operating/receipts/)
+
+```python
+"""runbook-function:v1
+inputs:
+  event:
+    type: object
+    required: true
+    properties:
+      id: { type: string, required: true }
+      type: { type: string, required: true }
+      version: { type: integer, required: true }
+      created_at: { type: datetime, required: true }
+      project: { type: string, required: true }
+      execution_id: { type: string, required: true }
+      runbook_id: { type: string, required: true }
+      status: { type: string, required: true }
+      step_run_id: { type: string }
+      runbook_slug: { type: string }
+      runbook_title: { type: string }
+      run_title: { type: string }
+      run_web_url: { type: string }
+      failed_step_path: { type: string }
+      failed_step_title: { type: string }
+      terminal_error_code: { type: string }
+      terminal_error_message: { type: string }
+outputs:
+  action: { type: string, required: true }
+  provider_ref: { type: string }
+connections: [slack-run-alerts]
+"""
+import json
+import re
+import sys
+
+import runbook_http
+
+
+def main():
+    request = json.load(sys.stdin)
+    event = request["inputs"]["event"]
+    if event["type"] != "execution.completed" or event["status"] != "failed":
+        print(json.dumps({"outputs": {"action": "skipped"}}))
+        return
+
+    operation = request.get("operation")
+    if not operation:
+        raise SystemExit("A receipt key is required")
+    provider_ref = operation.get("provider_ref")
+    if not provider_ref:
+        response = runbook_http.request(
+            "slack-run-alerts",
+            "POST",
+            "https://slack.com/api/chat.postMessage",
+            {"json": {"text": f"Runbook execution {event['execution_id']} failed"}},
+        )
+        if response.status != 200 or not response.exchange_id:
+            raise SystemExit("Slack did not accept the message")
+        body = response.json()
+        channel = body.get("channel")
+        timestamp = body.get("ts")
+        if (body.get("ok") is not True
+                or not isinstance(channel, str)
+                or not re.fullmatch(r"[A-Z0-9]{1,64}", channel)
+                or not isinstance(timestamp, str)
+                or not re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,12}", timestamp)):
+            raise SystemExit("Slack message confirmation was invalid")
+        provider_ref = f"{channel}:{timestamp}"
+        runbook_http.record_receipt(response.exchange_id, provider_ref)
+
+    print(json.dumps({"outputs": {"action": "posted", "provider_ref": provider_ref}}))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+runbook function push ./post-run-failure.py --project operations
+runbook webhook create --project operations --name "Post failed runs to Slack" \
+  --function post-run-failure --event execution.completed --status failed --tag production
+```
+
+### Example review request and projected input
+
+The CLI resolves the function name and prepares the proposed create. Example API payload to `POST /v1/projects/{p}/webhook-targets/function-review`:
+
+```json
+{
+  "operation": "create",
+  "name": "Page on-call",
+  "target": {
+    "kind": "function",
+    "function_name": "page-oncall",
+    "runtime": "python@3.12"
+  },
+  "events": ["execution.completed"],
+  "runbooks": [],
+  "tags": ["production"],
+  "statuses": ["failed"],
+  "read_source_execution": false,
+  "enabled": true
+}
+```
+
+Use this fixture as the library draft test's input map. The process receives it under `inputs`; the runner supplies `operation` separately. In production its reference and any recovery reference come from the receipt gate.
+
+```json
+{
+  "event": {
+    "id": "evt_01JD2XF0H2K4M6P8R0T2V4X6Z8",
+    "type": "execution.completed",
+    "version": 1,
+    "created_at": "2026-12-07T13:00:00Z",
+    "project": "prj_01JC0000000000000000000001",
+    "execution_id": "exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7",
+    "runbook_id": "rb_01JC9Z0000000000000000000A",
+    "status": "failed",
+    "runbook_slug": "verify-api",
+    "runbook_title": "Verify API",
+    "run_title": "Verify production API",
+    "run_web_url": "https://runbooks.example.com/x/exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7",
+    "failed_step_path": "check-health",
+    "failed_step_title": "Check API health",
+    "terminal_error_code": "health_check_failed",
+    "terminal_error_message": "The health check did not pass."
+  }
+}
+```
+
+### Read more about the failed run
+
+The alert examples only need the event fields. Add `--read-source-execution` and confirm that permission in the browser when a function also needs the underlying step or output data. Use the SDK to read the authorized source. The URL is for opening the run in a browser. For example, in a function that only needs the JSON report:
+
+```python
+import runbook_http
+
+report = runbook_http.source_execution_report()
+```
+
+If the report is larger than one response page, the helper loads further pages within the claim and its size limit. If the authorized report changes during pagination, it returns `function.source_read_changed`. Treat report fields as untrusted and select only what the destination is approved to receive. Avoid forwarding entire reports to PagerDuty or Slack by default.

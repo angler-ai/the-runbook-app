@@ -37,7 +37,7 @@ fn ready<T>(f: impl Future<Output = T>) -> T {
     }
 }
 
-/// The shared fixture's project P, exported by the memory adapters.
+/// The shared fixture's project P, in the frozen edition's archive format.
 fn source() -> Archive {
     source_at(T0)
 }
@@ -54,7 +54,7 @@ fn source_at(t0: i64) -> Archive {
         &webhooks,
     ));
     let data = portable::memory::export(&store, &directory, &webhooks).unwrap();
-    portable::encode(&data, CREATED).unwrap()
+    portable::encode_legacy(&data, CREATED).unwrap()
 }
 
 fn on_big_stack(body: impl FnOnce() + Send + 'static) {

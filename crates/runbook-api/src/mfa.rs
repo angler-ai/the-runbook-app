@@ -192,7 +192,7 @@ async fn bearer_gate<B: Backends>(backends: &B, r: &mut Request) -> Option<Respo
             let role = snapshot.users.get(user_id).filter(|user| user.active)?.role;
             snapshot.security.require_mfa.applies_to(role)
         }
-        CredentialPrincipal::Service { .. } => {
+        CredentialPrincipal::Service { .. } | CredentialPrincipal::GitSync { .. } => {
             snapshot.security.require_mfa != runbook_core::directory::MfaRequirement::Off
         }
     };

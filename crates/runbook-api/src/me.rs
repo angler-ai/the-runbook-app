@@ -126,8 +126,8 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
     }
 }
 
-/// Any live personal or service credential may read its own identity;
-/// scopes are reported, not required, here.
+/// Any live personal, service or Git sync credential may read its own
+/// identity; scopes are reported, not required, here.
 pub(crate) async fn authenticate<B: Backends>(
     credentials: &B::Credentials,
     directory: &B::Directory,
@@ -139,8 +139,10 @@ pub(crate) async fn authenticate<B: Backends>(
         .await
         .map_err(|e| e.status())?;
     let now = directory.current_time_ms().await.map_err(|_| unavailable)?;
-    if !matches!(record.kind, TokenKind::Personal | TokenKind::Service)
-        || record.validate().is_err()
+    if !matches!(
+        record.kind,
+        TokenKind::Personal | TokenKind::Service | TokenKind::GitSync
+    ) || record.validate().is_err()
         || record.revoked_at.is_some()
         || record.expires_at.is_some_and(|t| t <= now)
     {
@@ -200,7 +202,9 @@ async fn dispatch<B: Backends>(
                         teams,
                     )
                 }
-                CredentialPrincipal::Service { .. } => (None, None, Vec::new()),
+                CredentialPrincipal::Service { .. } | CredentialPrincipal::GitSync { .. } => {
+                    (None, None, Vec::new())
+                }
             };
             let actor_kind = match &record.principal {
                 CredentialPrincipal::User {
@@ -211,7 +215,7 @@ async fn dispatch<B: Backends>(
                     actor: runbook_core::credentials::ActorKind::Agent,
                     ..
                 } => Some("agent".to_owned()),
-                CredentialPrincipal::Service { .. } => None,
+                CredentialPrincipal::Service { .. } | CredentialPrincipal::GitSync { .. } => None,
             };
             credentials
                 .touch_last_used(&record.org_id, &record.id, now)
@@ -231,6 +235,7 @@ async fn dispatch<B: Backends>(
                         _ if r.is_session() => "session".into(),
                         TokenKind::Personal => "personal".into(),
                         TokenKind::Service => "service".into(),
+                        TokenKind::GitSync => "git_sync".into(),
                         TokenKind::Execution => "execution".into(),
                         TokenKind::Refresh => "refresh".into(),
                     },

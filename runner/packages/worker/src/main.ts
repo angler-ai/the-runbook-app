@@ -15,7 +15,7 @@ export async function main(): Promise<void> {
   if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 1000) throw new Error('invalid RUNNER_CAPACITY');
   const log = createLogger('worker', { runner_id: config.runnerId, group_id: config.groupId });
   const clients = workerClients(config, fetch, true);
-  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, runnerIds: [config.runnerId!] });
+  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: [config.runnerId!] });
   const image = required(process.env.RUNNER_SANDBOX_IMAGE, 'RUNNER_SANDBOX_IMAGE');
   const redaction = await loadRedaction();
   const installId = required(process.env.RUNNER_INSTALL_ID, 'RUNNER_INSTALL_ID');
@@ -31,7 +31,13 @@ export async function main(): Promise<void> {
       return finished;
     })), () => log.error('worker admission or teardown failed'));
   const server = createJsonServer({ log, decisionSupport: true,
-    functionCapabilities: (signal) => clients.request('sandbox-ctl', '/internal/functions/capabilities', { method: 'GET', signal }),
+    functionCapabilities: async (signal) => {
+      const [sandbox, vault] = await Promise.all([
+        clients.request<Record<string, unknown>>('sandbox-ctl', '/internal/functions/capabilities', { method: 'GET', signal }),
+        clients.request<{ json_body_auth: boolean }>('vault', '/internal/functions/capabilities', { method: 'GET', signal }).catch(() => undefined),
+      ]);
+      return { ...sandbox, ...(config.corePublicUrl && { invocation_protocol_version: 1 }), ...(vault?.json_body_auth && { json_body_auth: true }) };
+    },
     inboundTokens: config.inboundTokens, routes: [{
     method: 'POST', path: '/internal/wake', callers: ['api'],
     async handle() {

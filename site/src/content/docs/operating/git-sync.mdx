@@ -43,6 +43,64 @@ A byte-identical folder can record a Git position without creating a review.
 `runbook sync pull runbooks/app --project app` exports the published catalog.
 CI can submit from any Git host. Outbound proposals currently use GitHub Actions.
 
+## Mirror the app to Git
+
+If the app is your source of truth, mirror it to Git instead of publishing from Git. Create a read-only Git sync token in **Organization Settings → Tokens → New Git sync token**, or from the CLI:
+
+```sh
+runbook token create --kind git-sync --name "Git mirror (CI)" --all-projects --expires-in 180d
+```
+
+Store it as the repository secret `RUNBOOK_TOKEN`. The token can only read runbooks, functions and skills in its projects and run dry-run checks. It cannot publish, start runs, or change anything, and it always expires (180 days by default, at most one year).
+
+Run this hourly. It pulls every project into a clean `runbooks/` folder, including each runbook's pinned function files and skill folders, then commits to a `runbooks` branch only when something changed:
+
+```yaml
+name: Mirror runbooks
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  RUNBOOK_HOST: ${{ vars.RUNBOOK_HOST }}
+  RUNBOOK_TOKEN: ${{ secrets.RUNBOOK_TOKEN }}
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: runbooks
+          fetch-depth: 1
+      - name: Pull the mirror
+        shell: bash
+        run: |
+          export RUNBOOK_INSTALL_DIR="$RUNNER_TEMP/runbook-bin"
+          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v0.2.6/install.sh" | sh
+          mkdir -p "$RUNNER_TEMP/mirror"
+          "$RUNBOOK_INSTALL_DIR/runbook" sync pull "$RUNNER_TEMP/mirror" --each-project
+          rsync -a --delete "$RUNNER_TEMP/mirror/" runbooks/
+      - name: Commit when changed
+        shell: bash
+        run: |
+          git config user.name "runbook-mirror"
+          git config user.email "runbook-mirror@users.noreply.github.com"
+          git add -A runbooks/
+          if git diff --cached --quiet; then
+            echo "Mirror is current."
+          else
+            git commit -m "Mirror runbooks from the app"
+            git push origin runbooks
+          fi
+```
+
+Use a branch that is not protected, such as `runbooks`. The mirror is program output, not a change anyone reviews, so it should not need pull request approvals or status checks, and hourly automated commits would fight branch protection rules. Protect `main` as usual and treat the `runbooks` branch as a read-only snapshot: edits pushed there by hand are overwritten by the next mirror run and never flow back into the app. Runbooks an author archives in the app disappear from the mirror; projects the token does not cover are skipped. Pull locally with `runbook sync pull <folder> --each-project --prune` when you want stale files deleted from a long-lived checkout.
+
 On PostgreSQL, a function-bearing batch always needs review by a project function
 publisher. You can stage the batch before a runner is attached. After resolving
 the publication blockers, submit the same commit with

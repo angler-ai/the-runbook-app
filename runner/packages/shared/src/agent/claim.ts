@@ -43,7 +43,7 @@ export interface ClaimDependencies {
 
 function staleClaim(error: unknown) {
   const { code } = (error ?? {}) as { code?: string };
-  return ['claim.stale_generation', 'claim.not_found', 'grant.claim_moved', 'grant.lease_expired'].includes(code ?? '');
+  return ['claim.stale_generation', 'claim.not_found', 'grant.claim_moved', 'grant.lease_expired', 'function.invocation_stale'].includes(code ?? '');
 }
 
 export async function runClaim(item: Admission, deps: ClaimDependencies, shutdown: AbortSignal): Promise<boolean> {

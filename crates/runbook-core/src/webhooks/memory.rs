@@ -143,6 +143,7 @@ impl WebhookStore for MemoryWebhooks {
                     if existing.revision != subscription.revision {
                         return Err(StoreError::InvalidBatch("webhooks.conflict"));
                     }
+                    subscription.revise_target(existing, self.clock.get())?;
                 }
                 _ => return Err(StoreError::NotFound),
             }
@@ -251,7 +252,10 @@ impl WebhookStore for MemoryWebhooks {
             {
                 return Err(StoreError::NotFound);
             }
-            if delivery.redelivery_of.is_none() || db.deliveries.contains_key(&delivery.id) {
+            if delivery.redelivery_of.is_none()
+                || delivery.function_generation.is_some()
+                || db.deliveries.contains_key(&delivery.id)
+            {
                 return Err(StoreError::InvalidBatch("webhooks.duplicate"));
             }
             put_replay(db, scope, replay)?;
@@ -296,6 +300,7 @@ impl WebhookStore for MemoryWebhooks {
                 .iter()
                 .filter(|(_, d)| {
                     d.scope == *scope
+                        && d.record.function_generation.is_none()
                         && d.record.state == DeliveryState::Pending
                         && d.record.next_attempt_at_ms.is_some_and(|t| t <= now)
                         && d.lease_deadline_at_ms.is_none_or(|t| t <= now)

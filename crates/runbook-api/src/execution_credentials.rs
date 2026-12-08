@@ -256,6 +256,7 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value)
         Principal::Human { user_id } => format!("human:{user_id}"),
         Principal::Agent { sponsor } => format!("agent:{sponsor}"),
         Principal::Service { token_id, .. } => format!("service:{token_id}"),
+        Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
     };
     let replay = crate::actor_requests::post_identity(r, &key)?;
     // D20 identity is checked before decoding a changed body. Core repeats this

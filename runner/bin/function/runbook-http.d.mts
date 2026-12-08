@@ -5,6 +5,7 @@ export interface RequestOptions {
   headers?: Record<string, string | string[]>;
   body?: string | Uint8Array;
   json?: unknown;
+  auth_placeholder?: string;
 }
 export interface Response {
   status: number;
@@ -15,3 +16,6 @@ export interface Response {
 }
 export function request(connection: string, method: string, url: string, options?: RequestOptions): Promise<Response>;
 export function record_receipt(exchange_id: string, provider_ref: string): Promise<void>;
+export function credentialPlaceholder(connection: string): Promise<string>;
+export function sourceExecution(): Promise<unknown>;
+export function sourceExecutionReport(): Promise<unknown>;

@@ -45,7 +45,12 @@ export async function vaultDispatch(config: Config, operation: string, capabilit
     headers: { authorization: `Bearer ${config.outboundTokens.vault}`, 'content-type': 'application/json' },
     body: JSON.stringify({ ...input, capability }),
   });
-  if (!res.ok) throw new HttpError(res.status >= 500 ? 503 : 403, 'egress.denied', 'gateway authority unavailable');
+  if (!res.ok) {
+    if (operation === 'source-execution' && res.status === 409) {
+      throw new HttpError(409, 'function.source_read_changed', 'Source execution changed during pagination');
+    }
+    throw new HttpError(res.status >= 500 ? 503 : 403, 'egress.denied', 'gateway authority unavailable');
+  }
   return res.status === 204 ? undefined : await res.json() as unknown;
 }
 
@@ -119,6 +124,9 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
     async handle({ body }) {
       const { id, claims, capability, listenHost, variables: requested, functionEgress } = await authenticate(body);
       const context = gatewayClaim(claims);
+      if (context.function?.purpose.kind === 'invocation' && !config.corePublicUrl) {
+        throw new HttpError(503, 'egress.public_core_required', 'function invocations require RUNNER_CORE_PUBLIC_URL');
+      }
       const variables = listenerVariables(requested);
       let environmentRules: HostRules | undefined;
       if (context.function) {
@@ -156,8 +164,11 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
         }
         const entry = { capability };
         const options = {
-          claims, store, layers: [], environmentRules, rates, policy: () => policy(entry.capability), variables,
+          claims, store, layers: [], environmentRules, rates, controlPlaneHosts: new Set([config.coreUrl, config.corePublicUrl, claims.iss]
+            .filter((url): url is string => !!url).map((url) => new URL(url).hostname)), policy: () => policy(entry.capability), variables,
           live: async () => { await vaultDispatch(config, 'check', entry.capability); },
+          sourceRead: context.function?.purpose.kind === 'invocation' ? async (_claims: unknown, action: 'detail' | 'report', continuation?: string) =>
+            await vaultDispatch(config, 'source-execution', entry.capability, { action, continuation }) as { data_base64: string; continuation?: string } : undefined,
           googleToken: (release: MaterialPush) => mintGoogleToken(config, entry.capability, release),
           receiptFence: {
             async begin(input) {

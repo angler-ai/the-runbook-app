@@ -323,6 +323,25 @@ impl FunctionStore for MemoryExecutionStore {
             .and_then(|data| data.find(pin).and_then(|_| data.blobs.get(&pin.digest)))
             .cloned())
     }
+    async fn function_version_by_id(
+        &self,
+        function_id: &str,
+        version: u32,
+    ) -> Result<Option<FunctionVersion>, StoreError> {
+        Ok(self
+            .database
+            .borrow()
+            .catalog
+            .functions
+            .get(&self.scope)
+            .and_then(|data| {
+                data.library
+                    .values()
+                    .filter_map(|versions| versions.get(&version))
+                    .find(|v| v.entry.version.function_id == function_id)
+                    .cloned()
+            }))
+    }
     async fn function_usage(&self, id: &str) -> Result<Vec<FunctionUsage>, StoreError> {
         let mut usage: Vec<_> = self
             .database
@@ -398,6 +417,15 @@ impl FunctionStore for super::memory_git::MemoryAuthoringCatalog {
         pin: &FunctionVersionPin,
     ) -> Result<Option<String>, StoreError> {
         self.store.function_source(pin).await
+    }
+    async fn function_version_by_id(
+        &self,
+        function_id: &str,
+        version: u32,
+    ) -> Result<Option<FunctionVersion>, StoreError> {
+        self.store
+            .function_version_by_id(function_id, version)
+            .await
     }
     async fn function_usage(&self, id: &str) -> Result<Vec<FunctionUsage>, StoreError> {
         self.store.function_usage(id).await

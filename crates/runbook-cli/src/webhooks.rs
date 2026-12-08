@@ -6,7 +6,7 @@
 //! `rotate-secret` only; a replay of either is `409
 //! webhooks.secret_already_issued` and prints nothing secret.
 use crate::agent::Env;
-use crate::api::ApiClient;
+use crate::api::{ApiClient, ApiError, Request};
 use crate::cliutil::{
     Exit, OK, api_failed, client, idempotency_key, parse_id, print_json, text, usage,
 };
@@ -23,7 +23,10 @@ pub enum WebhookCommands {
     List(ListArgs),
     #[command(about = "Show one subscription (never its secret)")]
     Get(TargetArgs),
-    #[command(about = "Create a subscription (prints its signing secret once)")]
+    #[command(
+        about = "Create a URL subscription or request function review",
+        disable_version_flag = true
+    )]
     Create(CreateArgs),
     #[command(about = "Update a subscription; omitted options are unchanged")]
     Update(UpdateArgs),
@@ -60,14 +63,45 @@ pub struct ListArgs {
 pub struct CreateArgs {
     #[command(flatten)]
     pub project: ProjectArg,
-    #[arg(long, help = "HTTPS endpoint")]
-    pub url: String,
+    #[arg(
+        long,
+        required_unless_present = "function",
+        conflicts_with = "function",
+        help = "HTTPS endpoint"
+    )]
+    pub url: Option<String>,
+    #[arg(
+        long,
+        required_unless_present = "url",
+        help = "Project function to review"
+    )]
+    pub function: Option<String>,
+    #[arg(long = "version", requires = "function", value_parser = clap::value_parser!(u32).range(1..))]
+    pub function_version: Option<u32>,
+    #[arg(long, requires = "function")]
+    pub runtime: Option<String>,
+    #[arg(long, requires = "function")]
+    pub environment: Option<String>,
+    #[arg(
+        long,
+        requires = "function",
+        help = "Allow the function to read the source execution"
+    )]
+    pub read_source_execution: bool,
+    #[arg(
+        long,
+        requires = "function",
+        help = "Print the review URL without opening a browser"
+    )]
+    pub no_browser: bool,
     #[arg(
         long = "event",
         required = true,
         help = "Event type, or * for all (repeat for each)"
     )]
     pub events: Vec<String>,
+    #[arg(long = "status", help = "Match these source event statuses (repeat)")]
+    pub statuses: Vec<String>,
     #[arg(long, help = "Subscription name (default: the URL)")]
     pub name: Option<String>,
     #[arg(long = "runbook", help = "Only events of this runbook (rb_…; repeat)")]
@@ -94,6 +128,14 @@ pub struct UpdateArgs {
     pub url: Option<String>,
     #[arg(long = "event", help = "Replace the event types (repeat)")]
     pub events: Vec<String>,
+    #[arg(long = "status", help = "Replace the source status filter (repeat)")]
+    pub statuses: Vec<String>,
+    #[arg(
+        long,
+        conflicts_with = "statuses",
+        help = "Remove the source status filter"
+    )]
+    pub clear_status: bool,
     #[arg(long = "runbook", help = "Replace the runbook filter (rb_…; repeat)")]
     pub runbooks: Vec<String>,
     #[arg(
@@ -118,6 +160,18 @@ pub struct UpdateArgs {
     pub enable: bool,
     #[arg(long, help = "Disable")]
     pub disable: bool,
+    #[arg(long, help = "Review the latest version of the pinned function")]
+    pub update_available: bool,
+    #[arg(
+        long,
+        conflicts_with = "deny_source_execution",
+        help = "Allow source execution reads"
+    )]
+    pub read_source_execution: bool,
+    #[arg(long, help = "Remove permission to read the source execution")]
+    pub deny_source_execution: bool,
+    #[arg(long, help = "Print the review URL without opening a browser")]
+    pub no_browser: bool,
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
 }
@@ -178,6 +232,8 @@ pub struct RedeliverArgs {
     pub project: ProjectArg,
     #[arg(long = "idempotency-key", help = "Idempotency key")]
     pub idempotency_key: Option<String>,
+    #[arg(long, help = "Print the review URL without opening a browser")]
+    pub no_browser: bool,
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
 }
@@ -200,6 +256,67 @@ pub fn handle_webhook(env: &Env, command: WebhookCommands) -> i32 {
 fn base(project: &ProjectArg) -> Exit<String> {
     crate::selector::validate_project_ref(&project.project).map_err(usage)?;
     Ok(format!("/v1/projects/{}/webhooks", project.project))
+}
+
+pub(crate) fn function_webhook_capability(client: &ApiClient) -> Exit<bool> {
+    match client.get_json("/v1/meta") {
+        Ok(meta) => Ok(meta["capabilities"]["function_webhook_targets"] == true),
+        Err(ApiError::Problem {
+            status: 404 | 405 | 501,
+            ..
+        }) => Ok(false),
+        Err(error) => Err(api_failed(error)),
+    }
+}
+
+fn read_base(client: &ApiClient, project: &ProjectArg) -> Exit<String> {
+    let path = base(project)?;
+    if function_webhook_capability(client)? {
+        Ok(format!("/v1/projects/{}/webhook-targets", project.project))
+    } else {
+        Ok(path)
+    }
+}
+
+fn function_target(
+    client: &ApiClient,
+    project: &ProjectArg,
+    id: &str,
+) -> Exit<Option<(String, Value, String)>> {
+    let root = read_base(client, project)?;
+    if !root.ends_with("/webhook-targets") {
+        return Ok(None);
+    }
+    let path = format!("{root}/{id}");
+    let target = client.get_json(&path).map_err(api_failed)?;
+    if target["kind"] != "function" {
+        return Ok(None);
+    }
+    let revision = target["revision"]
+        .as_u64()
+        .ok_or_else(|| usage("invalid webhook revision"))?;
+    Ok(Some((root, target, format!("\"webhook-{revision}\""))))
+}
+
+fn conditional(
+    client: &ApiClient,
+    method: &str,
+    path: &str,
+    etag: &str,
+    key: &str,
+    body: Option<&Value>,
+) -> Exit<Value> {
+    Ok(client
+        .send(&Request {
+            method,
+            path,
+            body,
+            if_match: Some(etag),
+            idempotency_key: Some(key),
+            ..Default::default()
+        })
+        .map_err(api_failed)?
+        .body)
 }
 
 fn runbook_ids(given: &[String]) -> Exit<Vec<String>> {
@@ -249,8 +366,9 @@ fn print_delivery(json_out: bool, verb: &str, delivery: &Value) -> Exit<i32> {
 }
 
 fn list(env: &Env, a: ListArgs) -> Exit<i32> {
-    let path = base(&a.project)?;
-    let page = client(env)?.get_json(&path).map_err(api_failed)?;
+    let client = client(env)?;
+    let path = read_base(&client, &a.project)?;
+    let page = client.get_json(&path).map_err(api_failed)?;
     if a.json {
         print_json(&page);
         return Ok(OK);
@@ -271,7 +389,10 @@ fn list(env: &Env, a: ListArgs) -> Exit<i32> {
             "{}  {state}  {}  {}  {}",
             text(w, "id"),
             text(w, "name"),
-            text(w, "url"),
+            w["url"]
+                .as_str()
+                .or_else(|| w["function_name"].as_str())
+                .unwrap_or(""),
             events.join(",")
         );
     }
@@ -280,8 +401,9 @@ fn list(env: &Env, a: ListArgs) -> Exit<i32> {
 
 fn get(env: &Env, a: TargetArgs) -> Exit<i32> {
     let id = parse_id::<WebhookId>(&a.id, "webhook")?;
-    let path = format!("{}/{id}", base(&a.project)?);
-    let view = client(env)?.get_json(&path).map_err(api_failed)?;
+    let client = client(env)?;
+    let path = format!("{}/{id}", read_base(&client, &a.project)?);
+    let view = client.get_json(&path).map_err(api_failed)?;
     if a.json {
         print_json(&view);
         return Ok(OK);
@@ -301,7 +423,10 @@ fn get(env: &Env, a: TargetArgs) -> Exit<i32> {
         "{}  {state}  {}  {}  {}",
         text(&view, "id"),
         text(&view, "name"),
-        text(&view, "url"),
+        view["url"]
+            .as_str()
+            .or_else(|| view["function_name"].as_str())
+            .unwrap_or(""),
         events.join(",")
     );
     Ok(OK)
@@ -310,22 +435,82 @@ fn get(env: &Env, a: TargetArgs) -> Exit<i32> {
 fn create(env: &Env, a: CreateArgs) -> Exit<i32> {
     let path = base(&a.project)?;
     let runbooks = runbook_ids(&a.runbooks)?;
+    let label = a
+        .url
+        .as_ref()
+        .or(a.function.as_ref())
+        .ok_or_else(|| usage("select a webhook target"))?;
     let name = a
         .name
-        .clone()
-        .unwrap_or_else(|| a.url.chars().take(NAME_MAX).collect());
-    let body = json!({
-        "name": name,
-        "url": a.url,
-        "events": a.events,
-        "runbooks": runbooks,
-        "tags": a.tags,
-        "enabled": !a.disabled,
+        .unwrap_or_else(|| label.chars().take(NAME_MAX).collect());
+    let mut body = json!({
+        "name": name, "events": a.events, "runbooks": runbooks, "tags": a.tags, "enabled": !a.disabled,
     });
+    if !a.statuses.is_empty() {
+        body["statuses"] = json!(a.statuses);
+    }
     let client = client(env)?;
     let key = idempotency_key(&a.idempotency_key)?;
+    if let Some(function) = a.function {
+        if !function_webhook_capability(&client)? {
+            return Err(usage(
+                "This server does not support function webhook targets",
+            ));
+        }
+        body["function_name"] = json!(function);
+        body["version"] = json!(a.function_version);
+        body["runtime"] = json!(a.runtime);
+        body["environment"] = json!(a.environment);
+        body["read_source_execution"] = json!(a.read_source_execution);
+        let path = format!(
+            "/v1/projects/{}/webhook-targets/function-review",
+            a.project.project
+        );
+        let prepared = client.post_json(&path, &key, &body).map_err(api_failed)?;
+        let applied = wait_for_review(&client, &path, &prepared, a.no_browser)?;
+        return print_view(a.json, "created", &applied);
+    }
+    body["url"] = json!(a.url);
     let created = client.post_json(&path, &key, &body).map_err(api_failed)?;
     print_secret_view(a.json, "created", &created)
+}
+
+fn wait_for_review(
+    client: &ApiClient,
+    path: &str,
+    prepared: &Value,
+    no_browser: bool,
+) -> Exit<Value> {
+    let id = prepared["id"]
+        .as_str()
+        .filter(|id| {
+            id.starts_with("whrev_")
+                && id.len() == 32
+                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+        .ok_or_else(|| usage("invalid function review ID"))?;
+    let verification = prepared["verification_path"]
+        .as_str()
+        .filter(|path| path.starts_with("/p/") && !path.contains('\\'))
+        .ok_or_else(|| usage("invalid function review URL"))?;
+    let url = format!("{}{}", client.host.trim_end_matches('/'), verification);
+    let url = crate::auth::browser_target_url(&client.host, &url, &url)
+        .ok_or_else(|| usage("invalid function review URL"))?;
+    eprintln!("Review the webhook target in your browser: {url}");
+    if !no_browser {
+        crate::auth::try_open_browser(url);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15 * 60);
+    while std::time::Instant::now() < deadline {
+        let state = client
+            .get_json(&format!("{path}/{id}"))
+            .map_err(api_failed)?;
+        if !state["applied"].is_null() {
+            return Ok(state["applied"].clone());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    Err(usage("The review expired before confirmation"))
 }
 
 fn update(env: &Env, a: UpdateArgs) -> Exit<i32> {
@@ -341,6 +526,9 @@ fn update(env: &Env, a: UpdateArgs) -> Exit<i32> {
     if !a.events.is_empty() {
         body.insert("events".into(), json!(a.events));
     }
+    if !a.statuses.is_empty() || a.clear_status {
+        body.insert("statuses".into(), json!(a.statuses));
+    }
     if !a.runbooks.is_empty() || a.clear_runbooks {
         body.insert("runbooks".into(), json!(runbook_ids(&a.runbooks)?));
     }
@@ -350,12 +538,60 @@ fn update(env: &Env, a: UpdateArgs) -> Exit<i32> {
     if a.enable || a.disable {
         body.insert("enabled".into(), json!(a.enable));
     }
-    if body.is_empty() {
+    let client = client(env)?;
+    let key = crate::session::random_hex().map_err(usage)?;
+    let change_authority = a.update_available || a.read_source_execution || a.deny_source_execution;
+    if body.is_empty() && !change_authority {
         return Err(usage("nothing to update"));
     }
-    let client = client(env)?;
-    // PATCH needs no Idempotency-Key here; the API ignores one.
-    let key = crate::session::random_hex().map_err(usage)?;
+    if let Some((root, target, etag)) = function_target(&client, &a.project, &id)? {
+        if a.url.is_some() {
+            return Err(usage("A function webhook cannot be changed to a URL"));
+        }
+        if !a.enable
+            && !change_authority
+            && body
+                .keys()
+                .all(|key| matches!(key.as_str(), "name" | "enabled"))
+        {
+            let view = conditional(
+                &client,
+                "PATCH",
+                &format!("{root}/{id}"),
+                &etag,
+                &key,
+                Some(&Value::Object(body)),
+            )?;
+            return print_view(a.json, "updated", &view);
+        }
+        let mut request = json!({
+            "subscription_id": id,
+            "name": target["name"],
+            "function_name": target["function_name"],
+            "version": if a.update_available { Value::Null } else { target["version"]["version"].clone() },
+            "runtime": target["execution"]["environment"]["profile"],
+            "environment": target["execution"]["environment_name"],
+            "events": target["events"],
+            "statuses": target["statuses"],
+            "runbooks": target["runbooks"],
+            "tags": target["tags"],
+            "read_source_execution": if a.read_source_execution || a.deny_source_execution {
+                a.read_source_execution
+            } else { target["read_source_execution"] == true },
+            "enabled": target["enabled"],
+        });
+        request
+            .as_object_mut()
+            .expect("review request is a JSON object")
+            .extend(body);
+        let path = format!("{root}/function-review");
+        let prepared = conditional(&client, "POST", &path, &etag, &key, Some(&request))?;
+        let view = wait_for_review(&client, &path, &prepared, a.no_browser)?;
+        return print_view(a.json, "updated", &view);
+    }
+    if change_authority {
+        return Err(usage("These options require a function webhook target"));
+    }
     let view = client
         .patch_json(&path, &key, &Value::Object(body))
         .map_err(api_failed)?;
@@ -365,7 +601,20 @@ fn update(env: &Env, a: UpdateArgs) -> Exit<i32> {
 fn delete(env: &Env, a: TargetArgs) -> Exit<i32> {
     let id = parse_id::<WebhookId>(&a.id, "webhook")?;
     let path = format!("{}/{id}", base(&a.project)?);
-    client(env)?.delete(&path).map_err(api_failed)?;
+    let client = client(env)?;
+    if let Some((root, _, etag)) = function_target(&client, &a.project, &id)? {
+        let key = crate::session::random_hex().map_err(usage)?;
+        conditional(
+            &client,
+            "DELETE",
+            &format!("{root}/{id}"),
+            &etag,
+            &key,
+            None,
+        )?;
+    } else {
+        client.delete(&path).map_err(api_failed)?;
+    }
     if a.json {
         print_json(&json!({"deleted": true, "id": id}));
     } else {
@@ -388,7 +637,8 @@ fn test(env: &Env, a: PostTargetArgs) -> Exit<i32> {
 
 fn deliveries(env: &Env, a: DeliveriesArgs) -> Exit<i32> {
     let id = parse_id::<WebhookId>(&a.id, "webhook")?;
-    let path = format!("{}/{id}/deliveries", base(&a.project)?);
+    let client = client(env)?;
+    let path = format!("{}/{id}/deliveries", read_base(&client, &a.project)?);
     let limit = a.limit.map(|l| l.to_string());
     let mut query: Vec<(&str, &str)> = vec![];
     if let Some(limit) = &limit {
@@ -398,11 +648,9 @@ fn deliveries(env: &Env, a: DeliveriesArgs) -> Exit<i32> {
         query.push(("cursor", cursor));
     }
     let page = if a.all {
-        json!({ "items": crate::cliutil::list_all_query(&client(env)?, &path, &[("limit", "100")])? })
+        json!({ "items": crate::cliutil::list_all_query(&client, &path, &[("limit", "100")])? })
     } else {
-        client(env)?
-            .get_json_query(&path, &query)
-            .map_err(api_failed)?
+        client.get_json_query(&path, &query).map_err(api_failed)?
     };
     if a.json {
         print_json(&page);
@@ -431,7 +679,20 @@ fn redeliver(env: &Env, a: RedeliverArgs) -> Exit<i32> {
         "{}/{webhook}/deliveries/{delivery}/redeliver",
         base(&a.project)?
     );
-    let queued = post_empty(&client(env)?, &path, &a.idempotency_key)?;
+    let client = client(env)?;
+    if let Some((root, _, etag)) = function_target(&client, &a.project, &webhook)? {
+        let key = idempotency_key(&a.idempotency_key)?;
+        let path = format!("{root}/{webhook}/deliveries/{delivery}/redeliver");
+        let prepared = conditional(&client, "POST", &path, &etag, &key, None)?;
+        let queued = wait_for_review(
+            &client,
+            &format!("{root}/function-review"),
+            &prepared,
+            a.no_browser,
+        )?;
+        return print_delivery(a.json, "queued", &queued);
+    }
+    let queued = post_empty(&client, &path, &a.idempotency_key)?;
     print_delivery(a.json, "queued", &queued)
 }
 

@@ -47,7 +47,7 @@ locals {
     role => "http://${var.name_prefix}runner-${role}.${local.runner_namespace_name}.svc.cluster.local:${ports.peer}"
     if contains(keys(ports), "peer")
   }
-  runner_core_env = var.ingress_enabled ? {} : { RUNNER_INSECURE_CORE_HTTP = "true" }
+  runner_core_env = var.ingress_enabled ? { RUNNER_CORE_PUBLIC_URL = local.core_origin } : { RUNNER_INSECURE_CORE_HTTP = "true" }
   runner_common_env = {
     CORE_URL                      = local.core_origin
     RUNNER_INSECURE_INTERNAL_HTTP = "true"

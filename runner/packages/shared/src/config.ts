@@ -37,6 +37,7 @@ export interface Config {
   /** The org this control plane serves (api, vault). */
   orgId?: string;
   coreUrl?: string;
+  corePublicUrl?: string;
   vaultCoreUrl?: string;
   /** The core token this process presents: directory (api), claim (worker), release (vault). */
   coreToken?: string;
@@ -282,6 +283,7 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
   }
   if (spec.orgId) config.orgId = need('RUNNER_ORG_ID');
   config.coreUrl = url('CORE_URL', true, coreSchemes);
+  config.corePublicUrl = url('RUNNER_CORE_PUBLIC_URL', false, coreSchemes);
   if (role === 'vault') config.vaultCoreUrl = url('RUNNER_VAULT_CORE_URL', false, internalSchemes);
   else forbid('RUNNER_VAULT_CORE_URL', 'this private core link belongs to the vault');
   if (spec.core?.token) config.coreToken = secret(spec.core.token);

@@ -813,7 +813,7 @@ async fn undo<D: D1, O: Objects, B: ObjectBucket>(
 /// Encode `data` as the archive's files in one ZIP (the operator route's
 /// transport), with `created_at_ms` in the manifest.
 pub fn to_zip(data: &ProjectData, created_at_ms: i64) -> Result<Vec<u8>, PortableError> {
-    let archive = portable::encode(data, created_at_ms)?;
+    let archive = portable::encode_legacy(data, created_at_ms)?;
     let entries: Vec<(String, Vec<u8>)> = archive.files.into_iter().collect();
     runbook_core::archives::zip::write(&entries, 0).map_err(store)
 }

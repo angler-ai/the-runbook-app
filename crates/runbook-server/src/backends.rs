@@ -210,6 +210,214 @@ impl Backends for PostgresBackends {
         ))
     }
 
+    async fn find_invocation(
+        &self,
+        _org: &runbook_model::OrganizationId,
+        _id: &str,
+    ) -> Result<Option<runbook_core::webhooks::FunctionInvocation>, StoreError> {
+        self.webhooks().lookup_invocation(_org, _id).await
+    }
+
+    async fn due_invocations(
+        &self,
+        org: &runbook_model::OrganizationId,
+        projects: &[String],
+        group: &str,
+    ) -> Result<Vec<(runbook_core::webhooks::FunctionInvocation, i64)>, StoreError> {
+        self.webhooks()
+            .ready_invocations(org, projects, group)
+            .await
+    }
+
+    async fn claim_invocation(
+        &self,
+        _invocation: &runbook_core::webhooks::FunctionInvocation,
+        _worker: &runbook_model::RunnerId,
+        _claim_id: &runbook_model::ClaimId,
+    ) -> Result<runbook_core::webhooks::InvocationClaim, StoreError> {
+        self.webhooks()
+            .claim_invocation(_invocation, _worker, _claim_id)
+            .await
+    }
+
+    async fn live_invocation(
+        &self,
+        _invocation: &runbook_core::webhooks::FunctionInvocation,
+        _worker: &runbook_model::RunnerId,
+        _claim_id: &runbook_model::ClaimId,
+        _generation: u64,
+    ) -> Result<runbook_core::webhooks::InvocationClaim, StoreError> {
+        self.webhooks()
+            .live_invocation(_invocation, _worker, _claim_id, _generation)
+            .await
+    }
+
+    async fn deny_invocation_admission(
+        &self,
+        invocation: &runbook_core::webhooks::FunctionInvocation,
+        reason: &'static str,
+    ) -> Result<bool, StoreError> {
+        self.webhooks()
+            .deny_invocation_admission(invocation, reason)
+            .await
+    }
+
+    async fn heartbeat_invocation(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+    ) -> Result<i64, StoreError> {
+        self.webhooks().heartbeat_invocation(_claim).await
+    }
+
+    async fn report_invocation(
+        &self,
+        _claim: &runbook_core::webhooks::InvocationClaim,
+        _outcome: runbook_core::webhooks::InvocationOutcome,
+    ) -> Result<(), StoreError> {
+        self.webhooks().report_invocation(_claim, _outcome).await
+    }
+
+    async fn invocation_operation(
+        &self,
+        claim: &runbook_core::webhooks::InvocationClaim,
+    ) -> Result<Option<runbook_model::function::FunctionOperation>, StoreError> {
+        use runbook_core::operation_receipts::ReservationOutcome as Outcome;
+        if !claim.receipt_required() {
+            return Ok(None);
+        }
+        let mut secret = [0; 32];
+        self.fill_random(&mut secret)
+            .map_err(|_| StoreError::Backend("server.entropy"))?;
+        let reservation = claim.receipt_reservation(secret)?;
+        let outcome = self
+            .execution(claim.invocation.scope.clone())
+            .reserve_invocation_receipt(&reservation)
+            .await?;
+        let receipt = match outcome {
+            Outcome::Execute(receipt) | Outcome::RecoverReadOnly(receipt) => receipt,
+            Outcome::Waiting(receipt) if receipt.owner.as_ref() == Some(&reservation.owner) => {
+                receipt
+            }
+            Outcome::Replay(receipt) => {
+                self.webhooks()
+                    .report_invocation(
+                        claim,
+                        runbook_core::webhooks::InvocationOutcome {
+                            outputs: Some(receipt.outputs),
+                            failure: None,
+                            retryable: false,
+                            logs: Vec::new(),
+                            compute: None,
+                            report_digest: None,
+                        },
+                    )
+                    .await?;
+                return Err(StoreError::InvalidBatch("receipt.recorded"));
+            }
+            Outcome::OutcomeUnknown(_) | Outcome::ResultExpired(_) => {
+                let code = match outcome {
+                    Outcome::OutcomeUnknown(_) => "receipt.outcome_unknown",
+                    _ => "receipt.result_expired",
+                };
+                self.webhooks()
+                    .report_invocation(
+                        claim,
+                        runbook_core::webhooks::InvocationOutcome {
+                            outputs: None,
+                            failure: Some(code.into()),
+                            retryable: false,
+                            logs: Vec::new(),
+                            compute: None,
+                            report_digest: None,
+                        },
+                    )
+                    .await?;
+                return Err(StoreError::InvalidBatch(code));
+            }
+            Outcome::Waiting(_) => return Err(StoreError::InvalidBatch("receipt.waiting")),
+        };
+        Ok(Some(runbook_model::function::FunctionOperation {
+            reference: runbook_core::authoring::hex(&receipt.id.key_hmac),
+            provider_ref: receipt.provider_ref,
+        }))
+    }
+
+    async fn invocation_receipt_action(
+        &self,
+        claim: &runbook_core::webhooks::InvocationClaim,
+        action: runbook_core::operation_receipts::ReceiptAction,
+    ) -> Result<Option<String>, StoreError> {
+        use runbook_core::operation_receipts::{ReceiptAction, ReservationOutcome as Outcome};
+        if !claim.receipt_required() {
+            return Err(StoreError::InvalidBatch("receipt.invalid_key"));
+        }
+        if let ReceiptAction::Send { connection_id, .. } = &action {
+            let wanted = claim
+                .invocation
+                .target
+                .execution
+                .connections
+                .get(connection_id)
+                .ok_or(StoreError::InvalidBatch("function.binding_changed"))?;
+            if !wanted.permits_mutation {
+                return Err(StoreError::InvalidBatch("function.binding_changed"));
+            }
+        }
+        let mut secret = [0; 32];
+        self.fill_random(&mut secret)
+            .map_err(|_| StoreError::Backend("server.entropy"))?;
+        let reservation = claim.receipt_reservation(secret)?;
+        let store = self.execution(claim.invocation.scope.clone());
+        let outcome = store.reserve_invocation_receipt(&reservation).await?;
+        let receipt = match outcome {
+            Outcome::Execute(receipt)
+            | Outcome::Waiting(receipt)
+            | Outcome::RecoverReadOnly(receipt)
+                if receipt.owner.as_ref() == Some(&reservation.owner) =>
+            {
+                receipt
+            }
+            _ => return Err(StoreError::InvalidBatch("receipt.invalid_transition")),
+        };
+        let result = store
+            .advance_invocation_receipt(&receipt.id, &reservation.owner, receipt.revision, action)
+            .await?;
+        Ok(result.exchange.map(|exchange| exchange.exchange_id))
+    }
+
+    async fn audit_invocation_read(
+        &self,
+        claim: &runbook_core::webhooks::InvocationClaim,
+        action: runbook_core::function_source_read::ReadAction,
+        bytes: Option<usize>,
+    ) -> Result<(), StoreError> {
+        self.webhooks()
+            .audit_invocation_read(claim, action, bytes)
+            .await
+    }
+    async fn invocation_report_replayed(
+        &self,
+        invocation: &runbook_core::webhooks::FunctionInvocation,
+        worker: &runbook_model::RunnerId,
+        claim: &runbook_model::ClaimId,
+        generation: u64,
+        digest: &str,
+    ) -> Result<bool, StoreError> {
+        self.webhooks()
+            .invocation_report_replayed(invocation, worker, claim, generation, digest)
+            .await
+    }
+    async fn record_invocation_cost(
+        &self,
+        job: &runbook_core::webhooks::FunctionInvocation,
+        claim: &runbook_model::ClaimId,
+        runner: &runbook_model::RunnerId,
+        cost: &runbook_model::StepCost,
+    ) -> Result<(), StoreError> {
+        self.webhooks()
+            .record_invocation_cost(job, claim, runner, cost)
+            .await
+    }
     async fn queue_function_test(
         &self,
         scope: &TenantScope,

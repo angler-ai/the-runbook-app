@@ -2,7 +2,10 @@ use super::*;
 
 /// C1 subscription routes, all under `webhooks:manage`.
 pub(super) fn register(paths: &mut Map<String, Value>) {
-    for route in WEBHOOK_ROUTES {
+    for route in WEBHOOK_ROUTES.iter().chain(FUNCTION_WEBHOOK_ROUTES) {
+        let native = FUNCTION_WEBHOOK_ROUTES
+            .iter()
+            .any(|entry| entry.path == route.path);
         let method = route.method.to_ascii_lowercase();
         let mut parameters: Vec<Value> = route
             .path
@@ -10,7 +13,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             .filter_map(|p| p.strip_prefix('{').and_then(|p| p.strip_suffix('}')))
             .map(|name| json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}))
             .collect();
-        if route.method == "POST" {
+        if route.method == "POST"
+            && (!native || route.path.ends_with("/confirm") || route.path.ends_with("/resolve"))
+        {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}));
         }
         if route.path.ends_with("/deliveries") {
@@ -19,12 +24,44 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                 json!({"name":"cursor","in":"query","schema":{"type":"string"},"description":"Opaque next_cursor from the previous page (newest first)."}),
             ]);
         }
+        if native && (route.method == "PATCH" || route.method == "DELETE" || route.method == "POST")
+        {
+            parameters.push(json!({"name":"If-Match","in":"header","required":false,"schema":{"type":"string"},
+                "description":"Target ETag required for changes to an existing function subscription."}));
+        }
+        if route.path.ends_with("/function-invocations") {
+            parameters.extend([
+                json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100}}),
+                json!({"name":"cursor","in":"query","schema":{"type":"string"}}),
+                json!({"name":"function","in":"query","schema":{"type":"string"}}),
+                json!({"name":"subscription","in":"query","schema":{"type":"string"}}),
+                json!({"name":"status","in":"query","schema":{"type":"string","enum":["queued","running","retry_wait","succeeded","failed","cancelled"]}}),
+            ]);
+        }
         let description = match (route.method, route.path) {
+            ("POST", "/v1/projects/{p}/webhook-targets/function-review") => {
+                "Prepare an expiring review of a pinned function webhook target."
+            }
+            ("POST", "/v1/projects/{p}/webhook-targets/function-review/confirm") => {
+                "Confirm the displayed configuration change or explicitly send a reviewed event again in the browser with the same principal."
+            }
+            ("GET", path) if path.contains("/function-invocations") => {
+                "Read function invocations and their delivery outcomes."
+            }
+            ("PATCH", path) if path.contains("/webhook-targets") => {
+                "Rename or disable a function webhook target."
+            }
+            ("GET", path) if path.contains("/function-review/") => {
+                "Read the same-principal review and its confirmation status."
+            }
             ("POST", "/v1/projects/{p}/webhooks") => {
                 "Create a subscription (limit 20 per project). The URL must be https with no credentials and must not resolve to a private, loopback, link-local or unspecified address; self-hosted operators may allow private targets (and plain http). The signing secret is returned once, here; only an encrypted form is stored. A replay of the same key and body answers 409 webhooks.secret_already_issued."
             }
             ("PATCH", _) => {
                 "Change name, URL, events (catalog types or [\"*\"]), runbook/tag filters or enabled. Omitted fields are unchanged; the secret changes only through rotate-secret. Re-enabling clears an automatic disable."
+            }
+            ("DELETE", "/v1/projects/{p}/webhook-targets/{id}") => {
+                "Stop and delete the function target. Invocation history and receipt evidence stay available within their retention windows."
             }
             ("DELETE", _) => "Delete the subscription with its deliveries and attempt log.",
             ("POST", "/v1/projects/{p}/webhooks/{id}/test") => {
@@ -57,7 +94,18 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         } else {
             json!({"description":"No content"})
         };
-        op["responses"][route.status.to_string()] = success;
+        op["responses"][route.status.to_string()] = success.clone();
+        if native {
+            op["responses"]["501"] = problem_response(
+                "Available on the PostgreSQL edition.",
+                &["edition.unsupported"],
+            );
+            if route.path.ends_with("/confirm") {
+                op["responses"]["200"] = success;
+                op["responses"]["202"] = json!({"description":"Redelivery queued","content":
+                    {"application/json":{"schema":{"$ref":"#/components/schemas/WebhookTargetDeliveryView"}}}});
+            }
+        }
         if let Some(request) = route.request {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});
         }
@@ -73,15 +121,16 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         ];
         if route.method == "POST" {
             errors.push(("428", vec!["request.idempotency_key_required"]));
-            errors.push((
-                "409",
-                vec![
-                    "request.idempotency_key_reused",
-                    "webhooks.secret_already_issued",
-                    "webhooks.limit_reached",
-                    "webhooks.conflict",
-                ],
-            ));
+            let mut conflicts = vec![
+                "request.idempotency_key_reused",
+                "webhooks.secret_already_issued",
+                "webhooks.limit_reached",
+                "webhooks.conflict",
+            ];
+            if native && route.path.ends_with("/confirm") {
+                conflicts.push("webhooks.review_operation_required");
+            }
+            errors.push(("409", conflicts));
         }
         if route.request.is_some() {
             errors.push((

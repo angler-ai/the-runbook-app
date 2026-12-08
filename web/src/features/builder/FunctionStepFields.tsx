@@ -13,6 +13,7 @@ import {
 import { functionAvailability } from '../functions/availability';
 import { ContractPanel } from '../functions/ContractPanel';
 import { FunctionCode } from '../functions/FunctionCode';
+import { FunctionLink } from '../functions/FunctionLink';
 import {
   mapping,
   profiles,
@@ -234,12 +235,30 @@ export function FunctionStepFields({ pointer, raw }: { pointer: string; raw: Raw
           {alias && (
             <div className="grid gap-2">
               <p>
-                {byReference?.entry.name ?? alias}
-                {pinRequired
-                  ? ' · Loading pin…'
-                  : number
-                    ? ` · Version ${number}${pinned ? ' (published pin)' : ''}`
-                    : ''}
+                {byReference &&
+                project &&
+                number &&
+                !pinRequired &&
+                !pinError &&
+                access.policy.data?.policy.enabled !== false ? (
+                  <FunctionLink
+                    project={project}
+                    name={byReference.entry.name}
+                    version={pinned}
+                  >
+                    {byReference.entry.name} · Version {number}
+                    {pinned ? ' (published pin)' : ''}
+                  </FunctionLink>
+                ) : (
+                  <>
+                    {byReference?.entry.name ?? alias}
+                    {pinRequired
+                      ? ' · Loading pin…'
+                      : number
+                        ? ` · Version ${number}${pinned ? ' (published pin)' : ''}`
+                        : ''}
+                  </>
+                )}
               </p>
               {pinError && <p role="alert">The published pin could not be loaded.</p>}
               <div className="flex flex-wrap gap-2">

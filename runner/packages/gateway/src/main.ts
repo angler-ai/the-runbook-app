@@ -19,7 +19,7 @@ export async function main(): Promise<void> {
   const config = loadConfig('gateway');
   const log = createLogger('gateway');
   const store = new MaterialStore();
-  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, runnerIds: (config.runners ?? []).map(({ id }) => id) });
+  const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: (config.runners ?? []).map(({ id }) => id) });
   const redaction = await loadRedaction();
   const sandboxes = sandboxRoute(config, verifier, store, process.env.GATEWAY_SANDBOX_HOST ?? 'gateway');
   const soleRunner = config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined;

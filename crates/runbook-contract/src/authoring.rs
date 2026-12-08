@@ -68,6 +68,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         if route.method == "GET" && route.path.ends_with("/versions") {
             parameters.extend([json!({"name":"preview","in":"query","schema":{"type":"boolean","default":false}}),json!({"name":"branch","in":"query","schema":{"type":"string"},"description":"Only with preview=true; never changes latest published."})]);
         }
+        if route.method == "GET" && route.path == "/v1/runbooks/{rb}/versions/{version}" {
+            parameters.push(json!({"name":"dependencies","in":"query","schema":{"type":"boolean","default":false},"description":"true adds the version's pinned function and skill dependencies (mirror pull). An unresolvable function pin is 422 function.pin_unresolvable."}));
+        }
         if route.method == "GET" && route.path == "/v1/projects/{p}/skills/{hash}" {
             parameters.push(json!({"name":"files","in":"query","schema":{"type":"boolean","default":false},"description":"true adds each file's base64 `content` (CLI1 `runbook skill pull`). Any value other than true or false is 400 request.invalid_query."}));
         }
@@ -87,11 +90,18 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                     problem_response("Stable problem details and X-Request-ID.", &[]);
             }
         }
-        op["responses"]["403"]["x-error-codes"] = json!(["auth.scope_missing"]);
+        op["responses"]["403"]["x-error-codes"] = json!([
+            "auth.scope_missing",
+            "auth.forbidden",
+            "tokens.project_not_covered"
+        ]);
         // CF12b review round 1: more than 200 files, or a reference past
         // 64 KiB (`field_caps`).
         if route.method == "POST" && route.path == "/v1/projects/{p}/skills" {
             op["responses"]["422"]["x-error-codes"] = json!(["request.value_too_large"]);
+        }
+        if route.method == "GET" && route.path == "/v1/runbooks/{rb}/versions/{version}" {
+            op["responses"]["422"]["x-error-codes"] = json!(["function.pin_unresolvable"]);
         }
         op["responses"][route.status.to_string()] = json!({"description":"Typed public response","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{}",route.response.unwrap())}}},"headers":{"X-Request-ID":{"schema":{"type":"string"}},"X-RateLimit-Limit":{"schema":{"type":"string"}}}});
         if route.path.ends_with("/draft")
@@ -135,6 +145,18 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
         }
 
         let scope = match (route.method, route.path) {
+            (_, path) if path.starts_with("/v1/runner-installs/") => "runner:directory",
+            (_, path) if path.starts_with("/v1/function-invocations/") => {
+                if path.ends_with("/grants")
+                    || path.ends_with("/source-execution")
+                    || path.ends_with("/receipt-send")
+                    || path.ends_with("/receipt-confirm")
+                {
+                    "runner:release"
+                } else {
+                    "runner:claim"
+                }
+            }
             (_, path) if path.starts_with("/v1/step-runs/") => {
                 if path.ends_with("function-artifact") {
                     "runner:claim"
@@ -167,6 +189,11 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
                 problem_response("Function request rejected.", &[]),
             );
         }
+        responses["403"]["x-error-codes"] = json!([
+            "auth.scope_missing",
+            "auth.forbidden",
+            "tokens.project_not_covered"
+        ]);
         responses.insert(
             "501".into(),
             problem_response(

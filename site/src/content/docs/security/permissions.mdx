@@ -51,6 +51,7 @@ there.
 | Personal access token | `trb_pat_` | A person | 90 days by default, at most 1 year |
 | Agent-kind token | `trb_pat_` | An agent, sponsored by the person who made it | Like a personal token |
 | Service token | `trb_svc_` | A project's automation, with its own role | Until revoked, or an expiry you set |
+| Git sync token | `trb_gsy_` | Git mirroring for its covered projects, read only with fixed scopes (`runbooks:read`, `skills:read`) | 180 days by default, at most 1 year, always expires |
 | Execution pair | `trb_exe_` / `trb_exr_` | An agent working one run | Access 1 hour; refresh family at most 30 days, only while the run is open |
 | OAuth access token | `trb_oat_` | An agent sponsored by the person who consented (MCP clients) | 1 hour; refresh within 90 days of consent |
 | Browser session | cookie | A person | Until sign-out or expiry |
@@ -86,6 +87,7 @@ runbook token revoke tok_…
 | An agent on a developer's machine | An agent-kind token with `runbooks:read`, `executions:read` and `executions:act`, limited to its projects, expiring |
 | A webhook launcher | A service token with `executions:read` and `executions:act` |
 | CI that publishes runbooks | A service token, role `editor`, with `runbooks:read` and `runbooks:publish` |
+| CI that mirrors runbooks to Git | A Git sync token covering the mirrored projects (`runbook sync pull` only) |
 | A webhook trigger sender | A token with `executions:start` in that project |
 
 <Aside type="caution" title="Never give an agent a person's token">

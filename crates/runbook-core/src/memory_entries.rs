@@ -465,6 +465,7 @@ pub fn notice_for(
     };
     let revision = entry.revision.to_string();
     Some(crate::webhooks::ProjectEvent {
+        invocation_origin: None,
         event_id: crate::webhooks::derived_id(
             "evt_",
             entry.updated_at_ms,

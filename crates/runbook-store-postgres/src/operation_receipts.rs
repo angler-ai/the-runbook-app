@@ -1,3 +1,5 @@
+pub(crate) mod invocation;
+
 use crate::{
     PostgresExecutionStore,
     execution::{Head, READ_COMMITTED},
@@ -50,7 +52,7 @@ async fn park(
     Ok(())
 }
 
-async fn lock(c: &Client, scope: &TenantScope) -> Result<(), StoreError> {
+pub(crate) async fn lock(c: &Client, scope: &TenantScope) -> Result<(), StoreError> {
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         &[&format!(
@@ -235,7 +237,8 @@ async fn reserve(
     }
     let count: i64 = c
         .query_one(
-            "SELECT count(*) FROM runbook.operation_receipt WHERE org_id=$1 AND project_id=$2",
+            "SELECT (SELECT count(*) FROM runbook.operation_receipt WHERE org_id=$1 AND project_id=$2)
+                  + (SELECT count(*) FROM runbook.invocation_receipt WHERE org_id=$1 AND project_id=$2)",
             &[&scope.org_id.as_str(), &scope.project_id.as_str()],
         )
         .await
@@ -608,6 +611,15 @@ impl OperationReceiptStore for PostgresExecutionStore {
                 &[&scope.org_id.as_str(),&scope.project_id.as_str(),&now_ms,&i64::from(limit)]).await.map_err(db)? {
                 let mut receipt = decode(row.get(0))?;
                 changed += u64::from(observe(self,c,scope,&mut receipt,now_ms).await?);
+            }
+            for row in c.query("SELECT body FROM runbook.invocation_receipt
+                WHERE org_id=$1 AND project_id=$2 AND expires_at_ms<=$3
+                ORDER BY expires_at_ms,subscription_id,key_hmac LIMIT $4",
+                &[&scope.org_id.as_str(),&scope.project_id.as_str(),&now_ms,&i64::from(limit).saturating_sub(changed as i64)]).await.map_err(db)? {
+                let mut receipt: runbook_core::operation_receipts::invocation::InvocationReceipt = decode(row.get(0))?;
+                receipt.observe(false,now_ms);
+                invocation::write(c,scope,&receipt).await?;
+                changed+=1;
             }
             Ok(changed)
         }).await

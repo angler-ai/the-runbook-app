@@ -263,6 +263,8 @@ fn subscription(scope: &TenantScope, id: WebhookId, sealed: &str, now: i64) -> S
         name: "Pager".into(),
         url: "https://hooks.example.test/runbook".into(),
         events: vec!["approval.requested".into()],
+        statuses: vec![],
+        target: Default::default(),
         runbooks: vec![],
         tags: vec![],
         enabled: true,

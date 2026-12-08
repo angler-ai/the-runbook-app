@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import { OrgProvider } from '../context/OrgContext';
+import { FunctionWebhooks } from './FunctionWebhooks';
 import { WebhooksPage } from './WebhooksPage';
 import type { DeliveryView, WebhookView } from './hooks';
 
@@ -385,3 +386,200 @@ describe('WebhooksPage create panel', () => {
     expect(created?.events).toEqual(['execution.started']);
   });
 });
+
+it('prepares a function target with a failed status filter and opt-in source reads', async () => {
+  const user = userEvent.setup();
+  const body: unknown[] = [];
+  const version = { function_id: 'func_page_oncall', version: 2, digest: 'b'.repeat(64) };
+  const contract = { inputs: { event: { type: 'object' } }, outputs: {}, connections: ['pager'] };
+  const target = {
+    kind: 'function',
+    id: 'whk_111111111111',
+    name: 'page-oncall',
+    function_name: 'page-oncall',
+    version,
+    contract,
+    execution: {
+      group_id: 'native',
+      environment: { release: '3.12.16' },
+      connections: { pager: { privilege: 'write' } },
+    },
+    binding_rules: {
+      pager: {
+        hosts: ['events.pagerduty.com'],
+        auth_placement: { kind: 'json_body', pointer: '/routing_key' },
+      },
+    },
+    events: ['execution.completed'],
+    statuses: ['failed'],
+    runbooks: [],
+    tags: [],
+    read_source_execution: true,
+  };
+  server.use(
+    ...baseHandlers(),
+    http.get('*/v1/meta', () =>
+      HttpResponse.json({
+        capabilities: { function_webhook_targets: true, webhook_status_filters: true },
+      }),
+    ),
+    http.get('*/v1/projects/:p/webhook-targets', () => HttpResponse.json({ items: [] })),
+    http.get('*/v1/projects/:p/functions', () =>
+      HttpResponse.json({ items: [{ entry: { name: 'page-oncall', version, contract } }] }),
+    ),
+    http.get('*/v1/orgs/:org/runner', () => HttpResponse.json({ runners: [] })),
+    http.get('*/v1/projects/:p/functions/:name/versions/2', () =>
+      HttpResponse.json({ source: 'print("example")' }),
+    ),
+    http.post('*/v1/projects/:p/webhook-targets/function-review', async ({ request }) => {
+      body.push(await request.json());
+      return HttpResponse.json({ id: 'whrev_1', operation: 'create', target });
+    }),
+  );
+  renderWebhooksPage();
+  await user.click(await screen.findByRole('button', { name: 'Function targets' }));
+  await user.click(screen.getByRole('button', { name: 'Add function webhook' }));
+  await screen.findByRole('option', { name: 'page-oncall · Version 2' });
+  await user.selectOptions(screen.getByLabelText('Project function'), 'page-oncall');
+  await user.click(screen.getByLabelText('Failed'));
+  await user.click(screen.getByLabelText('Read source execution details'));
+  await user.click(screen.getByRole('button', { name: 'Review target' }));
+  expect(
+    await screen.findByRole('heading', { name: 'Review function webhook' }),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/JSON body field \/routing_key/)).toBeInTheDocument();
+  expect(body).toEqual([
+    expect.objectContaining({
+      function_name: 'page-oncall',
+      events: ['execution.completed'],
+      statuses: ['failed'],
+      read_source_execution: true,
+    }),
+  ]);
+});
+
+it.each(['redeliver', 'update'] as const)(
+  'shows the exact %s authority before confirmation',
+  async (operation) => {
+    const target = {
+      kind: 'function',
+      id: 'whk_a',
+      name: 'Page on-call',
+      function_name: 'pager',
+      version: { version: 2, digest: 'proposed-function-digest' },
+      execution: {
+        group_id: 'native',
+        environment: {
+          environment_id: 'python',
+          environment_version: 2,
+          profile: 'python@3.12',
+          release: '3.12.16',
+          image_digest: 'sha256:proposed-image',
+        },
+        connections: { pager: { privilege: 'write' } },
+      },
+      binding_rules: {
+        pager: {
+          hosts: ['events.pagerduty.com'],
+          request_policy: {
+            routes: [
+              {
+                id: 'send',
+                method: 'POST',
+                path: '/v2/enqueue',
+                effect: 'write',
+                body: { routing_key: { $credential: true } },
+              },
+            ],
+          },
+          auth_placement: {
+            kind: 'json_body',
+            pointer: '/routing_key',
+            response_fields: { '/status': { type: 'string' } },
+          },
+        },
+      },
+      read_source_execution: true,
+      enabled: true,
+      events: ['execution.completed'],
+      statuses: ['failed'],
+      runbooks: ['rb_proposed'],
+      tags: ['new-tag'],
+    };
+    const previous = {
+      ...target,
+      enabled: false,
+      statuses: ['cancelled'],
+      tags: ['old-tag'],
+      version: { version: 1, digest: 'previous-function-digest' },
+      execution: {
+        ...target.execution,
+        environment: { ...target.execution.environment, image_digest: 'sha256:previous-image' },
+      },
+    };
+    const decisions: unknown[] = [];
+    server.use(
+      ...baseHandlers(),
+      http.get('*/v1/projects/:p/webhook-targets', () => HttpResponse.json({ items: [] })),
+      http.get('*/v1/projects/:p/functions/:name/versions/:version', () =>
+        HttpResponse.json({ source: 'print("example")' }),
+      ),
+      http.post('*/v1/projects/:p/webhook-targets/function-review/confirm', async ({ request }) => {
+        decisions.push(await request.json());
+        return HttpResponse.json({ id: 'whd_new' });
+      }),
+      http.get('*/v1/projects/:p/webhook-targets/function-review/:review', () =>
+        HttpResponse.json({
+          id: 'whrev_test',
+          operation,
+          target,
+          previous,
+          redelivery:
+            operation === 'redeliver'
+              ? {
+                  delivery_id: 'whd_original',
+                  event_id: 'evt_original',
+                  event_type: 'execution.completed',
+                  status: 'failed',
+                  execution_id: 'exe_original',
+                }
+              : null,
+        }),
+      ),
+    );
+    tokenStore.set('trb_pat_test');
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <OrgProvider>
+          <FunctionWebhooks p={PRJ} project="prod" runbooks={[]} reviewId="whrev_test" />
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+    if (operation === 'redeliver') {
+      expect(await screen.findByRole('button', { name: 'Send again' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Confirm review' })).toBeNull();
+      expect(screen.getByText('whd_original')).toBeVisible();
+      expect(screen.getByText('evt_original')).toBeVisible();
+      expect(screen.getByRole('link', { name: 'exe_original' })).toHaveAttribute(
+        'href',
+        '/x/exe_original',
+      );
+    } else {
+      expect(await screen.findByRole('table', { name: 'Configuration changes' })).toBeVisible();
+      expect(screen.getByText('sha256:previous-image')).toBeVisible();
+      expect(screen.getByText('sha256:proposed-image')).toBeVisible();
+      expect(screen.getByText('old-tag')).toBeVisible();
+      expect(screen.getByText('new-tag')).toBeVisible();
+    }
+    expect(screen.getByText('POST /v2/enqueue · write')).toBeVisible();
+    expect(screen.getByText(/<credential placeholder>/)).toBeVisible();
+    expect(screen.getByText('Reviewed response fields')).toBeVisible();
+    expect(screen.getByText('Source execution details enabled')).toBeVisible();
+    if (operation === 'redeliver') {
+      await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+      await waitFor(() =>
+        expect(decisions).toEqual([{ review_id: 'whrev_test', operation: 'redeliver' }]),
+      );
+    }
+  },
+);

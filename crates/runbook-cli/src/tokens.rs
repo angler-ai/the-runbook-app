@@ -59,8 +59,16 @@ pub struct TokenCreateArgs {
         help = "Lifetime: <n>d or <n>h, at most 365d"
     )]
     pub expires: Option<String>,
-    #[arg(long, help = "Token kind: personal or service (default personal)")]
+    #[arg(
+        long,
+        help = "Token kind: personal, service, or git-sync (default personal)"
+    )]
     pub kind: Option<String>,
+    #[arg(
+        long = "all-projects",
+        help = "Git sync tokens only: cover every project in the organization, including ones created later"
+    )]
+    pub all_projects: bool,
     #[arg(
         long,
         help = "Role for service token: viewer, operator, editor, admin (default operator)"
@@ -153,12 +161,36 @@ fn create(env: &Env, a: TokenCreateArgs) -> Exit<i32> {
             "personal" => {
                 body.insert("kind".into(), json!("personal"));
             }
+            "git-sync" => {
+                body.insert("kind".into(), json!("git_sync"));
+                if a.all_projects && !a.projects.is_empty() {
+                    return Err(usage(
+                        "git-sync token takes either --all-projects or --project, not both",
+                    ));
+                }
+                if !a.all_projects && a.projects.is_empty() {
+                    return Err(usage(
+                        "git-sync token requires --all-projects or at least one --project",
+                    ));
+                }
+                if a.all_projects {
+                    body.insert("all_projects".into(), json!(true));
+                }
+                if !a.scopes.is_empty() || a.role.is_some() {
+                    return Err(usage(
+                        "git-sync token scopes are fixed (runbooks:read, skills:read); --scope and --role are not accepted",
+                    ));
+                }
+            }
             bad => {
                 return Err(usage(format!(
-                    "invalid --kind '{bad}'; expected personal or service"
+                    "invalid --kind '{bad}'; expected personal, service, or git-sync"
                 )));
             }
         }
+    }
+    if a.all_projects && a.kind.as_deref() != Some("git-sync") {
+        return Err(usage("--all-projects is only valid with --kind git-sync"));
     }
     if let Some(name) = &a.name {
         body.insert("name".into(), json!(name));

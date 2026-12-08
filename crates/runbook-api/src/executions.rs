@@ -176,6 +176,14 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             && crate::directory::match_path(TRIGGER_PATH, &r.path).is_some()
             && let Some(token) = r.query.get("token").filter(|t| !t.is_empty())
         {
+            // A Git sync mirror token never starts a run, even when it
+            // arrives in the trigger URL, where the router's prefix
+            // allowlist has not seen a credential yet.
+            if runbook_core::credentials::parse_secret(token)
+                .is_ok_and(|(kind, _)| kind == runbook_core::credentials::TokenKind::GitSync)
+            {
+                return Response::error(403, "auth.forbidden", &r.request_id);
+            }
             r.credential = Some(crate::Credential::Bearer(token.clone()));
         }
         let format = if r.path.ends_with("/report") {
@@ -643,6 +651,7 @@ fn identity(
         Principal::Human { user_id } => format!("human:{user_id}"),
         Principal::Agent { sponsor } => format!("agent:{sponsor}"),
         Principal::Service { token_id, .. } => format!("service:{token_id}"),
+        Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
     };
     // Flat framing: ["execution.start", principal, key] stays byte-identical
     // to the B5b start key; reruns add the original ID to the namespace.

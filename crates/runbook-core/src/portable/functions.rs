@@ -35,6 +35,8 @@ pub struct ProtectedReceiptBackup {
     #[serde(default)]
     pub writes_blocked: bool,
     pub receipts: Vec<OperationReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invocation_receipts: Vec<crate::operation_receipts::invocation::InvocationReceipt>,
 }
 
 impl ProtectedReceiptBackup {
@@ -46,15 +48,22 @@ impl ProtectedReceiptBackup {
             .map(|r| &r.record.runbook_id)
             .collect();
         if self.scope != data.scope
-            || self.receipts.len() as u64 > MAX_OPERATION_RECEIPTS
-            || (!self.receipts.is_empty() && self.secret.is_none())
+            || (self.receipts.len() + self.invocation_receipts.len()) as u64
+                > MAX_OPERATION_RECEIPTS
+            || ((!self.receipts.is_empty() || !self.invocation_receipts.is_empty())
+                && self.secret.is_none())
+            || self
+                .invocation_receipts
+                .iter()
+                .any(|r| r.revision == 0 || r.revision == u64::MAX)
             || self.receipts.iter().any(|r| {
                 !runbooks.contains(&r.id.runbook_id) || r.revision == 0 || r.revision == u64::MAX
             })
         {
             return Err(PortableError::archive("archive.invalid_receipt_backup"));
         }
-        unique(self.receipts.iter().map(|r| &r.id))
+        unique(self.receipts.iter().map(|r| &r.id))?;
+        unique(self.invocation_receipts.iter().map(|r| &r.id))
     }
 }
 

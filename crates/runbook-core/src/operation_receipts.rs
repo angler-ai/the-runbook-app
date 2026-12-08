@@ -8,6 +8,8 @@ use runbook_model::{
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+pub mod invocation;
+
 pub const MAX_OPERATION_RECEIPTS: u64 = 100_000;
 pub const RECEIPT_DETAIL_MS: i64 = 30 * 24 * 3_600_000;
 
@@ -121,14 +123,15 @@ struct ReceiptCompletion {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OperationReceipt {
-    pub id: ReceiptId,
+#[serde(bound(deserialize = "Id: Deserialize<'de>, Owner: Deserialize<'de>"))]
+pub struct OperationReceipt<Id = ReceiptId, Owner = ReceiptOwner> {
+    pub id: Id,
     pub fingerprint: [u8; 32],
     pub state: ReceiptState,
-    pub owner: Option<ReceiptOwner>,
+    pub owner: Option<Owner>,
     /// Historical origin for a disowned receipt, including across restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_owner: Option<ReceiptOwner>,
+    pub last_owner: Option<Owner>,
     pub revision: u64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -144,13 +147,13 @@ pub struct OperationReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ReservationOutcome {
-    Execute(OperationReceipt),
-    RecoverReadOnly(OperationReceipt),
-    Waiting(OperationReceipt),
-    OutcomeUnknown(OperationReceipt),
-    Replay(OperationReceipt),
-    ResultExpired(OperationReceipt),
+pub enum ReservationOutcome<Receipt = OperationReceipt> {
+    Execute(Receipt),
+    RecoverReadOnly(Receipt),
+    Waiting(Receipt),
+    OutcomeUnknown(Receipt),
+    Replay(Receipt),
+    ResultExpired(Receipt),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,7 +185,7 @@ pub struct ClaimReservation {
     pub committed_sequence: Option<u64>,
 }
 
-impl ReservationOutcome {
+impl<Receipt> ReservationOutcome<Receipt> {
     pub fn admits_claim(&self) -> bool {
         matches!(self, Self::Execute(_) | Self::RecoverReadOnly(_))
     }
@@ -293,17 +296,50 @@ pub trait OperationReceiptStore {
 
 impl OperationReceipt {
     pub fn new(id: ReceiptId, request: &OperationReservation, now_ms: i64) -> Self {
+        Self::new_owned(
+            id,
+            request.fingerprint,
+            request.owner.clone(),
+            request.detail_retention_ms,
+            now_ms,
+        )
+    }
+
+    pub fn reservation(
+        &mut self,
+        request: &OperationReservation,
+        owner_active: bool,
+        now_ms: i64,
+    ) -> Result<ReservationOutcome, StoreError> {
+        self.reserve_owned(
+            request.fingerprint,
+            &request.owner,
+            request.detail_retention_ms,
+            owner_active,
+            now_ms,
+        )
+    }
+}
+
+impl<Id: Clone, Owner: Clone + PartialEq> OperationReceipt<Id, Owner> {
+    fn new_owned(
+        id: Id,
+        fingerprint: [u8; 32],
+        owner: Owner,
+        detail_retention_ms: i64,
+        now_ms: i64,
+    ) -> Self {
         Self {
             id,
-            fingerprint: request.fingerprint,
+            fingerprint,
             state: ReceiptState::Reserved,
-            owner: Some(request.owner.clone()),
+            owner: Some(owner),
             last_owner: None,
             revision: 1,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
             expires_at_ms: None,
-            detail_retention_ms: request.detail_retention_ms.min(RECEIPT_DETAIL_MS),
+            detail_retention_ms: detail_retention_ms.min(RECEIPT_DETAIL_MS),
             exchange: None,
             provider_ref: None,
             outputs: Data::new(),
@@ -324,7 +360,7 @@ impl OperationReceipt {
         Ok(())
     }
 
-    fn fenced(&self, owner: &ReceiptOwner, expected: u64) -> Result<(), StoreError> {
+    fn fenced(&self, owner: &Owner, expected: u64) -> Result<(), StoreError> {
         self.revision(expected)?;
         if self.owner.as_ref() != Some(owner) {
             return Err(StoreError::InvalidBatch("receipt.stale_claim"));
@@ -350,13 +386,15 @@ impl OperationReceipt {
         }
     }
 
-    pub fn reservation(
+    fn reserve_owned(
         &mut self,
-        request: &OperationReservation,
+        fingerprint: [u8; 32],
+        owner: &Owner,
+        detail_retention_ms: i64,
         owner_active: bool,
         now_ms: i64,
-    ) -> Result<ReservationOutcome, StoreError> {
-        if self.fingerprint != request.fingerprint {
+    ) -> Result<ReservationOutcome<Self>, StoreError> {
+        if self.fingerprint != fingerprint {
             return Err(StoreError::InvalidBatch("receipt.fingerprint_conflict"));
         }
         self.observe(owner_active, now_ms);
@@ -370,18 +408,16 @@ impl OperationReceipt {
             }
             ReceiptState::Sending => return Ok(ReservationOutcome::Waiting(self.clone())),
             ReceiptState::Reserved | ReceiptState::Confirmed
-                if owner_active && self.owner.as_ref() != Some(&request.owner) =>
+                if owner_active && self.owner.as_ref() != Some(owner) =>
             {
                 return Ok(ReservationOutcome::Waiting(self.clone()));
             }
             _ => {}
         }
-        if self.owner.as_ref() != Some(&request.owner)
-            || self.state == ReceiptState::ResolvedNoEffect
-        {
-            self.owner = Some(request.owner.clone());
+        if self.owner.as_ref() != Some(owner) || self.state == ReceiptState::ResolvedNoEffect {
+            self.owner = Some(owner.clone());
             self.last_owner = None;
-            self.detail_retention_ms = self.detail_retention_ms.min(request.detail_retention_ms);
+            self.detail_retention_ms = self.detail_retention_ms.min(detail_retention_ms);
             if self.state == ReceiptState::ResolvedNoEffect {
                 self.state = ReceiptState::Reserved;
             }
@@ -396,7 +432,7 @@ impl OperationReceipt {
 
     pub fn advance(
         &mut self,
-        owner: &ReceiptOwner,
+        owner: &Owner,
         expected: u64,
         action: ReceiptAction,
         now_ms: i64,
@@ -505,6 +541,14 @@ impl OperationReceipt {
         Ok(())
     }
 
+    /// Leases and dispatchers never survive the protected backup boundary.
+    pub fn after_restore(&mut self) {
+        self.observe(false, self.updated_at_ms);
+        self.last_owner = self.owner.take().or(self.last_owner.take());
+    }
+}
+
+impl OperationReceipt {
     /// Return the original reply to an exact authenticated report retry.
     /// It cannot change a released claim or repeat an external action.
     pub fn replayed_completion(
@@ -562,12 +606,6 @@ impl OperationReceipt {
         self.expires_at_ms = Some(now_ms.saturating_add(self.detail_retention_ms));
         self.touch(now_ms);
         Ok(())
-    }
-
-    /// Leases and dispatchers never survive the protected backup boundary.
-    pub fn after_restore(&mut self) {
-        self.observe(false, self.updated_at_ms);
-        self.last_owner = self.owner.take().or(self.last_owner.take());
     }
 }
 

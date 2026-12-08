@@ -51,6 +51,7 @@ pub fn batch() -> ExecutionCommit {
             link: "https://example.test/run".into(),
             ready_steps: vec![],
             params: None,
+            function_context: None,
             detail: None,
         }],
         idempotency: vec![IdempotencyRecord {

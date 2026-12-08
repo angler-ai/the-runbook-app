@@ -780,6 +780,7 @@ pub fn queued_intent(
         link: record.context.url.clone(),
         ready_steps: vec![],
         params: None,
+        function_context: None,
         detail: Some(serde_json::json!({
             "status": "queued",
             "concurrency_key": record.concurrency_key,

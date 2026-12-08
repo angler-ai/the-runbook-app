@@ -247,3 +247,13 @@ YAML-only sync on Cloudflare as before.
 - [Operation receipts](/operating/receipts/) covers keyed writes, waiting
   steps, and operator recovery.
 - [Keep runbooks in Git](/operating/git-sync/) covers the base sync flow.
+
+## Run a function from a webhook
+
+A function webhook runs a reviewed library version without adding a step to a
+runbook. In **Webhooks**, select **Function targets**, choose a function, select
+events and filters, and confirm the review. Enable **Read source execution
+details** during review if the function needs SDK access to the source run.
+
+The function page lists webhook subscriptions that pin its versions. Start with
+[Page on-call when a run fails](/webhooks/page-on-call/).

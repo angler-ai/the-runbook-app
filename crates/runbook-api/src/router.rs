@@ -18,6 +18,39 @@ use runbook_model::UploadLimits;
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
 
+/// True when the presented bearer secret is a Git sync (`trb_gsy_`) token.
+fn git_sync_token(credential: &Option<Credential>) -> bool {
+    let secret = match credential {
+        Some(Credential::Bearer(secret)) => secret.as_str(),
+        Some(Credential::ResolvedBearer(secret, _)) => secret.as_str(),
+        _ => return false,
+    };
+    runbook_core::credentials::parse_secret(secret)
+        .is_ok_and(|(kind, _)| kind == runbook_core::credentials::TokenKind::GitSync)
+}
+
+/// The route families a Git sync token may call: mirror pull reads, the
+/// organization project list, identity, capability probe, and sync dry runs.
+fn git_sync_allowed(method: &str, path: &str, body: &Value) -> bool {
+    let get = method == "GET";
+    (get && path == "/v1/meta")
+        || (get && path == "/v1/me")
+        || (get && crate::directory::match_path("/v1/orgs/{org}/projects", path).is_some())
+        || (get && crate::directory::match_path("/v1/projects/{p}/runbooks", path).is_some())
+        || (get
+            && crate::directory::match_path("/v1/runbooks/{rb}/versions/{version}", path).is_some())
+        || (get
+            && crate::directory::match_path(
+                "/v1/projects/{p}/functions/{name}/versions/{number}",
+                path,
+            )
+            .is_some())
+        || (get && crate::directory::match_path("/v1/projects/{p}/skills/{hash}", path).is_some())
+        || (method == "POST"
+            && crate::directory::match_path("/v1/projects/{p}/sync", path).is_some()
+            && body.get("dry_run").and_then(Value::as_bool) == Some(true))
+}
+
 /// AUTH2: sign-in is configured (device login, the registration hook and
 /// discovery's sign-in methods exist).
 #[derive(Clone, Debug, Default)]
@@ -67,7 +100,24 @@ impl<B: Backends> Router<B> {
 
     /// Answer one API request.
     pub async fn handle(&self, mut request: Request) -> Response {
+        // Git sync mirror tokens reach only the pull and dry-run routes.
+        // The secret prefix identifies the kind without a store lookup;
+        // handlers still authenticate the record on allowed routes.
+        if git_sync_token(&request.credential)
+            && !git_sync_allowed(&request.method, &request.path, &request.body)
+        {
+            return Response::error(403, "auth.forbidden", &request.request_id);
+        }
         if !self.backends.supports_functions() {
+            if request.method == "POST"
+                && request.path == "/v1/tokens"
+                && request.body.get("kind").and_then(Value::as_str) == Some("git_sync")
+            {
+                return crate::function_edition::unsupported(
+                    &request.request_id,
+                    "Git sync tokens",
+                );
+            }
             if crate::function_edition::path_is_native(&request.path) {
                 return crate::function_edition::unsupported(&request.request_id, "Function APIs");
             }
@@ -196,14 +246,17 @@ impl<B: Backends> Router<B> {
             Area::MeTasks => Box::pin(crate::me_tasks::handle(b, r)),
             Area::StepReads => Box::pin(crate::step_reads::handle(b, r)),
             Area::Webhooks => Box::pin(async move {
-                crate::webhooks::WebhookService {
+                let service = crate::webhooks::WebhookService {
                     directory: b.directory(),
                     credentials: b.credentials(),
                     store: b.webhooks(),
                     host: b.webhook_host(),
+                };
+                if crate::webhooks::recognizes_function_targets(&r.path) {
+                    service.handle_function_targets(b, r).await
+                } else {
+                    service.handle(r).await
                 }
-                .handle(r)
-                .await
             }),
             Area::Actors => Box::pin(async move {
                 crate::actors::ActorService {
@@ -282,6 +335,9 @@ impl<B: Backends> Router<B> {
         body["capabilities"]["executions"] = json!(true);
         body["capabilities"]["authoring"] = json!(true);
         body["capabilities"]["functions"] = json!(self.backends.supports_functions());
+        body["capabilities"]["function_webhook_targets"] =
+            json!(self.backends.supports_functions());
+        body["capabilities"]["webhook_status_filters"] = json!(self.backends.supports_functions());
         body["capabilities"]["skills"] = json!(true);
         body["capabilities"]["mcp"] = json!(true);
         body["limits"]["source_bytes"] = json!(limits.source_bytes);
@@ -391,5 +447,63 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::Authoring
     } else {
         Area::Directory
+    }
+}
+
+#[cfg(test)]
+mod git_sync_allowlist_tests {
+    use super::{git_sync_allowed, git_sync_token};
+    use crate::Credential;
+    use runbook_core::credentials::{TokenKind, encode_secret};
+    use serde_json::json;
+
+    #[test]
+    fn prefix_identifies_git_sync_tokens() {
+        let secret = encode_secret(TokenKind::GitSync, [7; 32]);
+        assert!(git_sync_token(&Some(Credential::Bearer(secret))));
+        let pat = encode_secret(TokenKind::Personal, [7; 32]);
+        assert!(!git_sync_token(&Some(Credential::Bearer(pat))));
+        assert!(!git_sync_token(&None));
+    }
+
+    #[test]
+    fn allowlist_covers_pull_and_dry_run_only() {
+        for (method, path) in [
+            ("GET", "/v1/meta"),
+            ("GET", "/v1/me"),
+            ("GET", "/v1/orgs/org_1/projects"),
+            ("GET", "/v1/projects/ops/runbooks"),
+            ("GET", "/v1/runbooks/rb_1/versions/3"),
+            ("GET", "/v1/projects/ops/functions/work/versions/2"),
+            ("GET", "/v1/projects/ops/skills/abc123"),
+        ] {
+            assert!(
+                git_sync_allowed(method, path, &json!(null)),
+                "{method} {path}"
+            );
+        }
+        assert!(git_sync_allowed(
+            "POST",
+            "/v1/projects/ops/sync",
+            &json!({"dry_run": true})
+        ));
+        for (method, path, body) in [
+            ("POST", "/v1/projects/ops/sync", json!({"dry_run": false})),
+            ("POST", "/v1/projects/ops/sync", json!({})),
+            ("POST", "/v1/projects/ops/git/reviews/b/decision", json!({})),
+            ("GET", "/v1/projects/ops/git/proposals", json!(null)),
+            ("POST", "/v1/projects/ops/git/proposals/p/report", json!({})),
+            ("GET", "/v1/projects/ops/git/status", json!(null)),
+            ("GET", "/v1/executions/exe_1", json!(null)),
+            ("POST", "/v1/executions", json!({})),
+            ("GET", "/v1/tokens", json!(null)),
+            ("POST", "/v1/tokens", json!({"kind": "git_sync"})),
+            ("POST", "/v1/projects/ops/skills", json!({})),
+            ("POST", "/v1/projects/ops/functions", json!({})),
+            ("GET", "/v1/runbooks/rb_1/draft", json!(null)),
+            ("GET", "/v1/orgs/org_1/git-publish-policy", json!(null)),
+        ] {
+            assert!(!git_sync_allowed(method, path, &body), "{method} {path}");
+        }
     }
 }

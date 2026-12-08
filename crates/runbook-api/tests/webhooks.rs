@@ -563,3 +563,23 @@ fn auto_disable_leaves_an_admin_notice_until_reenabled() {
     assert_eq!(enabled["admin_notice"], Value::Null);
     assert_eq!(enabled["disabled_reason"], Value::Null);
 }
+
+#[test]
+fn url_subscription_stores_only_valid_status_filters() {
+    let f = Fixture::new(false);
+    let mut request = hook("on-call");
+    request["events"] = json!(["execution.completed"]);
+    request["statuses"] = json!(["failed", "cancelled"]);
+    let (status, created) = f.call("POST", BASE, request.clone(), &f.admin, Some("states"));
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(
+        created["webhook"]["statuses"],
+        json!(["failed", "cancelled"])
+    );
+    request["events"] = json!(["*"]);
+    assert_eq!(
+        f.call("POST", BASE, request, &f.admin, Some("bad-states"))
+            .0,
+        422
+    );
+}

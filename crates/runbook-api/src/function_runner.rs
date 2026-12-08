@@ -21,6 +21,7 @@ use runbook_spec::functions::FunctionSource;
 use serde_json::{Value, json};
 
 mod drafts;
+pub(crate) mod invocations;
 mod receipt_routes;
 pub(crate) use drafts::{draft_grant, draft_operation, is_draft_step};
 pub(crate) use receipt_routes::receipt;

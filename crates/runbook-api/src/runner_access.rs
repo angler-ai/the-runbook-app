@@ -122,6 +122,56 @@ pub const ALLOWED: &[(RunnerPurpose, &str, &str)] = &[
         "POST",
         "/v1/step-runs/{sr}/function-receipt/confirm",
     ),
+    (
+        RunnerPurpose::Claim,
+        "GET",
+        "/v1/runner-installs/{ri}/function-invocations",
+    ),
+    (
+        RunnerPurpose::Claim,
+        "POST",
+        "/v1/function-invocations/{id}/claim",
+    ),
+    (
+        RunnerPurpose::Claim,
+        "GET",
+        "/v1/function-invocations/{id}/function-artifact",
+    ),
+    (
+        RunnerPurpose::Claim,
+        "POST",
+        "/v1/function-invocations/{id}/heartbeat",
+    ),
+    (
+        RunnerPurpose::Claim,
+        "POST",
+        "/v1/function-invocations/{id}/report",
+    ),
+    (
+        RunnerPurpose::Claim,
+        "POST",
+        "/v1/function-invocations/{id}/release",
+    ),
+    (
+        RunnerPurpose::Release,
+        "POST",
+        "/v1/function-invocations/{id}/grants",
+    ),
+    (
+        RunnerPurpose::Release,
+        "POST",
+        "/v1/function-invocations/{id}/receipt-send",
+    ),
+    (
+        RunnerPurpose::Release,
+        "POST",
+        "/v1/function-invocations/{id}/receipt-confirm",
+    ),
+    (
+        RunnerPurpose::Release,
+        "POST",
+        "/v1/function-invocations/{id}/source-execution",
+    ),
     (RunnerPurpose::Claim, "POST", "/v1/step-runs/{sr}/claim"),
     (RunnerPurpose::Claim, "POST", "/v1/step-runs/{sr}/heartbeat"),
     (RunnerPurpose::Claim, "POST", "/v1/step-runs/{sr}/logs"),
@@ -218,6 +268,19 @@ async fn route<B: Backends>(
 ) -> Result<(u16, Value), Error> {
     use crate::grants;
     match template {
+        "/v1/runner-installs/{ri}/function-invocations" => {
+            crate::function_runner::invocations::ready(backends, r, principal).await
+        }
+        route if route.starts_with("/v1/function-invocations/") => {
+            crate::function_runner::invocations::handle(
+                backends,
+                r,
+                principal,
+                &params["id"],
+                route,
+            )
+            .await
+        }
         "/v1/runner/decisions/{lease}/decide" | "/v1/runner/decisions/{lease}/abstain" => {
             grants::finish_decision(
                 backends,

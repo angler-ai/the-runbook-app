@@ -193,6 +193,7 @@ pub(super) fn definitions() -> Vec<Value> {
                    "url": s("New HTTPS endpoint"), "events": string_list("Event types, or * for all"),
                    "runbooks": string_list("Only events of these runbooks (rb_ IDs; empty clears)"),
                    "tags": string_list("Only executions with these tags (empty clears)"),
+                   "statuses": string_list("Only events with these source statuses (empty clears)"),
                    "enabled": {"type": "boolean", "description": "Enable or disable"}}),
             &["project", "webhook_id"],
         ),
@@ -224,6 +225,20 @@ pub(super) fn definitions() -> Vec<Value> {
             json!({"project": project(), "webhook_id": webhook(),
                    "delivery_id": pattern(WHD, "Delivery ID (whd_…)"), "idempotency_key": idempotency_key()}),
             &["project", "webhook_id", "delivery_id"],
+        ),
+        tool(
+            "list_function_invocations",
+            "List webhook function invocations and their delivery outcomes. Needs webhooks:manage.",
+            true,
+            json!({"project": project()}),
+            &["project"],
+        ),
+        tool(
+            "get_function_invocation",
+            "Read a webhook function invocation and its available attempt evidence. Needs webhooks:manage.",
+            true,
+            json!({"project": project(), "invocation_id": pattern("^inv_[0-7][0-9A-HJKMNP-TV-Z]{25}$", "Invocation ID")}),
+            &["project", "invocation_id"],
         ),
         // Skills.
         tool(
@@ -651,8 +666,13 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
         }
         "list_webhooks" => {
             let project = segment("project", "project")?;
+            let root = if function_webhook_capability(b).await {
+                "webhook-targets"
+            } else {
+                "webhooks"
+            };
             let page = b
-                .call(HttpCall::get(format!("/v1/projects/{project}/webhooks")))
+                .call(HttpCall::get(format!("/v1/projects/{project}/{root}")))
                 .await?
                 .body;
             listed(page["items"].as_array().cloned().unwrap_or_default())
@@ -665,12 +685,46 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
         | "redeliver_webhook" => {
             let project = segment("project", "project")?;
             let id = segment("webhook", "webhook_id")?;
-            let base = format!("/v1/projects/{project}/webhooks/{id}");
+            let root = format!("/v1/projects/{project}/webhook-targets/{id}");
+            let capability = function_webhook_capability(b).await;
+            if capability && !matches!(name, "get_webhook" | "list_webhook_deliveries") {
+                let target = b.call(HttpCall::get(root.clone())).await?;
+                if target.body["kind"] == "function" {
+                    let disable = name == "update_webhook"
+                        && a.0.get("enabled") == Some(&json!(false))
+                        && ["name", "url", "events", "statuses", "runbooks", "tags"]
+                            .iter()
+                            .all(|field| a.0.get(*field).is_none());
+                    if disable || name == "delete_webhook" {
+                        let mut call = HttpCall::get(root);
+                        call.if_match = target.etag;
+                        call.method = if disable { "PATCH" } else { "DELETE" };
+                        if disable {
+                            call.body = Some(json!({"enabled":false}));
+                            return Ok(done(b.call(call).await?.body));
+                        }
+                        b.call(call).await?;
+                        return Ok(Outcome::new(json!({"ok":true})));
+                    }
+                    return Err(BackendError::problem(
+                        403,
+                        "webhooks.protected_operation_required",
+                        "Manage function webhook targets in the Runbook browser.",
+                    ));
+                }
+            }
+            let base = if capability && matches!(name, "get_webhook" | "list_webhook_deliveries") {
+                root
+            } else {
+                format!("/v1/projects/{project}/webhooks/{id}")
+            };
             match name {
                 "get_webhook" => done(b.call(HttpCall::get(base)).await?.body),
                 "update_webhook" => {
                     let mut body = serde_json::Map::new();
-                    for key in ["name", "url", "events", "runbooks", "tags", "enabled"] {
+                    for key in [
+                        "name", "url", "events", "statuses", "runbooks", "tags", "enabled",
+                    ] {
                         if let Some(value) = a.0.get(key) {
                             body.insert(key.into(), value.clone());
                         }
@@ -708,6 +762,23 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
                         .body,
                     )
                 }
+            }
+        }
+        "list_function_invocations" | "get_function_invocation" => {
+            if !function_webhook_capability(b).await {
+                return Err(BackendError::problem(
+                    501,
+                    "edition.unsupported",
+                    "This server does not support function webhook invocations.",
+                ));
+            }
+            let project = segment("project", "project")?;
+            let base = format!("/v1/projects/{project}/function-invocations");
+            if name == "list_function_invocations" {
+                listed(crate::catalog::walk(b, &base).await?)
+            } else {
+                let id = segment("invocation", "invocation_id")?;
+                done(b.call(HttpCall::get(format!("{base}/{id}"))).await?.body)
             }
         }
         "list_skills" => {
@@ -935,4 +1006,11 @@ async fn walk_with_query<B: AsyncBackend + ?Sized>(b: &mut B, path: &str) -> Res
         }
     }
     Ok(items)
+}
+
+async fn function_webhook_capability(b: &mut (impl AsyncBackend + ?Sized)) -> bool {
+    b.call(HttpCall::get("/v1/meta"))
+        .await
+        .ok()
+        .is_some_and(|response| response.body["capabilities"]["function_webhook_targets"] == true)
 }

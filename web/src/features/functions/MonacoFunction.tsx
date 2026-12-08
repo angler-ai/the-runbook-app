@@ -5,6 +5,7 @@ import 'monaco-editor/languages/definitions/typescript/register.js';
 import 'monaco-editor/features/register.all.js';
 import { configureMonacoWorker, prefersDark } from '../editor/monacoSetup';
 import { minimalChange } from '../editor/textChange';
+import { registerPythonLanguage } from './pythonLanguage';
 import type { Issue } from './api';
 import type { Language } from './contract';
 
@@ -36,6 +37,7 @@ export default function MonacoFunction(props: Props) {
   useEffect(() => {
     if (!host.current) return;
     configureMonacoWorker();
+    registerPythonLanguage();
     const theme = () => (prefersDark() ? 'vs-dark' : 'vs');
     const options = {
       theme: theme(),

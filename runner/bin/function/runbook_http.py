@@ -46,7 +46,8 @@ def _post(path, payload):
             raise GatewayError("limit_exceeded", "SDK response too large")
         value = json.loads(body) if body else None
         if not 200 <= reply.status < 300:
-            if isinstance(value, dict) and value.get("code") in ("policy_denied", "transport", "limit_exceeded"):
+            if isinstance(value, dict) and value.get("code") in (
+                    "policy_denied", "transport", "limit_exceeded", "function.source_read_changed"):
                 raise GatewayError(value["code"], value.get("message", value["code"]))
             raise GatewayError("transport", "Invalid gateway response")
         return value
@@ -68,6 +69,8 @@ def request(connection, method, url, options=None):
         if not any(name.lower() == "content-type" for name in headers):
             headers["content-type"] = ["application/json"]
     message = {"connection": connection, "method": method, "url": url, "headers": headers}
+    if "auth_placeholder" in options:
+        message["auth_placeholder"] = options["auth_placeholder"]
     if body is not None:
         body = body.encode() if isinstance(body, str) else bytes(body)
         if len(body) > 256 * 1024:
@@ -81,3 +84,32 @@ def record_receipt(exchange_id, provider_ref):
     if not isinstance(provider_ref, str) or not 0 < len(provider_ref.encode()) <= 512:
         raise ValueError("Invalid provider reference")
     _post("/v1/record_receipt", {"exchange_id": exchange_id, "provider_ref": provider_ref})
+
+
+def credential_placeholder(connection):
+    return _post("/v1/credential_placeholder", {"connection": connection})["placeholder"]
+
+
+def _read_source(action):
+    request = {"action": action}
+    chunks = []
+    size = 0
+    for _ in range(16):
+        page = _post("/v1/source_execution", request)
+        chunk = base64.b64decode(page["data_base64"], validate=True)
+        size += len(chunk)
+        if size > 4 * 1024 * 1024 or len(chunk) > 256 * 1024:
+            break
+        chunks.append(chunk)
+        if "continuation" not in page:
+            return json.loads(b"".join(chunks))
+        request["continuation"] = page["continuation"]
+    raise GatewayError("limit_exceeded", "Source execution response limit exceeded")
+
+
+def source_execution():
+    return _read_source("detail")
+
+
+def source_execution_report():
+    return _read_source("report")

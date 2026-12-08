@@ -143,6 +143,7 @@ async fn create<B: Backends>(
         .map_err(|_| (503, "server.entropy"))?;
     let kind = match request.kind {
         Some(runbook_model::ManagedTokenKind::Service) => TokenKind::Service,
+        Some(runbook_model::ManagedTokenKind::GitSync) => TokenKind::GitSync,
         _ => TokenKind::Personal,
     };
     let secret = encode_secret(kind, random);

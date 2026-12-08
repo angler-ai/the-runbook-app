@@ -1192,6 +1192,10 @@ mod memory_git {
 
     impl AuthoringStore for MemoryAuthoringCatalog {
         type Catalog = MemoryExecutionStore;
+
+        fn functions(&self) -> Option<&impl crate::function_store::FunctionStore> {
+            Some(&self.store)
+        }
         fn catalog(&self) -> &Self::Catalog {
             &self.store
         }

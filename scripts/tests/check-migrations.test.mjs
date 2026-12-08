@@ -284,7 +284,7 @@ test('the rollback floor is the newest unused-since release, or the workspace me
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  assert.equal(rollbackFloor(repo, 'postgres'), null, 'no contract migration yet');
+  assert.equal(rollbackFloor(repo, 'postgres'), '0.2.6', 'new webhook and credential semantics require 0.2.6');
 });
 
 // --- re-check (UPD1 re-check #3, #5) ---------------------------------------------
@@ -354,6 +354,40 @@ test('expand-only never covers a statement that names DROP, DELETE, TRUNCATE, AL
     assert.match(run(sql).join(), /expand-only cannot cover/, sql);
   }
   assert.deepEqual(run("-- expand-only: fill the new column\nUPDATE runbook.t SET n = '' WHERE n IS NULL;"), []);
+});
+
+test('expand-only can document a checked default or a unique key implied by the primary key', () => {
+  const pg = 'crates/runbook-store-postgres/migrations';
+  const checked = "ALTER TABLE runbook.t ADD COLUMN kind TEXT NOT NULL DEFAULT 'old' CHECK (kind IN ('old', 'new'));";
+  const unique = 'ALTER TABLE runbook.t ADD CONSTRAINT t_tenant_id UNIQUE (tenant, id);';
+  const run = (sql, history = '', definition = 'id TEXT PRIMARY KEY, tenant TEXT') => {
+    const root = fixture({
+      [`${pg}/0001_base.sql`]: `CREATE TABLE runbook.t (${definition});\n` + history,
+      [`${pg}/0002_next.sql`]: sql,
+    });
+    try {
+      return check({ root, version: '0.4.0', baseline: {}, releases: [] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const note = '-- expand-only: the old write already satisfies the constraint\n';
+  assert.deepEqual(run(note + unique + '\n' + note + checked), []);
+  for (const sql of [
+    checked.replace("DEFAULT 'old'", "DEFAULT 'bad'"),
+    checked.replace('CHECK (kind', 'CHECK (tenant'),
+    unique.replace('(tenant, id)', '(tenant)'),
+    unique.replace(';', ', DROP COLUMN tenant;'),
+    unique.replace('runbook.t', 'other.t'),
+  ]) {
+    assert.match(run(note + sql).join(), /expand-only does not cover/, sql);
+  }
+  assert.match(run(unique).join(), /needs its expand-only reason/);
+  assert.match(run(checked).join(), /needs its expand-only reason/);
+  assert.match(run(note + unique, '-- contract(unused-since 0.2.0): old key retired\nALTER TABLE runbook.t DROP CONSTRAINT t_pkey;').join(),
+    /expand-only does not cover/);
+  assert.match(run(note + unique, '', 'id TEXT, tenant TEXT, "decoy, id TEXT PRIMARY KEY, decoy" TEXT').join(),
+    /expand-only does not cover/);
 });
 
 test('one annotation grammar: every near miss is rejected, and all parsers agree on the floor', () => {

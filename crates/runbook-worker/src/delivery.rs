@@ -52,6 +52,7 @@ impl From<MetaWire> for ExecutionMeta {
         Self {
             id: meta.id,
             title: meta.title,
+            runbook_slug: None,
             runbook_id: meta.runbook_id,
             version_id: meta.version_id,
             version: meta.version,

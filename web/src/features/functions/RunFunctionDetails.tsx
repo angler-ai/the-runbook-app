@@ -1,5 +1,13 @@
 import { Link } from '@tanstack/react-router';
-import { receiptLabel, useFunctionsAvailable, useReceipts } from './api';
+import { useQuery } from '@tanstack/react-query';
+import {
+  functionApi,
+  receiptLabel,
+  useFunctionAccess,
+  useFunctionsAvailable,
+  useReceipts,
+} from './api';
+import { FunctionLink } from './FunctionLink';
 import { dollars } from '../execution/RunnerStep';
 import type { Schemas } from '../../api/client';
 import type { OutlineNode } from '../../ui/types';
@@ -19,9 +27,22 @@ export function RunFunctionDetails({
 }) {
   const enabled = useFunctionsAvailable();
   const receipts = useReceipts(projectId, enabled, { step_run_id: section.step_run_id });
+  const access = useFunctionAccess(projectId ?? '', Boolean(projectId));
   const pin = step?.function;
+  const pinVersion = pin?.version;
+  const library = useQuery({
+    queryKey: functionApi.key(projectId ?? ''),
+    enabled: Boolean(projectId && enabled && target.alias && pinVersion),
+    queryFn: () => functionApi.list(projectId!),
+  });
+  const entry = library.data?.items.find(
+    (item) => item.entry.version.function_id === pinVersion?.function_id,
+  )?.entry;
   const environment = pin?.environment;
   if (!enabled) return null;
+  const linkable = Boolean(
+    projectSlug && entry && pinVersion && access.policy.data?.policy.enabled !== false,
+  );
   const matching = receipts.data?.pages[0]?.items ?? [];
   const single = matching.length === 1 && !receipts.hasNextPage ? matching[0] : undefined;
   return (
@@ -34,8 +55,16 @@ export function RunFunctionDetails({
         <div>
           <dt className="inline font-medium">Function </dt>
           <dd className="inline">
-            {target.alias ?? 'Inline code'}
-            {pin?.version && ` · Version ${pin.version.version}`}
+            {linkable && entry && pinVersion ? (
+              <FunctionLink project={projectSlug!} name={entry.name} version={pinVersion.version}>
+                {entry.name} v{pinVersion.version}
+              </FunctionLink>
+            ) : (
+              <>
+                {target.alias ?? 'Inline code'}
+                {pin?.version && ` · Version ${pin.version.version}`}
+              </>
+            )}
           </dd>
         </div>
         <div>

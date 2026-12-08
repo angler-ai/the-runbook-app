@@ -155,3 +155,13 @@ require. See [Test runs](/operating/functions/#test-runs).
   calls.
 - [Functions in the app](/operating/functions/) covers the library, publish
   review, and Git sync.
+
+## Function webhook receipts
+
+A write-enabled function webhook uses one receipt per subscription and event.
+Retries and redeliveries share it. If a send starts and the provider outcome is
+unknown, the delivery stops until an operator resolves the receipt using provider
+evidence. A confirmed write can recover its result without sending again.
+
+Filter for the statuses you handle. Excluded events consume no receipt keys.
+See [Function webhook examples](/webhooks/page-on-call/).

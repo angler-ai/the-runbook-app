@@ -10,6 +10,7 @@ const HEADER_QUOTE_BYTES: usize = 8 * 1024;
 enum Kind {
     Pat,
     Svc,
+    Gsy,
     Exe,
     Exr,
     Aws,
@@ -24,9 +25,10 @@ enum Kind {
     Signature,
 }
 impl Kind {
-    const ALL: [Kind; 14] = [
+    const ALL: [Kind; 15] = [
         Self::Pat,
         Self::Svc,
+        Self::Gsy,
         Self::Exe,
         Self::Exr,
         Self::Aws,
@@ -44,6 +46,7 @@ impl Kind {
         match self {
             Self::Pat => "[REDACTED:runbook_pat]",
             Self::Svc => "[REDACTED:runbook_svc]",
+            Self::Gsy => "[REDACTED:runbook_gsy]",
             Self::Exe => "[REDACTED:runbook_exe]",
             Self::Exr => "[REDACTED:runbook_exr]",
             Self::Aws => "[REDACTED:aws_access_key]",
@@ -675,6 +678,7 @@ fn classify(text: &str, previous_word: bool, finish: bool) -> Match {
     for (prefix, kind) in [
         ("trb_pat_", Kind::Pat),
         ("trb_svc_", Kind::Svc),
+        ("trb_gsy_", Kind::Gsy),
         ("trb_exe_", Kind::Exe),
         ("trb_exr_", Kind::Exr),
         ("AKIA", Kind::Aws),

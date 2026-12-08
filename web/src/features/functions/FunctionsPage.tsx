@@ -1,4 +1,5 @@
-import { Link, useBlocker, useNavigate, useParams } from '@tanstack/react-router';
+import { FunctionWebhookUsage } from '../webhooks/FunctionWebhooks';
+import { Link, useBlocker, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
 import { Code, Plus } from 'lucide-react';
@@ -40,6 +41,13 @@ export function FunctionRoute() {
     function?: string;
     language?: string;
   };
+  const search = useSearch({ strict: false }) as { version?: unknown };
+  const version =
+    typeof search.version === 'number' &&
+    Number.isInteger(search.version) &&
+    search.version > 0
+      ? search.version
+      : undefined;
   const meta = useMeta();
   const { resolveProject, isLoading } = useOrgContext();
   const project = resolveProject(params.project);
@@ -68,9 +76,10 @@ export function FunctionRoute() {
     return (
       <FunctionDetail
         {...props}
-        key={`${props.project}:${params.function ?? params.language}`}
+        key={`${props.project}:${params.function ?? params.language}:${version ?? 'head'}`}
         name={params.function}
         language={params.language}
+        version={version}
       />
     );
   return <FunctionsList {...props} />;
@@ -195,11 +204,13 @@ function FunctionDetail({
   projectRef,
   name,
   language,
+  version,
 }: {
   project: string;
   projectRef: string;
   name?: string;
   language?: Language;
+  version?: number;
 }) {
   const head = useQuery({
     queryKey: [...functionApi.key(project), name, 'head'],
@@ -220,6 +231,7 @@ function FunctionDetail({
       project={project}
       projectRef={projectRef}
       head={head.data}
+      initialVersion={version}
       language={
         head.data
           ? head.data.version.entry.family === 'python'
@@ -235,11 +247,13 @@ function FunctionDraft({
   project,
   projectRef,
   head,
+  initialVersion,
   language,
 }: {
   project: string;
   projectRef: string;
   head?: { version: FunctionSource; etag?: string };
+  initialVersion?: number;
   language: Language;
 }) {
   const access = useFunctionAccess(project, true);
@@ -254,7 +268,7 @@ function FunctionDraft({
   const [base, setBase] = useState(() => ({ source, etag: head?.etag }));
   const [runtime, setRuntime] = useState(profiles(language)[0]!);
   const [environment, setEnvironment] = useState('');
-  const [selected, setSelected] = useState<number>();
+  const [selected, setSelected] = useState<number | undefined>(initialVersion);
   const [compare, setCompare] = useState<number>();
   const [issues, setIssues] = useState<Issue[]>([]);
   const [notice, setNotice] = useState<string>();
@@ -549,6 +563,9 @@ function FunctionDraft({
           )}
         </aside>
       </div>
+      {originalName ? (
+        <FunctionWebhookUsage p={project} project={projectRef} name={originalName} />
+      ) : null}
       {originalName && (
         <section
           className="mt-6 grid gap-3 border-t border-border pt-4"

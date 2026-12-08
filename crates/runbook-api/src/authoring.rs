@@ -530,6 +530,13 @@ fn authorize_scope(
     p: &ProjectId,
     scope: Scope,
 ) -> Result<Principal, Error> {
+    // A Git sync token outside its coverage gets the stable coverage code,
+    // so CI can tell "add this project" apart from a permission failure.
+    if let CredentialPrincipal::GitSync { coverage } = &record.principal
+        && !coverage.covers(p)
+    {
+        return Err(error(r, 403, "tokens.project_not_covered"));
+    }
     authorize(record, s, now, p, scope).map_err(|e| {
         let mut response = match e {
             AuthError::Forbidden => error(
@@ -554,6 +561,7 @@ fn principal_key(p: Principal) -> String {
         Principal::Human { user_id } => format!("human:{user_id}"),
         Principal::Agent { sponsor } => format!("agent:{sponsor}"),
         Principal::Service { token_id, .. } => format!("service:{token_id}"),
+        Principal::GitSync { token_id, .. } => format!("git-sync:{token_id}"),
     }
 }
 fn resolve_project(r: &Request, s: &DirectorySnapshot, v: &str) -> Result<ProjectId, Error> {

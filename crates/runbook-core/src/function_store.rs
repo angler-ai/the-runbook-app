@@ -125,6 +125,16 @@ pub trait FunctionStore {
     /// Resolve against the named immutable version, with a digest integrity check.
     async fn function_source(&self, pin: &FunctionVersionPin)
     -> Result<Option<String>, StoreError>;
+    /// One immutable version by library ID and ordinal, whether or not it
+    /// is still a current head. Mirror pull resolves pins this way, so a
+    /// pinned version stays servable after the head moves or is removed.
+    async fn function_version_by_id(
+        &self,
+        _function_id: &str,
+        _version: u32,
+    ) -> Result<Option<FunctionVersion>, StoreError> {
+        Ok(None)
+    }
     /// Filter these version links by the reader's runbook permissions at the API.
     async fn function_usage(&self, function_id: &str) -> Result<Vec<FunctionUsage>, StoreError>;
     /// Bound deletion to old non-head versions with no publication, staging or replay references.

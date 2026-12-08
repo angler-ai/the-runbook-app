@@ -8,13 +8,14 @@ import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import { bindingHash, canonicalJson } from '@runbook/runner-shared/binding';
 import { allowsLabel, gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { isCredentialPlaceholder, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
-import { jsonObject } from '@runbook/runner-shared/request-policy';
+import { bodyAuthPlacement, jsonObject, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { HttpError } from '@runbook/runner-shared/http';
 import type { EgressPolicy, MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import type { SandboxCredentialVariable } from '@runbook/runner-shared/contracts/environments';
 import type { MaterialStore } from '../material.ts';
 import { sandboxCA } from './tls.ts';
 import { checkAuthority, checkMethod, connectHost, deny, pinnedAddress, policyForHost, type HostRules } from './rules.ts';
+import { bodyAuthResponse, insertBodyAuth, removeBodyAuthMarker } from './body-auth.ts';
 import { injectHeader } from './inject.ts';
 import { responseGuard } from './guard.ts';
 import { MAX_SUBSTITUTION_BODY_BYTES, newPlaceholder, substituteSecrets, type SecretRelease } from './substitute.ts';
@@ -85,6 +86,9 @@ export async function sandboxListener(options: {
   audit?: EgressAudit;
   receiptFence?: ReceiptFence;
   rates?: ConnectionRates;
+  controlPlaneHosts?: ReadonlySet<string>;
+  sourceRead?: (claims: GrantClaims, action: 'detail' | 'report', continuation?: string) =>
+    Promise<{ data_base64: string; continuation?: string }>;
   live?: () => Promise<void>;
   googleToken?: (release: MaterialPush) => Promise<{ token: string; expiresAt: number }>;
   resolve?: typeof pinnedAddress;
@@ -206,9 +210,16 @@ export async function sandboxListener(options: {
   }
 
   async function dispatch(host: string, target: string, method: string, headers: Headers, received: Buffer,
-    address?: Awaited<ReturnType<typeof pinnedAddress>>, traced = false, selector?: string) {
+    address?: Awaited<ReturnType<typeof pinnedAddress>>, traced = false, selector?: string, authPlaceholder?: string) {
+    if (context.function?.purpose.kind === 'invocation' && options.controlPlaneHosts?.has(host)) deny();
     const { releases, release, connectionName, secrets, access, label, pin } = await proxyPolicy(host, selector);
     const managed = release?.binding.request_policy !== undefined;
+    const placement = release?.binding.auth_placement === undefined ? undefined :
+      bodyAuthPlacement(release.binding.auth_placement, release.binding.hosts, parseRequestPolicy(release.binding.request_policy));
+    const bodyAuthKey = placement ? release?.material.fields.key : undefined;
+    if (placement && (release?.credential_type !== 'api-key' || !context.function || !selector || !bodyAuthKey ||
+        placement.origin !== `https://${host}` || placement.method !== method || placement.path !== target)) deny();
+    if (authPlaceholder !== undefined && (!placement || issued.get(authPlaceholder) !== release?.credential_id)) deny();
     if (managed && release) {
       if (received.length > requestLimit || ++calls > 32) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
       budget(received.length);
@@ -232,7 +243,7 @@ export async function sandboxListener(options: {
         deny();
       }
       const format = release?.binding.header_format;
-      if (authValue !== null && (!release || releaseIsGoogle(release) || typeof format !== 'string' ||
+      if (authValue !== null && (placement || !release || releaseIsGoogle(release) || typeof format !== 'string' ||
           ![...issued].some(([placeholder, id]) =>
             id === release.credential_id && (authValue === placeholder || authValue === format.replace('{}', placeholder))))) deny();
       headers.delete(authName);
@@ -283,7 +294,7 @@ export async function sandboxListener(options: {
       if (isSecret(candidate) && candidate !== release && secrets.has(candidate.credential_id)) signals.push(store.signal(candidate));
     }
     let googleToken: string | undefined;
-    if (release && (!isSecret(release) || managed)) {
+    if (release && !placement && (!isSecret(release) || managed)) {
       if (releaseIsGoogle(release)) {
         if (!options.googleToken) deny();
         const minted = await options.googleToken(release);
@@ -303,16 +314,21 @@ export async function sandboxListener(options: {
     }
     checkLive();
     signal.throwIfAborted();
+    const uncredentialed = placement ? removeBodyAuthMarker(substituted.body, placement) : substituted.body;
+    const outgoing = placement && bodyAuthKey ? insertBodyAuth(uncredentialed, placement, bodyAuthKey) : uncredentialed;
+    if (placement) {
+      if (outgoing.length > requestLimit) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+      headers.set('content-length', String(outgoing.length));
+    }
     const exchange = fingerprint && release && prepared ? await exchanges.begin({
       connection: selector ?? connectionName ?? deny(), route: prepared.route.id, request_fingerprint: fingerprint,
     }) : undefined;
     checkLive();
     signal.throwIfAborted();
-
-    const send = () => (options.send ?? sendHttps)(pinned, host, method, substituted.target, headers, substituted.body, signal);
+    const send = () => (options.send ?? sendHttps)(pinned, host, method, substituted.target, headers, outgoing, signal);
     const response = await (traced ? inSpan('egress.http.client', send, clientKind) : send());
     const status = response.statusCode ?? 502;
-    if ((managed && status >= 300 && status < 400 && status !== 304) ||
+    if ((managed && status >= 300 && status < 400 && (placement || status !== 304)) ||
         (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
       response.destroy();
       deny();
@@ -323,6 +339,11 @@ export async function sandboxListener(options: {
     signal.throwIfAborted();
     const values = [...releases, ...store.forStep(claims)].flatMap(({ material }) => Object.values(material.fields));
     const guard = responseGuard([...values, ...issued.keys(), ...(googleToken ? [googleToken] : [])]);
+    if (placement) {
+      const safe = bodyAuthResponse(bytes, placement, guard);
+      if (exchange) exchanges.observe(exchange);
+      return { status, headers: new Headers(), body: safe, exchange };
+    }
     const safe = guard(bytes);
     if (managed && safe.length > responseLimit) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
     if (googleToken && safe !== bytes) deny();
@@ -384,7 +405,7 @@ export async function sandboxListener(options: {
     const reply = (status: number, body?: unknown) => res.writeHead(status, {
       'content-type': 'application/json', 'connection': 'close', 'cache-control': 'no-store',
     }).end(body === undefined ? undefined : JSON.stringify(body));
-    if (req.method !== 'POST' || !['/v1/request', '/v1/record_receipt'].includes(req.url ?? '')) {
+    if (req.method !== 'POST' || !['/v1/request', '/v1/record_receipt', '/v1/credential_placeholder', '/v1/source_execution'].includes(req.url ?? '')) {
       res.writeHead(405, { connection: 'close' }).end();
       return;
     }
@@ -400,9 +421,44 @@ export async function sandboxListener(options: {
         return;
       }
       if (!context.function) deny();
-      const { connection, method, url, headers: supplied = {}, body_base64: encoded = '' } = input;
-      if (Object.keys(input).some((key) => !['connection', 'method', 'url', 'headers', 'body_base64'].includes(key)) ||
+      if (req.url === '/v1/source_execution') {
+        const { action, continuation } = input;
+        if (context.function.purpose.kind !== 'invocation' || !options.sourceRead || !options.live ||
+            (action !== 'detail' && action !== 'report') ||
+            Object.keys(input).some((key) => key !== 'action' && key !== 'continuation') ||
+            (continuation !== undefined && (typeof continuation !== 'string' || continuation.length > SOURCE_READ_CURSOR_BYTES))) deny();
+        if (++calls > 32) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+        await options.live();
+        checkLive();
+        const page = await options.sourceRead(claims, action, continuation);
+        const bytes = Buffer.from(page.data_base64, 'base64');
+        if (bytes.length > 256 * 1024 || bytes.toString('base64') !== page.data_base64 ||
+            (page.continuation !== undefined && page.continuation.length > SOURCE_READ_CURSOR_BYTES)) deny();
+        budget(bytes.length);
+        await options.live();
+        checkLive();
+        reply(200, { data_base64: page.data_base64, continuation: page.continuation });
+        return;
+      }
+      if (req.url === '/v1/credential_placeholder') {
+        if (typeof input.connection !== 'string' || Object.keys(input).length !== 1) deny();
+        const pin = context.function.execution.connections[input.connection];
+        if (!Object.hasOwn(context.function.execution.connections, input.connection) || !pin) deny();
+        const current = await policy();
+        const candidate = allowedReleases(current).find(({ credential_id }) => credential_id === pin.connection_id);
+        if (!candidate || candidate.credential_type !== 'api-key' || !candidate.binding.auth_placement ||
+            !Array.isArray(candidate.binding.hosts) || typeof candidate.binding.hosts[0] !== 'string') deny();
+        const { release } = await proxyPolicy(candidate.binding.hosts[0], input.connection);
+        if (release?.release_id !== candidate.release_id) deny();
+        const placeholder = [...issued].find(([, id]) => id === candidate.credential_id)?.[0] ?? newPlaceholder();
+        issued.set(placeholder, candidate.credential_id);
+        reply(200, { placeholder });
+        return;
+      }
+      const { connection, method, url, headers: supplied = {}, body_base64: encoded = '', auth_placeholder } = input;
+      if (Object.keys(input).some((key) => !['connection', 'method', 'url', 'headers', 'body_base64', 'auth_placeholder'].includes(key)) ||
           typeof connection !== 'string' || typeof method !== 'string' || typeof url !== 'string' ||
+          (auth_placeholder !== undefined && typeof auth_placeholder !== 'string') ||
           url.length > 2048 || !jsonObject(supplied) || typeof encoded !== 'string') deny();
       const match = /^https:\/\/([^/?#]+)(\/[^#]*)?$/.exec(url);
       if (!match || /[\\\s\p{Cc}]/u.test(url)) deny();
@@ -415,12 +471,16 @@ export async function sandboxListener(options: {
       }
       const body = Buffer.from(encoded, 'base64');
       if (body.toString('base64') !== encoded) deny();
-      const result = await dispatchBounded(host, match[2] ?? '/', method, headers, body, undefined, false, connection);
+      const result = await dispatchBounded(host, match[2] ?? '/', method, headers, body, undefined, false, connection, auth_placeholder);
       reply(200, {
         status: result.status, headers: Object.fromEntries([...result.headers].map(([key, value]) => [key, [value]])),
         body_base64: result.body.toString('base64'), ...(result.exchange && { exchange_id: result.exchange }),
       });
     } catch (error) {
+      if (req.url === '/v1/source_execution' && error instanceof HttpError && error.code === 'function.source_read_changed') {
+        reply(409, { code: error.code, message: error.message });
+        return;
+      }
       const limit = error instanceof HttpError && (error.status === 413 || error.status === 429);
       const policy = (error instanceof HttpError && error.status < 500) || error instanceof SyntaxError || error instanceof TypeError;
       const code = limit ? 'limit_exceeded' : policy ? 'policy_denied' : 'transport';
@@ -552,3 +612,4 @@ function sendHttps(address: Awaited<ReturnType<typeof pinnedAddress>>, host: str
     outbound.end(body);
   });
 }
+import { SOURCE_READ_CURSOR_BYTES } from '@runbook/runner-shared/contracts/function';

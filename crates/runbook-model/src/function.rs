@@ -190,6 +190,8 @@ pub struct FunctionExecutionPin {
 #[serde(deny_unknown_fields)]
 pub struct FunctionRunnerCapability {
     pub protocol_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_protocol_version: Option<u32>,
     pub environments: Vec<FunctionEnvironmentPin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog: Vec<FunctionEnvironmentRelease>,
@@ -236,6 +238,7 @@ pub enum FunctionImageStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FunctionClaimPurpose {
+    Invocation { invocation_id: String },
     Published { version_id: String },
     DraftTest { draft_digest: String },
 }

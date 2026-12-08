@@ -257,6 +257,52 @@ async fn apply_migration_prefix(store: &PostgresStore, count: usize) {
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn function_webhooks_upgrade_preserves_0059_webhook_writes() {
+    let mut db = TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let mut store = PostgresStore::connect(db.config()).await.unwrap();
+        apply_migration_prefix(&store, 59).await;
+        let old_insert = "INSERT INTO runbook.webhook_subscription
+                 (subscription_id, org_id, project_id, created_at_ms, body)
+             VALUES ('target', 'legacy', 'project', 1, '{}');
+             INSERT INTO runbook.webhook_event
+                 (org_id, project_id, event_id, created_at_ms, body)
+             VALUES ('legacy', 'project', 'event', 1, '{}');
+             INSERT INTO runbook.webhook_delivery
+                 (delivery_id, org_id, project_id, subscription_id, event_id, state, created_at_ms, body)
+             VALUES ('delivery', 'legacy', 'project', 'target', 'event', 'pending', 1, '{}');";
+        store.client().batch_execute(old_insert).await.unwrap();
+        assert_eq!(store.migrate().await.unwrap(), runbook_store_postgres::SCHEMA_VERSION);
+        assert_eq!(store.migrate().await.unwrap(), runbook_store_postgres::SCHEMA_VERSION);
+
+        let client = store.client();
+        let read = "SELECT d.target_kind, d.body, s.deleted_at_ms
+             FROM runbook.webhook_delivery d JOIN runbook.webhook_subscription s USING (subscription_id)
+             WHERE d.delivery_id='delivery'";
+        let row = client.query_one(read, &[]).await.unwrap();
+        assert_eq!(row.get::<_, &str>(0), "url");
+        assert_eq!(row.get::<_, &str>(1), "{}");
+        assert_eq!(row.get::<_, Option<i64>>(2), None);
+        let delete = "DELETE FROM runbook.webhook_subscription WHERE subscription_id='target'";
+        client.batch_execute(delete).await.unwrap();
+        assert!(client.query_opt(read, &[]).await.unwrap().is_none());
+        client.execute("DELETE FROM runbook.webhook_event WHERE event_id='event'", &[]).await.unwrap();
+
+        client.batch_execute(old_insert).await.unwrap();
+        let row = client.query_one(read, &[]).await.unwrap();
+        assert_eq!(row.get::<_, &str>(0), "url");
+        assert_eq!(client.execute(
+            "UPDATE runbook.webhook_delivery SET state='delivered', generation=generation+1
+             WHERE delivery_id='delivery'", &[],
+        ).await.unwrap(), 1);
+        client.batch_execute(delete).await.unwrap();
+        assert!(client.query_opt(read, &[]).await.unwrap().is_none());
+    }).catch_unwind().await;
+    db.finish(result).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
 async fn function_storage_upgrades_populated_0053() {
     use runbook_core::{
         catalog::CatalogStore,

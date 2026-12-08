@@ -183,7 +183,11 @@ export async function admit(pool: pg.Pool, item: ReadyItem, input: BudgetContext
     const settings = typeof input === 'function' ? await input(client) : { context: input, limits: fallbackLimits!, agentVersionId: fallbackVersion };
     if (!settings) return { reason: 'agent_paused' };
     const { context, limits, agentVersionId } = settings;
-    const duplicate = await client.query('SELECT 1 FROM slots WHERE step_run_id = $1 AND released_at IS NULL', [item.step_run_id]);
+    const duplicate = await client.query(
+      `SELECT 1 FROM slots WHERE step_run_id = $1 AND (released_at IS NULL OR
+       ($2 AND claim_id IS NULL AND released_at > $3::timestamptz - interval '10 seconds')) LIMIT 1`,
+      [item.step_run_id, item.step_run_id.startsWith('inv_'), now],
+    );
     if (duplicate.rowCount) return undefined;
     const { rows: [counts] } = await client.query<Counts>(
       `SELECT count(*)::int AS org,
@@ -221,7 +225,7 @@ export async function admit(pool: pg.Pool, item: ReadyItem, input: BudgetContext
         execution_id, expires_at, admission_reservation_id, max_cost_usd, environment_id, agent_version_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [id, item.step_run_id, context.groupId, context.runnerId, context.projectId, context.agentId,
-        item.execution_id, expiresAt, reservation.reservation_id, stepCap, context.environmentId ?? null, agentVersionId ?? null],
+        context.runId, expiresAt, reservation.reservation_id, stepCap, context.environmentId ?? null, agentVersionId ?? null],
     );
     await client.query('DELETE FROM budget_waiting WHERE step_run_id = $1', [item.step_run_id]);
     return { slot_id: id };

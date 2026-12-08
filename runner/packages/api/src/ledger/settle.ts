@@ -102,7 +102,7 @@ export async function settleInTransaction(client: pg.PoolClient, request: Settle
     );
   }
   await enqueueBudgetAlerts(client, alerts, reservation.group_id, reservation.runner_id,
-    buckets.find(({ level }) => level === 'project')?.key);
+    buckets.find(({ level }) => level === 'project')?.key, reservation.step_run_id);
   return alerts;
 }
 
@@ -156,7 +156,7 @@ export async function reconcile(pool: pg.Pool, request: SettleRequest,
     await client.query('UPDATE ledger_reservations SET actual_usd = $2, usage_pending = false, overrun_usd = $3 WHERE id = $1',
       [request.reservation_id, dollars(actual), dollars(overrun)]);
     await enqueueBudgetAlerts(client, alerts, reservation.group_id, reservation.runner_id,
-    buckets.find(({ level }) => level === 'project')?.key);
+      buckets.find(({ level }) => level === 'project')?.key, reservation.step_run_id);
     return alerts;
   });
 }

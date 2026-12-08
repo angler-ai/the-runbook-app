@@ -77,19 +77,19 @@ export function allowsCredential(labels: Record<string, Label>, id: string, dest
 }
 
 /** Server-side publish/heartbeat projection. Runtime always rechecks live rows. */
-export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string) {
+export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string, bodyAuth = false) {
   const { rows } = await pool.query<{ id: string; name: string; label: Label; fingerprint: string; binding: Record<string, unknown> }>(
     `SELECT c.id, c.name, c.label, encode(c.binding_hash, 'hex') AS fingerprint, c.binding
      FROM groups g
      JOIN credentials c ON c.org_id = $3
      WHERE g.group_id = $1 AND g.kind = 'native' AND (g.all_projects OR g.projects ? $2)
        AND c.status = 'active' AND c.storage = 'runbook' AND c.delivery ? 'proxy'
-       AND c.binding ? 'request_policy' AND c.binding_hash IS NOT NULL
+       AND c.binding ? 'request_policy' AND ($4 OR NOT (c.binding ? 'auth_placement')) AND c.binding_hash IS NOT NULL
        AND (c.sharing->>'projects' = 'all' OR c.sharing->'projects' ? $2)
        AND (c.groups = '"all"'::jsonb OR c.groups ? g.group_id)
        AND NOT EXISTS (SELECT 1 FROM environment_versions ev WHERE ev.config->>'environment_key_credential_id' = c.id)
        AND NOT EXISTS (SELECT 1 FROM providers ap WHERE ap.type = 'anthropic-api' AND ap.credential_id = c.id)
-     ORDER BY c.name, c.id LIMIT 257`, [groupId, projectId, orgId]);
+     ORDER BY c.name, c.id LIMIT 257`, [groupId, projectId, orgId, bodyAuth]);
   if (rows.length > 256) denied();
   const bindings = new Map<string, { pin: ReviewedConnection; rules: Record<string, unknown> }>();
   const seen = new Set<string>();
@@ -98,10 +98,10 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
     seen.add(name);
     const { routes } = parseRequestPolicy(binding.request_policy);
     // Do not publish Secret Manager references or secret metadata.
-    const { hosts, request_policy, type, mode, service_account, audience, scopes, header_name, header_format } = binding;
+    const { hosts, request_policy, type, mode, service_account, audience, scopes, header_name, header_format, auth_placement } = binding;
     bindings.set(name, {
       pin: { connection_id: id, fingerprint, privilege: label, permits_mutation: routes.some(({ effect }) => effect !== 'read') },
-      rules: { hosts, request_policy, ...(typeof header_name === 'string' && { header_name, header_format }),
+      rules: { hosts, request_policy, ...(auth_placement !== undefined && { auth_placement }), ...(typeof header_name === 'string' && { header_name, header_format }),
         ...(type === 'google-identity' && { type, mode, service_account, ...(typeof audience === 'string' && { audience }), ...(Array.isArray(scopes) && { scopes }) }) },
     });
   }

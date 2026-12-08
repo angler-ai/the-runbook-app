@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { CoreError } from '@runbook/runner-shared/core-client';
+import { SOURCE_READ_CURSOR_BYTES } from '@runbook/runner-shared/contracts/function';
 import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { exchangeId, providerRef } from '@runbook/runner-shared/gateway-operation';
 import { GOOGLE_FIELD, GOOGLE_IDENTITY } from './types/google-identity.ts';
@@ -142,6 +144,24 @@ export class ReleaseService {
         !isDeepStrictEqual(claims.connections, cap.connections) || !isDeepStrictEqual(claims.network, cap.network) ||
         Math.min(cap.exp * 1000, cap.step_deadline_ms ?? Infinity) <= this.d.now().getTime()) throw notAllowed();
     return cap;
+  }
+
+  async bodyAuthAvailable(): Promise<boolean> {
+    return this.d.gateway.supportsBodyAuth().catch(() => false);
+  }
+
+  async sourceExecution(input: { capability?: unknown; action?: unknown; continuation?: unknown } | undefined) {
+    const claim = await this.checkDispatch(input?.capability);
+    if (claim.function?.purpose.kind !== 'invocation' || (input?.action !== 'detail' && input?.action !== 'report') ||
+        (input.continuation !== undefined && (typeof input.continuation !== 'string' || input.continuation.length > SOURCE_READ_CURSOR_BYTES))) throw notAllowed();
+    try {
+      return await this.d.core.sourceExecution(claim, input.action, input.continuation);
+    } catch (error) {
+      if (error instanceof CoreError && error.code === 'function.source_read_changed') {
+        throw new VaultError(409, error.code, 'Source execution changed during pagination');
+      }
+      throw new VaultError(403, 'function.source_read_denied', 'source execution read denied');
+    }
   }
 
   async exchange(action: 'send' | 'confirm', input: { capability?: unknown; connection?: unknown; route?: unknown;
@@ -418,6 +438,9 @@ export class ReleaseService {
     try {
       if (gatewayClaim(cap).function && !isDeepStrictEqual(gatewayClaim(claims).function, gatewayClaim(cap).function)) throw notAllowed();
       const deliver = async (material: OAuthAccess['material'], binding: Record<string, unknown>, expiry: number, db: pg.Pool | pg.PoolClient) => {
+        if (binding.auth_placement !== undefined && (!gatewayClaim(cap).function || delivery !== 'proxy')) {
+          throw notAllowed();
+        }
         materialExpiry = expiry;
         await db.query(
           `INSERT INTO releases (id, step_run_id, claim_id, generation, group_id, runner_id, project_id, agent_id,
