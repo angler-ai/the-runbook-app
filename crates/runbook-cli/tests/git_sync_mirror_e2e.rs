@@ -226,6 +226,19 @@ const DEMO2: &str = "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id
 #[test]
 #[ignore = "requires DATABASE_URL; owned databases only"]
 fn git_sync_pull_mirrors_function_and_skill_files_from_postgres() {
+    // The Git function upload syntax-checks with a trusted interpreter.
+    // CI jobs that run function validation set it; elsewhere use a local
+    // Python 3.13 framework install if there is one, or skip.
+    if std::env::var_os("RUNBOOK_FUNCTION_PYTHON313").is_none() {
+        let local = "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3";
+        if !std::path::Path::new(local).exists() {
+            eprintln!("Skipping Git sync mirror e2e: RUNBOOK_FUNCTION_PYTHON313 is unset");
+            return;
+        }
+        unsafe {
+            std::env::set_var("RUNBOOK_FUNCTION_PYTHON313", local);
+        }
+    }
     with_stack(|stack, db| {
         // Seed one library function through the Postgres function store.
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -340,12 +353,6 @@ fn git_sync_pull_mirrors_function_and_skill_files_from_postgres() {
             .enable_all()
             .build()
             .unwrap();
-        unsafe {
-            std::env::set_var(
-                "RUNBOOK_FUNCTION_PYTHON313",
-                "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
-            );
-        }
         runtime.block_on(async {
             use base64::Engine;
             use runbook_api::authoring::{AuthoringLimits, AuthoringService};

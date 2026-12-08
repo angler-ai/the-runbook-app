@@ -280,11 +280,17 @@ async fn git_sync_pull_exports_an_unused_function_alias_at_its_head() {
     use runbook_spec::functions::source_digest;
 
     // The Git function upload syntax-checks with a trusted interpreter.
-    unsafe {
-        std::env::set_var(
-            "RUNBOOK_FUNCTION_PYTHON313",
-            "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
-        );
+    // CI jobs that run function validation set it; elsewhere use a local
+    // Python 3.13 framework install if there is one, or skip.
+    if std::env::var_os("RUNBOOK_FUNCTION_PYTHON313").is_none() {
+        let local = "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3";
+        if !std::path::Path::new(local).exists() {
+            eprintln!("Skipping unused-alias export: RUNBOOK_FUNCTION_PYTHON313 is unset");
+            return;
+        }
+        unsafe {
+            std::env::set_var("RUNBOOK_FUNCTION_PYTHON313", local);
+        }
     }
     let (api, secret) = api_with_token().await;
     api.factory
