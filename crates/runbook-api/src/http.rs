@@ -8,14 +8,12 @@ pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000; includeSubDomains
 
 /// The largest JSON request body (`/v1` and `/mcp`): twice the compiler's
 /// 1 MiB source ceiling plus room for the JSON around it, so a source at
-/// the ceiling saves even when every byte is escaped. The native server's
-/// default (`TransportLimits::json_body_bytes`) and the Workers edition's
-/// cap (CF12) on every route.
+/// the ceiling saves even when every byte is escaped. The default for `TransportLimits::json_body_bytes`.
 pub const JSON_BODY_BYTES: u64 = 2 * 1_048_576 + 65_536;
 
 /// The largest request body the sign-in proxy (`/api/auth/*` and the OAuth
 /// routes it forwards) passes on: sign-in requests are small JSON and
-/// OAuth callbacks are GETs. Both editions' proxies refuse more with 413
+/// OAuth callbacks are GETs. The server refuses more with 413
 /// `request.body_too_large` (CF12 review round 1).
 pub const AUTH_BODY_BYTES: u64 = 64 * 1024;
 
@@ -278,12 +276,7 @@ pub fn decode(
     })
 }
 
-/// The entity tag an `If-Match` header names. A proxy that compresses a
-/// response weakens its ETag (Cloudflare serves `"t"` as `W/"t"`), and
-/// clients send back what they were given. Our tags name a revision, not a
-/// byte representation, so the weak form names the same revision; without
-/// this every draft save and publish behind Cloudflare failed with 412
-/// `catalog.draft_conflict`.
+/// A compressing proxy can weaken an ETag. Both forms identify the same draft revision.
 fn if_match_tag(value: &str) -> String {
     let value = value.trim();
     value.strip_prefix("W/").unwrap_or(value).to_owned()
@@ -433,8 +426,6 @@ mod tests {
 
     #[test]
     fn if_match_accepts_the_weak_form_a_compressing_proxy_returns() {
-        // Cloudflare serves `"draft-rb_1-1"` as `W/"draft-rb_1-1"` once it
-        // compresses the response, and clients echo what they were given.
         let tag = |value: &str| {
             let headers: Headers = [("If-Match", value)].into_iter().collect();
             decode(

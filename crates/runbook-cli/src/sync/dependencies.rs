@@ -62,17 +62,13 @@ impl Tree<'_> {
         }
     }
 
-    pub(super) fn sources(&self) -> Result<(Vec<(String, String)>, bool)> {
+    pub(super) fn sources(&self) -> Result<Vec<(String, String)>> {
         let mut entries = self.entries("")?;
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut files = Vec::new();
         let mut budget = Budget::default();
-        let mut function_files = false;
         for (name, kind) in entries {
             let extension = Path::new(&name).extension().and_then(|e| e.to_str());
-            if matches!(extension, Some("py" | "ts")) && kind != Kind::Directory {
-                function_files = true;
-            }
             if !matches!(extension, Some("yaml" | "yml")) {
                 continue;
             }
@@ -89,7 +85,7 @@ impl Tree<'_> {
             };
             files.push((path, source));
         }
-        Ok((files, function_files))
+        Ok(files)
     }
 }
 

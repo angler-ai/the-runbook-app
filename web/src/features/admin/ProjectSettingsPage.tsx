@@ -1,3 +1,4 @@
+import { PublishPolicySettings } from '../functions/PublishPolicySettings';
 import { FunctionPolicy } from '../functions/FunctionPolicy';
 import { GitStatusSection } from '../git/GitStatusSection';
 import { useMemo, useState } from 'react';
@@ -161,6 +162,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           project={currentProject.id}
           canManage={canManage && hasProjectAdminScope}
         />
+        <PublishPolicySettings project={currentProject.id} canManage={canManage && hasProjectAdminScope} />
         <div className="rounded-lg border border-border bg-surface p-6">
           <SlackSection projectRef={currentProject.slug} />
         </div>

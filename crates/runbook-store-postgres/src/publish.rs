@@ -185,7 +185,8 @@ impl PostgresExecutionStore {
         prepared: PreparedPublication,
     ) -> Result<PublishedVersionView, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
-            self.publish_in(c, id, expected_revision, prepared).await
+            self.publish_in(c, id, expected_revision, prepared, None)
+                .await
         })
         .await
     }
@@ -362,14 +363,15 @@ impl PostgresExecutionStore {
 }
 
 impl PostgresExecutionStore {
-    pub(crate) async fn publish_in(
+    pub(crate) async fn check_publish_in(
         &self,
         c: &Client,
         id: &RunbookId,
         expected_revision: u64,
-        prepared: PreparedPublication,
-    ) -> Result<PublishedVersionView, StoreError> {
-        crate::functions::check_publication(c, &self.scope, &prepared).await?;
+        prepared: &PreparedPublication,
+    ) -> Result<(LockedRunbook, Option<tokio_postgres::Row>), StoreError> {
+        lock_project_catalog(c, &self.scope).await?;
+        crate::functions::check_publication(c, &self.scope, prepared).await?;
         let runbook = lock_runbook(c, &self.scope, id).await?;
         if runbook.origin == RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
@@ -394,6 +396,22 @@ impl PostgresExecutionStore {
         {
             return Err(StoreError::InvalidBatch("function.review_stale"));
         }
+        Ok((runbook, latest))
+    }
+
+    pub(crate) async fn publish_in(
+        &self,
+        c: &Client,
+        id: &RunbookId,
+        expected_revision: u64,
+        prepared: PreparedPublication,
+        approved_proposal: Option<&str>,
+    ) -> Result<PublishedVersionView, StoreError> {
+        let (runbook, latest) = self
+            .check_publish_in(c, id, expected_revision, &prepared)
+            .await?;
+        let now = crate::publish_proposals::now(c).await?;
+        crate::publish_proposals::supersede(c, &self.scope, id, approved_proposal, now).await?;
         let mut next = 1u32;
         if let Some(row) = &latest {
             if hash_of(row.get(2))? == prepared.semantic_hash {
@@ -422,14 +440,6 @@ impl PostgresExecutionStore {
             runbook_version: number,
         };
         // C1: `runbook.published` commits with the version it reports.
-        let now: i64 = c
-            .query_one(
-                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
-                &[],
-            )
-            .await
-            .map_err(db)?
-            .get(0);
         crate::project_outbox::insert(
             c,
             &self.scope,
@@ -476,6 +486,7 @@ impl PostgresExecutionStore {
         (branch, commit_sha): (Option<String>, Option<String>),
         anchor: Option<(&runbook_model::GitImportAnchor, bool)>,
     ) -> Result<PublishedVersionView, StoreError> {
+        lock_project_catalog(c, &self.scope).await?;
         crate::functions::check_publication(c, &self.scope, &prepared).await?;
         let runbook = lock_runbook(c, &self.scope, id).await?;
         let source = if anchor.is_some_and(|(_, refresh)| !refresh) {
@@ -513,6 +524,8 @@ impl PostgresExecutionStore {
             )
             .await
             .map_err(db)?;
+        let now = crate::publish_proposals::now(c).await?;
+        crate::publish_proposals::supersede(c, &self.scope, id, None, now).await?;
         let mut next = 1u32;
         if let Some(row) = &latest {
             if hash_of(row.get(2))? == prepared.semantic_hash {
@@ -549,14 +562,6 @@ impl PostgresExecutionStore {
             runbook_version_id: prepared.version_id.clone(),
             runbook_version: number,
         };
-        let now: i64 = c
-            .query_one(
-                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
-                &[],
-            )
-            .await
-            .map_err(db)?
-            .get(0);
         crate::project_outbox::insert(
             c,
             &self.scope,

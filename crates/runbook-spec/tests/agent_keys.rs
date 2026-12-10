@@ -217,6 +217,18 @@ fn step_limits_above_ceiling_fail_publish() {
         let d = errors(&spec, &readonly());
         assert_eq!(codes(&d), ["spec.agent_outside_ceiling"], "{what}: {d:?}");
         assert!(d[0].path.contains(what), "{what}: {}", d[0].path);
+        if what == "connections" {
+            let message = d[0].message.as_deref().unwrap();
+            for expected in [
+                "prod-admin",
+                "deploy-checker",
+                "credential ceiling",
+                "vault",
+                "MCP",
+            ] {
+                assert!(message.contains(expected), "{message}");
+            }
+        }
     }
     // At the ceiling is fine.
     let spec = steps(json!([{"id":"a","title":"A","actor":"agent",
@@ -501,4 +513,60 @@ fn anthropic_agent_can_decide() {
         panic!("expected approval");
     };
     assert!(approval.agent_target.is_some());
+}
+
+#[test]
+fn model_expressions_check_strings_and_finite_results() {
+    let model = |expression: &str, input: Value| {
+        document(json!({
+            "inputs":{"profile": input, "force":{"type":"boolean","required":true}},
+            "steps":[{"id":"check","actor":"agent","agent":{"name":"deploy-checker","model":expression}}]
+        }))
+    };
+    let enums = json!({"type":"enum","options":["fast","deep"],"required":true});
+    let text = json!({"type":"string","required":true});
+    for expression in [
+        "${{ inputs.profile }}",
+        "${{ inputs.force ? 'deep' : inputs.profile }}",
+        "${{ inputs.force ? 'fast' : 'deep' }}",
+    ] {
+        assert!(
+            errors(&model(expression, enums.clone()), &readonly()).is_empty(),
+            "{expression}"
+        );
+    }
+    for spec in [
+        model("${{ inputs.force ? 'deep' : 'outside' }}", enums),
+        model(
+            "${{ inputs.profile }}",
+            json!({"type":"enum","options":["fast","outside"],"required":true}),
+        ),
+    ] {
+        let found = errors(&spec, &readonly());
+        assert_eq!(codes(&found), ["spec.agent_outside_ceiling"]);
+        assert!(found[0].path.ends_with("/agent/model"));
+    }
+    let found = errors(&model("${{ inputs.force }}", text), &readonly());
+    assert_eq!(codes(&found), ["expression.type_error"]);
+    assert!(found[0].path.ends_with("/agent/model"));
+}
+
+#[test]
+fn unknown_model_results_warn_without_blocking_publication() {
+    let spec = document(json!({
+        "inputs":{"profile":{"type":"string","default":""},
+            "cadence":{"type":"string","default":"hourly"},
+            "force":{"type":"boolean","default":false}},
+        "steps":[{"id":"check","actor":"agent","agent":{"name":"deploy-checker",
+            "model":"${{ inputs.profile != '' ? inputs.profile : (inputs.force || inputs.cadence != 'hourly' ? 'deep' : 'fast') }}"}}]
+    }));
+    let compiled = compile(&spec, &readonly()).unwrap();
+    assert_eq!(codes(compiled.warnings()), ["spec.agent_model_dynamic"]);
+    assert_eq!(compiled.warnings()[0].path, "/spec/steps/0/agent/model");
+    let restored = runbook_spec::restore(compiled.snapshot_bytes()).unwrap();
+    assert!(
+        restored
+            .checked_value("/spec/steps/0/agent/model")
+            .is_some()
+    );
 }

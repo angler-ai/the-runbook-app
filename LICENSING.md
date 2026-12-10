@@ -4,7 +4,7 @@ The Runbook is open source, owned by Angler AI, Inc., in two parts.
 
 | Part | License | Where |
 | --- | --- | --- |
-| The server, web app, CLI, MCP server, sign-in service, Cloudflare edition, deploy files and scripts | [AGPL-3.0-only](LICENSE) | Everything not listed below |
+| The server, web app, CLI, MCP server, sign-in service, deploy files and scripts | [AGPL-3.0-only](LICENSE) | Everything not listed below |
 | The runbook language (parser, compiler, expression language), the API data types and OpenAPI contract, the JSON Schema, the Claude Code plugin and agent skill, and the examples | [Apache-2.0](crates/runbook-spec/LICENSE) | `crates/runbook-spec`, `crates/runbook-expr`, `crates/runbook-model`, `crates/runbook-contract`, `schemas/`, `api/`, `plugins/`, `skills/`, `examples/` |
 
 **What this means in practice**

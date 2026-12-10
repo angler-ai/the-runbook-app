@@ -8,16 +8,12 @@
 //   npm run e2e -- --serve            # start the stack and wait (develop tests)
 //   npm run e2e:container             # the same specs against the packaged image
 //                                     # (`--container`; container.ts)
-//   npm run e2e:workers               # flagship and sign-in against the local
-//                                     # Cloudflare edition (`--workers`; workers.ts)
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildWorkers } from './workers.ts';
 import {
   buildBinaries,
-  repoRoot,
   runDir,
   startStack,
   statePath,
@@ -28,12 +24,11 @@ import {
 } from './stack.ts';
 
 const self = fileURLToPath(import.meta.url);
-// `--container` and `--workers` are ours; everything else passes through to
+// `--container` is ours; everything else passes through to
 // Playwright.
 const container = process.argv.includes('--container');
-const workers = process.argv.includes('--workers');
-const mode = container ? 'container' : workers ? 'workers' : 'native';
-const args = process.argv.slice(2).filter((a) => a !== '--container' && a !== '--workers');
+const mode = container ? 'container' : 'native';
+const args = process.argv.slice(2).filter((a) => a !== '--container');
 
 /**
  * Every run holds this checkout's lock (both modes share `e2e/.tokens` and
@@ -45,7 +40,7 @@ const args = process.argv.slice(2).filter((a) => a !== '--container' && a !== '-
 function lockPaths(): string[] {
   mkdirSync(runDir, { recursive: true });
   const checkout = join(runDir, 'harness.lock');
-  return container || workers ? [checkout] : [checkout, pgLockPath()];
+  return container ? [checkout] : [checkout, pgLockPath()];
 }
 
 function pgLockPath(): string {
@@ -140,7 +135,6 @@ async function main() {
     // Up-to-date binaries first, outside the locks (stack.ts buildBinaries).
     try {
       await buildBinaries();
-      if (workers) await buildWorkers(repoRoot, webDir, runDir);
     } catch (error) {
       process.stderr.write(`[e2e] ${error instanceof Error ? error.message : String(error)}\n`);
       process.exit(1);
@@ -163,7 +157,7 @@ async function main() {
 
   let code = 1;
   try {
-    stack = await startStack({ container, workers });
+    stack = await startStack({ container });
     process.stdout.write(
       `[e2e] stack ready in ${((Date.now() - started) / 1000).toFixed(1)} s: web ${stack.state.baseURL}, api ${stack.state.apiURL}\n`,
     );

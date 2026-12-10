@@ -95,16 +95,10 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             json!({"description":"No content"})
         };
         op["responses"][route.status.to_string()] = success.clone();
-        if native {
-            op["responses"]["501"] = problem_response(
-                "Available on the PostgreSQL edition.",
-                &["edition.unsupported"],
-            );
-            if route.path.ends_with("/confirm") {
-                op["responses"]["200"] = success;
-                op["responses"]["202"] = json!({"description":"Redelivery queued","content":
-                    {"application/json":{"schema":{"$ref":"#/components/schemas/WebhookTargetDeliveryView"}}}});
-            }
+        if native && route.path.ends_with("/confirm") {
+            op["responses"]["200"] = success;
+            op["responses"]["202"] = json!({"description":"Redelivery queued","content":
+                {"application/json":{"schema":{"$ref":"#/components/schemas/WebhookTargetDeliveryView"}}}});
         }
         if let Some(request) = route.request {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});

@@ -15,7 +15,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         let op = &mut paths.get_mut(path).expect("actor draft path")[method];
         op["x-implementation"] = json!("postgres");
         op["description"] = json!(
-            "Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled."
+            "Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled."
         );
         op["x-required-scopes"] = json!([if method == "patch" || path.ends_with("/overrides") {
             "executions:admin"
@@ -58,8 +58,6 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                     "claim.release_reason_required",
                     "evidence.invalid_url",
                     "request.value_too_large",
-                    // CF13: a row the run's storage cannot hold (runbook_core::ROW_TOO_LARGE).
-                    "execution.row_too_large",
                     // CF13 review round 1: the run budget (runbook_core::run_budget).
                     "execution.too_large",
                 ],
@@ -70,17 +68,26 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             if path.ends_with("/decisions") && status == "403" {
                 codes.push("approval.excluded_completer");
             }
-            // LANG7: strict assignment and take-over refusals on claim.
-            if path.ends_with("/claim") {
+            let claim = path.ends_with("/claim");
+            if claim {
                 codes.extend(match status {
                     "403" => vec!["claim.not_assignee"],
                     "409" => vec!["step.not_claimable", "claim.take_over_live_claim"],
-                    "422" => vec!["claim.actor_mismatch", "claim.take_over_not_allowed"],
+                    "422" => vec![
+                        "claim.actor_mismatch",
+                        "claim.take_over_not_allowed",
+                        "agent.model_not_allowed",
+                        "agent.model_evaluation_failed",
+                    ],
                     _ => vec![],
                 });
             }
-            op["responses"][status] =
-                problem_response("Stable problem code; no mutation on rejection.", &codes);
+            let description = if claim && status == "422" {
+                "Stable problem code. The runner claim records a failed step attempt when model evaluation fails or selects a disallowed profile."
+            } else {
+                "Stable problem code; no mutation on rejection."
+            };
+            op["responses"][status] = problem_response(description, &codes);
         }
         if method == "post" {
             op["responses"]["428"] = problem_response(

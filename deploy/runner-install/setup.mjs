@@ -59,10 +59,13 @@ async function readEnv(name) {
   }));
 }
 
+const optionalRole = (role) => role === 'anthropic' || role === 'anthropic-sandbox';
+const configuredRoles = (environments) => RUNNER_ROLES.filter((role) => !optionalRole(role) || environments[role]);
+
 async function writeEnvs(environments) {
   const install = loadInstallId(environments.api);
   if (install !== loadInstallId(environments.vault)) throw new Error('Runner API and vault installation IDs differ');
-  for (const role of RUNNER_ROLES) loadConfig(role, environments[role]);
+  for (const role of configuredRoles(environments)) loadConfig(role, environments[role]);
   loadMigrationConfig(environments.migrate);
   const postgres = environments.postgres;
   if (!postgres.POSTGRES_USER || !postgres.POSTGRES_DB || !postgres.POSTGRES_PASSWORD) {
@@ -80,7 +83,7 @@ async function writeEnvs(environments) {
 
 async function upgrade(core, org, version, sandboxImage) {
   const environments = Object.fromEntries(await Promise.all(
-    [...RUNNER_ROLES, 'migrate', 'postgres'].map(async (role) => [role, await readEnv(role)]),
+    [...RUNNER_ROLES.filter((role) => !optionalRole(role) || existsSync(file(`${role}.env`))), 'migrate', 'postgres'].map(async (role) => [role, await readEnv(role)]),
   ));
   const { api, vault, migrate } = environments;
   if (api.CORE_URL !== core || api.RUNNER_ORG_ID !== org) {
@@ -94,7 +97,7 @@ async function upgrade(core, org, version, sandboxImage) {
   migrate.RUNNER_VERSION = version;
   if (process.env.RUNNER_CORE_PUBLIC_URL) {
     const publicCore = endpoint(process.env.RUNNER_CORE_PUBLIC_URL, 'RUNNER_CORE_PUBLIC_URL', false);
-    for (const role of RUNNER_ROLES) environments[role].RUNNER_CORE_PUBLIC_URL = publicCore;
+    for (const role of configuredRoles(environments)) environments[role].RUNNER_CORE_PUBLIC_URL = publicCore;
   }
   for (const role of ['worker', 'gateway', 'sandbox-ctl']) environments[role].API_URL = apiInternal;
   if (sandboxImage) {
@@ -229,7 +232,7 @@ async function setup() {
   const roles = ['owner', 'api', 'scheduler', 'worker', 'vault'];
   const links = [
     'API_VAULT', 'API_WORKER', 'WORKER_API', 'WORKER_VAULT', 'WORKER_GATEWAY', 'WORKER_SANDBOXCTL',
-    'SANDBOXCTL_API', 'SANDBOXCTL_GATEWAY', 'SANDBOXCTL_VAULT', 'VAULT_GATEWAY', 'GATEWAY_API',
+    'SANDBOXCTL_API', 'SANDBOXCTL_GATEWAY', 'SANDBOXCTL_VAULT', 'VAULT_GATEWAY', 'GATEWAY_API', 'GATEWAY_VAULT',
   ];
   const tokens = Object.fromEntries(links.map((link) => [link, random()]));
   const passwords = Object.fromEntries(roles.map((role) => [role, random()]));
@@ -278,11 +281,11 @@ async function setup() {
     ...shared, RUNNER_INSTALL_ID: install, RUNNER_ALLOWED_RUNNER_IDS: runner,
     RUNNER_ROLE: 'vault', RUNNER_ORG_ID: org, CORE_RELEASE_TOKEN: record.release_token,
     RUNNER_DATABASE_URL: database('vault'), RUNNER_KEK_PROVIDER: 'local', RUNNER_KEK_LOCAL_FILE: '/run/runner-kek.json',
-    GATEWAY_URL: urls.gateway, ...credentials('API_VAULT', 'WORKER_VAULT', 'SANDBOXCTL_VAULT', 'VAULT_GATEWAY'),
+    GATEWAY_URL: urls.gateway, ...credentials('API_VAULT', 'WORKER_VAULT', 'SANDBOXCTL_VAULT', 'VAULT_GATEWAY', 'GATEWAY_VAULT'),
   };
   environments['gateway'] = {
-    ...shared, RUNNER_ROLE: 'gateway', RUNNER_ALLOWED_RUNNER_IDS: runner, API_URL: urls.api,
-    ...credentials('VAULT_GATEWAY', 'WORKER_GATEWAY', 'SANDBOXCTL_GATEWAY', 'GATEWAY_API'),
+    ...shared, RUNNER_ROLE: 'gateway', RUNNER_ALLOWED_RUNNER_IDS: runner, API_URL: urls.api, VAULT_URL: urls.vault,
+    ...credentials('VAULT_GATEWAY', 'WORKER_GATEWAY', 'SANDBOXCTL_GATEWAY', 'GATEWAY_API', 'GATEWAY_VAULT'),
   };
   await writeEnvs(environments);
   if (record.vault_identity_key) await save('vault-identity-enrolled', '');

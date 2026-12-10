@@ -2247,7 +2247,10 @@ describe('walkthrough fixes', () => {
     server.use(...baseHandlers(doc));
     server.use(directory());
     renderDoc();
-    expect((await screen.findAllByText('Dana Directory')).length).toBe(2);
+    const actor = await screen.findByText('Dana Directory');
+    const step = within(actor.closest('section')!);
+    await userEvent.setup().click(step.getByRole('button', { name: 'Outputs (1)' }));
+    expect(step.getAllByText('Dana Directory')).toHaveLength(2);
     expect(screen.getByText('usr_…PWR4P')).toBeInTheDocument();
     expect(screen.queryByText(DANA)).not.toBeInTheDocument();
     expect(screen.queryByText(STRANGER)).not.toBeInTheDocument();

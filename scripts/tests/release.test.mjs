@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import {
   checkTag,
   checksums,
-  cloudflareBundle,
   imageTags,
   notes,
   ociDigest,
@@ -58,21 +57,21 @@ test('only a tag whose commit is on main is released', () => {
   assert.match(workspaceVersion(), /^\d+\.\d+\.\d+$/);
 });
 
-test('version sync makes Cargo, web, auth and Cloudflare packages agree', () => {
+test('version sync makes Cargo, web and auth packages agree', () => {
   const root = temp();
   try {
     put(root, 'Cargo.toml', '[workspace.package]\nversion = "0.2.0"\n');
-    for (const dir of ['web', 'auth', 'cloudflare']) {
-      put(root, `${dir}/package.json`, `${JSON.stringify({ name: dir, ...(dir === 'cloudflare' ? { private: true } : { version: '0.0.0' }) }, null, 2)}\n`);
+    for (const dir of ['web', 'auth']) {
+      put(root, `${dir}/package.json`, `${JSON.stringify({ name: dir, version: '0.0.0' }, null, 2)}\n`);
       put(
         root,
         `${dir}/package-lock.json`,
         `${JSON.stringify({
           name: dir,
-          ...(dir === 'cloudflare' ? {} : { version: '0.0.0' }),
+          version: '0.0.0',
           lockfileVersion: 3,
           packages: {
-            '': { name: dir, ...(dir === 'cloudflare' ? {} : { version: '0.0.0' }) },
+            '': { name: dir, version: '0.0.0' },
             'node_modules/example': { version: '9.9.9' },
           },
         }, null, 2)}\n`,
@@ -81,7 +80,7 @@ test('version sync makes Cargo, web, auth and Cloudflare packages agree', () => 
 
     assert.throws(() => syncVersions(root, undefined, { check: true }), /out of sync/);
     assert.equal(syncVersions(root), '0.2.0');
-    for (const dir of ['web', 'auth', 'cloudflare']) {
+    for (const dir of ['web', 'auth']) {
       const manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
       const lock = JSON.parse(readFileSync(join(root, dir, 'package-lock.json'), 'utf8'));
       assert.equal(manifest.version, '0.2.0', dir);
@@ -157,8 +156,6 @@ test('notes list the schema, new migrations per store, contract migrations and c
     git(root, 'init', '-q');
     put(root, 'Cargo.toml', '[workspace.package]\nversion = "0.1.0"\n');
     put(root, 'crates/runbook-store-postgres/migrations/0001_history.sql', 'CREATE TABLE a (x INT);\n');
-    put(root, 'cloudflare/migrations/d1/0001_history.sql', 'CREATE TABLE a (x INT);\n');
-    put(root, 'cloudflare/migrations/do/0001_execution.sql', 'CREATE TABLE b (x INT);\n');
     put(root, 'docs/release-notes.md', '# Release notes\n\n## 0.1.0\n\n- First release.\n');
     git(root, 'add', '-A');
     git(root, 'commit', '-qm', 'first release');
@@ -166,79 +163,26 @@ test('notes list the schema, new migrations per store, contract migrations and c
     assert.match(notes('v0.1.0', { root }), /New migrations in this first release[\s\S]*postgres: 0001_history\.sql/);
 
     put(root, 'Cargo.toml', '[workspace.package]\nversion = "0.2.0"\n');
-    put(root, 'crates/runbook-store-postgres/migrations/0002_note.sql', 'ALTER TABLE a ADD COLUMN note TEXT;\n');
-    put(root, 'cloudflare/migrations/d1/1001_drop.sql', '-- contract(unused-since 0.1.0): 0.1.0 stopped reading a.x\nALTER TABLE a DROP COLUMN x;\n');
+    put(root, 'crates/runbook-store-postgres/migrations/0002_note.sql', '-- contract(unused-since 0.1.0): 0.1.0 stopped reading a.x\nALTER TABLE a DROP COLUMN x;\n');
     put(root, 'docs/release-notes.md', '# Release notes\n\n## Unreleased\n\n### Later\n\n- not this\n\n## 0.2.0\n\n### Before you update\n\nRead this.\n\n## 0.1.0\n\n- old\n');
     git(root, 'add', '-A');
     git(root, 'commit', '-qm', 'add a note column');
     git(root, 'tag', 'v0.2.0');
     const text = notes('v0.2.0', { root });
     assert.match(text, /^# The Runbook 0\.2\.0/);
-    assert.match(text, /\*\*Schema:\*\* postgres 2 · d1 1001 · execution_do 1 · org_do 0 · webhook_do 0/);
+    assert.match(text, /\*\*Schema:\*\* postgres 2/);
     assert.match(text, /deploy\/update\.sh --to 0\.2\.0/);
-    assert.match(text, /npm run update -- --to 0\.2\.0/);
-    assert.match(text, /New migrations since v0\.1\.0[\s\S]*- postgres: 0002_note\.sql\n  - d1: 1001_drop\.sql/);
-    assert.match(text, /Contract migrations[\s\S]*1001_drop\.sql: 0\.1\.0 stopped reading a\.x \(unused since 0\.1\.0\)/);
+    assert.match(text, /New migrations since v0\.1\.0[\s\S]*- postgres: 0002_note\.sql/);
+    assert.match(text, /Contract migrations[\s\S]*0002_note\.sql: 0\.1\.0 stopped reading a\.x \(unused since 0\.1\.0\)/);
     assert.match(text, /### Operator notes\n\n#### Before you update\n\nRead this\./);
     assert.ok(!text.includes('not this') && !text.includes('- old'), 'only this release\'s section of docs/release-notes.md');
-    assert.match(text, /Rollback floor:\*\* postgres none, d1 0\.1\.0, execution_do none, org_do none, webhook_do none/);
+    assert.match(text, /Rollback floor:\*\* 0\.1\.0/);
     assert.match(text, /New values\*\*/);
     assert.match(text, /## Changes since v0\.1\.0\n\n- add a note column\n/);
     assert.ok(!text.includes('first release\n'), 'only changes since the previous tag');
-    assert.deepEqual(schema(root), { postgres: 2, d1: 1001, execution_do: 1, org_do: 0, webhook_do: 0 });
+    assert.deepEqual(schema(root), { postgres: 2 });
   } finally {
     rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('the Cloudflare bundle carries the built Workers, web UI, migrations, templates and operator scripts', () => {
-  const root = temp();
-  const out = temp();
-  const extracted = temp();
-  try {
-    put(root, 'Cargo.toml', '[workspace.package]\nversion = "0.3.0"\n');
-    for (const f of ['build/index.js', 'build/index_bg.wasm', 'build/worker/shim.mjs', 'build/cf1-size.json', 'build/cf1-cold-start.json',
-      'wrangler.jsonc.example', 'wrangler.auth.jsonc.example', 'package.json', 'package-lock.json', 'README.md', 'scripts/update.mjs', 'scripts/mfa-reset.mjs',
-      'migrations/d1/0001_history.sql', 'migrations/d1/1014_x.sql', 'migrations/do/0005_x.sql', 'migrations/orgdo/0001_x.sql', 'migrations/webhookdo/0002_x.sql',
-      'migrations/do-classes.json']) {
-      put(root, `cloudflare/${f}`, f);
-    }
-    put(root, 'crates/runbook-store-postgres/migrations/0001_history.sql');
-    put(root, 'auth/dist/worker.mjs', 'auth');
-    put(root, 'auth/dist/server.mjs', 'native only');
-    put(root, 'auth/drizzle/sqlite/0000_auth.sql', 'auth tables');
-    put(root, 'web/dist/index.html', '<!doctype html>');
-    const assets = temp();
-    put(assets, 'index.html', '<!doctype html>');
-    put(assets, '_headers', '/*\n');
-    put(root, 'cloudflare/migrations/d1/1014_x.sql', '-- contract(unused-since 0.2.1): x\nDROP TABLE x;\n');
-    const digest = `sha256:${'a'.repeat(64)}`;
-    const file = cloudflareBundle(out, { root, imageDigest: digest }).finish(assets);
-    rmSync(assets, { recursive: true, force: true });
-    assert.equal(file, join(out, 'runbook-cloudflare-0.3.0.tar.gz'));
-    assert.equal(spawnSync('tar', ['-xzf', file, '-C', extracted]).status, 0);
-    const top = join(extracted, 'runbook-cloudflare-0.3.0');
-    const list = (dir) => readdirSync(join(top, dir)).sort();
-    assert.deepEqual(list(''), ['RELEASE.json', 'auth', 'cloudflare']);
-    assert.deepEqual(list('cloudflare/build'), ['index.js', 'index_bg.wasm', 'worker']);
-    assert.deepEqual(list('cloudflare/build-assets'), ['_headers', 'index.html']);
-    assert.deepEqual(list('cloudflare/migrations'), ['d1', 'do', 'do-classes.json', 'orgdo', 'webhookdo']);
-    assert.deepEqual(list('auth/dist'), ['worker.mjs']);
-    assert.deepEqual(list('auth/drizzle/sqlite'), ['0000_auth.sql']);
-    assert.ok(list('cloudflare').includes('wrangler.jsonc.example'));
-    assert.deepEqual(list('cloudflare/scripts'), ['mfa-reset.mjs', 'update.mjs']);
-    const release = JSON.parse(readFileSync(join(top, 'RELEASE.json'), 'utf8'));
-    assert.deepEqual(release, {
-      version: '0.3.0',
-      schema: { postgres: 1, d1: 1014, execution_do: 5, org_do: 1, webhook_do: 2 },
-      rollback_floor: { postgres: null, d1: '0.2.1', execution_do: null, org_do: null, webhook_do: null },
-      image: 'ghcr.io/angler-ai/runbook:0.3.0',
-      image_digest: `sha256:${'a'.repeat(64)}`,
-    });
-    rmSync(join(root, 'web/dist/index.html'));
-    assert.throws(() => cloudflareBundle(out, { root }), /web\/dist\/index\.html is missing/);
-  } finally {
-    for (const d of [root, out, extracted]) rmSync(d, { recursive: true, force: true });
   }
 });
 

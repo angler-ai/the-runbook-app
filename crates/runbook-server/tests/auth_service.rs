@@ -98,6 +98,8 @@ struct Serve {
     child: Child,
     origin: String,
     capture: PathBuf,
+    logs: std::sync::Arc<std::sync::Mutex<String>>,
+    log_threads: Vec<std::thread::JoinHandle<()>>,
 }
 impl Drop for Serve {
     fn drop(&mut self) {
@@ -118,6 +120,9 @@ impl Drop for Serve {
         }
         kill("-KILL");
         let _ = self.child.wait();
+        for reader in self.log_threads.drain(..) {
+            let _ = reader.join();
+        }
     }
 }
 
@@ -132,6 +137,10 @@ fn base_env(database: &str, origin: &str, listen: &str) -> Vec<(&'static str, St
 /// `methods` is RUNBOOK_AUTH_METHODS; empty leaves the child to enable each
 /// configured method itself.
 fn serve(database: &str, methods: &str) -> Serve {
+    serve_with_cli_links(database, methods, false)
+}
+
+fn serve_with_cli_links(database: &str, methods: &str, cli_links: bool) -> Serve {
     use std::os::unix::process::CommandExt;
     let port = free_port();
     let origin = format!("http://127.0.0.1:{port}");
@@ -142,28 +151,62 @@ fn serve(database: &str, methods: &str) -> Serve {
         ("RUNBOOK_AUTH_SECRET", AUTH_SECRET.to_owned()),
         ("RUNBOOK_AUTH_METHODS", methods.to_owned()),
         ("RUNBOOK_AUTH_ALLOWED_DOMAINS", "example.test".to_owned()),
-        ("RUNBOOK_AUTH_EMAIL_TRANSPORT", "capture".to_owned()),
-        ("RUNBOOK_AUTH_CAPTURE_FILE", capture.display().to_string()),
         ("RUNBOOK_AUTH_COMMAND", auth_command()),
     ]);
+    if cli_links {
+        env.push(("RUNBOOK_AUTH_CLI_LINKS", "true".into()));
+    } else {
+        env.extend([
+            ("RUNBOOK_AUTH_EMAIL_TRANSPORT", "capture".to_owned()),
+            ("RUNBOOK_AUTH_CAPTURE_FILE", capture.display().to_string()),
+        ]);
+    }
     let mut command = server_command(&env, &["serve"]);
     command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(if cli_links {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        });
     let mut child = command.spawn().unwrap();
-    // The supervisor reports the child's ready line on stdout; echo it all.
-    let stdout = child.stdout.take().unwrap();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            println!("serve: {line}");
-        }
-    });
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let mut log_threads = Vec::new();
+    let readers: Vec<Box<dyn BufRead + Send>> = [
+        child
+            .stdout
+            .take()
+            .map(|stream| Box::new(BufReader::new(stream)) as Box<dyn BufRead + Send>),
+        child
+            .stderr
+            .take()
+            .map(|stream| Box::new(BufReader::new(stream)) as Box<dyn BufRead + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for reader in readers {
+        let logs = logs.clone();
+        log_threads.push(std::thread::spawn(move || {
+            for line in reader.lines().map_while(Result::ok) {
+                if cli_links {
+                    if let Ok(mut log) = logs.lock() {
+                        log.push_str(&line);
+                    }
+                } else {
+                    println!("serve: {line}");
+                }
+            }
+        }));
+    }
     let serve = Serve {
         child,
         origin,
         capture,
+        logs,
+        log_threads,
     };
     // Up when the API answers and the auth child serves `/api/auth/ok`.
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -1139,5 +1182,238 @@ fn an_mcp_client_connects_with_oauth() {
         );
         assert_eq!((none.status, &none.body), (200, &json!({"items": []})));
         drop(serve);
+    });
+}
+
+#[test]
+#[ignore = "requires DATABASE_URL and the built auth service"]
+fn cli_link_signs_in_without_smtp_once_and_keeps_mfa_partial() {
+    use runbook_store_postgres::{DatabaseConfig, PostgresStore};
+
+    with_database(async |database| {
+        let address = "owner@example.test";
+        let mut env = base_env(database, "http://127.0.0.1:1", "127.0.0.1:1");
+        env.push(("RUNBOOK_AUTH_SECRET", AUTH_SECRET.to_owned()));
+        let out = server_command(&env, &["bootstrap", "--owner-email", address])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let ids: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let org = ids["org_id"].as_str().unwrap();
+        let user = ids["user_id"].as_str().unwrap();
+        let project = ids["project_id"].as_str().unwrap();
+        assert!(
+            !server_command(&env, &["signin-link", "--owner-email", address])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let db_config = DatabaseConfig::from_values(Some(database_url(database)), None).unwrap();
+        let store = PostgresStore::connect(&db_config).await.unwrap();
+        store.client().execute(
+            "UPDATE runbook.organization SET security = $2 WHERE org_id = $1",
+            &[&org, &r#"{"require_mfa":"admins","allow_passkeys":true,"allow_authenticator":true,"fresh_minutes":10}"#],
+        ).await.unwrap();
+        let serve = serve_with_cli_links(database, "", true);
+        let origin = serve.origin.as_str();
+        env[1].1 = origin.into();
+        env.push(("RUNBOOK_AUTH_CLI_LINKS", "true".into()));
+        let issue = || {
+            let out = server_command(&env, &["signin-link", "--owner-email", address])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "operator issuance failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.stderr.is_empty());
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .strip_prefix(&format!("{origin}/sign-in/cli#token="))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(
+            !server_command(
+                &env,
+                &["signin-link", "--owner-email", "other@example.test"]
+            )
+            .output()
+            .unwrap()
+            .status
+            .success()
+        );
+        let redeem = |token: &str, request_origin: &str| {
+            call(
+                "POST",
+                &format!("{origin}/api/auth/sign-in/cli"),
+                &[("origin", request_origin)],
+                Some(json!({"token": token})),
+            )
+        };
+        assert_eq!(
+            call(
+                "POST",
+                &format!("{origin}/api/auth/sign-in/cli/issue"),
+                &[("origin", origin)],
+                Some(json!({}))
+            )
+            .status,
+            404
+        );
+        assert_eq!(
+            call(
+                "POST",
+                &format!("{origin}/internal/cli-link/redeem"),
+                &[],
+                Some(json!({}))
+            )
+            .status,
+            404
+        );
+        let expired = issue();
+        store.client().batch_execute("UPDATE runbook.cli_signin_grant SET expires_at = clock_timestamp() - interval '1 second'").await.unwrap();
+        let rejected = redeem(&expired, origin);
+        assert_eq!(rejected.status, 401);
+        let superseded = issue();
+        let active = issue();
+        assert_eq!(redeem(&superseded, origin).body, rejected.body);
+        assert_eq!(
+            redeem("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", origin).body,
+            rejected.body
+        );
+        assert_eq!(redeem(&active, "http://bad.example.test").status, 403);
+        let page = ureq::get(&format!("{origin}/sign-in/cli")).call().unwrap();
+        assert_eq!(page.header("cache-control"), Some("no-store"));
+        assert_eq!(
+            call("GET", &format!("{origin}/api/auth/sign-in/cli"), &[], None).status,
+            404
+        );
+        let ready = std::sync::Barrier::new(2);
+        let redeem_active = || {
+            ready.wait();
+            redeem(&active, origin)
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(redeem_active);
+            let b = scope.spawn(redeem_active);
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let session_count: i64 = store
+            .client()
+            .query_one("SELECT count(*) FROM auth.session", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            session_count, 1,
+            "concurrent redemption must create one session"
+        );
+        let consumed: bool = store
+            .client()
+            .query_one(
+                "SELECT consumed_at IS NOT NULL FROM runbook.cli_signin_grant",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            consumed,
+            "auth child did not redeem the active database grant ({} and {})",
+            a.status, b.status
+        );
+        let linked: bool = store
+            .client()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM runbook.auth_link WHERE user_id=$1 AND org_id=$2)",
+                &[&user, &org],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            linked,
+            "redeemed owner was not linked ({} and {})",
+            a.status, b.status
+        );
+        let successful = match (a.status, b.status) {
+            (200, 401) => a,
+            (401, 200) => b,
+            _ => panic!(
+                "expected one session and one rejected redemption, got {} and {}",
+                a.status, b.status
+            ),
+        };
+        let Some(session) = successful
+            .cookies
+            .iter()
+            .find(|cookie| cookie.starts_with("runbook.session_token="))
+        else {
+            panic!("missing session cookie");
+        };
+        assert!(session.contains("HttpOnly") && session.contains("SameSite=Lax"));
+        let cookie = session.split(';').next().unwrap();
+        let me = call(
+            "GET",
+            &format!("{origin}/v1/me"),
+            &[("cookie", cookie)],
+            None,
+        );
+        assert_eq!(me.status, 200);
+        assert_eq!(me.body["user"]["id"], user);
+        assert_eq!(me.body["org"]["id"], org);
+        assert_eq!(me.body["security"]["mfa_partial"], true);
+        let memory = call(
+            "GET",
+            &format!("{origin}/v1/projects/{project}/memory"),
+            &[("cookie", cookie)],
+            None,
+        );
+        assert_eq!(memory.body["code"], "auth.mfa_required");
+        let passkey = call(
+            "GET",
+            &format!("{origin}/api/auth/passkey/generate-register-options"),
+            &[("cookie", cookie)],
+            None,
+        );
+        assert_eq!(
+            passkey.status, 200,
+            "first-factor passkey enrollment must remain available"
+        );
+        assert_eq!(redeem(&active, origin).body, rejected.body);
+        let demoted = issue();
+        store
+            .client()
+            .execute(
+                "UPDATE runbook.org_user SET org_role = 'admin' WHERE user_id = $1",
+                &[&user],
+            )
+            .await
+            .unwrap();
+        assert_eq!(redeem(&demoted, origin).body, rejected.body);
+        let audits = store.client().query("SELECT grant_id, action, source FROM runbook.cli_signin_audit ORDER BY occurred_at", &[]).await.unwrap();
+        let logs = serve.logs.clone();
+        let cookie_value = cookie.split_once('=').unwrap().1.to_owned();
+        drop(serve);
+        let logs = logs.lock().unwrap();
+        for secret in [&expired, &superseded, &active, &demoted, &cookie_value] {
+            assert!(
+                !logs.contains(secret),
+                "auth logs included credential material"
+            );
+        }
+        assert_eq!(audits.len(), 5);
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|row| row.get::<_, &str>(1) == "redeemed")
+                .count(),
+            1
+        );
     });
 }

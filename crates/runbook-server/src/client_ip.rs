@@ -7,9 +7,7 @@
 //! right-most such `for=` of `Forwarded`, RFC 7239). Otherwise those
 //! headers are ignored and the client is the peer. Every per-IP limit and
 //! the `x-runbook-client-ip` the auth child sees use this address.
-//! `X-Real-IP` and `CF-Connecting-IP` are never read: the native edition
-//! does not know which proxy set them (the Cloudflare edition reads
-//! `cf-connecting-ip`, which Cloudflare itself sets).
+//! Only the forwarding chain from trusted proxies supplies the client address.
 use http::HeaderMap;
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -142,7 +140,7 @@ fn parse_hop(hop: &str) -> Option<IpAddr> {
 }
 
 /// The rate-limit key of a client address: an IPv6 client controls a whole
-/// /64, so it is keyed by that prefix (as the Cloudflare edition does).
+/// /64, so it is keyed by that prefix.
 pub fn rate_key(ip: Option<IpAddr>) -> String {
     match ip.map(canonical) {
         Some(IpAddr::V4(v4)) => v4.to_string(),

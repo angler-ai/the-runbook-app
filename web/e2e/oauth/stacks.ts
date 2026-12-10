@@ -4,10 +4,6 @@
 //   - native: `runbook-server serve` with its auth child (Node), email codes
 //     through the `capture` transport, on an owned rb_test_oauth_* Postgres
 //     database (needs DATABASE_URL, a built runbook-server and auth/dist);
-//   - workers: the api Worker, the auth Worker and the mail stub under
-//     Miniflare (cloudflare/tests/harness.mjs startSignInStack; needs the
-//     test Worker from `cd cloudflare && npm test` or
-//     `node scripts/build-worker.mjs worker-test`).
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -141,37 +137,5 @@ export async function startNative(): Promise<OAuthStack> {
         return mine.at(-1)?.code;
       }, `a code for ${email}`),
     stop,
-  };
-}
-
-interface SignInStack {
-  fetch(path: string, init?: RequestInit): Promise<Response>;
-  mail(): Promise<{ to: string; code: string }[]>;
-  dispose(): Promise<void>;
-}
-
-export async function startWorkers(): Promise<OAuthStack> {
-  const harness = join(repo, 'cloudflare', 'tests', 'harness.mjs');
-  const { startSignInStack } = (await import(harness)) as {
-    startSignInStack(options: { vars: Record<string, string>; origin: string; port: number }): Promise<SignInStack>;
-  };
-  const port = await freePort();
-  const origin = `http://127.0.0.1:${port}`;
-  const secret = randomBytes(24).toString('hex');
-  const stack = await startSignInStack({ vars: { BOOTSTRAP_SECRET: secret }, origin, port });
-  const boot = await stack.fetch('/internal/bootstrap', {
-    method: 'POST',
-    headers: { 'x-bootstrap-secret': secret, 'content-type': 'application/json' },
-    body: JSON.stringify({ organization: 'Acme', user_name: 'Owner', project_slug: 'ops', owner_email: OWNER }),
-  });
-  if (boot.status !== 201) {
-    await stack.dispose();
-    throw new Error(`bootstrap: ${boot.status} ${await boot.text()}`);
-  }
-  await waitFor(`${origin}/health`, null, 'the Workers stack');
-  return {
-    origin,
-    code: async (email) => poll(async () => (await stack.mail()).filter((m) => m.to === email).at(-1)?.code, `a code for ${email}`),
-    stop: () => stack.dispose(),
   };
 }

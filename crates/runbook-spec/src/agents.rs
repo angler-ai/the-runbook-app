@@ -46,6 +46,7 @@ pub(crate) fn resolve(
             {
                 check_limits(
                     limits,
+                    limits.model.as_deref(),
                     entry,
                     &|key, message| {
                         diagnostic(
@@ -234,22 +235,16 @@ fn resolve_target<'a>(
 }
 fn check_limits(
     limits: &AgentLimits,
+    model: Option<&str>,
     entry: &AgentDirectoryEntry,
     outside: &impl Fn(&str, String) -> Diagnostic,
     errors: &mut Vec<Diagnostic>,
 ) {
     let ceiling = &entry.ceiling;
-    if let Some(model) = &limits.model
-        && !ceiling.profiles.contains(model)
+    if let Some(model) = model
+        && !ceiling.profiles.iter().any(|allowed| allowed == model)
     {
-        errors.push(outside(
-            "agent/model",
-            format!(
-                "Agent '{}' does not allow model profile '{model}' (allowed: {}).",
-                entry.name,
-                ceiling.profiles.join(", ")
-            ),
-        ));
+        errors.push(outside("agent/model", model_outside_ceiling(entry, model)));
     }
     if let Some(cost) = limits.max_cost_usd
         && cost > ceiling.max_cost_usd
@@ -325,7 +320,7 @@ fn check_task(
     };
     let ceiling = &entry.ceiling;
     let before = errors.len();
-    check_limits(&limits, entry, &outside, errors);
+    check_limits(&limits, limits.literal_model(), entry, &outside, errors);
     if let Some(host) = limits
         .network
         .iter()
@@ -343,7 +338,10 @@ fn check_task(
             Some(credential) => ids.push(credential.id.clone()),
             None => errors.push(outside(
                 "connections",
-                format!("Agent '{}' has no credential '{name}'.", entry.name),
+                format!(
+                    "Credential '{name}' must appear in the credential ceiling for agent '{}', even if an MCP server can authenticate through a vault. Check the agent's credential list and the credential's vault or MCP eligibility.",
+                    entry.name,
+                ),
             )),
         }
     }
@@ -376,6 +374,85 @@ fn check_task(
                     .into(),
             ),
         ));
+    }
+}
+
+fn model_outside_ceiling(entry: &AgentDirectoryEntry, model: &str) -> String {
+    format!(
+        "Agent '{}' does not allow model profile '{model}' (allowed: {}).",
+        entry.name,
+        entry.ceiling.profiles.join(", ")
+    )
+}
+
+/// Expression types have already been checked in the task's lexical scope.
+/// Only closed result sets can be checked against the directory before a run.
+pub(crate) fn check_model_expressions(
+    compiled: &crate::CompiledRunbook,
+    directory: Option<&BTreeMap<String, AgentDirectoryEntry>>,
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    let mut warnings = vec![];
+    let mut errors = vec![];
+    let ir = compiled.ir();
+    for (node, task) in ir.tasks() {
+        if task
+            .agent_limits
+            .as_ref()
+            .and_then(AgentLimits::model_expression)
+            .is_none()
+        {
+            continue;
+        }
+        let path = format!("{}/agent/model", node.source_path);
+        let Some(crate::CheckedValue::Template(index)) = compiled.checked_value(&path) else {
+            unreachable!("checked task model expression")
+        };
+        let site = compiled.checked_site(*index).expect("checked model site");
+        let expression = site
+            .template
+            .expressions()
+            .next()
+            .expect("whole-value template");
+        let values = expression.expression.possible_strings(|root, key| {
+            if root != "inputs" {
+                return None;
+            }
+            let crate::DataType::Object { properties } = &ir.inputs.kind else {
+                return None;
+            };
+            match &properties.get(key)?.kind {
+                crate::DataType::Enum { options } => Some(options.as_slice()),
+                _ => None,
+            }
+        });
+        if let Some(values) = values {
+            if let Some(AgentTarget::Runner { name, .. }) = &task.agent_target
+                && let Some(entry) = directory.and_then(|entries| entries.get(name))
+            {
+                for model in values {
+                    if !entry
+                        .ceiling
+                        .profiles
+                        .iter()
+                        .any(|allowed| allowed == model)
+                    {
+                        errors.push(diagnostic(
+                            "spec.agent_outside_ceiling",
+                            path.clone(),
+                            Some(model_outside_ceiling(entry, model)),
+                        ));
+                    }
+                }
+            }
+        } else {
+            warnings.push(diagnostic("spec.agent_model_dynamic", path,
+                Some("The possible model profiles cannot be determined at publish time. The runner agent's allowed profiles are checked when the step is claimed.".into())));
+        }
+    }
+    if errors.is_empty() {
+        Ok(warnings)
+    } else {
+        Err(errors)
     }
 }
 

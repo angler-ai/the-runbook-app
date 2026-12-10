@@ -344,7 +344,7 @@ Before you register, check these:
   `runbook login --scope runner:read --scope runner:admin` (add the other
   scopes you need with more `--scope` flags) and approve it in the browser.
 - **`CORE_URL` is the core's public origin.** Use `RUNBOOK_ORIGIN` for
-  Docker or `ORIGIN` for the Cloudflare API Worker. The runner checks that the core's
+  Docker. The runner checks that the core's
   signed grants come from `CORE_URL`, so use the core's public origin. Setup
   calls it from this host, and the runner containers call it from the
   `runner-egress` network. A core on plain http also needs
@@ -355,11 +355,11 @@ Before you register, check these:
   public host name, a tunnel that gives you a public https name works,
   for example a Cloudflare Tunnel to `http://127.0.0.1:8090`.
 - **`RUNNER_VERSION`** is the runner release you run, the `version` in
-  `runner/package.json` for a local build (for example `0.2.6`).
+  `runner/package.json` for a local build (for example `0.3.0`).
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.2.6
+export RUNNER_VERSION=0.3.0
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .

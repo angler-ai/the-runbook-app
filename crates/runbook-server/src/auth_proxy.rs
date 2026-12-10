@@ -107,7 +107,12 @@ pub async fn forward(
     if !plain_path(parts.uri.path()) {
         return problem(404, "resource.not_found", id);
     }
-    let Ok(bytes) = to_bytes(body, REQUEST_BYTES).await else {
+    let limit = if parts.uri.path() == "/api/auth/sign-in/cli" {
+        512
+    } else {
+        REQUEST_BYTES
+    };
+    let Ok(bytes) = to_bytes(body, limit).await else {
         return problem(413, "request.body_too_large", id);
     };
     let cookie = sessions.cookie(&parts.headers);

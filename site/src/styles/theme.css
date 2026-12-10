@@ -157,7 +157,7 @@ h1#_top {
   padding: 0.05rem 0.55rem;
 }
 
-/* --- Sidebar badges (Docker/Kubernetes, Cloudflare): quiet tags ---------- */
+/* --- Sidebar badges (deployment platforms): quiet tags ---------- */
 .sidebar-content .sl-badge {
   background: var(--sl-color-accent-low);
   color: var(--sl-color-accent-high);

@@ -54,10 +54,7 @@ export function useRunbookCatalog(projectId: string | undefined, query: CatalogQ
         return data as Page<RunbookRow>;
       };
       let page = await fetchPage(pageParam);
-      // UI-1b review round 1: the Workers edition examines a bounded number
-      // of not-yet-listed runbooks a request, so a search can answer a short
-      // (even empty) page with a cursor to continue from. Follow it a few
-      // times so a search does not look finished while more may match.
+      // Follow short search pages while a continuation cursor is present.
       for (let follows = 0; follows < SEARCH_FOLLOWS; follows++) {
         if (!(q || tags.length) || page.items.length >= PAGE || !page.next_cursor) break;
         const next = await fetchPage(page.next_cursor);

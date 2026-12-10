@@ -83,6 +83,7 @@ const indexRoute = createRoute({
 });
 
 interface SignInSearch {
+  cli?: string;
   reason?: string;
   next?: string;
 }
@@ -91,12 +92,14 @@ const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-in',
   validateSearch: (search: Record<string, unknown>): SignInSearch => ({
+    ...(search.cli === '1' ? { cli: '1' } : {}),
     ...(typeof search.reason === 'string' ? { reason: search.reason } : {}),
     ...(typeof search.next === 'string' ? { next: search.next } : {}),
   }),
   beforeLoad: ({ search }) => {
-    // Already signed in: skip the form unless sign-out sent us here.
-    if (signedIn() && !search.reason) throw redirect({ to: '/home' });
+    // A CLI link goes through cookie detection and the first-factor MFA
+    // flow, including when this tab previously had a different session.
+    if (signedIn() && !search.reason && !search.cli) throw redirect({ to: '/home' });
   },
   component: SignInPage,
 });
@@ -557,6 +560,21 @@ const functionRoutes = [
   functionRoute('/p/$project/functions/create/$language'),
 ] as const;
 
+const publishProposalsPage = lazyRouteComponent(
+  () => import('../features/functions/PublishProposalsPage'),
+  'PublishProposalsPage',
+);
+const publishProposalsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/publish-proposals',
+  component: publishProposalsPage,
+});
+const publishProposalRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/publish-proposals/$proposal',
+  component: publishProposalsPage,
+});
+
 const functionReceiptsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/receipts',
@@ -654,6 +672,8 @@ const routeTree = rootRoute.addChildren([
     projectSkillsRoute,
     ...functionRoutes,
     functionReceiptsRoute,
+    publishProposalsRoute,
+    publishProposalRoute,
     projectWebhooksRoute,
     projectMemoryRoute,
   ]),

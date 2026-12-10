@@ -6,6 +6,7 @@ import { loadRedaction } from '@runbook/runner-shared/redact';
 import { CapabilityVerifier } from './capability.ts';
 import { testConnectionRoute } from './egress/test-connection.ts';
 import { sandboxRoute } from './egress/route.ts';
+import { startupProbeRoute } from './egress/startup-probe.ts';
 import { stepRedactionRoute } from './redact-route.ts';
 import { MaterialStore } from './material.ts';
 import { discoveryRoute, mcpRoute } from './mcp/server.ts';
@@ -40,6 +41,7 @@ export async function main(): Promise<void> {
     mcpRoute(config, verifier, store, redaction, sandboxes.exchanges),
     discoveryRoute(store, redaction),
     ...sandboxes.routes,
+    ...(process.env.RUNNER_DOCKER_STARTUP_PROBE === 'true' ? [startupProbeRoute(config, store)] : []),
     testConnectionRoute(store),
   ]);
   await new Promise<void>((resolve, reject) => {

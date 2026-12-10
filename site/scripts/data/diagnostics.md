@@ -714,6 +714,16 @@ Runner keys on a task with no runner agent are refused the same way.
 Fix: stay within the agent's limits, or ask a project admin to widen the
 agent.
 
+## spec.agent_model_dynamic
+Publish warns when it cannot enumerate the model profiles a task expression
+might return. The runner claim evaluates it against the task's data and
+checks the result against the live agent ceiling.
+
+Fix: restrict the expression to allowed profiles, for example with a
+conditional that returns known profile names or an input with an enum.
+See [model selection failures](/runner/agents/#model-selection-failures)
+for claim-time error codes and retry behavior.
+
 ## spec.agent_requires_agent_actor
 `agent.name` is on a task whose actor isn't `agent`.
 

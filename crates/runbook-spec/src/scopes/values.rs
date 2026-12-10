@@ -92,7 +92,7 @@ impl ValueChecker<'_> {
                 };
                 if matches!(
                     expected,
-                    Expected::Bool | Expected::List | Expected::Timestamp
+                    Expected::Bool | Expected::List | Expected::Timestamp | Expected::Model
                 ) && template.mode() != TemplateMode::WholeValue
                 {
                     return Err(error("expression.type_error", path));
@@ -272,7 +272,7 @@ impl ValueChecker<'_> {
         };
         if let Some(ty) = &ty {
             let matches = match expected {
-                Expected::String => {
+                Expected::String | Expected::Model => {
                     matches!(self.arena.types[ty.ty.0 as usize], TypeDef::String) && !ty.nullable
                 }
                 Expected::Bool => {

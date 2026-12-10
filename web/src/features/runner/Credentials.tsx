@@ -8,6 +8,7 @@ import { useMe } from '../../api/hooks';
 import { useMyProjectRole } from '../execution/hooks';
 import { Plus } from 'lucide-react';
 import { OAUTH_EXTRA_PARAMETERS } from '../../../../runner/packages/shared/src/oauth-binding';
+import type { RequestPolicy } from '../../../../runner/packages/shared/src/request-policy';
 import {
   MAX_GENERIC_SECRET_BYTES,
   type OAuthDiscoveryCandidate,
@@ -239,7 +240,10 @@ export function Credentials({
     { resource?: string; version?: string } | undefined;
   const busy = status.status !== 'online' || pending || mutation.isPending;
   const locked = !canEditForm || busy;
-  const displayedBinding = preview === undefined ? bindingPreview(credential) : preview;
+  const savedBinding = bindingPreview(credential);
+  const displayedBinding = preview === undefined ? savedBinding : preview;
+  const requestPolicy = savedBinding?.request_policy as RequestPolicy | undefined;
+  const bodyAuth = credential?.config.auth_placement !== undefined;
   const oauthConfigured = credential?.type === 'mcp-oauth' && Boolean(credential.config.issuer);
   const secretFields =
     manifest?.type === 'mcp-oauth' &&
@@ -251,6 +255,8 @@ export function Credentials({
   const credentialFields =
     manifest?.configFields.filter(
       (field) =>
+        !['request_policy', 'auth_placement'].includes(field.name) &&
+        !(bodyAuth && ['header_name', 'header_format', 'test'].includes(field.name)) &&
         // Anthropic holds a vault credential: Runbook's Test request doesn't apply.
         !(vaultStored && field.name === 'test') &&
         (oauthConfigured
@@ -394,15 +400,7 @@ export function Credentials({
                   setUnrestrictedAck(false);
                 }
                 try {
-                  setPreview(
-                    bindingPreview(
-                      formDestination(
-                        fields,
-                        manifest,
-                        oauthConfigured ? credential?.config : undefined,
-                      ),
-                    ),
-                  );
+                  setPreview(bindingPreview(formDestination(fields, manifest, credential?.config)));
                 } catch {
                   setPreview(null);
                 }
@@ -422,11 +420,7 @@ export function Credentials({
                     ? vaultHostsProblem(list(String(fields.get('hosts') ?? '')))
                     : undefined;
                   if (hostsProblem) throw new FieldError('hosts', hostsProblem);
-                  const enteredDestination = formDestination(
-                    fields,
-                    manifest,
-                    oauthConfigured ? credential?.config : undefined,
-                  );
+                  const enteredDestination = formDestination(fields, manifest, credential?.config);
                   const label = String(fields.get('label'));
                   const name = requiredText(fields, 'name', 'Credential name');
                   const vault = vaultStored && !credential ? readVaultStorage(fields) : undefined;
@@ -551,6 +545,21 @@ export function Credentials({
             >
               <fieldset className="grid gap-3" disabled={locked || !secretEntry}>
                 <p className="text-sm text-fg-muted">{manifest.description}</p>
+                {requestPolicy && (
+                  <div className="text-sm">
+                    <h3 className="font-medium">HTTPS request policy (read-only)</h3>
+                    <ul className="text-fg-muted">
+                      {requestPolicy.routes.slice(0, 3).map(({ id, method, path }) => (
+                        <li key={id}>
+                          {method} {path}
+                        </li>
+                      ))}
+                      {requestPolicy.routes.length > 3 && (
+                        <li>{requestPolicy.routes.length - 3} more routes</li>
+                      )}
+                    </ul>
+                  </div>
+                )}
                 <Field label="Name">
                   <Input name="name" required defaultValue={credential?.name} />
                 </Field>
@@ -645,6 +654,7 @@ export function Credentials({
                   if (field.name === 'test') {
                     const value = credential?.config.test as
                       { method?: string; path?: string } | undefined;
+                    const optionalProbe = manifest.type === 'google-identity';
                     return (
                       <div className="grid gap-3 sm:grid-cols-2" key={field.name}>
                         <Field label="Test method">
@@ -658,7 +668,10 @@ export function Credentials({
                           </select>
                         </Field>
                         <Field label="Test path">
-                          <Input name="test-path" defaultValue={value?.path ?? '/'} />
+                          <Input
+                            name="test-path"
+                            defaultValue={value?.path ?? (optionalProbe ? '' : '/')}
+                          />
                         </Field>
                         {manifest.type === 'secret' && (
                           <p className="text-xs text-fg-muted sm:col-span-2">
@@ -854,9 +867,13 @@ export function Credentials({
                           ([key, value]) =>
                             value != null &&
                             value !== '' &&
-                            !['groups', 'client_id', 'extra_parameters', 'iss_supported'].includes(
-                              key,
-                            ),
+                            ![
+                              'groups',
+                              'client_id',
+                              'extra_parameters',
+                              'iss_supported',
+                              'request_policy',
+                            ].includes(key),
                         )
                         .map(([key, value]) => (
                           <div className="min-w-0" key={key}>

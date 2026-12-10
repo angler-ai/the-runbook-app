@@ -1,0 +1,261 @@
+{{- if .Values.runner.enabled }}
+{{- $sandbox := .Values.runner.sandbox }}
+{{- $name := include "runbook.fullname" . }}
+{{- $account := printf "%s-sandbox" $name }}
+{{- $policy := include "runbook.policyName" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  namespace: {{ $sandbox.namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-sandbox-ctl
+  namespace: {{ $sandbox.namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-sandbox-ctl
+  namespace: {{ $sandbox.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-sandbox-ctl
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-sandbox-ctl
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ $account }}
+  namespace: {{ $sandbox.namespace }}
+spec:
+  limits:
+    - type: Container
+      min: {cpu: 500m, memory: 512Mi, ephemeral-storage: 1Gi}
+      max: {cpu: "2", memory: 4Gi, ephemeral-storage: 10Gi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ $account }}
+  namespace: {{ $sandbox.namespace }}
+spec:
+  hard:
+    pods: {{ $sandbox.maxPods | quote }}
+    count/pods: {{ mul $sandbox.maxPods 2 | quote }}
+    requests.cpu: {{ mul $sandbox.maxPods 2 | quote }}
+    requests.memory: {{ printf "%vGi" (mul $sandbox.maxPods 4) | quote }}
+    requests.ephemeral-storage: {{ printf "%vGi" (mul $sandbox.maxPods 10) | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $sandbox.namespace | quote }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+        scope: Namespaced
+  variables:
+    - name: fn
+      expression: >-
+        has(object.metadata.labels) && 'runbook.dev/function' in object.metadata.labels &&
+        object.metadata.labels['runbook.dev/function'] == 'true'
+    - name: custom
+      expression: object.spec.containers[0].image != '{{ .Values.global.images.sandbox }}'
+    - name: annotationKeys
+      expression: "['runbook.dev/sandbox-id','runbook.dev/step-run','runbook.dev/claim-id','runbook.dev/generation']"
+    - name: resourceKeys
+      expression: "['cpu','memory','ephemeral-storage']"
+    - name: containers
+      expression: >-
+        object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])
+  validations:
+    - expression: >-
+        (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0) &&
+        (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+        has(object.metadata.labels) &&
+        object.metadata.labels['runbook.dev/sandbox'] == 'true' &&
+        object.metadata.labels['app.kubernetes.io/instance'] == '{{ .Release.Name }}' &&
+        (request.operation == 'CREATE' || variables.fn ==
+          (has(oldObject.metadata.labels) && 'runbook.dev/function' in oldObject.metadata.labels &&
+            oldObject.metadata.labels['runbook.dev/function'] == 'true'))
+      message: Pod needs the Runbook sandbox identity.
+    - expression: >-
+        has(object.metadata.annotations) &&
+        variables.annotationKeys.all(k, k in object.metadata.annotations && size(object.metadata.annotations[k]) >= 1 && size(object.metadata.annotations[k]) <= 128) &&
+        object.metadata.annotations['runbook.dev/sandbox-id'].matches('^rb-[0-9a-f]{64}$') &&
+        object.metadata.annotations['runbook.dev/generation'].matches('^[0-9]+$') &&
+        object.metadata.annotations.all(k, k in variables.annotationKeys ||
+          (request.operation == 'UPDATE' && k in ['cni.projectcalico.org/containerID', 'cni.projectcalico.org/podIP', 'cni.projectcalico.org/podIPs'])) &&
+        (request.operation == 'CREATE' || variables.annotationKeys.all(k, object.metadata.annotations[k] == oldObject.metadata.annotations[k]))
+      message: Pod has invalid Runbook ownership annotations.
+    - expression: >-
+        has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '{{ $sandbox.runtimeClass }}' &&
+        object.spec.serviceAccountName == '{{ $account }}' && has(object.spec.automountServiceAccountToken) &&
+        !object.spec.automountServiceAccountToken && object.spec.restartPolicy == 'Never' &&
+        has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks &&
+        has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds >= 1 &&
+        object.spec.activeDeadlineSeconds <= (variables.fn ? 300 : 86400) &&
+        has(object.spec.terminationGracePeriodSeconds) && object.spec.terminationGracePeriodSeconds == 1
+      message: Pod must use the configured runtime, tokenless identity and bounded lifetime.
+    - expression: >-
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+        (!has(object.spec.shareProcessNamespace) || !object.spec.shareProcessNamespace) &&
+        (!has(object.spec.nodeName) || (request.operation == 'UPDATE' && has(oldObject.spec.nodeName) && object.spec.nodeName == oldObject.spec.nodeName)) &&
+        (!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler') &&
+        !has(object.spec.priorityClassName) && !has(object.spec.affinity) &&
+        !has(object.spec.dnsConfig) && (!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst') &&
+        !has(object.spec.hostAliases) && !has(object.spec.hostname) && !has(object.spec.subdomain) &&
+        !has(object.spec.topologySpreadConstraints) && !has(object.spec.imagePullSecrets) &&
+        !has(object.spec.schedulingGates) && !has(object.spec.resourceClaims) &&
+        !('resources' in dyn(object.spec))
+      message: Pod cannot override isolation or scheduling.
+    - expression: >-
+        !has(object.spec.nodeSelector) || object.spec.nodeSelector.all(k,
+          k in {{ toJson (default (dict) $sandbox.nodeSelector) }} &&
+          object.spec.nodeSelector[k] == {{ toJson (default (dict) $sandbox.nodeSelector) }}[k])
+      message: Pod node selectors must match the configured RuntimeClass scheduling.
+    - expression: >-
+        !has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) &&
+          ((t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] &&
+            t.operator == 'Exists' && t.effect == 'NoExecute' && has(t.tolerationSeconds) && t.tolerationSeconds <= 300) ||
+           {{ toJson (default (list) $sandbox.tolerations) }}.exists(a,
+             t.key == a.key && t.operator == 'Equal' && t.value == a.value &&
+             t.effect == 'NoSchedule' && !has(t.tolerationSeconds))))
+      message: Pod tolerations must match the configured RuntimeClass scheduling.
+    - expression: >-
+        has(object.spec.securityContext) && object.spec.securityContext.runAsNonRoot &&
+        object.spec.securityContext.runAsUser == 10001 && object.spec.securityContext.runAsGroup == 10001 &&
+        object.spec.securityContext.fsGroup == 10001 && has(object.spec.securityContext.seccompProfile) &&
+        object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' &&
+        !has(object.spec.securityContext.supplementalGroups) && !has(object.spec.securityContext.sysctls) &&
+        !has(object.spec.securityContext.seLinuxOptions) && !has(object.spec.securityContext.windowsOptions) &&
+        (!has(object.spec.securityContext.appArmorProfile) || object.spec.securityContext.appArmorProfile.type == 'RuntimeDefault')
+      message: Pod must retain the restricted security context.
+    - expression: >-
+        size(object.spec.containers) == 1 && object.spec.containers[0].name == 'sandbox' &&
+        (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0) &&
+        (variables.fn || variables.custom ?
+          (has(object.spec.initContainers) && size(object.spec.initContainers) == 1) :
+          (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0))
+      message: Pod may run one sandbox and only the required trusted init container.
+    - expression: >-
+        object.spec.containers.all(c, c.image in {{ include "runbook.sandboxImages" . }}) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.image == '{{ .Values.global.images.sandbox }}'))
+      message: Sandbox image is outside the approved digest set.
+    - expression: >-
+        variables.containers.all(c,
+          c.imagePullPolicy == 'IfNotPresent' &&
+          (!has(c.env) || size(c.env) == 0) && (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          !has(c.lifecycle) && !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) &&
+          (!has(c.ports) || size(c.ports) == 0) && (!has(c.volumeDevices) || size(c.volumeDevices) == 0) &&
+          (!has(c.stdin) || !c.stdin) && (!has(c.stdinOnce) || !c.stdinOnce) && (!has(c.tty) || !c.tty) &&
+          !has(c.restartPolicy) && !('restartPolicyRules' in dyn(c)) &&
+          has(c.securityContext) && c.securityContext.readOnlyRootFilesystem && !c.securityContext.allowPrivilegeEscalation &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.capabilities) && c.securityContext.capabilities.drop == ['ALL'] &&
+          (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
+          (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser == 10001) &&
+          (!has(c.securityContext.runAsGroup) || c.securityContext.runAsGroup == 10001) &&
+          (!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot) &&
+          (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default') &&
+          !has(c.securityContext.seLinuxOptions) && !has(c.securityContext.windowsOptions) &&
+          (!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type == 'RuntimeDefault') &&
+          (!has(c.securityContext.appArmorProfile) || c.securityContext.appArmorProfile.type == 'RuntimeDefault'))
+      message: Container must retain the restricted security context and sandbox execution settings.
+    - expression: >-
+        variables.containers.all(c,
+          ('requests' in dyn(c.resources)) && ('limits' in dyn(c.resources)) && !('claims' in dyn(c.resources)) &&
+          size(dyn(c.resources).requests) == 3 && size(dyn(c.resources).limits) == 3 &&
+          variables.resourceKeys.all(k,
+            quantity(dyn(c.resources).requests[k]).compareTo(quantity(dyn(c.resources).limits[k])) == 0 &&
+            quantity(dyn(c.resources).requests[k]).compareTo(quantity(
+              (variables.fn ? {'cpu':'500m','memory':'512Mi','ephemeral-storage':'1Gi'} :
+                              {'cpu':'500m','memory':'2Gi','ephemeral-storage':'1Gi'})[k])) >= 0 &&
+            quantity(dyn(c.resources).requests[k]).compareTo(quantity(
+              (variables.fn ? {'cpu':'500m','memory':'512Mi','ephemeral-storage':'1Gi'} :
+                              {'cpu':'2','memory':'4Gi','ephemeral-storage':'10Gi'})[k])) <= 0))
+      message: Container needs bounded CPU, memory and ephemeral storage.
+    - expression: >-
+        variables.fn || object.spec.containers.all(c,
+          quantity(dyn(c.resources).requests['memory']).asApproximateFloat() >= quantity(dyn(c.resources).requests['cpu']).asApproximateFloat() * 1073741824.0 &&
+          quantity(dyn(c.resources).requests['memory']).asApproximateFloat() <= quantity(dyn(c.resources).requests['cpu']).asApproximateFloat() * 6979321856.0)
+      message: Sandbox memory must be between 1 and 6.5 GiB per CPU.
+    - expression: >-
+        object.spec.containers.all(c, c.workingDir == '/workspace' && (!has(c.args) || size(c.args) == 0) &&
+          (variables.fn ? size(c.command) == 3 && c.command[0] == '/runbook-trusted/helper' &&
+              c.command[1] == 'function-idle' && c.command[2].matches('^[1-9][0-9]{0,5}$') && int(c.command[2]) <= 303000 :
+            c.command == (variables.custom ? ['/runbook-trusted/helper', 'idle'] : ['/usr/bin/sleep', 'infinity']))) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c, (!has(c.workingDir) || c.workingDir == '') &&
+          (variables.fn ? c.name == 'function-stage' && c.command == ['/runbook-trusted/helper'] &&
+             has(c.args) && size(c.args) >= 4 && size(c.args) <= 14 && c.args[0] == 'function-stage' &&
+             c.args[1] == 'kube' && c.args[2] in ['python','node'] && c.args.all(a, size(a) <= 16384) :
+             c.name == 'trusted-helper' && c.command == ['/bin/cp','/runbook-trusted/helper','/copy/helper'] &&
+             (!has(c.args) || size(c.args) == 0))))
+      message: Container command differs from the approved sandbox template.
+    - expression: >-
+        size(object.spec.volumes) == (variables.fn ? 3 : (variables.custom ? 5 : 4)) &&
+        object.spec.volumes.all(v, has(v.emptyDir) && ('sizeLimit' in dyn(v.emptyDir)) &&
+          v.name in (variables.fn ? ['trusted','scratch','source'] :
+                                   ['workspace','tmp','results','secrets'] + (variables.custom ? ['trusted'] : [])) &&
+          (v.name in ['scratch','source','secrets'] ? v.emptyDir.medium == 'Memory' :
+            (!has(v.emptyDir.medium) || v.emptyDir.medium == '')) &&
+          quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(
+            {'workspace':'512Mi','tmp':'256Mi','results':'256Mi','secrets':'2Mi','trusted':'32Mi','scratch':'32Mi','source':'1Mi'}[v.name])) == 0)
+      message: Pod may mount only approved bounded scratch volumes.
+    - expression: >-
+        variables.containers.all(c, c.volumeMounts.all(m, !has(m.subPath) && !has(m.subPathExpr) &&
+          (!has(m.mountPropagation) || m.mountPropagation == 'None') && !('recursiveReadOnly' in dyn(m)))) &&
+        object.spec.containers.all(c, size(c.volumeMounts) == (variables.fn ? 4 : (variables.custom ? 5 : 4)) &&
+          c.volumeMounts.all(m,
+            m.mountPath in (variables.fn ? ['/workspace','/dev/shm','/runbook-trusted','/runbook-source'] :
+              ['/workspace','/tmp','/runbook-results','/run/secrets'] + (variables.custom ? ['/runbook-trusted'] : [])) &&
+            m.name == (m.mountPath == '/workspace' ? (variables.fn ? 'scratch' : 'workspace') :
+              {'/dev/shm':'scratch','/tmp':'tmp','/runbook-results':'results','/run/secrets':'secrets',
+               '/runbook-trusted':'trusted','/runbook-source':'source'}[m.mountPath]) &&
+            (m.name in ['trusted','source'] ? has(m.readOnly) && m.readOnly : (!has(m.readOnly) || !m.readOnly)))) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c, size(c.volumeMounts) == (variables.fn ? 2 : 1) &&
+          c.volumeMounts.all(m, (!has(m.readOnly) || !m.readOnly) &&
+            ((m.name == 'trusted' && m.mountPath == '/copy') ||
+             (variables.fn && m.name == 'source' && m.mountPath == '/runbook-source')))))
+      message: Pod mounts must match the sandbox template.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $policy }}
+spec:
+  policyName: {{ $policy }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $sandbox.namespace | quote }}
+{{- end }}

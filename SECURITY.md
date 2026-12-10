@@ -12,7 +12,7 @@ Only the maintainers see the report.
 Include:
 
 - the affected component (server, sign-in service, CLI, MCP server, web app
-  or Cloudflare edition) and the version or commit;
+  or sign-in service) and the version or commit;
 - what an attacker can do, and the steps to reproduce it (a proof of concept
   helps);
 - any logs or requests, with secrets removed.

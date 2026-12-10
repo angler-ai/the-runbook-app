@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod context;
 pub(crate) mod functions;
+pub use functions::sync_uses_functions;
 mod git_dependencies;
 mod git_sync;
 mod reads;
@@ -47,7 +48,6 @@ pub struct AuthoringService<D, C, F> {
     pub credentials: C,
     pub factory: F,
     pub limits: AuthoringLimits,
-    pub(crate) functions_supported: bool,
     function_registry: Option<RunnerStatusView>,
 }
 pub(crate) use git_sync::handles as handles_git;
@@ -59,7 +59,6 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             credentials,
             factory,
             limits,
-            functions_supported: false,
             function_registry: None,
         }
     }
@@ -300,13 +299,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                         if !r.body.is_null() && r.body != json!({}) {
                             return Err(error(r, 422, "request.invalid"));
                         }
-                        if crate::function_edition::source_uses_functions(&draft.source) {
-                            if !self.functions_supported {
-                                return Err(crate::function_edition::unsupported(
-                                    &r.request_id,
-                                    "Function steps and operation receipts",
-                                ));
-                            }
+                        if crate::authoring::functions::source_uses_functions(&draft.source) {
                             return Err(error(r, 409, "function.review_required"));
                         }
 

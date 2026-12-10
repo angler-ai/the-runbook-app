@@ -55,7 +55,7 @@ mod size;
 mod compile;
 pub use compile::{
     CompileContext, CompiledRunbook, MAX_COMPILE_CONTEXT_BYTES, MAX_SNAPSHOT_BYTES, compile,
-    compile_with_functions, restore,
+    compile_with_functions, publication_baseline, restore,
 };
 
 mod context;

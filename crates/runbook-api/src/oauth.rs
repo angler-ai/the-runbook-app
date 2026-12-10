@@ -1,8 +1,7 @@
 //! MCP2: OAuth 2.1 access tokens on `/mcp` (PRD §11), the portable half.
 //!
 //! The authorization server is the auth service (Better Auth's OAuth
-//! provider plugin, `auth/src/oauth.ts`). This side is the resource server,
-//! kept small for the api Worker's size ceiling:
+//! provider plugin, `auth/src/oauth.ts`). This side is the resource server.
 //!
 //! - **Discovery.** The RFC 9728 protected resource metadata and the RFC 8414
 //!   authorization server metadata are both the auth service's; the host
@@ -12,7 +11,7 @@
 //! - **Validation.** An access token (`trb_oat_`) is opaque. The host asks
 //!   the auth service's internal introspection route (the D44 call, cached
 //!   30 s by the token's SHA-256 in the session cache, [`TokenIntrospector`]),
-//!   so native and Workers share one path and Rust has no JWT stack. The
+//!   which avoids JWT parsing in the server. The
 //!   answer has the `/internal/session` shape plus the granted `scope`.
 //! - **Audience (RFC 8707).** The host names this server's `/mcp`
 //!   ([`resource`]) in the call; the auth service answers only for a token

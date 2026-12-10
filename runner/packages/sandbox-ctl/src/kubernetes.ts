@@ -9,7 +9,7 @@ import { HttpError } from '@runbook/runner-shared/http';
 import { loadRedaction } from '@runbook/runner-shared/redact';
 import { captureEnds, OUTPUT_LIMIT, validateExec, validatePath, type DockerSandbox, type SandboxNetwork } from './docker.ts';
 import { type KubernetesApi, KubernetesApiError } from './kubernetes-api.ts';
-import { DIGEST_IMAGE, KUBE_HELPER, SANDBOX_CONTAINER, SANDBOX_LABEL, podTemplate, sandboxAnnotations, type KubernetesSandboxOptions } from './kubernetes-template.ts';
+import { DIGEST_IMAGE, KUBE_HELPER, SANDBOX_CONTAINER, SANDBOX_LABEL, podTemplate, runtimeClassName, sandboxAnnotations, type KubernetesSandboxOptions } from './kubernetes-template.ts';
 import { KUBERNETES_RUNTIME_PROBE } from './kubernetes-probe.ts';
 import { FILE_HELPER, NODE, TRUSTED_HELPER } from './template.ts';
 
@@ -55,14 +55,35 @@ export class KubernetesSandboxBackend {
   readonly image: string;
   private readonly createMs: number;
   private readonly options: KubernetesSandboxOptions;
+  private readonly runtimeClass: string;
 
   constructor(api: KubernetesApi, image: string, createMs = KUBERNETES_CREATE_MS,
     options: KubernetesSandboxOptions = {}) {
     this.api = api;
     this.image = image;
     this.createMs = createMs;
-    this.options = options;
+    this.runtimeClass = runtimeClassName(options.runtimeClassName);
+    this.options = { ...options, runtimeClassName: this.runtimeClass };
     if (!DIGEST_IMAGE.test(image)) throw new Error('RUNNER_SANDBOX_IMAGE must be pinned by digest');
+  }
+
+  async requireAdmission(policy: string): Promise<void> {
+    const name = `${this.options.namePrefix ?? ''}rb-admission-${randomUUID()}`;
+    const id = `rb-${'0'.repeat(64)}`;
+    // A deliberately unapproved image with a restricted-compliant PodSpec.
+    // Dry-run neither pulls the image nor leaves a pod in the namespace.
+    const disallowed = `invalid.example/runbook-admission-probe@sha256:${'0'.repeat(64)}`;
+    const pod = podTemplate(name, id, { sub: 'probe', claim_id: 'probe', generation: 1 },
+      disallowed, 'small', 5_000, { ...this.options, trustedImage: this.image });
+    try {
+      await this.api.json('POST', '', pod, new URLSearchParams({ dryRun: 'All' }));
+    } catch (error) {
+      if (error instanceof KubernetesApiError && [403, 422].includes(error.status) &&
+          error.detail?.includes(`ValidatingAdmissionPolicy '${policy}' with binding '${policy}' denied request: Sandbox image is outside the approved digest set.`)) {
+        return;
+      }
+    }
+    throw new Error('sandbox admission probe was not denied by the configured policy and binding');
   }
 
   async allocateNetwork(id: string): Promise<SandboxNetwork> {
@@ -87,7 +108,6 @@ export class KubernetesSandboxBackend {
       let startedAt: number | undefined;
       for (;;) {
         const pod = await this.checked(identity, waiting);
-        if (pod.spec?.runtimeClassName !== 'gvisor') throw unavailable();
         const container = pod.status?.containerStatuses?.find(({ name }) => name === SANDBOX_CONTAINER);
         const running = pod.status?.phase === 'Running' && container?.state?.running;
         const podStartedAt = Date.parse(pod.status?.startTime ?? '');
@@ -124,6 +144,7 @@ export class KubernetesSandboxBackend {
         Object.entries(identity.annotations).some(([key, value]) => pod.metadata.annotations?.[key] !== value)) {
       throw new HttpError(409, 'sandbox.identity_mismatch', 'sandbox pod ownership changed');
     }
+    if (!deleting && pod.spec?.runtimeClassName !== this.runtimeClass) throw unavailable();
     if (!deleting && (pod.metadata.deletionTimestamp || ['Failed', 'Succeeded'].includes(pod.status?.phase ?? '') ||
         pod.status?.reason === 'Evicted')) throw gone();
     return pod;

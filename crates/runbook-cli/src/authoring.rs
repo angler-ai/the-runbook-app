@@ -26,9 +26,9 @@ pub enum AuthoringCommands {
     Get(GetArgs),
     #[command(about = "Write a runbook's draft source to a file or stdout")]
     Pull(PullArgs),
-    #[command(about = "Create or update a runbook from a file and publish it (--draft saves only)")]
+    #[command(about = "Save a runbook and publish or request approval (--draft saves only)")]
     Push(PushArgs),
-    #[command(about = "Publish a runbook's current draft")]
+    #[command(about = "Review a draft and publish or request approval (requires runbooks:publish)")]
     Publish(PublishArgs),
     #[command(
         about = "Compare a local spec file with the published runbook, or two published versions"
@@ -173,6 +173,11 @@ pub struct PublishArgs {
     pub revision: Option<u64>,
     #[arg(long = "idempotency-key", help = "Idempotency key")]
     pub idempotency_key: Option<String>,
+    #[arg(
+        long,
+        help = "Review the draft without publishing or requesting approval"
+    )]
+    pub review_only: bool,
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
 }
@@ -217,15 +222,21 @@ fn failed(e: &BackendError, json: bool, publishing: bool) -> i32 {
         BackendError::Problem { status: 422, .. } if code.starts_with("spec.") => 2,
         _ => 1,
     };
-    let scope_missing = publishing && e.status() == Some(403);
+    let scope_missing = publishing && code == "auth.scope_missing";
     if scope_missing {
         eprintln!(
-            "nothing was changed. Without runbooks:publish, save with `runbook push <file> --draft` \
-             and ask a person with runbooks:publish to publish the draft revision."
+            "Publishing requires explicit runbooks:publish. Save with `runbook push <file> --draft` or ask an eligible project publisher."
+        );
+    } else if publishing && code == "function.publish_forbidden" {
+        eprintln!(
+            "Function publishing requires a project admin or an editor allowed by the project's function policy."
         );
     }
     if json {
         let mut out = json!({"error": {"code": e.code(), "message": e.to_string()}});
+        if publishing {
+            out["status"] = json!("blocked");
+        }
         if let Some(status) = e.status() {
             out["error"]["status"] = json!(status);
         }
@@ -504,17 +515,24 @@ fn push(b: &mut dyn Backend, a: &PushArgs, store: Option<&StateDir>) -> Result<i
     }
     if problems > 0 {
         eprintln!("draft has {problems} problem(s); not published");
+        if !a.draft {
+            out["status"] = json!("blocked");
+        }
         exit = 2;
     } else if !a.draft {
-        let (_, published) = ops::publish(b, &rb, revision, &format!("{key}-publish"))?;
+        let (_, result) = ops::publish(b, &rb, revision, &format!("{key}-publish"), false)?;
         if !a.json {
-            println!(
-                "published {slug} version {} ({})",
-                published["runbook_version"],
-                published["runbook_version_id"].as_str().unwrap_or("")
-            );
+            print_publication(&rb, revision.unwrap_or_default(), &result);
         }
-        out["published"] = published;
+        out["status"] = result["status"].clone();
+        if result["status"] == "published" {
+            out["published"] = result;
+        } else {
+            if result["status"] == "blocked" {
+                exit = 2;
+            }
+            out["publication"] = result;
+        }
     }
     if problems == 0
         && let Some(warning) = step_cap_warning(b, &source)
@@ -577,24 +595,67 @@ fn any_runbook(b: &mut dyn Backend, project: &str) -> Result<Option<String>, Bac
 fn publish(b: &mut dyn Backend, a: &PublishArgs) -> Result<i32, BackendError> {
     let rb = ops::resolve_runbook(b, &a.runbook, a.project.as_deref())?;
     let key = base_key(&a.idempotency_key)?;
-    let (revision, mut published) = ops::publish(b, &rb, a.revision, &key)?;
-    let warning = ops::get_draft(b, &rb)
-        .ok()
-        .and_then(|draft| step_cap_warning(b, &draft.source));
-    if let Some(warning) = &warning {
+    let (revision, mut outcome) = ops::publish(b, &rb, a.revision, &key, a.review_only)?;
+    if outcome["status"] == "published"
+        && let Some(warning) = ops::get_draft(b, &rb)
+            .ok()
+            .and_then(|draft| step_cap_warning(b, &draft.source))
+    {
         eprintln!("warning: {warning}");
-        published["step_cap_warning"] = json!(warning);
+        outcome["step_cap_warning"] = json!(warning);
     }
     if a.json {
-        print_json(&published);
+        print_json(&outcome);
     } else {
-        println!(
-            "published draft revision {revision} of {rb} as version {} ({})",
-            published["runbook_version"],
-            published["runbook_version_id"].as_str().unwrap_or("")
-        );
+        print_publication(&rb, revision, &outcome);
     }
-    Ok(0)
+    Ok(if outcome["status"] == "blocked" { 2 } else { 0 })
+}
+
+fn print_publication(runbook: &str, revision: u64, outcome: &Value) {
+    let review = &outcome["review"];
+    if let Some(class) = review["classification"].as_str() {
+        println!("Function reach: {}", class.replace('_', " "));
+        for reason in review["reasons"].as_array().into_iter().flatten() {
+            println!(
+                "  {} {}",
+                reason["path"].as_str().unwrap_or_default(),
+                reason["code"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    match outcome["status"].as_str() {
+        Some("published") => println!(
+            "published draft revision {revision} of {runbook} as version {} ({})",
+            outcome["runbook_version"],
+            outcome["runbook_version_id"].as_str().unwrap_or_default(),
+        ),
+        Some("approval_requested") => println!(
+            "Approval requested ({})
+{}",
+            outcome["proposal_id"].as_str().unwrap_or_default(),
+            outcome["review_url"].as_str().unwrap_or_default()
+        ),
+        Some("reviewed") => println!(
+            "Reviewed draft revision {revision} of {runbook} ({})",
+            if review["disposition"] == "proposal" {
+                "approval required"
+            } else {
+                "direct publish"
+            }
+        ),
+        _ => {
+            eprintln!("Publication blocked for draft revision {revision} of {runbook}");
+            print_diagnostics(review);
+            for blocker in review["blockers"].as_array().into_iter().flatten() {
+                eprintln!(
+                    "{} {}",
+                    blocker["code"].as_str().unwrap_or_default(),
+                    blocker["path"].as_str().unwrap_or_default()
+                );
+            }
+        }
+    }
 }
 
 /// Whether a `diff` argument names a local file rather than a runbook.

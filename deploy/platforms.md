@@ -1,6 +1,6 @@
 # Running the container on a platform
 
-The Runbook's self-hosted edition is one container image and one PostgreSQL
+The Runbook uses one container image and one PostgreSQL
 database. Evidence, archives and every other blob live in PostgreSQL, so the
 container needs no disk: anything that runs a container and reaches
 PostgreSQL can host it. Google Cloud Run is the reference platform; Fly.io,
@@ -182,7 +182,7 @@ PROJECT=my-project
 REGION=us-central1
 APP_HOST=runbooks.example.com                 # RUNBOOK_ORIGIN's host
 FILES_HOST=files.example-usercontent.com      # the user-content host
-VERSION=0.2.6
+VERSION=0.3.0
 IMAGE=$REGION-docker.pkg.dev/$PROJECT/runbook/runbook:$VERSION
 SA=runbook-run@$PROJECT.iam.gserviceaccount.com
 INSTANCE=$PROJECT:$REGION:runbook-db
@@ -312,7 +312,7 @@ kill_signal = "SIGTERM"   # Fly's default SIGINT works too
 kill_timeout = 10
 
 [build]
-  image = "registry.example.com/runbook:0.2.6"
+  image = "registry.example.com/runbook:0.3.0"
 
 [env]
   RUNBOOK_ORIGIN = "https://runbooks.example.com"
@@ -367,6 +367,14 @@ It provisions:
 
 See the [module README](terraform/gcp-gke/README.md) for quick start, variables, DNS setup, and the one-off owner bootstrap job.
 
+## Kubernetes with Helm
+
+Use the [Kubernetes chart](helm/runbook/README.md) for external PostgreSQL,
+versioned core migrations, Secret references and optional Ingress or
+Gateway API. The chart also renders an already enrolled runner with
+gVisor and scoped network policies. The GKE Terraform module supplies
+Google-managed infrastructure.
+
 ## Kubernetes (generic snippet)
 
 For custom or non-GCP Kubernetes clusters, a Deployment with two or more
@@ -381,7 +389,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: runbook
-          image: registry.example.com/runbook:0.2.6
+          image: registry.example.com/runbook:0.3.0
           ports: [{containerPort: 8080}]
           envFrom: [{secretRef: {name: runbook}}, {configMapRef: {name: runbook}}]
           readinessProbe: {httpGet: {path: /health/ready, port: 8080}, periodSeconds: 5}

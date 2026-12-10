@@ -13,10 +13,7 @@ The runner vault mints a short-lived token from Workload Identity at request
 time. The gateway adds it at the final upstream hop. Your code never receives
 the token.
 
-Google identity is available only on the self-hosted PostgreSQL edition. On
-the Cloudflare edition, a Google identity connection change returns HTTP 501
-with code `edition.unsupported`. Native GKE with attached Workload Identity
-is the supported path in this release. See [Set up a runner](/runner/setup/).
+Google identity connections require GKE with Workload Identity. See [Set up a runner](/runner/setup/).
 
 ## Create the connection
 

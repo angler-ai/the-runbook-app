@@ -46,10 +46,7 @@ pub(in crate::authoring) async fn run<T: Send + 'static>(
     r: &Request,
     _action: impl FnOnce(&dyn SyntaxValidator) -> T + Send + 'static,
 ) -> Result<T, Error> {
-    Err(crate::function_edition::unsupported(
-        &r.request_id,
-        "Function syntax validators",
-    ))
+    Err(error(r, 503, "function.validator_unavailable"))
 }
 
 pub(super) async fn library(

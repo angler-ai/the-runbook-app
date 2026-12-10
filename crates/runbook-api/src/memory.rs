@@ -760,9 +760,7 @@ async fn execution<B: Backends>(
     let entry = memory::save_in_run(work, &principal, id, memory_scope, &request, Some(&replay))
         .await
         .map_err(rejection)?;
-    // Review fix 7: a retry after people archived the entry, or after it
-    // expired, learns nothing more (on Cloudflare a fresh save may not be
-    // in the catalog yet; that is not a hidden entry).
+    // A retry cannot reveal an archived or expired entry.
     let now = store.memory_time_ms().await.map_err(storage)?;
     if store
         .get_memory(&tenant, &entry.id)

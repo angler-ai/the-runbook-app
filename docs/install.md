@@ -1,5 +1,9 @@
 # Clean install: the native pilot
 
+For an installation with both runners on one Docker host, use the
+[single-server quick start](../site/src/content/docs/getting-started/docker.md).
+This walkthrough covers a separate pilot configuration.
+
 This guide installs The Runbook's native pilot from nothing and runs the
 flagship `post-deploy` runbook end to end with real identities:
 
@@ -327,9 +331,7 @@ The light theme uses the base values; the dark theme uses each dark value
 when set, else the base value. Empty or blank means unset. Hex digits may be
 upper or lower case; `#rgb`, colour names and a value without `#` are
 refused, and `serve` does not start (`config.invalid_theme_color:
-RUNBOOK_THEME_ACCENT must be #rrggbb`, naming the variable). (On Cloudflare
-Workers, which have no startup step, an invalid value is logged and the
-default theme served instead.) A colour whose
+RUNBOOK_THEME_ACCENT must be #rrggbb`, naming the variable). A colour whose
 WCAG 2 contrast is below 4.5:1 against its theme's background (`#ffffff`
 light, `#0e0f14` dark) is allowed, with a warning in the startup log: the
 web app adjusts its text shades, but buttons in that colour may be hard to
@@ -928,8 +930,7 @@ deploy/update.sh --dry-run   # the plan only
 ```
 
 **Where releases come from.** Each release is a `vX.Y.Z` tag with a GitHub
-Release (CLI and server binaries, the Cloudflare edition bundle,
-`SHA256SUMS`, release notes with the upgrade notes and schema version) and
+Release (CLI and server binaries, `SHA256SUMS`, release notes with the upgrade notes and schema version) and
 the image `ghcr.io/angler-ai/runbook`, tagged `X.Y.Z`, `X.Y` and
 `latest` for linux/amd64 and linux/arm64. `deploy/update.sh` installs that
 image by default (`--image-repo` or `RUNBOOK_IMAGE_REPO` for another
@@ -948,11 +949,11 @@ update from a git checkout with `--source git`, which fetches the tags from
 `origin`, checks the release tag out and builds it with `docker compose
 build`.
 
-**Choosing and pinning a release.** `--to 0.3.1` installs that release;
+**Choosing and pinning a release.** `--to 0.3.0` installs that release;
 `--to 0.3` the newest `0.3.x`; `--to latest` (the default) the newest. Put
-`RUNBOOK_UPDATE_PIN=0.3` (or `0.3.1`) in `deploy/.env` to make that the
+`RUNBOOK_UPDATE_PIN=0.3` (or `0.3.0`) in `deploy/.env` to make that the
 default, so a plain `deploy/update.sh` only takes patch releases of 0.3 (or
-stays on 0.3.1). Keep `RUNBOOK_IMAGE` a local name (the default
+stays on 0.3.0). Keep `RUNBOOK_IMAGE` a local name (the default
 `runbook-pilot:local`): the update points it at the release it installs,
 so a later `docker compose up` runs the same release.
 

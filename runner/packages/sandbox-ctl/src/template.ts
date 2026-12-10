@@ -32,7 +32,7 @@ export function template(id: string, network: string, image: string, size: Sandb
     ],
     Labels: { [sandboxLabel]: '1' },
     HostConfig: {
-      AutoRemove: false, Init: true, ReadonlyRootfs: true, NetworkMode: network,
+      AutoRemove: false, Runtime: 'runc', Init: true, ReadonlyRootfs: true, NetworkMode: network,
       CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges', 'seccomp=builtin'], PidsLimit: 128,
       NanoCpus: profile.vcpu * 1e9, Memory: profile.gib * 2 ** 30, MemorySwap: profile.gib * 2 ** 30,
       Tmpfs: {

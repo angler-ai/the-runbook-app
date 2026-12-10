@@ -61,6 +61,7 @@ fn push_updates_draft_with_if_match_then_publishes() {
             &format!("\"draft-{RB}-4\""),
         ),
         draft(4, SOURCE),
+        problem(422, "function.review_not_required"),
         reply(201, published()),
     ]);
     let o = cli(
@@ -83,14 +84,15 @@ fn push_updates_draft_with_if_match_then_publishes() {
     );
     assert_eq!(body_of(&seen[3]), json!({"source": SOURCE}));
     assert_eq!(header(&seen[3], "Idempotency-Key"), Some("k1-draft"));
-    assert!(l[5].starts_with(&format!("POST /v1/runbooks/{RB}/versions")));
+    assert!(l[5].starts_with(&format!("POST /v1/runbooks/{RB}/publish-review")));
+    assert!(l[6].starts_with(&format!("POST /v1/runbooks/{RB}/versions")));
     assert_eq!(
-        header(&seen[5], "If-Match"),
+        header(&seen[6], "If-Match"),
         Some(format!("\"draft-{RB}-4\"").as_str())
     );
-    assert_eq!(header(&seen[5], "Idempotency-Key"), Some("k1-publish"));
-    assert_eq!(seen.len(), 6);
-    assert!(out(&o).contains("published post-deploy version 2"));
+    assert_eq!(header(&seen[6], "Idempotency-Key"), Some("k1-publish"));
+    assert_eq!(seen.len(), 7);
+    assert!(out(&o).contains("published draft revision 4"));
 }
 
 #[test]
@@ -107,6 +109,7 @@ fn push_creates_a_new_runbook_then_publishes() {
             &format!("\"draft-{RB}-1\""),
         ),
         draft(1, SOURCE),
+        problem(422, "function.review_not_required"),
         reply(201, published()),
     ]);
     let o = cli(
@@ -122,7 +125,7 @@ fn push_creates_a_new_runbook_then_publishes() {
     assert!(l[2].starts_with(&format!("POST /v1/runbooks/{OTHER}/versions")));
     assert!(l[3].starts_with("POST /v1/projects/ops/runbooks"));
     assert_eq!(body_of(&seen[3]), json!({"source": SOURCE}));
-    assert!(l[5].starts_with(&format!("POST /v1/runbooks/{RB}/versions")));
+    assert!(l[6].starts_with(&format!("POST /v1/runbooks/{RB}/versions")));
     let printed: Value = serde_json::from_str(&out(&o)).unwrap();
     assert_eq!(printed["created"], true);
     assert_eq!(printed["published"]["runbook_version_id"], RBV);
@@ -275,6 +278,7 @@ fn first_runbook_push_checks_project_permission_before_creating() {
                     json!({"runbook_id": RB, "source": SOURCE, "revision": 1}),
                 ),
                 draft(1, SOURCE),
+                problem(422, "function.review_not_required"),
                 reply(201, published()),
             ]);
         } else {
@@ -302,7 +306,7 @@ fn first_runbook_push_checks_project_permission_before_creating() {
         assert_eq!(header(writes[0], "Idempotency-Key"), None);
         let printed: Value = serde_json::from_str(&out(&output)).unwrap();
         if can_publish {
-            assert_eq!(writes.len(), 3);
+            assert_eq!(writes.len(), 4);
             assert_eq!(
                 request_line(writes[1]),
                 "POST /v1/projects/ops/runbooks HTTP/1.1"
@@ -366,6 +370,7 @@ fn publish_by_slug_publishes_the_current_draft() {
     let (host, server) = serve(vec![
         reply(200, page(vec![entry(RB, "post-deploy")])),
         draft(4, SOURCE),
+        problem(422, "function.review_not_required"),
         reply(201, published()),
     ]);
     let o = cli(
@@ -376,7 +381,7 @@ fn publish_by_slug_publishes_the_current_draft() {
     );
     let seen = server.join().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert_eq!(body_of(&seen[2]), json!({}));
+    assert_eq!(body_of(&seen[3]), json!({}));
     assert!(out(&o).contains("published draft revision 4"));
 }
 
@@ -492,6 +497,7 @@ fn push_warns_when_the_worst_case_is_over_the_servers_step_cap() {
             &format!("\"draft-{RB}-4\""),
         ),
         draft(4, TWO_STEPS),
+        problem(422, "function.review_not_required"),
         reply(201, published()),
         reply(
             200,
@@ -530,6 +536,7 @@ fn push_under_the_cap_says_nothing() {
         problem(428, "request.if_match_required"),
         draft(4, TWO_STEPS),
         draft(4, TWO_STEPS),
+        problem(422, "function.review_not_required"),
         reply(201, published()),
         reply(
             200,
@@ -545,4 +552,113 @@ fn push_under_the_cap_says_nothing() {
     server.join().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert!(!err(&o).contains("warning"), "{}", err(&o));
+}
+
+#[test]
+fn publish_can_review_or_request_approval_for_the_same_revision() {
+    for review_only in [true, false] {
+        let home = tmp();
+        let review = json!({
+            "review_token": "sealed-review",
+            "draft_revision": 4,
+            "classification": "widening",
+            "reasons": [{"code":"function.binding_changed","path":"/spec/steps/0/connections/data"}],
+            "disposition": "proposal",
+        });
+        let proposal = json!({
+            "status":"open","proposal_id":"pp_example","expires_at":42,
+            "review_url":"https://example.test/p/ops/publish-proposals/pp_example",
+        });
+        let mut replies = vec![draft(4, SOURCE), reply(200, review)];
+        if !review_only {
+            replies.push(reply(202, proposal.clone()));
+        }
+        let (host, server) = serve(replies);
+        let mut args = vec![
+            "publish",
+            RB,
+            "--revision",
+            "4",
+            "--idempotency-key",
+            "review-k",
+            "--json",
+        ];
+        if review_only {
+            args.push("--review-only");
+        }
+        let output = cli(&host, home.path(), &args, &[("RUNBOOK_TOKEN", PAT)]);
+        let seen = server.join().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+        let result: Value = serde_json::from_str(&out(&output)).unwrap();
+        assert_eq!(result["review"]["classification"], "widening");
+        assert_eq!(result["draft_revision"], 4);
+        assert_eq!(
+            request_line(&seen[1]),
+            format!("POST /v1/runbooks/{RB}/publish-review HTTP/1.1")
+        );
+        assert_eq!(
+            header(&seen[1], "If-Match"),
+            Some(format!("\"draft-{RB}-4\"").as_str())
+        );
+        if review_only {
+            assert_eq!(seen.len(), 2);
+            assert_eq!(result["status"], "reviewed");
+        } else {
+            assert_eq!(result["status"], "approval_requested");
+            assert_eq!(result["review_url"], proposal["review_url"]);
+            assert_eq!(
+                request_line(&seen[2]),
+                format!("POST /v1/runbooks/{RB}/publish-review/confirm HTTP/1.1")
+            );
+            assert_eq!(header(&seen[2], "Idempotency-Key"), Some("review-k"));
+            assert_eq!(body_of(&seen[2]), json!({"review_token":"sealed-review"}));
+        }
+    }
+}
+
+#[test]
+fn run_start_interprets_literals_against_the_pinned_published_version() {
+    let home = tmp();
+    let (host, server) = serve(vec![
+        reply(200, entry(RB, "post-deploy")),
+        reply(200, published()),
+        reply(
+            200,
+            json!({"inputs":{"properties":{
+                "request_id":{"type":"string"},"count":{"type":"integer"},"explicit":{"type":"string"}
+            }}}),
+        ),
+        reply(201, json!({"id":"exe_example","status":"queued"})),
+    ]);
+    let output = cli(
+        &host,
+        home.path(),
+        &[
+            "run",
+            "start",
+            "post-deploy",
+            "--project",
+            "ops",
+            "--input",
+            "request_id=123",
+            "--input",
+            "count=5",
+            "--input-json",
+            "explicit=\"null\"",
+            "--field",
+            "enabled=true",
+            "--json",
+        ],
+        &[("RUNBOOK_TOKEN", PAT)],
+    );
+    let seen = server.join().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert!(request_line(&seen[1]).contains("/versions/latest"));
+    assert!(request_line(&seen[2]).contains(&format!("/versions/{RBV}/form")));
+    assert_eq!(body_of(&seen[3])["version"], RBV);
+    assert_eq!(
+        body_of(&seen[3])["inputs"],
+        json!({"request_id":"123","count":5,"explicit":"null"})
+    );
+    assert_eq!(body_of(&seen[3])["fields"], json!({"enabled":true}));
 }

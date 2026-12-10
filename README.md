@@ -5,8 +5,7 @@ procedure once as a short YAML file. Agents do their steps, people approve
 and take over where judgment matters, and every run leaves a readable record
 of who did what, with logs, outputs and evidence.
 
-Open source and self-hosted on containers with PostgreSQL or on your own
-Cloudflare account. Built by [Angler AI](https://getangler.ai).
+Open source and self-hosted with Docker and PostgreSQL. Built by [Angler AI](https://getangler.ai).
 
 ---
 
@@ -128,7 +127,6 @@ same runbook tools, approvals, budgets and audit.
 | Session history kept outside Runbook | None | At Anthropic, deleted on your transcript retention schedule | At Anthropic, deleted on your transcript retention schedule | At Anthropic, deleted on your transcript retention schedule | At Anthropic, deleted on your transcript retention schedule | Wherever your agent keeps it |
 | What leaves your infrastructure | Prompts and tool inputs and outputs, to your model provider | Prompts, tool inputs and outputs, and sandbox files, to Anthropic | Prompts and tool inputs and outputs, to Anthropic | Prompts, tool inputs and outputs, and sandbox files, to Anthropic through Google Cloud | Prompts and tool inputs and outputs, to Anthropic through Google Cloud | Whatever your agent sends |
 | Setup | Install the runner | Claude API key from the Claude Console | Claude API key, then one environment key per self-hosted environment | Marketplace subscription, Claude workspace ID and `roles/claude.user` | Same as Google Cloud with Anthropic sandbox | None: use the CLI, MCP or API |
-| Cloudflare edition | Not available | Not available | Not available | Not available | Not available | Available |
 
 ## Get started
 
@@ -136,16 +134,14 @@ same runbook tools, approvals, budgets and audit.
 | --- | --- |
 | Run it with Docker and PostgreSQL | [Docker quick start](https://docs.therunbook.app/getting-started/docker/) |
 | Run it on Kubernetes or GKE with Cloud SQL | [Container platforms](deploy/platforms.md) and [GKE quick start](https://docs.therunbook.app/getting-started/gke/) |
-| Run it in your Cloudflare account | [Cloudflare quick start](https://docs.therunbook.app/getting-started/cloudflare/) |
 | Write your first runbook | [First runbook](https://docs.therunbook.app/getting-started/first-runbook/) |
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.2.6
+## Upgrade to v0.3.0
 
 1. Back up and update the core and sign-in service together. Use
-   `deploy/update.sh` for Docker Compose or `npm run update` from
-   `cloudflare/`. Check that `GET /v1/meta` reports the new release before
+   `deploy/update.sh` for Docker Compose. Check that `GET /v1/meta` reports the new release before
    updating the runner.
 2. Update the runner, all of its processes together. Its migrations run
    first (the Compose `runner-migrate` service or the GKE migration job).
@@ -175,15 +171,15 @@ If you're upgrading from 0.1.x, also complete the following v0.2.0 steps.
    with `RUNNER_CONNECTION_PRESETS` (or Terraform's
    `runner_connection_presets`).
 
-See the [v0.2.6 release notes](https://docs.therunbook.app/changelog/#026),
+See the [v0.3.0 release notes](https://docs.therunbook.app/changelog/#030),
+[v0.2.6 release notes](https://docs.therunbook.app/changelog/#026),
 [v0.2.5 release notes](https://docs.therunbook.app/changelog/#025),
 [v0.2.4 release notes](https://docs.therunbook.app/changelog/#024),
 [v0.2.3 release notes](https://docs.therunbook.app/changelog/#023),
 [v0.2.2 release notes](https://docs.therunbook.app/changelog/#022),
 [v0.2.1 release notes](https://docs.therunbook.app/changelog/#021),
 [v0.2.0 release notes](https://docs.therunbook.app/changelog/#020) and
-[upgrade guide](https://docs.therunbook.app/operating/upgrades/) for the
-edition-specific steps.
+[upgrade guide](https://docs.therunbook.app/operating/upgrades/) for platform-specific steps.
 
 ---
 
@@ -209,5 +205,5 @@ Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the
 
 The Runbook is owned by Angler AI, Inc. and licensed in two parts ([LICENSING.md](LICENSING.md)):
 
-- **AGPL-3.0-only** ([LICENSE](LICENSE)): the server, web app, CLI, MCP server, sign-in service and Cloudflare edition.
+- **AGPL-3.0-only** ([LICENSE](LICENSE)): the server, web app, CLI, MCP server and sign-in service.
 - **Apache-2.0**: the runbook language and expression crates, the API data types and OpenAPI contract, the JSON Schema, the Claude Code plugin and agent skill, and the examples, so you can build on them in anything.

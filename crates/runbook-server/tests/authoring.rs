@@ -1538,7 +1538,7 @@ async fn git_stages_function_source_without_a_runner_even_when_auto_publish_is_e
             json!({"decision":"approve","reason":null}),954,1,Some("approve-unrunnable-function"),review.etag.as_deref());
         approve.credential = Some(runbook_api::Credential::Session(runbook_api::ResolvedSession {
             auth_user_id:"git-reviewer".into(),email:"git-review@example.test".into(),email_verified:true,name:None,picture_url:None,
-            session_id:"git-review-session".into(),expires_at_ms:i64::MAX,mfa_verified_at:None,mfa_method:None,
+            session_id:"git-review-session".into(), publication_session_id: None,expires_at_ms:i64::MAX,mfa_verified_at:None,mfa_method:None,
             mfa_enrolled:None,principal:Some(Box::new(principal)),scopes:None,
         }));
         let blocked = api.handle_git(&approve).await;

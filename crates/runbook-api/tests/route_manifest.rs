@@ -223,6 +223,18 @@ fn function_routes_are_part_of_the_public_contract() {
         ("GET", "/v1/projects/{p}/functions/{name}/versions/{number}"),
         ("GET", "/v1/projects/{p}/function-policy"),
         ("PUT", "/v1/projects/{p}/function-policy"),
+        ("GET", "/v1/projects/{p}/publish-policy"),
+        ("PUT", "/v1/projects/{p}/publish-policy"),
+        ("GET", "/v1/projects/{p}/publish-proposals"),
+        ("GET", "/v1/projects/{p}/publish-proposals/{proposal}"),
+        (
+            "POST",
+            "/v1/projects/{p}/publish-proposals/{proposal}/approve",
+        ),
+        (
+            "POST",
+            "/v1/projects/{p}/publish-proposals/{proposal}/reject",
+        ),
         ("POST", "/v1/runbooks/{rb}/publish-review"),
     ] {
         assert!(public.contains(&key(method, path)), "{method} {path}");

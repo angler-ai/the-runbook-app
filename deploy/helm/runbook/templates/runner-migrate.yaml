@@ -1,0 +1,55 @@
+{{- if .Values.runner.enabled }}
+{{- $db := .Values.runner.database }}
+{{- $enrollment := .Values.runner.enrollment }}
+{{- $placements := list (merge (dict "kind" "native") $enrollment.native) }}
+{{- if .Values.runner.anthropic.enabled }}
+{{- $placements = append $placements (merge (dict "kind" "anthropic") $enrollment.anthropic) }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "runbook.fullname" . }}-runner-migrate
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    {{- include "runbook.migrationAnnotations" "-10" | nindent 4 }}
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "runbook.selector" (dict "root" . "role" "runner-migrate") | nindent 8 }}
+    spec:
+      {{- include "runbook.podDefaults" . | nindent 6 }}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: {{ .Values.global.images.runner | quote }}
+          command: [node, /app/bin/gke-migrate.mjs]
+          securityContext:
+            {{- include "runbook.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "runbook.secretEnv" (dict "env" "RUNNER_MIGRATE_DATABASE_URL" "ref" $db.migrationUrl) | nindent 12 }}
+            - {name: RUNNER_DB_CORE_NAME, value: {{ $db.coreName | quote }}}
+            - {name: RUNNER_DB_NAME, value: {{ $db.name | quote }}}
+            - {name: RUNNER_DB_ROLE_PREFIX, value: {{ $db.rolePrefix | quote }}}
+            - {name: RUNNER_DB_API_LOGIN, value: {{ $db.apiLogin | quote }}}
+            - {name: RUNNER_DB_VAULT_LOGIN, value: {{ $db.vaultLogin | quote }}}
+            - {name: RUNNER_DB_CONNECTION_LIMITS, value: {{ $db.connectionLimits | toJson | quote }}}
+            - {name: RUNNER_DB_CORE_CONNECTIONS, value: {{ $db.coreConnections | quote }}}
+            - {name: RUNNER_DB_PLACEMENTS, value: {{ $placements | toJson | quote }}}
+          resources:
+            {{- toYaml .Values.runner.resources | nindent 12 }}
+          {{- if $db.ca }}
+          volumeMounts:
+            {{- include "runbook.dbCaMount" . | nindent 12 }}
+          {{- end }}
+      {{- with $db.ca }}
+      volumes:
+        {{- include "runbook.dbCaVolume" . | nindent 8 }}
+      {{- end }}
+---
+{{ include "runbook.migrationPolicy" (dict "root" . "role" "runner-migrate") }}
+{{- end }}

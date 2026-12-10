@@ -164,15 +164,30 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "publish_runbook",
-            "Publish a draft revision as the next version (needs runbooks:publish). Without the scope it returns next_action ask_human_to_publish: hand the runbook and revision to a person instead. CLI: runbook publish <runbook>.",
+            "Review and publish an exact draft revision with explicit runbooks:publish consent. Function changes can return approval_requested with a proposal link. Only published means the version is live. Use review_only to stop before publishing or requesting approval. CLI: runbook publish <runbook>.",
             false,
             json!({
                 "runbook": runbook(),
                 "project": project(),
+                "review_only": {"type": "boolean", "description": "Review the selected revision without publishing or requesting approval"},
                 "revision": {"type": "integer", "minimum": 1, "description": "The draft revision to publish (the one you saved and reviewed)"},
                 "idempotency_key": idempotency_key()
             }),
             &["runbook", "revision"],
+        ),
+        tool(
+            "list_publish_proposals",
+            "List visible publication proposals for a project. Requires runbooks:publish. Use the next_cursor to read another page.",
+            true,
+            json!({"project": project(), "cursor": s("Pagination cursor from next_cursor")}),
+            &["project"],
+        ),
+        tool(
+            "withdraw_publish_proposal",
+            "Withdraw your submitting credential or OAuth grant’s open proposal. Requires runbooks:publish. Repeat calls return the same withdrawn status.",
+            false,
+            json!({"project": project(), "proposal_id": s("Publication proposal ID")}),
+            &["project", "proposal_id"],
         ),
         tool(
             "start_execution",
@@ -640,6 +655,8 @@ pub async fn call<B: AsyncBackend + ?Sized>(
         "validate_runbook" => validate_runbook(b, &a, &mut keys).await,
         "save_runbook_draft" => save_runbook_draft(b, &a, &mut keys).await,
         "publish_runbook" => publish_runbook(b, &a, &mut keys).await,
+        "list_publish_proposals" => list_publish_proposals(b, &a).await,
+        "withdraw_publish_proposal" => withdraw_publish_proposal(b, &a, &mut keys).await,
         "start_execution" => start_execution(b, &a, &mut keys).await,
         "get_execution" => get_execution(b, &a).await,
         "search_executions" => search_executions(b, &a).await,
@@ -709,7 +726,8 @@ fn error_outcome(tool: &str, a: &Args<'_>, e: &BackendError, key: Option<String>
         BackendError::Problem { status: 403, .. } if tool == "publish_runbook" => (
             "ask_human_to_publish",
             format!(
-                "This credential cannot publish (it lacks runbooks:publish). Do not retry. Ask a human with runbooks:publish to publish draft revision {} of runbook {}.",
+                "{}. Ask a human with project publish rights to review draft revision {} of runbook {}.",
+                if code == "auth.scope_missing" { "This credential needs explicit runbooks:publish consent" } else { "This credential needs an eligible project publisher role" },
                 a.u64("revision").unwrap_or_default(),
                 a.str("runbook")
             ),
@@ -940,17 +958,51 @@ async fn publish_runbook<B: AsyncBackend + ?Sized>(
 ) -> Res<Outcome> {
     let rb = ops::resolve_runbook(b, a.str("runbook"), a.opt("project")).await?;
     let key = k.get(b)?;
-    let (revision, published) = ops::publish(b, &rb, a.u64("revision"), &key).await?;
-    Ok(Outcome::new(json!({
-        "runbook_id": published["runbook_id"],
-        "runbook_version_id": published["runbook_version_id"],
-        "runbook_version": published["runbook_version"],
-        "published_revision": revision,
-    }))
-    .next(
-        Value::Null,
-        "Published. New executions use this version by default.",
-    ))
+    let (revision, mut result) = ops::publish(
+        b,
+        &rb,
+        a.u64("revision"),
+        &key,
+        a.value("review_only") == true,
+    )
+    .await?;
+    let hint = match result["status"].as_str() {
+        Some("published") => {
+            result["published_revision"] = json!(revision);
+            "Published. New executions use this version by default."
+        }
+        Some("approval_requested") => {
+            "Approval requested. Share the proposal link with a project admin."
+        }
+        Some("reviewed") => "Reviewed. Confirm by calling publish_runbook without review_only.",
+        _ => "Publication blocked. Address the review diagnostics before retrying.",
+    };
+    Ok(Outcome::new(result).next(Value::Null, hint))
+}
+
+async fn list_publish_proposals<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<Outcome> {
+    let project = ops::check_segment("project", a.str("project"))?;
+    let mut call = HttpCall::get(format!("/v1/projects/{project}/publish-proposals"));
+    if let Some(cursor) = a.opt("cursor") {
+        call = call.query("cursor", cursor);
+    }
+    Ok(Outcome::new(b.call(call).await?.body))
+}
+
+async fn withdraw_publish_proposal<B: AsyncBackend + ?Sized>(
+    b: &mut B,
+    a: &Args<'_>,
+    keys: &mut Keys,
+) -> Res<Outcome> {
+    let project = ops::check_segment("project", a.str("project"))?;
+    let proposal = ops::check_segment("proposal_id", a.str("proposal_id"))?;
+    let key = keys.get(b)?;
+    let call = HttpCall::post(
+        format!("/v1/projects/{project}/publish-proposals/{proposal}/withdraw"),
+        json!({}),
+        key,
+    );
+    Ok(Outcome::new(b.call(call).await?.body))
 }
 
 async fn start_execution<B: AsyncBackend + ?Sized>(

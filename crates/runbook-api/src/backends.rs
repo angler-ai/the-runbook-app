@@ -1,14 +1,6 @@
 //! CF0: the backends the portable router runs on.
 //!
-//! One bundle, implemented once per host: Postgres plus native helpers in
-//! `runbook-server`, D1/Durable Objects/R2 bindings on Workers. Every future
-//! is `?Send` (no `Send` bound anywhere), so a Workers `fetch` handler can
-//! drive the same router a native single-threaded executor drives.
-//!
-//! The store traits come from `runbook-core`. The few lookups no core trait
-//! covers yet (token issuance, the execution an execution secret belongs to,
-//! a user's organizations, …) are methods here, so adding them to a host is
-//! one place, and nothing in `runbook-core` changes shape for CF0.
+//! The server implements these dependencies for the HTTP router.
 use runbook_core::{
     StoreError,
     auth_links::AuthLinkStore,
@@ -134,10 +126,6 @@ pub trait Backends: Clone {
         String::new()
     }
     fn executions(&self) -> Self::Executions;
-    /// This edition serves PostgreSQL function features.
-    fn supports_functions(&self) -> bool {
-        false
-    }
 
     /// Reviewed, live bindings returned by the trusted native directory.
     fn function_bindings(
@@ -433,8 +421,6 @@ pub trait Backends: Clone {
     /// `Err(Limited::Retry(seconds))` once `limit` hits were already counted
     /// in the last `window_ms`; `Err(Limited::Unavailable)` when the windows
     /// cannot be read (the caller answers 503, never "allowed").
-    /// Gate fix B2: async, so a host can keep the windows somewhere every
-    /// instance shares (the Cloudflare edition's LimitsDO).
     fn rate_limit(
         &self,
         key: &str,
@@ -445,8 +431,7 @@ pub trait Backends: Clone {
     // ---- lookups no core trait covers yet ----
 
     /// The tenant an execution belongs to, if it is `org`'s; `None` for
-    /// another organization's run (CF11: the lookup is org-scoped, so a
-    /// sharded edition reads only `org`'s database).
+    /// another organization's run.
     fn execution_owner(
         &self,
         org: &OrganizationId,
@@ -543,20 +528,4 @@ pub fn new_id<B: Backends>(backends: &B, prefix: &str, now_ms: i64) -> Result<St
     encode_id(prefix, now_ms, random).ok_or(NoEntropy)
 }
 
-/// The ID encoding shared by every host: `None` when the time is out of
-/// the 48-bit range.
-pub fn encode_id(prefix: &str, now_ms: i64, random: [u8; 10]) -> Option<String> {
-    if !(0..=0xffff_ffff_ffff).contains(&now_ms) {
-        return None;
-    }
-    let mut value = (now_ms as u128) << 80;
-    for (i, b) in random.into_iter().enumerate() {
-        value |= u128::from(b) << ((9 - i) * 8);
-    }
-    let mut bytes = [b'0'; 26];
-    for b in bytes.iter_mut().rev() {
-        *b = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(value & 31) as usize];
-        value >>= 5;
-    }
-    Some(format!("{prefix}{}", std::str::from_utf8(&bytes).ok()?))
-}
+pub use runbook_core::enrollment::encode_id;

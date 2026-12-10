@@ -309,27 +309,6 @@ fn native_dry_run_uploads_exact_dependency_bytes_in_one_request() {
     assert!(out(&o).contains("function.no_runner"), "{}", out(&o));
 }
 
-#[test]
-fn cloudflare_rejects_a_submitted_function_file_before_push() {
-    let home = tempfile::tempdir().unwrap();
-    let dir = folder(&[("alpha.yaml", ALPHA), ("work.ts", "// Function")]);
-    let (host, server) = serve(vec![reply(
-        200,
-        json!({"capabilities":{"functions":false}}),
-    )]);
-    let o = cli(
-        &host,
-        home.path(),
-        &["sync", "push", dir.path().to_str().unwrap(), "--dry-run"],
-        &[("RUNBOOK_TOKEN", PAT)],
-    );
-    let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(request_line(&seen[0]), "GET /v1/meta HTTP/1.1");
-    assert_eq!(o.status.code(), Some(2));
-    assert!(err(&o).contains("self-hosted PostgreSQL"), "{}", err(&o));
-}
-
 const SKILL_SOURCE: &str = "apiVersion: therunbook.app/v1
 kind: Runbook
 metadata: {id: alpha, title: A}

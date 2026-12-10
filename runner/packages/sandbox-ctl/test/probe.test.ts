@@ -258,3 +258,52 @@ it.each([0, 1, 124])('executes the pinned setup once and gates later commands wh
     vi.unstubAllGlobals();
   }
 });
+
+it.each([false, true])('provisions a listener for webhook source reads without external connections (kubernetes=%s)', async (kubernetes) => {
+  const { sandboxIdForClaim } = await import('@runbook/runner-shared/capability');
+  const { sourceDigest } = await import('@runbook/runner-shared/contracts/function');
+  const { sandboxService } = await import('../src/server.ts');
+  const image = `registry.example/function@sha256:${'a'.repeat(64)}`;
+  const runtime = { profile: 'python@3.12', release: '3.12.16', interpreter_path: '/usr/local/bin/python3' };
+  const source = 'print("ok")';
+  const claims = {
+    sub: 'invocation', runner_id: 'runner', claim_id: 'claim', generation: 1, exp: Date.now() / 1000 + 600,
+    function: { purpose: { kind: 'invocation', invocation_id: 'fi_test' }, code_digest: sourceDigest(source),
+      deadline_ms: Date.now() + 30_000, execution: { connections: {},
+        environment: { ...runtime, image_digest: image.split('@')[1] } } },
+  };
+  const listener = { proxy_url: 'http://10.2.0.2:20000', ca_pem: 'test-ca', listener_secret: 'test' };
+  const backend = {
+    allocateNetwork: vi.fn(async () => ({ id: 'network', ...(kubernetes ? {} : { gatewayAddress: '10.2.0.2' }) })),
+    startFunction: async (_id: string, network: unknown, _image: string, _stage: unknown, _timeout: number, selected: unknown) =>
+      ({ id: sandboxIdForClaim(claims), network, containerId: 'owned', listener: selected }),
+  };
+  const fetch = vi.fn(async (url: string, _options?: RequestInit) => {
+    if (url.endsWith('/functions/environment')) return Response.json({ image, runtime, egress: null, vcpu: 1, timeout_s: 60 });
+    if (url.endsWith('/compute/rates')) return Response.json({ vcpu_per_second_usd: 0, gib_per_second_usd: 0, timeout_s: 60 });
+    if (url.endsWith('/ledger/reserve')) return Response.json({ reservation_id: 'reservation' });
+    if (url.endsWith('/gateway/internal/sandboxes')) return Response.json(listener);
+    return new Response(null, { status: 204 });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const service = sandboxService(backend as unknown as Parameters<typeof sandboxService>[0], {
+    role: 'sandbox-ctl', listen: { host: '', port: 0 }, urls: { api: 'https://api.example', gateway: 'https://example.test/gateway' },
+    inboundTokens: {}, outboundTokens: {},
+  }, { verifyCapability: async () => claims as unknown as Awaited<ReturnType<Parameters<typeof sandboxService>[2]['verifyCapability']>> },
+  undefined, { kubernetes });
+  try {
+    const create = service.routes.find(({ path }) => path === '/internal/functions')!;
+    expect(await create.handle({ caller: 'worker', params: {}, body: { capability: 'test', source,
+      stdin: JSON.stringify({ inputs: {}, operation: null }) } })).toMatchObject({ status: 201 });
+    expect(service.live.get(sandboxIdForClaim(claims))?.sandbox.listener).toEqual(listener);
+    expect(backend.allocateNetwork).toHaveBeenCalledWith(sandboxIdForClaim(claims));
+    const request = fetch.mock.calls.find(([url]) => url.endsWith('/gateway/internal/sandboxes'))?.[1];
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      sandbox_id: sandboxIdForClaim(claims), function_egress: null,
+      ...(kubernetes ? {} : { listen_host: '10.2.0.2' }),
+    });
+  } finally {
+    for (const entry of service.live.values()) clearTimeout(entry.timer);
+    vi.unstubAllGlobals();
+  }
+});

@@ -157,7 +157,7 @@ describe('loadThemeOverride', () => {
   it('applies the override from /v1/meta and caches its colours, not CSS', async () => {
     const theme = { light: { accent: '#0f766e' }, dark: { accent: '#5eead4' } };
     localStorage.setItem(LEGACY_OVERRIDE_KEY, ':root{--rb-color-accent:#0f766e;}');
-    await loadThemeOverride({ fetchImpl: metaResponse({ edition: 'self_hosted', theme }) });
+    await loadThemeOverride({ fetchImpl: metaResponse({ theme }) });
     const style = document.getElementById(OVERRIDE_STYLE_ID);
     expect(style?.textContent).toBe(overrideCss(theme));
     const cached = JSON.parse(localStorage.getItem(OVERRIDE_KEY)!) as Record<
@@ -180,7 +180,7 @@ describe('loadThemeOverride', () => {
   it('removes a cached override the server no longer sets', async () => {
     applyOverrideCss(':root{--rb-color-accent:#0f766e;}');
     localStorage.setItem(OVERRIDE_KEY, '{"light":{"--rb-color-accent":"#0f766e"},"dark":{}}');
-    await loadThemeOverride({ fetchImpl: metaResponse({ edition: 'self_hosted' }) });
+    await loadThemeOverride({ fetchImpl: metaResponse({}) });
     expect(document.getElementById(OVERRIDE_STYLE_ID)).toBeNull();
     expect(localStorage.getItem(OVERRIDE_KEY)).toBeNull();
   });

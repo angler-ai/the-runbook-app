@@ -476,7 +476,7 @@ pub fn openapi() -> Value {
             operation["summary"] =
                 json!("List my open human tasks and approvals across accessible projects");
             operation["description"] = json!(
-                "Implemented on Postgres and Cloudflare (B8f). Query parameters: kind, limit and cursor. Newest assignment first, then execution and step run ID. Requires an active human directory user. Users with no project grants receive an empty page. Reading tasks for accessible projects requires executions:read. Service and execution credentials cannot use this inbox. Return open human steps (including checklists and handoffs) and approvals assigned to that user or their directory teams, limited to the intersection of directory project access and any credential project restrictions. Team membership alone grants no project access. Return each step run once even when several assignments match; unrelated users receive an empty page. Completion or a completed approval decision removes the item. This summary grants no claim or voting authority; mutations recheck eligibility. Rows derive only from execution outbox entries applied idempotently by execution and sequence, ignoring older sequences. Postgres updates them in the same transaction; Cloudflare permits the adapter's documented bounded derived-row delay."
+                "Query parameters: kind, limit and cursor. Newest assignment first, then execution and step run ID. Requires an active human directory user. Users with no project grants receive an empty page. Reading tasks for accessible projects requires executions:read. Service and execution credentials cannot use this inbox. Return open human steps (including checklists and handoffs) and approvals assigned to that user or their directory teams, limited to the intersection of directory project access and any credential project restrictions. Team membership alone grants no project access. Return each step run once even when several assignments match; unrelated users receive an empty page. Completion or a completed approval decision removes the item. This summary grants no claim or voting authority; mutations recheck eligibility. Rows derive only from execution outbox entries applied idempotently by execution and sequence, ignoring older sequences. PostgreSQL updates them in the same transaction."
             );
             operation["x-required-scopes"] = json!(["executions:read"]);
             operation["x-required-principal"] = json!("human");
@@ -726,7 +726,7 @@ pub fn openapi() -> Value {
         paths.entry(route.path).or_insert_with(|| json!({}))[method] = op;
     }
     authoring::register(&mut paths);
-    authoring::register_functions(&mut paths);
+    authoring::register_functions(&mut paths, &mut schemas);
     executions::register(&mut paths);
     actors::register(&mut paths);
     credentials::register(&mut paths);

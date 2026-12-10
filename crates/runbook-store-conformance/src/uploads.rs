@@ -564,9 +564,8 @@ const BUILD: &str = "apiVersion: therunbook.app/v1\nkind: Runbook\n\
 
 /// CF12b review round 2 (cross-store): required `log` evidence is met by a
 /// non-blank line appended through the logs route, not only by lines the
-/// report carries. Every store counts alike: blank and whitespace-only
-/// lines (Unicode whitespace too) do not count, a line that moved to R2 on
-/// Cloudflare does, and the event records it so replay agrees.
+/// report carries. Whitespace-only lines do not count, and the event records
+/// the result so replay agrees.
 pub async fn appended_logs_satisfy_log_evidence<S, D>(store: &S, dir: &D)
 where
     S: runbook_core::start::StartStore
@@ -652,8 +651,7 @@ where
         attempt().await.unwrap_err().code(),
         "step.evidence_required"
     );
-    // One non-blank line, then over 64 KiB of blank text: on Cloudflare the
-    // line moves to R2 in a chunk before the report reads it.
+    // One non-blank line, then over 64 KiB of whitespace.
     append(vec!["built in 3s".into(), " ".repeat(70_000)]).await;
     attempt().await.unwrap();
     let state = begin_actor(store, dir, p(), &exe(1))

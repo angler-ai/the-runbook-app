@@ -3,7 +3,7 @@ import type * as sealModule from './seal';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Credentials } from './Credentials';
+import { Credentials, type Credential } from './Credentials';
 import { readSource, formDestination } from './credentialForm';
 import { CREDENTIAL_TYPES } from '../../../../runner/packages/shared/src/credential-manifest';
 import { destinationBinding } from './destination-binding';
@@ -25,6 +25,7 @@ const row = {
   config: { url: 'https://mcp.example' },
   secret_meta: {},
 };
+let listed: Credential = row;
 vi.mock('./api', () => ({
   useRunnerQuery: (_status: unknown, path: string) => ({
     data: {
@@ -38,7 +39,7 @@ vi.mock('./api', () => ({
               secretFields: [{ name: 'token', label: 'Token' }],
             },
           ]
-        : [row],
+        : [listed],
     },
   }),
   useRunnerMutation: () => ({ isPending: false }),
@@ -54,6 +55,7 @@ vi.mock('./seal', async (original) => ({
 
 afterEach(() => {
   cleanup();
+  listed = row;
   identity.mockReset().mockResolvedValue('trusted-key');
   request.mockReset();
   vi.clearAllMocks();
@@ -63,13 +65,27 @@ function open(existing = true) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Credentials
-        status={{ status: 'online', install_id: 'install', groups: [], runners: [] }}
+        status={{
+          status: 'online',
+          install_id: 'install',
+          groups: [
+            {
+              id: 'rg_native',
+              kind: 'native',
+              name: 'Native',
+              all_projects: true,
+              projects: [],
+            },
+          ],
+          runners: [],
+        }}
         org="org"
         editable
+        projects={[{ id: 'prj_chat', title: 'Chat', slug: 'chat' }]}
       />
     </QueryClientProvider>,
   );
-  if (existing) fireEvent.click(screen.getByRole('button', { name: row.name }));
+  if (existing) fireEvent.click(screen.getByRole('button', { name: listed.name }));
 }
 
 it('classifies credential fields using the browser manifest', () => {
@@ -77,6 +93,64 @@ it('classifies credential fields using the browser manifest', () => {
   expect(screen.queryByLabelText('Fake metadata')).toBeNull();
   expect(screen.getByLabelText('MCP server URL')).toHaveValue('https://mcp.example');
   expect(screen.getByLabelText('Replace token (optional)')).toHaveAttribute('type', 'password');
+});
+
+it('confirms a pending Secret Manager reference with its original request policy', async () => {
+  const request_policy = {
+    version: 1,
+    max_requests: 2,
+    routes: [
+      {
+        id: 'post_message',
+        method: 'POST',
+        path: '/api/chat.postMessage',
+        effect: 'write',
+        parameters: { channel: { type: 'string', max_length: 32 } },
+        body: { channel: { $parameter: 'channel' } },
+      },
+    ],
+  };
+  const secret_source = {
+    type: 'gcp-secret-manager',
+    resource: 'projects/example-prod/secrets/slack-bot-token',
+    version: 'latest',
+  };
+  listed = {
+    ...row,
+    type: 'api-key',
+    status: 'needs_secret',
+    delivery: ['proxy'],
+    groups: ['rg_native'],
+    sharing: { projects: ['prj_chat'] },
+    label: 'write',
+    config: {
+      hosts: ['slack.com'],
+      header_name: 'authorization',
+      header_format: 'Bearer {}',
+      request_policy,
+      secret_source,
+    },
+  };
+  request.mockResolvedValueOnce(listed);
+  open();
+  fireEvent.click(screen.getByRole('button', { name: 'Save credential' }));
+  expect(await screen.findByText('Credential saved.')).toBeVisible();
+  expect(request).toHaveBeenCalledWith('install', '/credentials/opened', 'PATCH', {
+    name: listed.name,
+    type: 'api-key',
+    groups: ['rg_native'],
+    sharing: listed.sharing,
+    config: { ...listed.config, test: { method: 'GET', path: '/' } },
+  });
+  expect(seal).toHaveBeenCalledWith(
+    expect.any(Function),
+    'org',
+    expect.objectContaining({ config: expect.objectContaining({ request_policy }) }),
+    { key: JSON.stringify(secret_source, ['resource', 'type', 'version']) },
+    { installId: 'install', identityKey: 'trusted-key' },
+  );
+  expect(screen.getByText('HTTPS request policy (read-only)')).toBeVisible();
+  expect(screen.getByText('POST /api/chat.postMessage')).toBeVisible();
 });
 
 it('refuses to send a secret to a different credential ID returned from a rotation update', async () => {

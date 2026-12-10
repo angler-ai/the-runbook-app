@@ -3,7 +3,7 @@ Copyright 2026 Angler AI, Inc.
 
 The Runbook is licensed in two parts (see LICENSING.md):
 
-- The server, web app, CLI, MCP server, Cloudflare edition and everything
+- The server, web app, CLI, MCP server, sign-in service and everything
   else not listed below: GNU Affero General Public License v3.0 only
   (LICENSE).
 - The runbook language and API definitions and the agent integrations,

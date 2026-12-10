@@ -105,6 +105,7 @@ async fn git_session(api: &GitApi, mut r: Request, actor: u8, oauth: bool) -> Re
             name: None,
             picture_url: None,
             session_id: "session".into(),
+            publication_session_id: None,
             expires_at_ms: i64::MAX,
             mfa_verified_at: None,
             mfa_method: None,

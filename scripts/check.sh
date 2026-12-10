@@ -10,7 +10,7 @@
 #      (deploy/update.sh, its smoke test, scripts/release/binaries.sh) when
 #      shellcheck is installed;
 #   1b. migration safety (UPD1): `node scripts/check-migrations.mjs`, the
-#      expand/contract rule for new Postgres, D1 and Durable Object
+#      expand/contract rule for new PostgreSQL
 #      migrations (a DROP, RENAME, type change, new NOT NULL or constraint
 #      needs a `-- contract(unused-since X.Y.Z): ...` annotation naming an
 #      older release; see CONTRIBUTING.md), and its tests and the release
@@ -22,29 +22,8 @@
 #   5. when DATABASE_URL is set: cargo test --workspace --locked -- --ignored
 #      (only the #[ignore]d Postgres tests; step 4 ran the rest), after
 #      building auth/dist, which the real sign-in test runs (AUTH5);
-#   6. wasm32-unknown-unknown compile checks for the portable crates
-#      (model, expr, spec, engine, core, api, mcp, contract, conformance, web-wasm,
-#      worker, store-do, store-r2, store-d1, worker-conformance, report-pdf) and for the tests of
-#      runbook-core (the transactional store fake) and runbook-report-pdf
-#      (D52's PDF writer and reader), plus a linked build of the browser
-#      compiler module (runbook-web-wasm, B3) and strict clippy on the
-#      wasm-only Workers code: runbook-worker (CF1), runbook-store-do's
-#      SqlStorage backend and the conformance test Worker (CF2), and
-#      runbook-store-d1's D1 backend (CF3);
-#   7. the maintained CEL fork: its tests and formatting;
-#   8. when CHECK_CLOUDFLARE=1: the local Workers suite (`cloudflare/`, CF1,
-#      CF2): `npm ci --ignore-scripts`, then `npm test`, which builds
-#      crates/runbook-worker and crates/runbook-worker-conformance with
-#      worker-build and runs them under workerd via Miniflare (the CF1 gates
-#      the execution-scoped and D1 store conformance cases, and CF3's
-#      end-to-end test through the real router). Needs Node 22+ and `cargo install worker-build --version
-#      '=0.8.7' --locked`. Local only: it never deploys or logs in.
-#   9. when CHECK_CLOUDFLARE=1 and DATABASE_URL is set: CF8's Postgres ->
-#      archive -> local Workers -> archive round trip, with the Worker the
-#      suite just built (the general Postgres step skips it), then CF9's
-#      edition contract suite (`cloudflare/contract/run.mjs`): the native
-#      server on its own `rb_test_contract_*` database and the local Workers
-#      stack answer every public route alike.
+#   6. Build the browser compiler and runner redactor for WebAssembly.
+#   7. Test and check formatting for the maintained CEL fork.
 #
 # Postgres suite (step 5): tests use OWNED databases only. Each test creates
 # its own `rb_test_*` database with CREATE DATABASE, works only there and
@@ -58,7 +37,6 @@
 # suite running at the same time), raise `max_connections` or set
 # CHECK_PG_TEST_THREADS (for example 4) to pass `--test-threads` to step 5.
 #
-# A wasm compile check is not a Cloudflare Workers runtime verification.
 # Needs the toolchain from rust-toolchain.toml (it includes the wasm target);
 # the native/Wasm parity tests also use `node` when it is installed.
 set -euo pipefail
@@ -126,44 +104,11 @@ else
   step "Postgres suite skipped: DATABASE_URL is not set"
 fi
 
-step "WebAssembly: portable crates"
-cargo check --workspace \
-  --exclude runbook-store-postgres --exclude runbook-server \
-  --exclude runbook-cli --exclude runbook-store-objects \
-  --locked --target wasm32-unknown-unknown
-
-step "WebAssembly: runbook-core tests (transactional store fake)"
-cargo check -p runbook-core --tests --locked --target wasm32-unknown-unknown
-
-step "WebAssembly: runbook-report-pdf tests (D52)"
-cargo check -p runbook-report-pdf --tests --locked --target wasm32-unknown-unknown
-
-step "WebAssembly: browser compiler module (runbook-web-wasm)"
-cargo build -p runbook-web-wasm --lib --locked --target wasm32-unknown-unknown
-
-step "WebAssembly: Workers clippy (runbook-worker CF1/CF3/CF4, runbook-store-do and the conformance Worker CF2, runbook-store-r2 CF4, runbook-store-d1 CF3)"
-cargo clippy -p runbook-worker -p runbook-store-do -p runbook-worker-conformance -p runbook-store-r2 \
-  -p runbook-store-d1 \
-  --locked --target wasm32-unknown-unknown -- -D warnings
+step "WebAssembly: browser compiler and runner redactor"
+cargo build -p runbook-web-wasm -p runbook-redact-wasm --lib --locked --target wasm32-unknown-unknown
 
 step "Maintained CEL fork"
 cargo test --manifest-path vendor/cel-core/Cargo.toml --locked
 cargo fmt --manifest-path vendor/cel-core/Cargo.toml -- --check
-
-if [ "${CHECK_CLOUDFLARE:-}" = "1" ]; then
-  step "Cloudflare Workers, local workerd only (cloudflare/, CF1/CF2)"
-  (cd cloudflare && npm ci --ignore-scripts --no-audit --no-fund && npm test)
-  if [ -n "${DATABASE_URL:-}" ]; then
-    step "CF8: Postgres -> archive -> local Workers -> archive (owned databases only)"
-    RUNBOOK_CF_ROUNDTRIP=1 cargo test -p runbook-store-postgres --locked --test portable \
-      postgres_archive_round_trips_through_local_workers -- --ignored --exact
-    step "CF9: the edition contract suite (native on Postgres and local Workers)"
-    cargo build -p runbook-server --locked
-    (cd cloudflare && node contract/run.mjs)
-    (cd cloudflare && node contract/runner.mjs)
-  fi
-else
-  step "Cloudflare Workers suite skipped: set CHECK_CLOUDFLARE=1 to run it"
-fi
 
 step "All checks passed"

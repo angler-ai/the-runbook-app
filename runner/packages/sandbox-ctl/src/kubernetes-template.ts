@@ -18,7 +18,15 @@ export function sandboxAnnotations(id: string, claims: Pick<GrantClaims, 'sub' |
   };
 }
 
+export function runtimeClassName(value = 'gvisor'): string {
+  if (value.length > 253 || !/^[a-z0-9]+(?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9]+(?:[-a-z0-9]*[a-z0-9])?)*$/.test(value)) {
+    throw new Error('invalid RUNNER_SANDBOX_RUNTIME_CLASS');
+  }
+  return value;
+}
+
 export interface KubernetesSandboxOptions {
+  runtimeClassName?: string;
   namePrefix?: string;
   serviceAccountName?: string;
   labels?: Record<string, string>;
@@ -61,12 +69,12 @@ export function podTemplate(name: string, id: string, claims: Parameters<typeof 
       name, labels: { ...options.labels, [SANDBOX_LABEL]: 'true', ...(fn && { 'runbook.dev/function': 'true' }) }, annotations: sandboxAnnotations(id, claims),
     },
     spec: {
-      runtimeClassName: 'gvisor',
+      runtimeClassName: runtimeClassName(options.runtimeClassName),
       serviceAccountName: options.serviceAccountName ?? 'sandbox',
       automountServiceAccountToken: false, enableServiceLinks: false,
       restartPolicy: 'Never', activeDeadlineSeconds: Math.ceil(timeoutMs / 1000),
       terminationGracePeriodSeconds: 1,
-      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 },
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } },
       ...(fn ? { initContainers: [stage] } : custom && { initContainers: [{
         name: 'trusted-helper', image: trustedImage, imagePullPolicy: 'IfNotPresent',
         command: ['/bin/cp', TRUSTED_HELPER, '/copy/helper'],

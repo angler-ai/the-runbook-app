@@ -50,6 +50,8 @@ pub struct RunnerStepState {
     pub trace_id: Option<String>,
     /// The agent version pinned by the current (or last) claim.
     pub agent_version_id: Option<String>,
+    /// The profile selected at the first claim of a task with a model expression.
+    pub model_profile: Option<String>,
     /// Why the step waits for its runner (`agent_paused`,
     /// `agent_outside_ceiling`, `runner_offline`, `limit:<level>`),
     /// cleared when it is claimed.
@@ -106,6 +108,28 @@ impl RecordedCost {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.cached_tokens = self.cached_tokens.saturating_add(other.cached_tokens);
+    }
+}
+
+/// Evaluate a task model in the same lexical scope as its step inputs.
+/// The core checks this result against the live runner agent before pinning it.
+pub fn evaluate_model_profile(
+    state: &ExecutionState,
+    step: &StepState,
+    reads: &mut Vec<runbook_expr::ReadRef>,
+) -> Result<String, EngineError> {
+    let node = state
+        .node(&step.step_id)
+        .ok_or(EngineError::new("step.not_found"))?;
+    let value = crate::data::evaluate_scoped_path(
+        state,
+        &step.scope,
+        &format!("{}/agent/model", node.source_path),
+        reads,
+    )?;
+    match value {
+        serde_json::Value::String(profile) => Ok(profile),
+        _ => Err(EngineError::new("expression.type_error")),
     }
 }
 

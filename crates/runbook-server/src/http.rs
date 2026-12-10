@@ -362,7 +362,11 @@ impl Worker {
                                                     }
                                                 }
                                                 if call.internal {
-                                                    router.can_register(call.request).await
+                                                    if matches!(call.request.path.as_str(), crate::cli_signin::REDEEM | crate::cli_signin::LINK) {
+                                                        crate::cli_signin::internal(&router.backends, call.request).await
+                                                    } else {
+                                                        router.can_register(call.request).await
+                                                    }
                                                 } else {
                                                     router.handle(call.request).await
                                                 }
@@ -525,6 +529,14 @@ async fn dispatch(State(client): State<Client>, request: Request<Body>) -> Respo
     if let Some(probe) = probe(request.method(), request.uri().path()) {
         return health(&client, probe).await;
     }
+    if request.uri().path() == crate::cli_signin::PAGE
+        && client
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.config.cli_links)
+    {
+        return crate::cli_signin::page(request.method());
+    }
     // AUTH2 (D43): sign-in belongs to the auth child, and (MCP2) so do the
     // OAuth discovery documents. Without one, these paths are the API's
     // unknown routes.
@@ -648,7 +660,10 @@ async fn process(client: Client, request: Request<Body>, nonce: String, id: &str
     if internal
         && (!matches!(
             parts.uri.path(),
-            crate::session::CAN_REGISTER | runbook_api::mfa::INTERNAL_POLICY
+            crate::session::CAN_REGISTER
+                | runbook_api::mfa::INTERNAL_POLICY
+                | crate::cli_signin::REDEEM
+                | crate::cli_signin::LINK
         ) || !crate::session::internal_allowed(client.auth.as_deref(), &parts.headers, peer))
     {
         return ApiResponse::error(404, "resource.not_found", id);
@@ -668,7 +683,9 @@ async fn process(client: Client, request: Request<Body>, nonce: String, id: &str
         Ok(plan) => plan,
         Err(refused) => return refused,
     };
-    let limit = if plan.upload {
+    let limit = if matches!(path, crate::cli_signin::REDEEM | crate::cli_signin::LINK) {
+        client.json_body_bytes.min(512)
+    } else if plan.upload {
         client.max_request_bytes
     } else {
         client.json_body_bytes

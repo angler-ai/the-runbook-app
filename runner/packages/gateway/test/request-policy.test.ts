@@ -1,4 +1,6 @@
 import { expect, test } from 'vitest';
+import { bindingHash } from '@runbook/runner-shared/binding';
+import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { RequestPolicies } from '../src/egress/request-policy.ts';
 
 const policy = { version: 1, max_requests: 4, routes: [
@@ -41,4 +43,24 @@ test('polling is bound to references observed through the same connection and at
   expect(policies.prepare('query', policy, poll).route.id).toBe('poll');
   expect(() => policies.prepare('other', policy, poll)).toThrow('egress denied');
   expect(() => new RequestPolicies().prepare('query', policy, poll)).toThrow('egress denied');
+});
+
+
+test('accepts max_length 65536 and rejects 65537', () => {
+  const draft = (max_length: number) => ({ ...policy, routes: [{
+    ...policy.routes[0], parameters: { group: { type: 'string', max_length } },
+  }] });
+  expect(parseRequestPolicy(draft(65_536))).toEqual(draft(65_536));
+  expect(() => parseRequestPolicy(draft(65_537))).toThrow('invalid request_policy');
+});
+
+test('preserves the binding fingerprint for an existing v1 policy', () => {
+  const request_policy = parseRequestPolicy({ version: 1, max_requests: 1, routes: [{
+    id: 'query', method: 'POST', path: '/query', effect: 'read',
+    parameters: { query: { type: 'string', max_length: 4096 } },
+    body: { query: { $parameter: 'query' } },
+  }] });
+  const binding = { hosts: ['bigquery.googleapis.com'], header_name: 'authorization',
+    header_format: 'Bearer {}', request_policy };
+  expect(bindingHash('api-key', binding).toString('hex')).toBe('6a8ffc0c80a81bf26b1dd73b2f589e439692d885e81632b72cadf4c385b88b13');
 });

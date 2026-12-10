@@ -1,0 +1,141 @@
+{{- if .Values.runner.enabled }}
+{{- $name := include "runbook.fullname" . }}
+{{- $network := .Values.network }}
+{{- $roles := include "runbook.roles" . | fromJsonArray }}
+{{- $ports := include "runbook.ports" . | fromJson }}
+{{- $edges := include "runbook.edges" . | fromJson }}
+{{- $origin := ternary .Values.core.origin .Values.runner.coreOrigin .Values.core.enabled }}
+{{- $originPort := default (ternary "80" "443" (hasPrefix "http://" $origin)) (trimPrefix ":" (regexFind ":[0-9]+$" $origin)) }}
+{{- $vaultOrigin := default $origin .Values.runner.vaultCoreUrl }}
+{{- $vaultPort := default (ternary "80" "443" (hasPrefix "http://" $vaultOrigin)) (trimPrefix ":" (regexFind ":[0-9]+$" $vaultOrigin)) }}
+{{- $specialUse := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.0.0.0/24" "192.0.2.0/24" "192.88.99.0/24" "192.168.0.0/16" "198.18.0.0/15" "198.51.100.0/24" "203.0.113.0/24" "224.0.0.0/3" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-trusted-deny
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: runbook
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  policyTypes: [Ingress, Egress]
+{{- range $role := $roles }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-{{ $role }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "runbook.selector" (dict "root" $ "role" $role) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if hasKey $ports $role }}
+  ingress:
+    {{- range $caller := $roles }}
+    {{- if has $role (index $edges $caller) }}
+    - from:
+        - {{- include "runbook.peer" (dict "root" $ "role" $caller) | nindent 10 }}
+      ports: [{port: {{ index $ports $role }}, protocol: TCP}]
+    {{- end }}
+    {{- end }}
+    {{- if eq $role "api" }}
+    - from:
+        {{- if $.Values.core.enabled }}
+        - {{- include "runbook.peer" (dict "root" $ "role" "core") | nindent 10 }}
+        {{- else }}
+        {{- toYaml $network.coreIngress | nindent 8 }}
+        {{- end }}
+      ports: [{port: 8090, protocol: TCP}]
+    {{- with $.Values.observability.metrics.peers }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports: [{port: 8090, protocol: TCP}]
+    {{- end }}
+    {{- end }}
+    {{- if eq $role "gateway" }}
+    - from:
+        - {{- include "runbook.sandboxPeer" $ | nindent 10 }}
+      ports:
+        {{- include "runbook.listenerPorts" $ | nindent 8 }}
+    {{- end }}
+  {{- end }}
+  egress:
+    {{- range $target := index $edges $role }}
+    {{- if has $target $roles }}
+    - to:
+        - {{- include "runbook.peer" (dict "root" $ "role" $target) | nindent 10 }}
+      ports: [{port: {{ index $ports $target }}, protocol: TCP}]
+    {{- end }}
+    {{- end }}
+    {{- include "runbook.dnsEgress" $ | nindent 4 }}
+    {{- include "runbook.otlpEgress" $ | nindent 4 }}
+    {{- if has $role (list "api" "vault") }}
+    {{- include "runbook.dbEgress" $ | nindent 4 }}
+    {{- end }}
+    {{- if eq $role "sandbox-ctl" }}
+    - to:
+        {{- toYaml $network.apiServer | nindent 8 }}
+      ports: [{port: {{ $network.apiServerPort }}, protocol: TCP}]
+    {{- end }}
+    {{- if or (ne $role "vault") (not $.Values.core.enabled) }}
+    - to:
+        {{- toYaml $network.coreOrigin | nindent 8 }}
+      ports: [{port: {{ $originPort }}, protocol: TCP}]
+    {{- end }}
+    {{- if eq $role "vault" }}
+    {{- if $.Values.core.enabled }}
+    - to:
+        - {{- include "runbook.peer" (dict "root" $ "role" "core") | nindent 10 }}
+      ports: [{port: 8080, protocol: TCP}]
+    {{- else }}
+    - to:
+        {{- toYaml (default $network.coreOrigin $network.vaultCore) | nindent 8 }}
+      ports: [{port: {{ $vaultPort }}, protocol: TCP}]
+    {{- end }}
+    {{- end }}
+    {{- if eq $role "gateway" }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml (uniq (concat $specialUse $network.clusterCIDRs)) | nindent 14 }}
+      ports: [{port: 443, protocol: TCP}]
+    {{- end }}
+    {{- if hasPrefix "anthropic" $role }}
+    {{- toYaml $network.anthropic | nindent 4 }}
+    {{- end }}
+    {{- if and $.Values.integrations.google.enabled (or (eq $role "vault") (and (hasPrefix "anthropic" $role) (eq $.Values.runner.anthropic.platform "google-cloud"))) }}
+    {{- toYaml $network.google | nindent 4 }}
+    {{- end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-sandbox-deny
+  namespace: {{ .Values.runner.sandbox.namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-sandbox
+  namespace: {{ .Values.runner.sandbox.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      runbook.dev/sandbox: "true"
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - {{- include "runbook.peer" (dict "root" . "role" "gateway") | nindent 10 }}
+      ports:
+        {{- include "runbook.listenerPorts" . | nindent 8 }}
+{{- end }}

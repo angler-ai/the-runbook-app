@@ -183,9 +183,6 @@ impl Backends for PostgresBackends {
             objects: self.objects.clone(),
         }
     }
-    fn supports_functions(&self) -> bool {
-        true
-    }
 
     async fn function_bindings(
         &self,
@@ -495,7 +492,7 @@ impl Backends for PostgresBackends {
         );
         if request.path.ends_with("/sync")
             && (request.body.get("dependencies").is_some()
-                || runbook_api::function_edition::sync_uses_functions(&request.body))
+                || runbook_api::authoring::sync_uses_functions(&request.body))
             && let Ok(credential) = request.credential_record(&self.credentials()).await
         {
             use runbook_core::runners::RunnerStore;

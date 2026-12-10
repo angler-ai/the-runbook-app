@@ -35,7 +35,7 @@ pub(crate) async fn admission<B: Backends>(
     work: &ActorWork<B::Execution>,
     sr: &StepRunId,
 ) -> Result<(), Error> {
-    if !backends.supports_functions() || work.record.version.is_none() {
+    if work.record.version.is_none() {
         return Err(FORBIDDEN);
     }
     let scope = &work.runtime.scope;
@@ -122,7 +122,7 @@ pub(crate) async fn artifact<B: Backends>(
     runner: &RunnerPrincipal,
     sr: &str,
 ) -> Result<(u16, Value), Error> {
-    if is_draft_step(sr) && backends.supports_functions() {
+    if is_draft_step(sr) {
         return draft_operation(backends, r, runner, sr, "artifact").await;
     }
     let worker_id = runner.runner_id.as_ref().ok_or(FORBIDDEN)?;

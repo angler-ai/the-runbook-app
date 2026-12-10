@@ -59,7 +59,6 @@ describe('runbook editor', () => {
     const meta = (step_runs: number) =>
       http.get('*/v1/meta', () =>
         HttpResponse.json({
-          edition: 'self_hosted',
           version: '0.0.0',
           schema: {},
           capabilities: {},

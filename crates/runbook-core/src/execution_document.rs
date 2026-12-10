@@ -251,9 +251,22 @@ pub fn runner_of(
     state: &ExecutionState,
     step: &StepState,
 ) -> Option<runbook_model::StepRunnerView> {
-    let (target, limits) = match &state.node(&step.step_id)?.kind {
-        NodeKind::Task(task) => (&task.agent_target, &task.agent_limits),
-        NodeKind::Approval(approval) => (&approval.agent_target, &approval.agent_limits),
+    let (target, profile) = match &state.node(&step.step_id)?.kind {
+        NodeKind::Task(task) => (
+            &task.agent_target,
+            step.runner.model_profile.as_deref().or_else(|| {
+                task.agent_limits
+                    .as_ref()
+                    .and_then(runbook_spec::ir::AgentLimits::literal_model)
+            }),
+        ),
+        NodeKind::Approval(approval) => (
+            &approval.agent_target,
+            approval
+                .agent_limits
+                .as_ref()
+                .and_then(|limits| limits.model.as_deref()),
+        ),
         _ => return None,
     };
     let Some(runbook_spec::ir::AgentTarget::Runner { agent_id, name, .. }) = target else {
@@ -265,7 +278,7 @@ pub fn runner_of(
         agent_id: agent_id.clone(),
         agent_name: name.clone(),
         trace_id: runner.trace_id.clone(),
-        model: limits.as_ref().and_then(|l| l.model.clone()),
+        model: profile.map(str::to_owned),
         agent_version_id: runner.agent_version_id.clone(),
         waiting_reason: runner.waiting_reason.clone(),
         waiting_detail: runner.waiting_detail.clone(),

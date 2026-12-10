@@ -44,10 +44,10 @@ function closed(value: unknown, allowed: string[]): value is Record<string, unkn
 const int = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 
-function validParameter(value: unknown): boolean {
+function validParameter(value: unknown, maxStringBytes: number): boolean {
   if (!closed(value, ['type', 'max_length', 'min', 'max'])) return false;
   switch (value.type) {
-    case 'string': return Object.keys(value).length === 2 && int(value.max_length, 1, 4096);
+    case 'string': return Object.keys(value).length === 2 && int(value.max_length, 1, maxStringBytes);
     case 'integer': return Object.keys(value).length === 3 && int(value.min, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER) &&
       int(value.max, value.min, Number.MAX_SAFE_INTEGER);
     case 'boolean': return Object.keys(value).length === 1;
@@ -97,7 +97,7 @@ function validRule(value: unknown): boolean {
   if (!Object.entries(query).every(([key, entry]) => name.test(key) &&
       (typeof entry === 'string' || (templateParameter(entry) !== undefined && use(templateParameter(entry)!))))) return false;
   if (body && !template(body, 0)) return false;
-  return Object.entries(parameters).every(([key, entry]) => name.test(key) && used.has(key) && validParameter(entry)) &&
+  return Object.entries(parameters).every(([key, entry]) => name.test(key) && used.has(key) && validParameter(entry, 65_536)) &&
     Object.entries(ceilings).every(([path, limit]) => body !== undefined && pointer.test(path) &&
       typeof limit === 'string' && decimal.test(limit) && BigInt(limit) <= 9223372036854775807n) &&
     Object.entries(remember).every(([key, path]) => name.test(key) && typeof path === 'string' && pointer.test(path)) &&
@@ -108,7 +108,7 @@ export function parseRequestPolicy(value: unknown): RequestPolicy {
   if (!closed(value, ['version', 'max_requests', 'max_requests_per_minute', 'routes']) || value.version !== 1 ||
       !int(value.max_requests, 1, 32) ||
       (value.max_requests_per_minute !== undefined && !int(value.max_requests_per_minute, 1, 120)) || !Array.isArray(value.routes) || value.routes.length < 1 || value.routes.length > 32 ||
-      !value.routes.every(validRule) || Buffer.byteLength(JSON.stringify(value)) > 128 * 1024) throw new Error('invalid request_policy');
+      !value.routes.every(validRule) || new TextEncoder().encode(JSON.stringify(value)).byteLength > 128 * 1024) throw new Error('invalid request_policy');
   const routes = value.routes as RequestRule[];
   if (new Set(routes.map(({ id }) => id)).size !== routes.length) throw new Error('duplicate request policy route ID');
   return value as unknown as RequestPolicy;
@@ -154,7 +154,7 @@ export function bodyAuthPlacement(raw: unknown, hosts: unknown, policy: RequestP
 
   const response_fields = Object.fromEntries(Object.entries(raw.response_fields).map(([key, schema]) => {
     objectPointer(key);
-    if (!validParameter(schema)) throw invalid();
+    if (!validParameter(schema, 4096)) throw invalid();
     return [key, schema as Parameter];
   }));
   const paths = Object.keys(response_fields);

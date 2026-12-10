@@ -170,13 +170,10 @@ fn start_rejection_has_rerun_field_errors() {
     let start = &api["paths"]["/v1/projects/{p}/executions"]["post"];
     assert_eq!(
         start["responses"]["422"]["x-error-codes"],
-        // CF12b: start data past its cap; CF13 review round 1: a first row
-        // past one object row.
         json!([
             "execution.inputs_invalid",
             "start.invalid",
-            "request.value_too_large",
-            "execution.row_too_large"
+            "request.value_too_large"
         ])
     );
     assert!(
@@ -519,40 +516,8 @@ fn every_route_that_caps_a_value_names_the_code() {
     }
 }
 
-/// CF13: every route that commits to a run names
-/// `422 execution.row_too_large`, the non-retryable refusal of a change one
-/// of whose rows the Cloudflare edition could not hold.
 #[test]
-fn every_route_that_commits_to_a_run_names_row_too_large() {
-    let api = runbook_contract::openapi();
-    for (path, method) in [
-        ("/v1/step-runs/{sr}/claim", "post"),
-        ("/v1/step-runs/{sr}/heartbeat", "post"),
-        ("/v1/step-runs/{sr}/logs", "post"),
-        ("/v1/step-runs/{sr}/report", "post"),
-        ("/v1/step-runs/{sr}/checklist", "post"),
-        ("/v1/step-runs/{sr}/release", "post"),
-        ("/v1/step-runs/{sr}/decisions", "post"),
-        ("/v1/step-runs/{sr}/overrides", "post"),
-        ("/v1/executions/{exe}", "patch"),
-        ("/v1/executions/{exe}/signals/{name}", "post"),
-    ] {
-        let codes = &api["paths"][path][method]["responses"]["422"]["x-error-codes"];
-        assert!(
-            codes
-                .as_array()
-                .is_some_and(|c| c.iter().any(|c| c == "execution.row_too_large")),
-            "{method} {path}: {codes}"
-        );
-    }
-}
-
-/// CF13 review round 1, items 2 and 6: the routes that commit a request's
-/// data to a run name the run budget's `422 execution.too_large`, and a
-/// start or rerun names `execution.row_too_large` (its first rows are
-/// measured too).
-#[test]
-fn routes_name_the_run_budget_and_starts_name_row_too_large() {
+fn routes_name_the_run_budget() {
     let api = runbook_contract::openapi();
     let codes = |path: &str, method: &str| {
         api["paths"][path][method]["responses"]["422"]["x-error-codes"]
@@ -574,15 +539,6 @@ fn routes_name_the_run_budget_and_starts_name_row_too_large() {
                 .iter()
                 .any(|c| c == "execution.too_large"),
             "{method} {path}"
-        );
-    }
-    for path in ["/v1/projects/{p}/executions", "/v1/executions/{exe}/rerun"] {
-        assert!(
-            codes(path, "post")
-                .iter()
-                .any(|c| c == "execution.row_too_large"),
-            "post {path}: {:?}",
-            codes(path, "post")
         );
     }
 }

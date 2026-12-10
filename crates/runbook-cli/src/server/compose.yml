@@ -1,0 +1,191 @@
+x-runner: &runner
+  image: "@RUNNER@"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [runner-internal, runner-egress]
+  depends_on:
+    runner-migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: "@POSTGRES@"
+    restart: unless-stopped
+    entrypoint: [sh, -ec, 'install -m 0555 /run/init-role /docker-entrypoint-initdb.d/10-app.sh; exec docker-entrypoint.sh "$$@"', --]
+    command: [postgres, -c, log_min_error_statement=panic]
+    env_file:
+      - {path: ../../secrets/postgres.env, format: raw}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-role:/run/init-role:ro
+    networks: [core-db]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -q -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  server:
+    image: "@CORE@"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=64m", "/home/runbook:size=16m,uid=10001,gid=10001,mode=0700"]
+    environment:
+      RUNBOOK_ORIGIN: "@ORIGIN@"
+      RUNBOOK_LISTEN_ADDR: "0.0.0.0:8080"
+      RUNBOOK_RUNNER_PRIVATE_URL: http://runner-api:8090
+      RUNBOOK_RUNNER_PRIVATE_NETWORKS: "true"
+      RUNBOOK_TRUSTED_PROXIES: "@TRUST_PROXY@"
+      RUNBOOK_AUTH_CLI_LINKS: "true"
+      RUNBOOK_WEB_DIR: /usr/share/runbook/web
+    env_file:
+      - {path: ../../secrets/server.env, format: raw}
+    depends_on:
+      postgres:
+        condition: service_healthy
+@SERVER_PORTS@
+    networks: [core-db, edge, runner-internal, ingress]
+  runner-postgres:
+    command: [postgres, -c, log_min_error_statement=panic]
+    image: "@POSTGRES@"
+    restart: unless-stopped
+    env_file:
+      - {path: ../../secrets/runner-postgres.env, format: raw}
+    volumes:
+      - runner-pgdata:/var/lib/postgresql/data
+    networks: [runner-internal]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -q -h 127.0.0.1 -U runner_owner -d runner']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  runner-migrate:
+    <<: *runner
+    restart: "no"
+    entrypoint: [/usr/bin/tini, --, node, /runner-install/migrate.mjs]
+    environment:
+      RUNNER_VERSION: "@VERSION@"
+    networks: [runner-internal]
+    env_file:
+      - {path: ../../secrets/migrate.env, format: raw}
+    depends_on:
+      runner-postgres:
+        condition: service_healthy
+  runner-api:
+    <<: *runner
+    entrypoint: [/usr/bin/tini, --, node, /runner-install/api.mjs]
+    environment:
+      RUNNER_DECISION_GATEWAY_URL: http://runner-gateway-control:8092
+      RUNNER_SANDBOX_IMAGE: "@SANDBOX@"
+      RUNNER_FUNCTION_IMAGES: '@FUNCTIONS@'
+    env_file:
+      - {path: ../../secrets/api.env, format: raw}
+    volumes:
+      - runner-archives:/var/lib/runbook/runner-archives
+  runner-worker:
+    <<: *runner
+    command: [worker]
+    environment:
+      RUNNER_SANDBOX_IMAGE: "@SANDBOX@"
+    env_file:
+      - {path: ../../secrets/worker.env, format: raw}
+    depends_on:
+      runner-migrate:
+        condition: service_completed_successfully
+      runner-sandbox-ctl:
+        condition: service_healthy
+  runner-sandbox-ctl:
+    <<: *runner
+    command: [sandbox-ctl]
+    environment:
+      RUNNER_SANDBOX_IMAGE: "@SANDBOX@"
+      RUNNER_DOCKER_INSTALL_ID: "@INSTALL@"
+      RUNNER_DOCKER_STARTUP_PROBE: "true"
+      RUNNER_FUNCTION_IMAGES: '@FUNCTIONS@'
+    healthcheck:
+      test: [CMD, node, -e, "const s=require('node:net').connect(8093,'127.0.0.1',()=>s.end());s.on('error',()=>process.exit(1));s.setTimeout(2000,()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 35
+      start_period: 20s
+    group_add: ["@DOCKER_GID@"]
+    env_file:
+      - {path: ../../secrets/sandbox-ctl.env, format: raw}
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind: {create_host_path: false}
+    depends_on:
+      runner-gateway:
+        condition: service_started
+      server:
+        condition: service_healthy
+  runner-vault:
+    <<: *runner
+    command: [vault]
+    networks: [runner-internal]
+    user: "@KEK_OWNER@"
+    env_file:
+      - {path: ../../secrets/vault.env, format: raw}
+    volumes:
+      - type: bind
+        source: ../../secrets/kek.json
+        target: /run/runner-kek.json
+        read_only: true
+        bind: {create_host_path: false}
+  runner-gateway:
+    <<: *runner
+    command: [gateway]
+    container_name: "@PROJECT@-runner-gateway"
+    environment:
+      RUNNER_LISTEN: "@GATEWAY_IP@:8092"
+      RUNNER_DOCKER_STARTUP_PROBE: "true"
+    env_file:
+      - {path: ../../secrets/gateway.env, format: raw}
+    networks:
+      runner-internal:
+        ipv4_address: @GATEWAY_IP@
+        aliases: [runner-gateway-control]
+      runner-egress: {}
+  runner-anthropic:
+    <<: *runner
+    command: [anthropic]
+    environment:
+      RUNNER_SANDBOX_IMAGE: "@SANDBOX@"
+    depends_on:
+      runner-migrate:
+        condition: service_completed_successfully
+      runner-sandbox-ctl:
+        condition: service_healthy
+    env_file:
+      - {path: ../../secrets/anthropic.env, format: raw}
+@CADDY@
+
+networks:
+  core-db:
+    internal: true
+    ipam:
+      config: [{subnet: @CORE_DB_SUBNET@}]
+  edge:
+    ipam:
+      config: [{subnet: @EDGE_SUBNET@}]
+  ingress:
+    ipam:
+      config: [{subnet: @INGRESS_SUBNET@}]
+  runner-internal:
+    internal: true
+    ipam:
+      config: [{subnet: @RUNNER_SUBNET@}]
+  runner-egress:
+    ipam:
+      config: [{subnet: @RUNNER_EGRESS_SUBNET@}]
+volumes:
+  pgdata:
+  runner-pgdata:
+  runner-archives:
+  caddy-data:
+  caddy-config:

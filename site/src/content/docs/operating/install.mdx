@@ -1,6 +1,6 @@
 ---
 title: Install and configure
-description: The settings every install needs, on Docker, a native binary, Kubernetes or Cloudflare.
+description: The settings every install needs, on Docker, a native binary, or Kubernetes.
 sidebar:
   order: 2
 ---
@@ -11,22 +11,26 @@ The [quick starts](/getting-started/docker/) get a server running in
 minutes. This page is the reference behind them: what every install needs,
 and the settings you'll want before real use.
 
+For the single-server Docker path, the release CLI generates and stores these
+settings. Use `runbook server status` to locate the installed release, and keep
+the private data directory with your backups. [Single-server quick start](/getting-started/docker/)
+
 ## What every install needs
 
-| Setting | Docker/Kubernetes | Cloudflare | Why |
-| --- | --- | --- | --- |
-| Public origin | `RUNBOOK_ORIGIN` | `ORIGIN` (api), `RUNBOOK_ORIGIN` (sign-in) | Links, cookies, CSRF and OAuth all use it. `scheme://host[:port]`, no path |
-| Database | `DATABASE_URL` (PostgreSQL 14+) | D1, Durable Objects, R2 bindings | State |
-| Webhook sealing key | `RUNBOOK_WEBHOOK_SECRET_KEY` | `WEBHOOK_SECRET_KEY` secret | Encrypts webhook signing secrets at rest. 32 random bytes, base64. Keep it with your backups |
-| Sign-in | `RUNBOOK_AUTH_SECRET` and an email or Google method | The sign-in Worker's `RUNBOOK_AUTH_SECRET` | People sign in. Without it, only tokens work |
-| First owner | `runbook-server bootstrap` | `POST /internal/bootstrap` with `BOOTSTRAP_SECRET` | Creates the organization, its owner and the `default` project |
+| Setting | Docker/Kubernetes | Why |
+| --- | --- | --- |
+| Public origin | `RUNBOOK_ORIGIN` | Links, cookies, CSRF and OAuth all use it. `scheme://host[:port]`, no path |
+| Database | `DATABASE_URL` (PostgreSQL 14+) | State |
+| Webhook sealing key | `RUNBOOK_WEBHOOK_SECRET_KEY` | Encrypts webhook signing secrets at rest. 32 random bytes, base64. Keep it with your backups |
+| Sign-in | `RUNBOOK_AUTH_SECRET` and an email, Google or local owner link method | People sign in. Without it, only tokens work |
+| First owner | `runbook-server bootstrap` | Creates the organization, its owner and the `default` project |
 
-Every setting of the container edition is in [Environment
+Every setting is in [Environment
 variables](/reference/environment/), generated from the server's source.
 
 ## Platforms
 
-<Tabs syncKey="edition">
+<Tabs>
 <TabItem label="Docker compose">
 
 ```sh
@@ -75,20 +79,11 @@ ECS and VMs are covered in
 [`deploy/platforms.md`](https://github.com/angler-ai/the-runbook-app/blob/main/deploy/platforms.md).
 
 </TabItem>
-<TabItem label="Cloudflare">
-
-The Workers edition deploys to your own account on the Workers Paid plan:
-D1, R2, Queues and two Workers. The secrets are set with
-`npx wrangler secret put`, the rest in `wrangler.prod.jsonc` and
-`wrangler.auth.prod.jsonc`. Keep the auth Worker's Cron Trigger to deliver MFA security emails. Full steps: [Quick start on
-Cloudflare](/getting-started/cloudflare/).
-
-</TabItem>
 </Tabs>
 
 ## Optional runner
 
-The Docker runner works with either core edition. Follow [runner setup](/runner/setup/) to register it with the core's public origin, verify the vault identity and configure the first agent. When upgrading, [update the core before the runner](/runner/setup/#upgrade-to-011), then enable MFA once sign-in is verified.
+The runner runs as a separate service. Follow [runner setup](/runner/setup/) to register it with the core's public origin, verify the vault identity and configure the first agent. When upgrading, [update the core before the runner](/runner/setup/#upgrade-to-011), then enable MFA once sign-in is verified.
 
 ## Behind a proxy
 
@@ -109,11 +104,11 @@ Trust a proxy only if nothing else can reach the server's port.
 Files and screenshots attached to steps are off until you give them their
 own origin, so a malicious upload can never act as the app:
 
-| Docker/Kubernetes | Cloudflare | |
-| --- | --- | --- |
-| `RUNBOOK_UPLOAD_SIGNING_KEY` | `RUNBOOK_UPLOAD_SIGNING_KEY` secret | 32 random bytes, base64; signs upload and file URLs |
-| `RUNBOOK_USERCONTENT_ORIGIN` | `RUNBOOK_USERCONTENT_ORIGIN` var | A different host name, ideally on a separate registrable domain |
-| `RUNBOOK_USERCONTENT_LISTEN_ADDR` (optional) | A custom domain on the api Worker | Where that origin is served |
+| Docker/Kubernetes | |
+| --- | --- |
+| `RUNBOOK_UPLOAD_SIGNING_KEY` | 32 random bytes, base64; signs upload and file URLs |
+| `RUNBOOK_USERCONTENT_ORIGIN` | A different host name, ideally on a separate registrable domain |
+| `RUNBOOK_USERCONTENT_LISTEN_ADDR` (optional) | Where that origin is served |
 
 User content is served with `Content-Security-Policy: sandbox`, `nosniff`
 and no cookies. Images are re-encoded at upload, which strips EXIF and GPS
@@ -130,13 +125,9 @@ RUNBOOK_THEME_DARK_ACCENT='#5eead4'   # optional, dark theme only
 ```
 
 An invalid value stops `serve` from starting
-(`config.invalid_theme_color`); on Cloudflare it's logged and the default
-theme is served.
+(`config.invalid_theme_color`).
 
 ## Create the first owner
-
-<Tabs syncKey="edition">
-<TabItem label="Docker/Kubernetes">
 
 ```sh
 runbook-server bootstrap --owner-email you@example.com --owner-name "Your Name"
@@ -147,22 +138,6 @@ database and prints the organization, owner and project IDs; the owner then
 signs in with a code sent to that address. `--with-token` also prints an
 owner token and a project service token, once. Without sign-in configured,
 plain `bootstrap` prints both tokens.
-
-</TabItem>
-<TabItem label="Cloudflare">
-
-```sh
-curl -X POST https://runbooks.example.com/internal/bootstrap \
-  -H "x-bootstrap-secret: $BOOTSTRAP_SECRET" -H 'Content-Type: application/json' \
-  -d '{"organization": "My Organization", "user_name": "Initial Admin",
-       "project_slug": "default", "owner_email": "admin@example.com"}'
-npx wrangler secret delete BOOTSTRAP_SECRET -c wrangler.prod.jsonc
-```
-
-Deleting the secret disables the route.
-
-</TabItem>
-</Tabs>
 
 <Aside type="tip" title="Lost the owner?">
 On the server host, `runbook-server assign-owner --org <org_id> --user

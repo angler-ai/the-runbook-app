@@ -116,8 +116,7 @@ pub struct TakenOverView {
 
 /// One proposal (or, on `memory_saved`, one live save) a step made.
 /// `dropped` is the reason code when the catalog could not store it (for
-/// example `memory.limit_reached`: on Cloudflare a write that raced a full
-/// quota is kept only as a marker).
+/// example `memory.limit_reached` on an imported record).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryProposedRef {
     pub memory_id: MemoryId,

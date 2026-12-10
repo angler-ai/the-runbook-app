@@ -278,14 +278,8 @@ function renderEnv() {
   const sections = parseEnvExample(example);
   const documented = new Set(sections.flatMap((s) => s.vars.map((v) => v.name)));
   const lines = [
-    frontmatter('Environment variables', 'Every setting of the container edition, generated from deploy/.env.example and the server source.'),
+    frontmatter('Environment variables', 'Server settings, generated from deploy/.env.example and the server source.'),
     banner('deploy/.env.example and the server\'s source'),
-    ':::note[Docker/Kubernetes]',
-    'These are the container edition\'s settings. The Cloudflare edition is',
-    'configured in `wrangler.jsonc` and with `wrangler secret put`; see',
-    '[the Cloudflare quick start](/getting-started/cloudflare/).',
-    ':::',
-    '',
     'All configuration is environment; nothing is baked into the image. Copy',
     '`deploy/.env.example` to `deploy/.env` and fill it in.',
     '',

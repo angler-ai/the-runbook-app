@@ -1,0 +1,106 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { RunMarkdown } from './RunMarkdown';
+
+async function renderMarkdown(text: string) {
+  render(<RunMarkdown text={text} slot="test-markdown" />);
+  const content = await screen.findByText('Result');
+  const root = content.closest('[data-slot="test-markdown"]') as HTMLElement;
+  return { root, ...within(root) };
+}
+
+describe('RunMarkdown', () => {
+  it('falls back to literal text when deep blockquotes overflow the parser', async () => {
+    const onCaughtError = vi.fn();
+    const text = '>'.repeat(4000) + ' Result';
+    const { container } = render(<RunMarkdown text={text} />, { onCaughtError });
+    await waitFor(() =>
+      expect(onCaughtError).toHaveBeenCalledWith(expect.any(RangeError), expect.anything()),
+    );
+    expect(container.querySelector('.whitespace-pre-wrap')?.textContent).toBe(text);
+  });
+
+  it('renders oversized markdown literally even with the parser loaded', async () => {
+    const text = '# Heading\n' + 'x'.repeat(8192);
+    const { container } = render(
+      <>
+        <RunMarkdown text={text} />
+        <RunMarkdown text="# Result" />
+      </>,
+    );
+    await screen.findByRole('heading', { name: 'Result' });
+    expect(container.querySelector('.whitespace-pre-wrap')?.textContent).toBe(text);
+    expect(screen.queryByRole('heading', { name: 'Heading' })).toBeNull();
+  });
+
+  it('escapes raw HTML, renders image alt text, and only links approved protocols', async () => {
+    const markdown = await renderMarkdown(
+      '# Result\n\n<script>alert(1)</script>\n\n<img src="https://bad.test/raw.png">\n\n' +
+        '![Chart](https://bad.test/chart.png)\n\n' +
+        '[Bad](javascript:alert%281%29) [Data](data:text/html,bad) [Relative](/help) ' +
+        '[External](https://example.test) [Http](http://example.test) [Mail](mailto:ops@example.test)',
+    );
+    expect(markdown.root).toHaveTextContent('<script>alert(1)</script>');
+    expect(markdown.root.querySelector('script')).toBeNull();
+    expect(markdown.root).toHaveTextContent('<img src="https://bad.test/raw.png">');
+    expect(markdown.getByText('Chart')).toBeInTheDocument();
+    expect(markdown.queryByRole('img')).not.toBeInTheDocument();
+    expect(markdown.getAllByRole('link')).toHaveLength(3);
+    const external = markdown.getByRole('link', { name: 'External' });
+    expect(external).toHaveAttribute('href', 'https://example.test');
+    expect(external).toHaveAttribute('target', '_blank');
+    expect(external).toHaveAttribute('rel', 'noopener noreferrer nofollow');
+    expect(markdown.getByRole('link', { name: 'Http' })).toHaveAttribute(
+      'href',
+      'http://example.test',
+    );
+    expect(markdown.getByRole('link', { name: 'Mail' })).toHaveAttribute(
+      'href',
+      'mailto:ops@example.test',
+    );
+  });
+
+  it('renders CommonMark and GFM, preserving ordinary emphasis and code', async () => {
+    const markdown = await renderMarkdown(
+      '# Result\n\nIn *italics*, with **bold** and `ref`.\n\n- check\n\n' +
+        '| Status |\n| --- |\n| Pass |\n\n```text\n• leave this alone\n```',
+    );
+    expect(markdown.getByText('italics').tagName).toBe('EM');
+    expect(markdown.getByText('bold').tagName).toBe('STRONG');
+    expect(markdown.getByText('ref').tagName).toBe('CODE');
+    expect(markdown.getByRole('listitem')).toHaveTextContent('check');
+    expect(within(markdown.getByRole('table')).getByRole('cell')).toHaveTextContent('Pass');
+    expect(markdown.getByText('• leave this alone').closest('pre')).toBeInTheDocument();
+  });
+
+  it('normalizes Slack headings, label prefixes, bullets and labeled links outside code', async () => {
+    const markdown = await renderMarkdown(
+      '*Result*\n\n*Cause* — Timeout\n*Status*: Open\n\n' +
+        '• Investigate <https://example.test/a_(b)|A [report]>\n' +
+        '• Preserve `<https://example.test|literal>`\n\n' +
+        '~~~\n*Literal*\n• <https://example.test|code>\n~~~\n\n' +
+        '```inline code```\n\n*Next heading*',
+    );
+    for (const heading of ['Result', 'Cause', 'Status', 'Next heading']) {
+      expect(markdown.getByText(heading).tagName).toBe('STRONG');
+    }
+    expect(markdown.getAllByRole('listitem')).toHaveLength(2);
+    expect(markdown.getByRole('link', { name: 'A [report]' })).toHaveAttribute(
+      'href',
+      'https://example.test/a_(b)',
+    );
+    expect(markdown.getByText('<https://example.test|literal>').tagName).toBe('CODE');
+    expect(markdown.getByText(/\*Literal\*/).closest('pre')).toHaveTextContent(
+      '• <https://example.test|code>',
+    );
+  });
+
+  it('preserves plain text paragraphs and single line breaks', async () => {
+    render(<RunMarkdown text={'First line\nSecond line\n\nSecond paragraph'} />);
+    const second = await screen.findByText('Second paragraph', { selector: 'p' });
+    const first = second.previousElementSibling;
+    expect(first?.tagName).toBe('P');
+    expect(first).toHaveTextContent('First line Second line');
+    expect(first?.querySelector('br')).toBeInTheDocument();
+  });
+});

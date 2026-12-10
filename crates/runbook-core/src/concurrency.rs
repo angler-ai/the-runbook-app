@@ -4,8 +4,7 @@
 //! count drops below the limit. There is no limit-conflict error.
 //!
 //! LANG3 adds the start's `on_conflict` policy. Its rules live here, in the
-//! portable core, and every adapter (Postgres, memory, the Cloudflare
-//! edition) applies them inside its start transaction under the pool lock:
+//! portable core. The store applies them inside its start transaction under the pool lock:
 //! the adapter only reads the pool ([`PoolView`]), calls [`resolve`], and
 //! performs the writes it returns.
 use crate::{
@@ -273,51 +272,6 @@ where
         }
     }
     Ok(commits)
-}
-
-/// LANG3 on adapters whose start commits before its evictions can be
-/// applied (the Cloudflare edition: the start's D1 batch decides, and each
-/// evicted run lives in its own object). Prepare `run`'s cancellation now,
-/// against its current state, exactly as [`cancellation_commits`] does, and
-/// commit it, preparing again if the run moved meanwhile. `Ok(true)` when a
-/// commit landed; `Ok(false)` when nothing was left to cancel or the run is
-/// gone (its pinned snapshot or the run itself), which no retry fixes.
-pub async fn cancel_superseded<S, D>(
-    store: &S,
-    directory: &D,
-    scope: &TenantScope,
-    run: &PoolHolder,
-    superseded: &runbook_engine::Supersession,
-) -> Result<bool, StoreError>
-where
-    S: crate::start::StartStore + crate::blob::BlobStore + crate::session::SessionStore,
-    D: crate::directory::DirectoryStore,
-{
-    for _ in 0..MAX_PREEMPTION_ATTEMPTS {
-        let commits = match cancellation_commits(
-            store,
-            directory,
-            scope,
-            std::slice::from_ref(run),
-            superseded,
-        )
-        .await
-        {
-            Ok(commits) => commits,
-            Err(PreparationError::Store(error)) => return Err(error),
-            Err(PreparationError::Unavailable(_) | PreparationError::TooMany) => {
-                return Ok(false);
-            }
-        };
-        let Some(commit) = commits.into_iter().next() else {
-            return Ok(false);
-        };
-        match store.commit(commit).await? {
-            crate::CommitResult::Committed(_) => return Ok(true),
-            crate::CommitResult::Conflict => continue,
-        }
-    }
-    Err(StoreError::InvalidBatch(CONTENDED_CODE))
 }
 
 #[cfg(test)]

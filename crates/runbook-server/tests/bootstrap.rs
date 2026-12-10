@@ -329,3 +329,176 @@ async fn bootstrap_by_email_refuses_an_address_that_cannot_sign_in() {
     .await;
     db.finish(result).await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn local_enrollment_is_atomic_idempotent_and_bound_to_the_private_url() {
+    use runbook_core::{
+        enrollment::EnrollmentPlan,
+        runners::{RunnerPurpose, RunnerStore, token_hash},
+    };
+    use runbook_model::RunnerKind;
+    use runbook_store_postgres::PostgresRunners;
+
+    let mut db = TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let mut config = ServerConfig::new(
+            db.config().clone(),
+            "http://localhost:8080",
+            "127.0.0.1:8080",
+        )
+        .unwrap();
+        let vault = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let compose = "http://runner-api:8090";
+        let kubernetes = "http://runner-api.runbook.svc.cluster.local:8090";
+        let make_plan = |url| {
+            EnrollmentPlan::generate(url, "0.3.1", vault, 1234, || {
+                let mut bytes = [0; 32];
+                getrandom::fill(&mut bytes).map_err(|_| "test.entropy")?;
+                Ok(bytes)
+            })
+            .unwrap()
+        };
+        let plan = make_plan(compose);
+        let conflicting = make_plan(compose);
+        let options = BootstrapOptions {
+            owner_email: Some("owner@example.test".into()),
+            with_token: false,
+            ..Default::default()
+        };
+        config.runner.private_networks = true;
+        config.runner.private_url = Some(kubernetes.into());
+        assert!(
+            bootstrap::run_enrollment(&config, &options, &plan)
+                .await
+                .is_err()
+        );
+        let observer = PostgresStore::connect(db.config()).await.unwrap();
+        let fresh: bool = observer
+            .client()
+            .query_one("SELECT to_regnamespace('runbook') IS NULL", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(fresh);
+        let kube_plan = make_plan(kubernetes);
+        kube_plan.validate(kubernetes).unwrap();
+        config.runner.private_url = Some(compose.into());
+
+        let (a, b) = tokio::join!(
+            bootstrap::run_enrollment(&config, &options, &plan),
+            bootstrap::run_enrollment(&config, &options, &plan)
+        );
+        a.unwrap();
+        b.unwrap();
+        let other_defaults = BootstrapOptions {
+            organization: "Different organization".into(),
+            user_name: "Different owner name".into(),
+            project_slug: "other-project".into(),
+            owner_email: options.owner_email.clone(),
+            with_token: false,
+        };
+        bootstrap::run_enrollment(&config, &other_defaults, &plan)
+            .await
+            .unwrap();
+        assert!(
+            bootstrap::run_enrollment(&config, &options, &conflicting)
+                .await
+                .is_err()
+        );
+        let mut db_url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+        db_url.set_path(db.name());
+        let mut replay = std::process::Command::new(env!("CARGO_BIN_EXE_runbook-server"));
+        let mut child = replay
+            .env_clear()
+            .env("DATABASE_URL", db_url.as_str())
+            .env("RUNBOOK_ORIGIN", "http://localhost:8080")
+            .env("RUNBOOK_RUNNER_PRIVATE_NETWORKS", "true")
+            .env("RUNBOOK_RUNNER_PRIVATE_URL", compose)
+            .args([
+                "bootstrap",
+                "--owner-email",
+                "owner@example.test",
+                "--enrollment-plan-stdin",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &plan).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "bootstrap CLI replay failed");
+        let output = output.stdout;
+        let body: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(body["org_id"], plan.org_id.as_str());
+        assert_eq!(body["user_id"], plan.owner_id.as_str());
+        assert_eq!(body["project_id"], plan.project_id.as_str());
+        assert!(body.get("pat").is_none() && body.get("service").is_none());
+
+        for (table, count) in [
+            ("instance_bootstrap", 1),
+            ("organization", 1),
+            ("org_user", 1),
+            ("project", 1),
+            ("runner_installs", 1),
+            ("runner_groups", 2),
+            ("runner_runners", 2),
+            ("runner_group_projects", 2),
+            ("runner_vault_identity_audit", 1),
+            ("credential", 0),
+            ("runner_join_tokens", 0),
+            ("runner_bootstrap_tokens", 0),
+        ] {
+            let actual: i64 = observer
+                .client()
+                .query_one(&format!("SELECT count(*) FROM runbook.{table}"), &[])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(actual, count, "{table}");
+        }
+        let registry = PostgresRunners::new(db.config().clone());
+        let status = registry.status(&plan.org_id, 0).await.unwrap();
+        assert_eq!(status.vault_identity_key.as_deref(), Some(vault));
+        assert!(
+            status
+                .groups
+                .iter()
+                .all(|group| !group.all_projects && group.projects == [plan.project_id.clone()])
+        );
+        for (token, purpose, kind) in [
+            (
+                &plan.directory_token,
+                RunnerPurpose::Directory,
+                RunnerKind::Native,
+            ),
+            (
+                &plan.release_token,
+                RunnerPurpose::Release,
+                RunnerKind::Native,
+            ),
+            (
+                &plan.native.claim_token,
+                RunnerPurpose::Claim,
+                RunnerKind::Native,
+            ),
+            (
+                &plan.anthropic.claim_token,
+                RunnerPurpose::Claim,
+                RunnerKind::Anthropic,
+            ),
+        ] {
+            let principal = registry
+                .authenticate(&token_hash(token), 0)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(principal.purpose, purpose);
+            assert_eq!(principal.kind, kind);
+        }
+    })
+    .catch_unwind()
+    .await;
+    db.finish(result).await;
+}

@@ -1,0 +1,65 @@
+{{- if and .Values.core.enabled .Values.core.bootstrap.ownerEmail }}
+{{- $bootstrap := .Values.core.bootstrap }}
+{{- $name := include "runbook.fullname" . }}
+{{- $context := dict "root" . "role" "core-bootstrap" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-core-bootstrap
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: pre-install
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "runbook.selector" $context | nindent 8 }}
+    spec:
+      {{- include "runbook.podDefaults" . | nindent 6 }}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: bootstrap
+          image: {{ .Values.global.images.core | quote }}
+          command: [/usr/bin/tini, --, /bin/sh, -ec]
+          args:
+            - |-
+              exec runbook-server bootstrap --owner-email "$RUNBOOK_OWNER_EMAIL"{{ if $bootstrap.planSecret }} --enrollment-plan-stdin < /runbook/enrollment/enrollment.json{{ end }}
+          securityContext:
+            {{- include "runbook.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "runbook.coreEnv" . | nindent 12 }}
+            - name: RUNBOOK_OWNER_EMAIL
+              value: {{ $bootstrap.ownerEmail | quote }}
+          resources:
+            {{- toYaml .Values.core.resources | nindent 12 }}
+          {{- if or $bootstrap.planSecret .Values.core.database.ca }}
+          volumeMounts:
+            {{- if $bootstrap.planSecret }}
+            - {name: enrollment, mountPath: /runbook/enrollment, readOnly: true}
+            {{- end }}
+            {{- if .Values.core.database.ca }}
+            {{- include "runbook.dbCaMount" . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+      {{- if or $bootstrap.planSecret .Values.core.database.ca }}
+      volumes:
+        {{- with $bootstrap.planSecret }}
+        - name: enrollment
+          secret:
+            secretName: {{ .name | quote }}
+            defaultMode: 288 # 0440, readable by the pod fsGroup
+            items: [{key: {{ .key | quote }}, path: enrollment.json}]
+        {{- end }}
+        {{- with .Values.core.database.ca }}
+        {{- include "runbook.dbCaVolume" . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+---
+{{ include "runbook.migrationPolicy" (merge $context (dict "installOnly" true)) }}
+{{- end }}

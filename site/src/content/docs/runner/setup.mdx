@@ -5,9 +5,20 @@ sidebar:
   order: 2
 ---
 
-## Enable the runner
+## Single-server Docker
 
-The runner is an optional part of a self-hosted Runbook install. On Docker, the opt-in switch is the Compose `runner` profile. On GKE, the Terraform switch `runner_enabled = true` enables the [Autopilot runner and gVisor sandbox backend](/runner/gke/).
+The [single-server installer](/getting-started/docker/) enrolls the Runbook
+Runner and Anthropic Runner in separate groups. Each group starts with access
+to the default project. Check their state with `runbook server status` and use
+the web app's runner settings to change project access.
+
+The controller starts both an agent sandbox and a connectionless function as
+isolation checks before admitting workloads. If the checks fail, inspect the
+`runner-sandbox-ctl` service logs and run `runbook server doctor` on the host.
+
+## Enable the runner on other deployments
+
+The runner is an optional part of a self-hosted Runbook install. On Docker, the opt-in switch is the Compose `runner` profile. On GKE, the Terraform switch `runner_enabled = true` enables the [Autopilot runner and gVisor sandbox backend](/runner/gke/). For other Kubernetes clusters, see the [Helm runner chart](/runner/kubernetes/).
 
 For Compose, start the core server with its signing key and configure an HTTPS origin that the core can reach for the runner API. Route `/runner/v1/` to the runner API on port 8090. The browser reaches the API through the core proxy. Use the same HTTPS origin for issuing the bootstrap token and for registration.
 
@@ -34,14 +45,14 @@ With the built-in default, expect `name=seccomp,profile=builtin` in the output. 
 From the repository root, set the variables for your install and register the runner as an organization admin using Node.js 22.18 or newer. Use the same `COMPOSE_PROJECT_NAME` for setup and startup.
 
 - **Sign in with the runner scopes.** No token gets `runner:read` or `runner:admin` unless they are asked for, so the owner token from `bootstrap --with-token` and a plain `runbook login` can't register a runner (`auth.scope_missing`). Run `runbook login --scope runner:read --scope runner:admin`, with more `--scope` flags for anything else you need, and approve it in the browser as an org owner or admin.
-- **`CORE_URL` is the core's public origin (`RUNBOOK_ORIGIN` on Docker, `ORIGIN` on the Cloudflare API Worker).** The runner checks that signed grants come from it. Both this machine and the runner containers must reach it.
+- **`CORE_URL` is the core's public origin (`RUNBOOK_ORIGIN`).** The runner checks that signed grants come from it. Both this machine and the runner containers must reach it.
 - **The runner URL needs a publicly trusted certificate.** The core checks it against the public web roots, so a private CA doesn't work. Without a public host name, use a tunnel that gives you one, such as a Cloudflare Tunnel to `http://127.0.0.1:8090`.
 - **`RUNNER_VERSION`** is the runner release, the `version` in `runner/package.json` for a local build.
 - For a core on plain HTTP in local testing, set `RUNNER_INSECURE_CORE_HTTP=true` before setup. The [Compose guide](https://github.com/angler-ai/the-runbook-app/blob/main/deploy/README.md#optional-docker-runner) shows how to reach a localhost core from runner containers.
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.2.6
+export RUNNER_VERSION=0.3.0
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .

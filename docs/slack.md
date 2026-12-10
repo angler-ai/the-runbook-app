@@ -19,7 +19,7 @@ In **Project settings → Slack notifications**, paste an incoming-webhook URL (
    - `RUNBOOK_SLACK_BOT_TOKEN`: the Bot User OAuth Token (`xoxb-…`);
    - `RUNBOOK_SLACK_SIGNING_SECRET`: **Basic Information → Signing Secret**.
 
-   Optionally, set `RUNBOOK_SLACK_DEFAULT_CHANNEL` to a channel ID for projects that don't name one. On Cloudflare, set them as Worker secrets (`wrangler secret put`) on the API Worker. With the GKE Terraform, use `slack_bot_token`, `slack_signing_secret` and `slack_default_channel`.
+   Optionally, set `RUNBOOK_SLACK_DEFAULT_CHANNEL` to a channel ID for projects that don't name one. With the GKE Terraform, use `slack_bot_token`, `slack_signing_secret` and `slack_default_channel`.
 3. **Pick each project's channel.** Invite the app to the channel (`/invite @The Runbook`). Then, in **Project settings → Slack notifications**, enter the channel's ID (in Slack, the channel's details end with `C…` or `G…`).
 
 ### How a click becomes a vote

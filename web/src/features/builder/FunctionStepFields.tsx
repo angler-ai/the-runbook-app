@@ -4,7 +4,7 @@ import { Button } from '../../ui/primitives';
 import { useRunnerStatus } from '../runner/api';
 import { useVersionSource } from '../runbooks/hooks';
 import {
-  editionMessage,
+  functionsUnavailableMessage,
   functionApi,
   functionError,
   useFunctionAccess,
@@ -178,7 +178,7 @@ export function FunctionStepFields({ pointer, raw }: { pointer: string; raw: Raw
     setShowUpdate(false);
   }
 
-  if (!project) return run ? <p role="status">{editionMessage}</p> : null;
+  if (!project) return run ? <p role="status">{functionsUnavailableMessage}</p> : null;
   return (
     <section aria-label="Function step" className="grid gap-3 border-t border-border pt-3 text-sm">
       <label className="grid gap-1">

@@ -7,11 +7,9 @@ name: Release
 # - runner and sandbox images for the same platforms, published and attested
 #   by digest with the core image;
 # - a GitHub Release with the CLI and server binaries (the CLI for Linux
-#   and macOS, x86_64 and arm64), install.sh, the Cloudflare edition bundle (built Workers, web UI, migrations, templates; its
-#   RELEASE.json names the image digest and the rollback floors),
-#   SHA256SUMS and release notes, each asset attested.
-# deploy/update.sh and cloudflare/scripts/update.mjs install from these and
-# verify the attestations (gh attestation verify).
+#   and macOS, x86_64 and arm64), install.sh, SHA256SUMS and release notes,
+#   each asset attested.
+# deploy/update.sh installs from these and verifies the attestations.
 #
 # Optional macOS signing: when the Apple secrets below are set, the
 # `macos` job signs the CLI with a Developer ID Application certificate
@@ -113,10 +111,9 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Toolchain (rust-toolchain.toml) and worker-build
+      - name: Toolchain (rust-toolchain.toml)
         run: |
           rustup toolchain install
-          cargo install worker-build --version '=0.8.7' --locked
 
       # The image, both architectures, into an OCI archive: nothing is pushed here.
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
@@ -175,21 +172,6 @@ jobs:
             digest=$(node scripts/release/release.mjs oci-digest "$RUNNER_TEMP/$kind.tar")
             echo "${kind}_digest=$digest" >> "$GITHUB_OUTPUT"
           done
-      # The release assets.
-      - name: CLI and server binaries (per platform, from the build cache)
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-          RUNBOOK_CACHE_ID: release
-        run: scripts/release/binaries.sh "$VERSION" dist
-      - name: Cloudflare edition bundle
-        env:
-          DIGEST: ${{ steps.image.outputs.digest }}
-        run: |
-          (cd cloudflare && npm ci --ignore-scripts --no-audit --no-fund)
-          (cd auth && npm ci --ignore-scripts --no-audit --no-fund)
-          (cd web && npm ci --ignore-scripts --no-audit --no-fund && node scripts/build-wasm.mjs && npm run build)
-          (cd cloudflare && node scripts/build-worker.mjs worker && node scripts/build-worker.mjs auth)
-          node scripts/release/release.mjs cloudflare-bundle dist "$DIGEST"
       - name: Build function runtime OCI archives and digest catalog
         id: function_images
         env:
@@ -205,11 +187,28 @@ jobs:
               --sbom=true --provenance=mode=max --output "type=oci,dest=$RUNNER_TEMP/function-$kind.tar" .
           done
           node runner/scripts/function-image-catalog.mjs "$VERSION" "$RUNNER_TEMP" "$FUNCTION_IMAGE" dist/function-images.json >> "$GITHUB_OUTPUT"
+      - name: CLI and server binaries (per platform, from the build cache)
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          CORE_DIGEST: ${{ steps.image.outputs.digest }}
+          RUNNER_DIGEST: ${{ steps.runner_images.outputs.runner_digest }}
+          SANDBOX_DIGEST: ${{ steps.runner_images.outputs.sandbox_digest }}
+          RUNBOOK_CACHE_ID: release
+        run: |
+          export RUNBOOK_RELEASE_IMAGES="$(jq -cn \
+            --arg version "$VERSION" --arg core "$IMAGE@$CORE_DIGEST" \
+            --arg runner "$RUNNER_IMAGE@$RUNNER_DIGEST" --arg sandbox "$SANDBOX_IMAGE@$SANDBOX_DIGEST" \
+            --slurpfile functions dist/function-images.json \
+            '{version:$version,core:$core,runner:$runner,sandbox:$sandbox,functions:$functions[0]}')"
+          scripts/release/binaries.sh "$VERSION" dist
       - name: Notes, install.sh and the skill zip
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
           mkdir -p notes
           node scripts/release/release.mjs notes "$TAG" > notes/notes.md
           install -m 755 install.sh dist/install.sh
+          sed -i "s/^release_version=.*/release_version='$VERSION'/" dist/install.sh
           # The skill folder as Claude and ChatGPT take it: one top-level
           # therunbook/ folder holding SKILL.md, with its license.
           skill=$(mktemp -d)

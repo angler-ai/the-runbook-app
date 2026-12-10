@@ -170,7 +170,7 @@ fn write_only_token_saves_a_draft_then_publish_returns_403_asking_a_human() {
     assert_eq!(c["error"]["status"], 403);
     assert_eq!(c["next_action"], "ask_human_to_publish");
     assert!(c["hint"].as_str().unwrap().contains("Ask a human"));
-    assert!(request_line(&seen[3]).starts_with(&format!("POST /v1/runbooks/{RB}/versions")));
+    assert!(request_line(&seen[3]).starts_with(&format!("POST /v1/runbooks/{RB}/publish-review")));
     assert_eq!(header(&seen[3], "If-Match"), Some(etag4.as_str()));
     assert_eq!(seen.len(), 4);
 }

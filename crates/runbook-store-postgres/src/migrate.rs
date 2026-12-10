@@ -65,6 +65,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0060_invocation_receipts.sql"),
     include_str!("../migrations/0061_function_webhooks.sql"),
     include_str!("../migrations/0062_function_webhook_reviews.sql"),
+    include_str!("../migrations/0063_local_enrollment.sql"),
+    include_str!("../migrations/0064_cli_signin.sql"),
+    include_str!("../migrations/0065_publish_proposals.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

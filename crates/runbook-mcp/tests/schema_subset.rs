@@ -1,8 +1,4 @@
-//! CF7: tool arguments are checked by `runbook_mcp::schema`, a validator
-//! for exactly the JSON Schema keywords the tool catalog uses (it keeps
-//! `jsonschema` out of the Cloudflare Worker). These tests keep the subset
-//! honest: every tool schema uses only implemented keywords, and on a corpus
-//! of arguments the subset agrees with `jsonschema` (a dev-dependency).
+//! Validation for the JSON Schema subset used by MCP tool arguments.
 use runbook_mcp::{schema, tool_definitions};
 use serde_json::{Value, json};
 

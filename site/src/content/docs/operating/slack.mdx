@@ -25,11 +25,11 @@ retried and never holds up a run.
 A project can post its approvals, handoffs, reminders and failed runs to a
 Slack channel, two ways:
 
-| | Incoming webhook | The Runbook's Slack app |
-| --- | --- | --- |
-| Set up by | A project admin | The operator once, then project admins |
-| Messages | A line linking to the run | The same, with a button per approval option |
-| Decide from Slack | No | Yes, as the person who clicks. Destructive approvals open in the web app |
+| | The Runbook's Slack app |
+| --- | --- |
+| Set up by | The operator once, then project admins |
+| Messages | The same, with a button per approval option |
+| Decide from Slack | Yes, as the person who clicks. Destructive approvals open in the web app |
 
 ### Incoming webhook
 
@@ -48,11 +48,11 @@ URL (`https://hooks.slack.com/…`). It's stored and never shown again.
 
 2. **Give the server its secrets:**
 
-   | Docker/Kubernetes | Cloudflare | |
-   | --- | --- | --- |
-   | `RUNBOOK_SLACK_BOT_TOKEN` | the same, as a secret | The Bot User OAuth Token (`xoxb-…`) |
-   | `RUNBOOK_SLACK_SIGNING_SECRET` | the same, as a secret | **Basic Information → Signing Secret** |
-   | `RUNBOOK_SLACK_DEFAULT_CHANNEL` | the same, as a var | Optional: a channel ID for projects that name none |
+   | Docker/Kubernetes | |
+   | --- | --- |
+   | `RUNBOOK_SLACK_BOT_TOKEN` | The Bot User OAuth Token (`xoxb-…`) |
+   | `RUNBOOK_SLACK_SIGNING_SECRET` | **Basic Information → Signing Secret** |
+   | `RUNBOOK_SLACK_DEFAULT_CHANNEL` | Optional: a channel ID for projects that name none |
 
    Both secrets or neither. With the GKE Terraform module, use
    `slack_bot_token`, `slack_signing_secret` and `slack_default_channel`.

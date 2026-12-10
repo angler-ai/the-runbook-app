@@ -58,10 +58,14 @@ spec:
 5. **Publish.** Publish only when the person explicitly asked you to and
    the credential has `runbooks:publish`:
    `runbook publish <runbook> --project <p> --revision <n>` (MCP:
-   `publish_runbook`). Otherwise report the draft revision and ask a human to
-   publish it. A `403 auth.scope_missing` or `next_action:
-   ask_human_to_publish` means exactly that: stop, do not retry, and tell the
-   person which runbook and draft revision to publish.
+   `publish_runbook`). Add `--review-only` or pass `review_only: true` to
+   inspect the reach without publishing or requesting approval. If the
+   outcome is `approval_requested`, send the proposal link to a project admin
+   and report the revision as awaiting approval. Only `published` means the
+   version is live. Treat `blocked` as a review failure and follow its
+   diagnostics. When explicit `runbooks:publish` consent or project publish
+   permission is missing, report the draft revision and ask a person with
+   the required access to review it.
 
 `runbook push <file> --project <p>` without `--draft` does steps 4 and 5
 together, so always pass `--draft` unless you were asked to publish.
@@ -282,6 +286,26 @@ customer in an onboarding run:
 
 You can set at most 16 labels. Keys use lowercase letters, digits, `_`, `.`,
 `/` or `-`, up to 63 characters; values are strings of up to 256 characters.
+
+## Selecting a model profile
+
+A task can use a literal profile name or an entire `${{ ... }}` expression
+that returns a string. For example, with string inputs `model` (default
+`""`), `cadence`, and a boolean input `force` (default `false`):
+
+```yaml
+    - id: investigate_alert
+      actor: agent
+      agent:
+        name: alert-investigator
+        model: "${{ inputs.model != '' ? inputs.model : (inputs.force || inputs.cadence != 'hourly' ? 'Default' : 'fast') }}"
+```
+
+Use the agent's exact profile names. Publish checks known results such as
+literal branches and input enum options. Other expressions publish with a
+warning. The first runner claim checks the result against the agent's allowed
+profiles and records it on the step. A disallowed result fails the step with
+`agent.model_not_allowed`.
 
 ## Hints for the agent
 

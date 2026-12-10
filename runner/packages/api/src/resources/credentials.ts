@@ -211,19 +211,6 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
     const checkProject = (revoking || (method === 'DELETE' && !operation)) && claims.scopes.includes('runner:admin') &&
       projectAdmin;
     if (access === 'deny' && !checkProject && !projectSeal) throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
-    const config = change?.config as Record<string, unknown> | undefined;
-    const currentConfig = current?.config as Record<string, unknown> | undefined;
-    if (metadata && (change?.type === 'google-identity' || current?.type === 'google-identity' ||
-        config?.request_policy !== undefined || currentConfig?.request_policy !== undefined)) {
-      const metadataResponse = await fetchWithTrace(`${dependencies.coreUrl}/v1/meta`, {
-        redirect: 'error', signal: AbortSignal.timeout(5000),
-      }).catch(() => undefined);
-      if (!metadataResponse?.ok) throw new HttpError(503, 'core.unavailable', 'deployment capabilities unavailable');
-      const meta = await metadataResponse.json() as { capabilities?: { functions?: boolean } };
-      if (meta.capabilities?.functions !== true) {
-        throw new HttpError(501, 'edition.unsupported', 'Google identity and HTTPS request policies require the self-hosted PostgreSQL edition.');
-      }
-    }
     if (access === 'proposal') {
       if (!change) {
         throw new HttpError(403, 'auth.denied', 'runner resource unavailable');

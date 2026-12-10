@@ -25,7 +25,7 @@ pub const PACKAGES: &[&str] = &["MEM1", "UP1", "ARC1"];
 pub const PENDING: &[Pending] = &[];
 
 /// Every case the T0 freeze registered, pending or not. Adapters iterate it
-/// so a backend cannot skip one (CF5 adds the workerd harness on top).
+/// so a backend cannot skip one.
 pub const REGISTERED: &[&str] = &[
     "memory_entries::stale_revision_is_refused",
     "memory_entries::foreign_and_expired_entries_are_hidden",

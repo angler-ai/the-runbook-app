@@ -94,6 +94,10 @@ pub enum ProjectCommands {
     Member(ProjectMemberCommands),
     #[command(subcommand, about = "Read and change project variables")]
     Var(ProjectVarCommands),
+    #[command(subcommand, about = "Read the project's headless publishing policy")]
+    PublishPolicy(ProjectPublishPolicyCommands),
+    #[command(subcommand, about = "List or withdraw publication proposals")]
+    PublishProposals(ProjectPublishProposalCommands),
     #[command(subcommand, about = "Show or change the project's Slack notifications")]
     Slack(ProjectSlackCommands),
 }
@@ -109,6 +113,9 @@ impl ProjectCommands {
             Self::Member(ProjectMemberCommands::List(a)) => a.json,
             Self::Var(c) => c.json(),
             Self::Slack(c) => c.json(),
+            Self::PublishPolicy(ProjectPublishPolicyCommands::Get(a)) => a.json,
+            Self::PublishProposals(ProjectPublishProposalCommands::List(a)) => a.json,
+            Self::PublishProposals(ProjectPublishProposalCommands::Withdraw(a)) => a.json,
         }
     }
 }
@@ -136,6 +143,46 @@ impl ProjectVarCommands {
             Self::Replace(a) => a.json,
         }
     }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProjectPublishPolicyCommands {
+    #[command(about = "Show how headless function publications are handled")]
+    Get(ProjectPublishPolicyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ProjectPublishPolicyArgs {
+    #[arg(help = "Project ID or slug")]
+    pub project: String,
+    #[arg(long, help = "Output response as JSON")]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProjectPublishProposalCommands {
+    #[command(about = "List visible publication proposals")]
+    List(PublishProposalListArgs),
+    #[command(about = "Withdraw an open publication proposal")]
+    Withdraw(PublishProposalWithdrawArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct PublishProposalListArgs {
+    #[arg(long, env = "RUNBOOK_PROJECT", help = "Project ID or slug")]
+    pub project: String,
+    #[arg(long, help = "Output response as JSON")]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct PublishProposalWithdrawArgs {
+    #[arg(help = "Publication proposal ID")]
+    pub id: String,
+    #[arg(long, env = "RUNBOOK_PROJECT", help = "Project ID or slug")]
+    pub project: String,
+    #[arg(long, help = "Output response as JSON")]
+    pub json: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -671,6 +718,62 @@ pub fn handle_project(env: &Env, command: ProjectCommands) -> i32 {
             ProjectCommands::Update(a) => project_update(env, a),
             ProjectCommands::Var(command) => project_var(env, command),
             ProjectCommands::Slack(command) => project_slack(env, command),
+            ProjectCommands::PublishProposals(ProjectPublishProposalCommands::List(a)) => {
+                crate::selector::validate_project_ref(&a.project).map_err(usage)?;
+                let items = list_all(
+                    &client(env)?,
+                    &format!("/v1/projects/{}/publish-proposals", a.project),
+                )?;
+                if a.json {
+                    print_json(&json!({"items":items}));
+                } else {
+                    for item in items {
+                        println!(
+                            "{}  {}  {}  {}",
+                            text(&item, "proposal_id"),
+                            text(&item, "status"),
+                            text(&item, "runbook_slug"),
+                            text(&item, "review_url")
+                        );
+                    }
+                }
+                Ok(OK)
+            }
+            ProjectCommands::PublishProposals(ProjectPublishProposalCommands::Withdraw(a)) => {
+                crate::selector::validate_project_ref(&a.project).map_err(usage)?;
+                if !a.id.strip_prefix("pp_").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix.len() <= 61
+                        && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                }) {
+                    return Err(usage("invalid publication proposal ID"));
+                }
+                let path = format!(
+                    "/v1/projects/{}/publish-proposals/{}/withdraw",
+                    a.project, a.id
+                );
+                let view = client(env)?
+                    .send(&Request {
+                        method: "POST",
+                        path: &path,
+                        ..Default::default()
+                    })
+                    .map_err(api_failed)?
+                    .body;
+                emit(a.json, &view, || format!("Withdrew {}", a.id))
+            }
+            ProjectCommands::PublishPolicy(ProjectPublishPolicyCommands::Get(a)) => {
+                crate::selector::validate_project_ref(&a.project).map_err(usage)?;
+                let path = format!("/v1/projects/{}/publish-policy", a.project);
+                let view = client(env)?.get_json(&path).map_err(api_failed)?;
+                emit(a.json, &view, || {
+                    format!(
+                        "{} (revision {})",
+                        view["agent_publish"].as_str().unwrap_or_default(),
+                        view["revision"]
+                    )
+                })
+            }
         }
     };
     run().unwrap_or_else(|code| code)

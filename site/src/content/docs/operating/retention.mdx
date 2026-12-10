@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside } from '@astrojs/starlight/components';
 import Flow from '../../../components/Flow.astro';
 
 Every finished run is written to a **daily archive file** for its runbook:
@@ -46,9 +46,6 @@ Days are 1 to 36,500. The windows must nest: live ≤ archive ≤ summary, and
 a summary window needs an archive window (`config.retention_archive_before_live`,
 `config.retention_summary_before_archive`, `config.retention_zero_days`).
 
-<Tabs syncKey="edition">
-<TabItem label="Docker/Kubernetes">
-
 **Retention is off by default**: nothing is deleted until you set a live
 window. Per-project overrides:
 
@@ -60,25 +57,6 @@ RUNBOOK_RETENTION_PROJECT_OVERRIDES='prj_…:live=30,archive=365;prj_…:live=of
 
 Each override names `live`, `archive` and `summary`; `off` keeps records
 forever, and a field left out inherits the default.
-
-</TabItem>
-<TabItem label="Cloudflare">
-
-Set the same names under `vars` in `wrangler.prod.jsonc`. On this edition,
-**live detail is removed after 90 days by default** (once archived), to keep
-Durable Object storage bounded; archives and summaries are kept. Set
-`"RUNBOOK_RETENTION_LIVE_DAYS": "off"` to keep live detail forever.
-
-```jsonc title="wrangler.prod.jsonc"
-"vars": {
-  "RUNBOOK_RETENTION_LIVE_DAYS": "90",
-  "RUNBOOK_RETENTION_ARCHIVE_DAYS": "365",
-  "RUNBOOK_RETENTION_SUMMARY_DAYS": "730"
-}
-```
-
-</TabItem>
-</Tabs>
 
 <Aside type="note" title="Other things that expire">
 Webhook delivery logs are purged after 90 days, and idempotency records

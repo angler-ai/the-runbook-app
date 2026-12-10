@@ -13,7 +13,7 @@ sha2 = { version = "0.10", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 yaml-rust2 = { version = "0.10", default-features = false }
-# Size (cf-size): on wasm (the api Worker, the browser compiler) regex
+# On Wasm (the browser compiler), regex
 # runs without its `perf-*` engines (lazy DFA, one-pass, backtracker,
 # literal prefilters): the same matches, by the regex crate's guarantee, in
 # much less code. Native keeps `perf` (the target section below).

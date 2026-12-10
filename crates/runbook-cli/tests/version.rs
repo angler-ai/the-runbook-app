@@ -6,7 +6,6 @@ use support::*;
 
 fn meta() -> serde_json::Value {
     json!({
-        "edition": "self_hosted",
         "version": "9.8.7",
         "schema": {"postgres": 31},
         "capabilities": {},
@@ -25,7 +24,6 @@ fn version_reports_the_cli_and_the_server_release() {
     assert_eq!(body["cli"], env!("CARGO_PKG_VERSION"));
     assert_eq!(body["server"]["version"], "9.8.7");
     assert_eq!(body["server"]["schema"]["postgres"], 31);
-    assert_eq!(body["server"]["edition"], "self_hosted");
     let requests = seen.join().unwrap();
     assert_eq!(request_line(&requests[0]), "GET /v1/meta HTTP/1.1");
     assert!(header(&requests[0], "authorization").is_none());
@@ -36,7 +34,7 @@ fn version_reports_the_cli_and_the_server_release() {
     assert_eq!(
         out(&o),
         format!(
-            "runbook {}\nserver 9.8.7 (self_hosted, schema postgres 31) at {host}\n",
+            "runbook {}\nserver 9.8.7 (schema postgres 31) at {host}\n",
             env!("CARGO_PKG_VERSION")
         )
     );

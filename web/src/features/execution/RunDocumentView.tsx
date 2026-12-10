@@ -2,7 +2,7 @@
 // One paper page: the title, an outcome line and who ran it, then every
 // step as a section in runbook order, nested as the runbook nests them,
 // each with its status and verdict, who did it, the summary as prose,
-// outputs as a small table, evidence links, the log (collapsed) and any
+// outputs in a disclosure, evidence links, the log (collapsed) and any
 // approval as a callout. Skipped, untaken and not-yet-reached steps fold
 // into one line each. It shows the same document the Markdown export
 // renders (GET /v1/executions/{exe}/report): the same sections, fields
@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import type { Outline } from '../../ui/types';
 import { LogBlock } from '../../ui/execution';
+import { RunMarkdown } from '../../ui/execution/RunMarkdown';
+import { StepOutputs } from '../../ui/execution/StepOutputs';
 import { cn } from '../../ui/primitives/cn';
 import { RunStateChip } from '../../ui/graph';
 import { FollowupTags, StepLabels } from '../../ui/status';
@@ -42,7 +44,7 @@ import {
   type RunDocument,
   type RunRecord,
 } from './overlay';
-import { EvidenceList, OutputsTable } from './RunStepPanel';
+import { EvidenceList } from './evidence/EvidenceViewer';
 import { strictAssigneeLabel, takenOverText } from './takeOver';
 
 type Icon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' }>;
@@ -173,7 +175,7 @@ function StepBody({
     ] as const
   ).flatMap(([label, writes]) => (writes ?? []).map((write) => ({ label, write })));
   return (
-    <div className="grid gap-2.5">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
       {actor || taken ? (
         <p data-slot="doc-actor" className="text-xs text-fg-muted">
           {actor ? (
@@ -213,18 +215,19 @@ function StepBody({
         </Callout>
       ) : null}
       {section.summary ? (
-        <p
-          data-slot="doc-summary"
-          className="whitespace-pre-wrap text-[15px] leading-relaxed text-fg"
-        >
-          {section.summary}
-        </p>
+        <RunMarkdown
+          text={section.summary}
+          slot="doc-summary"
+          className="text-[15px] leading-relaxed text-fg"
+        />
       ) : null}
-      {Object.keys(section.outputs).length > 0 ? (
-        <div className="max-w-xl rounded-md border border-border px-3 py-1">
-          <OutputsTable outputs={section.outputs} nameOf={names.nameOf} />
-        </div>
-      ) : null}
+      <StepOutputs
+        stepId={section.step_run_id}
+        outputs={section.outputs}
+        summary={section.summary}
+        nameOf={names.nameOf}
+        className="max-w-xl"
+      />
       {section.evidence.length > 0 ? (
         <EvidenceList evidence={section.evidence} executionId={executionId} />
       ) : null}

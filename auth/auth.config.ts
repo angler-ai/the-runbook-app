@@ -1,9 +1,6 @@
 // Schema-generation configuration only (Shelf's pattern); no real credentials.
 // `npx @better-auth/cli@1.7.5 generate --config auth.config.ts --output /tmp/auth-schema.ts`
-// prints the Drizzle tables Better Auth expects for exactly this option set (both
-// methods on). Fold any change into src/schema/{sqlite,pg}.ts, keeping the `auth_`
-// prefix on SQLite and the `auth` schema on Postgres, then `npm run db:generate`.
-// tests/schema.test.mjs fails if the two schemas drift from what Better Auth needs.
+// Fold changes into src/schema/pg.ts and run npm run db:generate.
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -23,7 +20,6 @@ const config = loadConfig(
     RUNBOOK_GOOGLE_CLIENT_ID: 'schema-generation-only',
     RUNBOOK_GOOGLE_CLIENT_SECRET: 'schema-generation-only',
   },
-  'server',
 );
 const db = drizzle(postgres('postgres://schema-generation-only@127.0.0.1:1/none', { max: 1 }), { schema });
 export const auth = createAuth({

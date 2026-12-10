@@ -1,15 +1,12 @@
-//! Adapter-independent cases; native and Workers adapters run the same assertions.
+//! Shared store cases for PostgreSQL and the in-memory reference.
 use runbook_core::*;
 use std::{future::Future, time::Duration};
 pub mod blob;
 pub mod catalog;
 pub mod clock;
-pub mod cross_scoped;
-pub mod d1_scoped;
 pub mod directory;
 pub mod eligibility;
 pub mod execution;
-pub mod execution_scoped;
 pub mod functions;
 pub mod git_sync;
 
@@ -101,9 +98,7 @@ pub fn scope(n: u8) -> runbook_core::catalog::TenantScope {
         project_id: format!("prj_{n:026}").parse().unwrap(),
     }
 }
-/// Session tier (CF2): what one execution's own store can serve, with no
-/// catalog. The clock and queue cases need only this, so an ExecutionDO
-/// store (`runbook-store-do`) runs them without D1.
+/// Clock and queue cases use an execution's store without the catalog.
 pub trait SessionFactory: StoreFactory<Store: runbook_core::session::SessionStore> {
     /// Independently query backend time (Postgres clock_timestamp), never a host clock.
     fn backend_time_ms(&self, store: &Self::Store)
@@ -114,7 +109,7 @@ pub trait SessionFactory: StoreFactory<Store: runbook_core::session::SessionStor
         scope: runbook_core::catalog::TenantScope,
     ) -> impl Future<Output = Result<Self::Store, StoreError>>;
     /// Let the store clock move on by at least `ms` (a test clock moves it;
-    /// a real one waits), as awaiting D1 or R2 inside a session does.
+    /// a real one waits).
     fn advance_clock(
         &self,
         store: &Self::Store,
@@ -184,7 +179,6 @@ impl CatalogFactory for MemoryFactory {
 
 /// Work-queue tier (B2.3): an adapter can run the queue cases before its
 /// blob and run-slice traits land. QueueFactory remains the full B2.4 tier.
-/// It needs only the session tier (CF2): an ExecutionDO's queue is its own.
 pub trait WorkQueueFactory: SessionFactory<Store: runbook_core::work_queue::WorkQueue> {
     fn expire_lease(
         &self,
@@ -228,8 +222,7 @@ impl QueueFactory for MemoryFactory {
     }
 }
 
-/// Blob tier (CF4): a `BlobStore` on its own, with no execution store, so
-/// an object-store adapter (R2) runs the blob cases. `blobs` returns a
+/// Blob tier. `blobs` returns a
 /// fresh store whose tenant (scope 1) owns `owner`'s execution;
 /// `foreign_blobs` is the same storage seen by another tenant.
 pub trait BlobFactory {

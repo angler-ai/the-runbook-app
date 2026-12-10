@@ -1,6 +1,6 @@
 //! Project-scoped function authoring, validation and review.
 use super::*;
-use crate::{Credential, backends::Backends, function_edition::source_uses_functions};
+use crate::{Credential, backends::Backends};
 use runbook_core::{
     function_admission::{self, ReviewedBinding},
     function_store::{
@@ -15,6 +15,83 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+pub(crate) fn recognizes(path: &str) -> bool {
+    path.starts_with("/v1/function-invocations/")
+        || crate::directory::match_path("/v1/projects/{p}/function-invocations", path).is_some()
+        || path.split('/').nth(4) == Some("function-invocations")
+            && path.starts_with("/v1/projects/")
+        || crate::directory::match_path("/v1/projects/{p}/webhook-targets", path).is_some()
+        || path.split('/').nth(4) == Some("webhook-targets") && path.starts_with("/v1/projects/")
+        || crate::directory::match_path("/v1/runner-installs/{ri}/function-invocations", path)
+            .is_some()
+        || runbook_model::FUNCTION_ROUTES
+            .iter()
+            .any(|route| crate::directory::match_path(route.path, path).is_some())
+}
+
+pub(crate) fn source_uses_functions(source: &str) -> bool {
+    runbook_spec::parse(source).is_ok_and(|spec| spec.function_feature_path().is_some())
+}
+
+pub fn sync_uses_functions(body: &Value) -> bool {
+    body.get("dependencies").is_some_and(|deps| match deps {
+        Value::Null => false,
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(entries) => !entries.is_empty(),
+        _ => true,
+    }) || body
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|file| {
+            file.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.ends_with(".py") || p.ends_with(".ts"))
+                || file
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .is_some_and(source_uses_functions)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_function_routes() {
+        for path in [
+            "/v1/runner-installs/install/function-invocations",
+            "/v1/function-invocations/inv_id/claim",
+            "/v1/function-invocations/inv_id/source-execution",
+            "/v1/projects/project/function-invocations/inv_id",
+            "/v1/projects/project/webhook-targets/id/deliveries",
+        ] {
+            assert!(recognizes(path), "{path}");
+        }
+        assert!(!recognizes("/v1/projects/project/webhooks"));
+    }
+
+    #[test]
+    fn sync_detects_nested_functions_and_preserves_yaml_only_requests() {
+        let yaml = "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: fixture}\nspec:\n  steps: [{id: ok, kind: instruction, instructions: ok}]\n  finally:\n    - id: cleanup\n      run: {runtime: python, script: pass}\n";
+        assert!(sync_uses_functions(
+            &json!({"files": [{"path": "book.yaml", "source": yaml}]})
+        ));
+        assert!(sync_uses_functions(
+            &json!({"files": [{"path": "reply.ts"}]})
+        ));
+        assert!(sync_uses_functions(
+            &json!({"dependencies": [{"kind": "skill"}]})
+        ));
+        assert!(!sync_uses_functions(
+            &json!({"dependencies": [], "files": []})
+        ));
+    }
+}
+
+mod proposals;
 mod receipts;
 mod review;
 pub(super) mod validation;
@@ -37,14 +114,20 @@ struct PolicyUpdate {
 }
 
 impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringService<D, C, F> {
-    pub(crate) async fn handle_function<B: Backends>(&self, backends: &B, r: &Request) -> Response {
-        render(r, self.dispatch_function(backends, r).await)
+    pub(crate) async fn handle_function<B: Backends>(
+        &self,
+        backends: &B,
+        r: &Request,
+        origin: &str,
+    ) -> Response {
+        render(r, self.dispatch_function(backends, r, origin).await)
     }
 
     async fn dispatch_function<B: Backends>(
         &self,
         backends: &B,
         r: &Request,
+        origin: &str,
     ) -> Result<StoredResponse, Error> {
         let (route, params) = FUNCTION_ROUTES
             .iter()
@@ -58,13 +141,15 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         if route.path.starts_with("/v1/step-runs/") {
             return Err(error(r, 403, "auth.forbidden"));
         }
+        if route.path.contains("/publish-policy") || route.path.contains("/publish-proposals") {
+            return Box::pin(self.publication_routes(backends, r, &params)).await;
+        }
         let reconcile = route.path.ends_with("/reconcile-receipts");
         let policy_route = route.path.ends_with("/function-policy") || reconcile;
         let review_route = route.path.contains("/publish-review");
         let test_route = route.path.contains("/function-tests");
         let resolution = route.path.ends_with("/resolve");
-        let confirm = route.path.ends_with("/confirm");
-        if (policy_route && r.method != "GET" || confirm || test_route || resolution)
+        if (policy_route && r.method != "GET" || test_route || resolution)
             && !r.is_browser_session()
         {
             return Err(error(r, 403, "auth.browser_session_required"));
@@ -157,21 +242,19 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .map_err(|e| function_error(r, e));
         }
         if review_route {
-            if confirm {
-                let Principal::Human { user_id } = &principal else {
-                    return Err(error(r, 403, "auth.forbidden"));
-                };
-                let role = directory.project_role(&project, user_id);
-                if role != Some(ProjectRole::Admin)
-                    && !(policy.editors_can_publish && role == Some(ProjectRole::Editor))
-                {
-                    return Err(error(r, 403, "function.publish_forbidden"));
-                }
-            }
             let runbook = runbook.ok_or_else(|| error(r, 404, "resource.not_found"))?;
             return self
                 .publish_review(
-                    backends, r, &directory, &tenant, &store, &runbook, &policy, principal, now,
+                    backends,
+                    r,
+                    &directory,
+                    &tenant,
+                    &store,
+                    &runbook,
+                    &policy,
+                    &credential,
+                    now,
+                    origin,
                 )
                 .await;
         }
@@ -214,12 +297,6 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         store: Option<&F::Store>,
     ) -> Result<ValidateResponse, Error> {
         if source_uses_functions(source) {
-            if !self.functions_supported {
-                return Err(crate::function_edition::unsupported(
-                    &r.request_id,
-                    "Function steps and operation receipts",
-                ));
-            }
             return validation::validate_draft(r, source, context, store).await;
         }
         Ok(validate(source, &context))
@@ -234,17 +311,6 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
     ) -> Result<Vec<Diagnostic>, Error> {
         if !source_uses_functions(source) {
             return Ok(runbook_core::publish::draft_diagnostics(source, &context));
-        }
-        if !self.functions_supported {
-            // Retain invalid drafts exactly as submitted.
-            return Ok(vec![Diagnostic {
-                code: "edition.unsupported".into(),
-                path: "/spec".into(),
-                message: "Function steps are available only on the self-hosted PostgreSQL edition."
-                    .into(),
-                line: None,
-                column: None,
-            }]);
         }
         Ok(self
             .draft_validation(r, source, context, Some(store))

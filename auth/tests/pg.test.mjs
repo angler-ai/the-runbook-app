@@ -9,7 +9,9 @@
 // loopback stub, and anything else is refused. SMTP goes to a loopback fake.
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,6 +122,9 @@ describe('server.ts on Node/Postgres', { skip: adminUrl ? false : 'set DATABASE_
     async backdateClient(clientId, ms) {
       await sql`UPDATE auth.oauth_client SET created_at = ${new Date(ms)} WHERE client_id = ${clientId}`;
     },
+    async setConsentScopes(clientId, scopes) {
+      await sql`UPDATE auth.oauth_consent SET scopes = ${scopes} WHERE client_id = ${clientId}`;
+    },
     async backdateConsent(clientId, ms) {
       await sql`UPDATE auth.oauth_consent SET created_at = ${new Date(ms)}, updated_at = ${new Date(ms)} WHERE client_id = ${clientId}`;
     },
@@ -225,18 +230,32 @@ describe('server.ts on Node/Postgres', { skip: adminUrl ? false : 'set DATABASE_
   });
 });
 
-/** Runs `node dist/server.mjs` and resolves with its ready line or its exit. */
-function runProcess(env, { untilReady = true, args = [] } = {}) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [join(root, 'dist/server.mjs'), ...args], { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+/** Runs the built auth bundle and resolves with its ready line or its exit. */
+function runProcess(env, { untilReady = true, args = [], runtime = process.execPath } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(runtime, [join(root, 'dist/server.mjs'), ...args], { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const timeout = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('The auth bundle did not finish starting within 15 seconds.'));
+    }, 15_000);
+    child.once('error', (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (c) => {
       stdout += c;
-      if (untilReady && stdout.includes('\n')) resolve({ child, ready: JSON.parse(stdout.split('\n')[0]), stderr });
+      if (untilReady && stdout.includes('\n')) {
+        clearTimeout(timeout);
+        resolve({ child, ready: JSON.parse(stdout.split('\n')[0]), stderr });
+      }
     });
     child.stderr.on('data', (c) => (stderr += c));
-    child.on('exit', (code) => resolve({ child, code, stdout, stderr }));
+    child.once('exit', (code) => {
+      clearTimeout(timeout);
+      resolve({ child, code, stdout, stderr });
+    });
   });
 }
 
@@ -269,6 +288,48 @@ describe('server.ts process', { skip: adminUrl ? false : 'set DATABASE_URL to a 
       assert.equal((await auth.json()).code, 'auth.not_configured');
     } finally {
       await stop(child);
+    }
+  });
+
+  test('the Bun bundle answers CLI sign-in requests over HTTP', {
+    skip: spawnSync('bun', ['--version']).error ? 'requires Bun' : false,
+  }, async () => {
+    const requests = [];
+    const core = createServer((req, res) => {
+      requests.push(req.url);
+      req.resume();
+      res.writeHead(401).end();
+    });
+    await new Promise((resolve) => core.listen(0, '127.0.0.1', resolve));
+    try {
+      const { child, ready } = await runProcess({
+        ...baseEnv(database.url),
+        RUNBOOK_ORIGIN: ORIGIN,
+        RUNBOOK_AUTH_SECRET: AUTH_SECRET,
+        RUNBOOK_AUTH_CLI_LINKS: 'true',
+        RUNBOOK_AUTH_CAN_REGISTER_URL: `http://127.0.0.1:${core.address().port}/internal/can-register`,
+      }, { runtime: 'bun' });
+      try {
+        assert.equal(ready?.event, 'ready');
+        const nonce = '0123456789abcdef';
+        const expected = createHmac('sha256', INTERNAL_SECRET).update(`runbook-auth-proof\n${nonce}`).digest('hex');
+        for (const body of [{}, { token: 'a'.repeat(43) }]) {
+          const response = await realFetch(`http://127.0.0.1:${ready.port}/api/auth/sign-in/cli`, {
+            method: 'POST',
+            headers: { origin: ORIGIN, 'content-type': 'application/json', 'x-runbook-auth-nonce': nonce },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(5_000),
+          });
+          assert.equal(response.status, 401);
+          assert.equal((await response.json()).code, 'auth.cli_link_invalid');
+          assert.equal(response.headers.get('x-runbook-auth-proof'), expected);
+        }
+        assert.deepEqual(requests, ['/internal/cli-link/redeem']);
+      } finally {
+        await stop(child);
+      }
+    } finally {
+      await new Promise((resolve) => core.close(resolve));
     }
   });
 

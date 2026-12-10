@@ -24,7 +24,6 @@ export const handlers = [
   http.post('*/v1/executions/:exe/rerun', () => problem(fixtures.rerunInputsInvalid)),
   http.get('*/v1/meta', () =>
     HttpResponse.json({
-      edition: 'self_hosted',
       version: '0.0.0',
       schema: {},
       capabilities: { uploads: true },
@@ -32,7 +31,6 @@ export const handlers = [
   ),
   http.get('*/.well-known/runbook', () =>
     HttpResponse.json({
-      edition: 'self_hosted',
       api_base_url: 'http://localhost:8080',
       auth_base_url: 'http://localhost:8080/api/auth',
       minimum_cli_version: '0.0.0',

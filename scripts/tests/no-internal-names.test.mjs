@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const repository = fileURLToPath(new URL('../..', import.meta.url));
 const roots = ['runner', 'crates', 'web', 'site', 'deploy'];
 // Built from parts so this file doesn't match itself. Not inside a longer word
-// (wrangler, triangle…), except the company's domain.
+// (triangle…), except the company's domain.
 const company = ['ang', 'ler'].join('');
 const internalName = new RegExp(`(?<![a-z])${company}(?!-ai/)|get${company}`, 'i');
 const skip = new Set(['node_modules', 'dist', 'wasm', 'target', '.turbo', 'eval-results']);

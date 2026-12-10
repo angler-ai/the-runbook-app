@@ -389,6 +389,7 @@ async fn git_sync_pull_exports_an_unused_function_alias_at_its_head() {
             name: None,
             picture_url: None,
             session_id: "git-review-session".into(),
+            publication_session_id: None,
             expires_at_ms: i64::MAX,
             mfa_verified_at: None,
             mfa_method: None,

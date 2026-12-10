@@ -4,15 +4,9 @@ import { useMeta } from '../../api/hooks';
 
 const RELEASES = 'https://github.com/angler-ai/the-runbook-app/releases';
 
-const EDITIONS: Record<string, string> = {
-  self_hosted: 'Self-hosted',
-  cloudflare: 'Cloudflare',
-};
-
 export function AboutSection() {
   const meta = useMeta();
   const version = meta.data?.version;
-  const edition = meta.data?.edition;
 
   return (
     <section aria-labelledby="about-heading" className="grid gap-1">
@@ -26,9 +20,6 @@ export function AboutSection() {
       ) : (
         <p className="text-sm text-fg">
           The Runbook <span className="font-mono">{version}</span>
-          {edition ? (
-            <span className="text-fg-muted"> · {EDITIONS[edition] ?? edition}</span>
-          ) : null}
           {' · '}
           <a
             className="text-accent underline-offset-2 hover:underline"

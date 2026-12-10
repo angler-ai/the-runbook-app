@@ -14,7 +14,7 @@ pub struct Response {
     /// Boxed: most responses have none, and `Response` is an error type.
     pub attachment: Option<Box<Attachment>>,
     /// `Retry-After` in seconds (ARC3: a stale archive day).
-    pub retry_after: Option<u16>,
+    pub retry_after: Option<std::num::NonZeroU32>,
     /// Redirect and browser OAuth headers. Boxed because responses are also errors.
     pub navigation: Option<Box<Navigation>>,
     /// R0-5: a runner's answer passed through the proxy as it came, served

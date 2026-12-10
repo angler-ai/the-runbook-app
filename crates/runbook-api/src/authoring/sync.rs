@@ -238,7 +238,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .collect();
             let version_id = parse_id(r, &nth_id("rbv_", &r.new_id, index))?;
             let compiled = if let Some(planning) = planning
-                && crate::function_edition::source_uses_functions(&file.source)
+                && crate::authoring::functions::source_uses_functions(&file.source)
             {
                 planning
                     .compile(

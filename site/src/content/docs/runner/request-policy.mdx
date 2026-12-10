@@ -26,10 +26,14 @@ Each rule names one allowed call:
 | --- | --- |
 | Method and path | One HTTP method and an anchored path. Path parameters use `{name}` segments |
 | Effect | `read`, `write`, or `destructive`. The gateway rejects a write on a read connection |
-| Typed parameters | Caller fields with a declared type. String takes a max length. Integer takes min and max. Boolean takes no extra keys |
+| Typed parameters | Caller fields with a declared type. String takes a `max_length` from 1 to 65,536 UTF-8 bytes. Integer takes min and max. Boolean takes no extra keys |
 | Query and body template | A closed JSON template. `{"$parameter":"name"}` inserts one typed scalar. Trusted defaults are inserted by the gateway |
 | Numeric ceilings | JSON pointers to fields the provider honors, with nonnegative integer caps, including decimal Int64 strings |
 | Observed references | Response fields saved as named references for later calls on the same connection in the same attempt |
+
+Only body parameters can use the full 64 KiB string limit. Path segments
+are capped at 1,024 characters, and SDK request URLs are capped at 2,048
+characters.
 
 The gateway re-encodes a canonical body. It rejects unknown or duplicate
 keys and unsupported encodings. It fails closed when it cannot inspect the
@@ -76,7 +80,9 @@ an exact normalized HTTPS host on port 443, verified upstream TLS, and no
 redirects. Response limits apply as well as request limits. Function steps
 keep their attempt caps: 32 upstream requests, 256 KiB per request, 1 MiB
 per response, 4 MiB per attempt, and 15 seconds per call within the step
-deadline. See [Function step limits](/language/functions/#limits).
+deadline. The per-request limit applies to the whole encoded body, including
+JSON escaping and template fields. The policy JSON itself is capped at
+128 KiB. See [Function step limits](/language/functions/#limits).
 
 ## Next
 

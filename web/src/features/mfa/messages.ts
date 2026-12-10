@@ -5,7 +5,7 @@
 
 /** Where an operator recovers an account an owner cannot reset. */
 export const OPERATOR_RESET_HINT =
-  'The operator of this installation can: “runbook-server admin mfa reset <email>” on a self-hosted server, or “npm run mfa:reset -- <email> --operator <name>” in the cloudflare folder on Cloudflare.';
+  'Ask the operator to run “runbook-server admin mfa reset <email>”.';
 
 const SECURITY_MESSAGES: Record<string, string> = {
   'auth.mfa_step_up': 'Confirm it is you with a second factor, then try again.',

@@ -1,0 +1,217 @@
+import { Link, useParams } from '@tanstack/react-router';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
+import { ApiError, type Schemas } from '../../api/client';
+import { sessionStore } from '../../api/token-store';
+import { formatRelativeTime } from '../../lib/format';
+import { PageHeader } from '../../ui/layout/PageHeader';
+import { DiffView } from '../../ui/lists/DiffView';
+import { Button } from '../../ui/primitives';
+import { useOrgContext } from '../context/OrgContext';
+import { useDirectoryNames } from '../context/names';
+import { FunctionReviewDetails } from './PublishReview';
+import { functionError } from './api';
+import { publishApi, publishKeys, reachLabels } from './publishApi';
+
+type Status = Schemas['PublishProposalStatus'];
+
+function proposerName(item: Schemas['PublishProposal'], nameOf: (id: string) => string) {
+  const principal = item.proposer.User;
+  if (
+    principal &&
+    typeof principal === 'object' &&
+    'user_id' in principal &&
+    typeof principal.user_id === 'string'
+  ) {
+    return nameOf(principal.user_id);
+  }
+  return 'Project service';
+}
+
+export function PublishProposalsPage() {
+  const { project, proposal } = useParams({ strict: false }) as {
+    project: string;
+    proposal?: string;
+  };
+  const { resolveProject } = useOrgContext();
+  const current = resolveProject(project);
+  return (
+    <div className="grid gap-5">
+      <PageHeader title="Publication approvals" description={current?.title} />
+      {proposal ? (
+        <>
+          <Link
+            className="text-sm underline"
+            to="/p/$project/publish-proposals"
+            params={{ project }}
+          >
+            All publication proposals
+          </Link>
+          <ProposalDetail key={proposal} project={current?.id ?? project} proposal={proposal} />
+        </>
+      ) : (
+        <ProposalList project={current?.id ?? project} />
+      )}
+    </div>
+  );
+}
+
+function ProposalList({ project }: { project: string }) {
+  const [status, setStatus] = useState<Status | ''>('open');
+  const names = useDirectoryNames();
+  const query = useInfiniteQuery({
+    queryKey: [...publishKeys.proposals(project), 'list', status],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => publishApi.proposals(project, status || undefined, pageParam),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    retry: false,
+  });
+  const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  return (
+    <section className="grid gap-3">
+      <label className="flex items-center gap-2 text-sm">
+        Status
+        <select
+          className="rounded-md border border-border bg-surface p-2"
+          value={status}
+          onChange={(event) => setStatus(event.target.value as Status | '')}
+        >
+          <option value="">All</option>
+          <option value="open">Open</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
+          <option value="withdrawn">Withdrawn</option>
+          <option value="stale">Stale</option>
+          <option value="expired">Expired</option>
+        </select>
+      </label>
+      {query.isPending && <p role="status">Loading publication proposals…</p>}
+      {query.isError && <p role="alert">{functionError(query.error)}</p>}
+      {query.isSuccess && !items.length && (
+        <p className="text-sm text-fg-muted">No publication proposals.</p>
+      )}
+      <ul className="divide-y divide-border rounded-md border-border bg-surface">
+        {items.map((item) => (
+          <li className="grid gap-1 p-4 text-sm" key={item.proposal_id}>
+            <Link
+              className="font-medium underline"
+              to="/p/$project/publish-proposals/$proposal"
+              params={{ project, proposal: item.proposal_id }}
+            >
+              {item.runbook_slug} · Draft revision {item.draft_revision}
+            </Link>
+            <p className="text-fg-muted capitalize">
+              {proposerName(item, names.nameOf)} · {item.status} ·{' '}
+              {reachLabels[item.classification]}
+              {' · '}
+              <time dateTime={new Date(item.created_at).toISOString()}>
+                {formatRelativeTime(item.created_at)}
+              </time>
+            </p>
+            {item.slack_notification_failed && (
+              <p className="text-fg-muted">Slack notification failed</p>
+            )}
+          </li>
+        ))}
+      </ul>
+      {query.hasNextPage && (
+        <div>
+          <Button
+            variant="secondary"
+            disabled={query.isFetchingNextPage}
+            onClick={() => void query.fetchNextPage()}
+          >
+            Load more
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ProposalDetail({ project, proposal }: { project: string; proposal: string }) {
+  const queryClient = useQueryClient();
+  const names = useDirectoryNames();
+  const key = publishKeys.detail(project, proposal);
+  const query = useQuery({
+    queryKey: key,
+    queryFn: () => publishApi.proposal(project, proposal),
+    retry: false,
+  });
+  const attempt = useRef<{ action: 'approve' | 'reject'; digest: string; key: string }>(null);
+  const decision = useMutation({
+    mutationFn: ({ action, digest }: { action: 'approve' | 'reject'; digest: string }) => {
+      if (attempt.current?.action !== action || attempt.current.digest !== digest) {
+        attempt.current = { action, digest, key: crypto.randomUUID() };
+      }
+      return publishApi.decide(project, proposal, action, digest, attempt.current.key);
+    },
+    onSuccess() {
+      return queryClient.invalidateQueries({ queryKey: publishKeys.proposals(project) });
+    },
+    onError(error) {
+      if (
+        error instanceof ApiError &&
+        ['publish.proposal_stale', 'publish.proposal_closed'].includes(error.code)
+      ) {
+        void queryClient.invalidateQueries({ queryKey: publishKeys.proposals(project) });
+      }
+    },
+  });
+  const item = query.data;
+  if (query.isPending) return <p role="status">Loading publication proposal…</p>;
+  if (!item) return <p role="alert">{functionError(query.error)}</p>;
+  const failed =
+    decision.error instanceof ApiError && decision.error.code === 'publish.proposal_stale';
+  return (
+    <article className="grid gap-5 rounded-lg border border-border bg-surface p-6">
+      <header className="grid gap-1">
+        <h2 className="font-semibold">
+          {item.runbook_slug} · Draft revision {item.draft_revision}
+        </h2>
+        <p className="text-sm text-fg-muted capitalize">
+          {item.status} · {proposerName(item, names.nameOf)}
+        </p>
+        <p className="text-xs text-fg-muted">
+          Expires {new Date(item.expires_at).toLocaleString()}
+        </p>
+        {item.slack_notification_failed && (
+          <p className="text-sm text-fg-muted">Slack notification failed</p>
+        )}
+        {item.approver && (
+          <p className="text-xs text-fg-muted">Decided by {names.nameOf(item.approver)}</p>
+        )}
+      </header>
+      <FunctionReviewDetails review={item.review} />
+      {item.review.after_source === null ? (
+        <p className="text-sm text-fg-muted">Source and artifacts have expired.</p>
+      ) : (
+        <section className="grid gap-2">
+          <h3 className="text-sm font-semibold">Runbook source diff</h3>
+          <DiffView before={item.review.before_source ?? ''} after={item.review.after_source} />
+        </section>
+      )}
+      {decision.isError && !failed && <p role="alert">{functionError(decision.error)}</p>}
+      {(item.status === 'stale' || failed) && (
+        <p role="status">This review is stale. Prepare a new proposal for the current draft.</p>
+      )}
+      {item.status === 'open' && !failed && sessionStore.isCookieSession() && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={decision.isPending}
+            onClick={() => decision.mutate({ action: 'approve', digest: item.review_digest })}
+          >
+            Approve and publish
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={decision.isPending}
+            onClick={() => decision.mutate({ action: 'reject', digest: item.review_digest })}
+          >
+            Reject
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}

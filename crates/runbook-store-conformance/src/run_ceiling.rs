@@ -1,8 +1,5 @@
 //! CF13b review round 1: the run ceiling
-//! ([`runbook_core::run_budget::run_ceiling`]) over a store's own run
-//! budget. Not a cross-store case ([`crate::cross_scoped`]): each case sets
-//! the budget through `with_budget`, which the composed Cloudflare store
-//! takes from its host, so the memory and Postgres adapters run it.
+//! Each case sets the store budget through `with_budget`.
 use crate::memory_entries::{mem, save};
 use runbook_core::memory_entries::{self as usecases, MemoryStore};
 use runbook_model::{MemoryScope, MemoryStatus};

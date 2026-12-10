@@ -248,10 +248,10 @@ fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
             ),
             None => dependencies::Tree::Local(dir, env.store.as_ref()),
         };
-        let (files, function_files) = tree.sources().map_err(usage)?;
+        let files = tree.sources().map_err(usage)?;
         let references = dependencies::ReferenceManifest::collect(&files);
         let client = project_client(env, project)?;
-        let manifest = if references.needs_discovery() || function_files {
+        let manifest = if references.needs_discovery() {
             let capability = match client.send(&Request {
                 method: "GET",
                 path: "/v1/meta",
@@ -265,12 +265,7 @@ fn push(env: &Env, a: SyncPushArgs) -> Exit<i32> {
                 Some(true) if references.needs_discovery() => {
                     Some(references.manifest(&tree, &files).map_err(usage)?)
                 }
-                Some(false) if references.uses_functions || function_files => {
-                    return Err(usage(
-                        "Function steps and files require the self-hosted PostgreSQL edition.",
-                    ));
-                }
-                None if references.uses_functions => {
+                _ if references.uses_functions => {
                     return Err(usage(
                         "Function sync requires an upgraded self-hosted PostgreSQL server with Git dependency support.",
                     ));

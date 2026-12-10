@@ -11,12 +11,15 @@ import { ExternalLink, UserCheck } from 'lucide-react';
 import type { MeView } from '../../api/hooks';
 import { NodeDetails, RunStateChip, type NodeOverlay } from '../../ui/graph';
 import type { OutlineNode } from '../../ui/types';
-import { LogBlock, isUserId, stepHeadingId } from '../../ui/execution';
+import { LogBlock, stepHeadingId } from '../../ui/execution';
+import { RunMarkdown } from '../../ui/execution/RunMarkdown';
+import { StepOutputs } from '../../ui/execution/StepOutputs';
 import { ActorBadge, StatusPill, StepLabels, WaitBadge } from '../../ui/status';
 import { isEligibleToDecide, type Capabilities } from './gating';
 import { useLogView } from './logs';
 import { stepActor, type RunRecord } from './overlay';
 import { StepActions } from './StepActions';
+import { EvidenceList } from './evidence/EvidenceViewer';
 import { strictAssigneeLabel, takenOverText } from './takeOver';
 import type { DirectoryNames } from '../context/names';
 
@@ -73,46 +76,6 @@ export function isHttps(value: string): boolean {
     return false;
   }
 }
-
-/** One output value as text: JSON for objects, a person's name for a user id. */
-export function outputText(value: unknown, nameOf: (id: string) => string): string {
-  if (typeof value === 'object' && value !== null) return JSON.stringify(value);
-  if (isUserId(value)) return nameOf(value);
-  return String(value);
-}
-
-export function OutputsTable({
-  outputs,
-  nameOf,
-}: {
-  outputs: Record<string, unknown>;
-  nameOf: (id: string) => string;
-}) {
-  const entries = Object.entries(outputs);
-  if (entries.length === 0) return null;
-  return (
-    <table data-slot="outputs-table" className="w-full border-collapse text-xs">
-      <tbody>
-        {entries.map(([key, value]) => (
-          <tr key={key} className="border-b border-border last:border-b-0">
-            <th
-              scope="row"
-              className="w-2/5 py-1 pr-3 text-left align-top font-mono font-normal text-fg-muted"
-            >
-              {key}
-            </th>
-            <td className="break-all py-1 align-top font-mono text-fg">
-              {outputText(value, nameOf)}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-export { EvidenceList } from './evidence/EvidenceViewer';
-import { EvidenceList } from './evidence/EvidenceViewer';
 
 /** LANG9: a failure's type, as `retry.on` and `catch_on` name it. */
 const FAILURE_TYPES: Record<string, string> = {
@@ -247,17 +210,20 @@ function RunDetails({
       {section.summary ? (
         <>
           <Heading>Summary</Heading>
-          <p data-slot="run-summary" className="whitespace-pre-wrap text-sm leading-relaxed">
-            {section.summary}
-          </p>
+          <RunMarkdown
+            text={section.summary}
+            slot="run-summary"
+            className="text-sm leading-relaxed"
+          />
         </>
       ) : null}
-      {Object.keys(section.outputs).length > 0 ? (
-        <>
-          <Heading>Outputs</Heading>
-          <OutputsTable outputs={section.outputs} nameOf={names.nameOf} />
-        </>
-      ) : null}
+      <StepOutputs
+        stepId={section.step_run_id}
+        outputs={section.outputs}
+        summary={section.summary}
+        nameOf={names.nameOf}
+        className="mt-4"
+      />
       {section.evidence.length > 0 ? (
         <>
           <Heading>Evidence</Heading>

@@ -17,7 +17,7 @@ import { useOrgContext } from '../context/OrgContext';
 import { Rows } from '../runner/presentation';
 import { textLink } from '../runner/runnerForms';
 import {
-  editionMessage,
+  functionsUnavailableMessage,
   functionApi,
   functionError,
   receiptLabel,
@@ -51,7 +51,7 @@ export function ReceiptsPage() {
             ? 'Review recorded operations and resolve uncertain outcomes.'
             : meta.isPending
               ? undefined
-              : editionMessage
+              : functionsUnavailableMessage
         }
       />
       {meta.isPending && <p role="status">Checking receipt availability…</p>}

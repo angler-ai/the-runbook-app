@@ -25,13 +25,13 @@ function upstream(body: string, headers: Record<string, string> = {}) {
 }
 
 async function fixture(options: { function?: 'published' | 'draft_test' | 'invocation'; effect?: Label; label?: Label;
-  provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead'] } = {}) {
+  provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; groupMaxLength?: number; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead'] } = {}) {
   const { effect = 'read', label = effect, function: purpose, google = false, generation = 1 } = options;
   const headerBinding = {
     hosts: [host], header_name: 'authorization', header_format: 'Bearer {}', ...(google && { type: 'google-identity' }),
     request_policy: { version: 1, max_requests: 4, routes: [
       { id: 'query', method: 'POST', path: '/projects/billing/queries', effect,
-        parameters: { group: { type: 'string', max_length: 30 } },
+        parameters: { group: { type: 'string', max_length: options.groupMaxLength ?? 30 } },
         body: { query: 'SELECT count(*) WHERE group_key = @group', group: { $parameter: 'group' }, maximumBytesBilled: '1024' },
         ceilings: { '/maximumBytesBilled': '1024' }, remember: { job: '/jobReference/jobId' } },
       { id: 'poll', method: 'GET', path: '/projects/billing/queries/{job}', effect: 'read',
@@ -112,6 +112,16 @@ async function fixture(options: { function?: 'published' | 'draft_test' | 'invoc
   return { claims, sdk, query, proxy, send, mint, store, close: () => { listener.close(); store.clear(); } };
 }
 
+function sdkRelay(attempt: () => Awaited<ReturnType<typeof fixture>>) {
+  return http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
+    const payload: unknown = JSON.parse(Buffer.concat(chunks).toString());
+    const result = await attempt().sdk(req.url ?? '', payload);
+    res.writeHead(result.status, { 'content-type': 'application/json' }).end(await result.text());
+  });
+}
+
 test('native agent CONNECT enforces the reviewed query, polling, and live revocation', async () => {
   const attempt = await fixture({ google: true });
   try {
@@ -143,6 +153,31 @@ test('function SDK uses the same fixed SQL and byte cap as the agent proxy', asy
       query: 'SELECT count(*) WHERE group_key = @group', maximumBytesBilled: '1024', group: 'sales',
     });
   } finally { attempt.close(); }
+});
+
+test('function request policy renders a full 64 KiB UTF-8 parameter', async () => {
+  const attempt = await fixture({ function: 'published', google: true, groupMaxLength: 65_536 });
+  const group = 'é'.repeat(32_768);
+  const scratch = await mkdtemp(join(tmpdir(), 'rb-query-'));
+  const socketPath = join(scratch, 'sdk.sock');
+  const relay = sdkRelay(() => attempt);
+  try {
+    await new Promise<void>((resolve, reject) => relay.once('error', reject).listen(socketPath, resolve));
+    const { stdout } = await promisify(execFile)('python3', ['-B', '-c', [
+      'from runbook_http import request',
+      `result = request("query", "POST", "https://${host}/projects/billing/queries", {"json": {"group": "é" * 32768}})`,
+      'print(result.status)',
+    ].join('\n')], { env: { ...process.env, RUNBOOK_FUNCTION_SOCKET: socketPath,
+      PYTHONPATH: fileURLToPath(new URL('../../../bin/function', import.meta.url)) } });
+    expect(stdout.trim()).toBe('200');
+    expect(JSON.parse(attempt.send.mock.calls[0]![5].toString()).group).toBe(group);
+    expect((await attempt.query(JSON.stringify({ group: group + 'a' }))).status).toBe(403);
+    expect(attempt.send).toHaveBeenCalledTimes(1);
+  } finally {
+    attempt.close();
+    await new Promise<void>((resolve) => relay.close(() => resolve()));
+    await rm(scratch, { recursive: true, force: true });
+  }
 });
 
 test('rejects reflected Google bearer material before returning a function response', async () => {
@@ -345,13 +380,7 @@ test.each([
   let attempt = await listen(1);
   const scratch = await mkdtemp(join(tmpdir(), 'rb-oncall-'));
   const socketPath = join(scratch, 'sdk.sock');
-  const relay = http.createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
-    const payload: unknown = JSON.parse(Buffer.concat(chunks).toString());
-    const result = await attempt.sdk(req.url ?? '', payload);
-    res.writeHead(result.status, { 'content-type': 'application/json' }).end(await result.text());
-  });
+  const relay = sdkRelay(() => attempt);
   await new Promise<void>((resolve) => relay.listen(socketPath, resolve));
   const invoke = (status: string, provider_ref?: string) => promisify(execFile)('python3', ['-B', '-c', [
     'import io, os, sys',

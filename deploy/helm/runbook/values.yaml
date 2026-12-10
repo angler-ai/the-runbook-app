@@ -1,0 +1,82 @@
+global:
+  clusterDomain: cluster.local
+  imagePullSecrets: []
+  # Supply the published digest set for the target release, or matching mirrors.
+  images: {}
+
+core:
+  enabled: true
+  developmentHTTP: false
+  replicas: 1
+  database: {}
+  # database.url and database.directUrl are Secret key refs.
+  databasePoolSize: 10
+  authDatabasePoolSize: 5
+  bootstrap: {}
+  auth:
+    cliLinks: false
+    methods: ""
+    allowedDomains: ""
+  trustedProxies: ""
+  shutdownTimeoutSeconds: 25
+  allowNewerSchema: false
+  revision: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+exposure:
+  mode: none
+  ingress:
+    annotations: {}
+
+runner:
+  enabled: false
+  developmentHTTP: false
+  enrollment:
+    native:
+      capacity: 1
+  database:
+    poolSize: 5
+  processSecrets: {}
+  revision: ""
+  vault: {}
+  sandbox:
+    runtimeClass: gvisor
+    approvedImages: []
+    maxPods: 8
+  anthropic:
+    enabled: false
+    platform: claude-api
+    sandboxWorker: false
+  resources:
+    requests: {cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi}
+    limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 1Gi}
+  retention:
+    enabled: false
+
+integrations:
+  google:
+    enabled: false
+
+# Lists of Kubernetes NetworkPolicyPeers. Use translated endpoints where
+# the CNI applies policy after Service DNAT.
+network:
+  dns: []
+  database: []
+  edge: []
+  coreEgress: []
+  apiServer: []
+  apiServerPort: 443
+  coreOrigin: []
+  coreIngress: []
+  vaultCore: []
+  clusterCIDRs: []
+  anthropic: []
+  google: []
+
+observability:
+  logLevel: info
+  otlp: {}
+  metrics:
+    peers: []

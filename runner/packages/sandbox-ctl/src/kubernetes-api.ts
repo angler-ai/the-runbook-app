@@ -7,9 +7,11 @@ import WebSocket from 'ws';
 
 export class KubernetesApiError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly detail?: string;
+  constructor(status: number, detail?: string) {
     super(`Kubernetes API request failed (${status})`);
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -61,11 +63,6 @@ export class KubernetesApi {
         },
       }, (res) => {
         const code = res.statusCode ?? 500;
-        if (code < 200 || code >= 300) {
-          res.resume();
-          reject(new KubernetesApiError(code));
-          return;
-        }
         let length = 0;
         const buffers: Buffer[] = [];
         res.on('data', (chunk: Buffer) => {
@@ -75,8 +72,19 @@ export class KubernetesApi {
         });
         res.on('error', reject);
         res.on('end', () => {
-          try { resolve(JSON.parse(Buffer.concat(buffers).toString()) as T); }
-          catch (error) { reject(error); }
+          const raw = Buffer.concat(buffers).toString();
+          if (code < 200 || code >= 300) {
+            let detail: string | undefined;
+            if (code === 403 || code === 422) {
+              try {
+                const status = JSON.parse(raw) as { kind?: string; message?: unknown } | null;
+                if (status?.kind === 'Status' && typeof status.message === 'string') detail = status.message;
+              } catch { /* An unstructured error cannot prove admission was enforced. */ }
+            }
+            reject(new KubernetesApiError(code, detail));
+            return;
+          }
+          try { resolve(JSON.parse(raw) as T); } catch (error) { reject(error); }
         });
       });
       req.on('error', reject);

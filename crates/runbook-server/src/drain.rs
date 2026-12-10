@@ -310,6 +310,34 @@ impl Drainer {
                 Ok(done) => stats.project_events += done,
                 Err(_) => stats.failed += 1,
             }
+            // Publish requests can exist before a project runs anything.
+            use runbook_store_postgres::publish_proposals::{
+                claim_slack, finish_slack, prune_reviews,
+            };
+            match claim_slack(&store, self.settings.batch.min(10)).await {
+                Ok(intents) => {
+                    for claim in intents {
+                        let sent = runbook_core::slack::publish_approval_slack(
+                            &self.notify,
+                            &self.directory,
+                            &SlackHttp,
+                            self.config.slack.as_ref(),
+                            &scope,
+                            &claim.intent,
+                        )
+                        .await
+                        .is_ok();
+                        let recorded = finish_slack(&store, &claim, sent).await.is_ok();
+                        if !sent || !recorded {
+                            stats.failed += 1;
+                        }
+                    }
+                }
+                Err(_) => stats.failed += 1,
+            }
+            if prune_reviews(&store, self.settings.batch).await.is_err() {
+                stats.failed += 1;
+            }
             // UP1 (D49): evidence slots still pending 24 hours after issue.
             match sweep_stale(&store, &scope, self.settings.batch).await {
                 Ok(done) => stats.uploads_swept += done,

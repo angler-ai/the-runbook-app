@@ -82,6 +82,7 @@ services:
       # values. Unset values arrive empty, which means unset. See .env.example.
       RUNBOOK_AUTH_SECRET: ${RUNBOOK_AUTH_SECRET:-}
       RUNBOOK_AUTH_METHODS: ${RUNBOOK_AUTH_METHODS:-}
+      RUNBOOK_AUTH_CLI_LINKS: ${RUNBOOK_AUTH_CLI_LINKS:-false}
       RUNBOOK_AUTH_ALLOWED_DOMAINS: ${RUNBOOK_AUTH_ALLOWED_DOMAINS:-}
       # The TLS proxy in front, whose X-Forwarded-For names the client for
       # per-IP limits. Empty trusts none. See .env.example.

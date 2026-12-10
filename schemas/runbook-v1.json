@@ -494,7 +494,7 @@
           "additionalProperties": false
         },
         "name": { "description": "The runner agent that works this step; external keeps it open to external agents.", "type": "string", "minLength": 1, "maxLength": 128 },
-        "model": { "description": "A model profile the agent allows.", "type": "string" },
+        "model": { "description": "An allowed model profile name or a whole ${{ ... }} expression of string type. The resolved profile must be allowed by the runner agent.", "type": "string" },
         "max_cost_usd": { "type": "number", "exclusiveMinimum": 0 },
         "max_tokens": { "type": "integer", "minimum": 1 },
         "network": { "description": "Egress hosts: a narrowing of the agent's.", "$ref": "#/$defs/strings" }

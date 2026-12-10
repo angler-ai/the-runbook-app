@@ -455,7 +455,7 @@ fn git_sync_pull_mirrors_function_and_skill_files_from_postgres() {
                 email_verified: true,
                 name: None,
                 picture_url: None,
-                session_id: "git-review-session".into(),
+                session_id: "git-review-session".into(), publication_session_id: None,
                 expires_at_ms: i64::MAX,
                 mfa_verified_at: None,
                 mfa_method: None,

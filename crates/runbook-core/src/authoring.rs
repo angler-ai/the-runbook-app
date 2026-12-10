@@ -27,6 +27,7 @@ pub enum AuthoringCommand {
         revision: u64,
         prepared: Box<PreparedPublication>,
     },
+    PublishReview(Box<crate::publish_proposals::PublishCommand>),
     Skill {
         version: SkillVersion,
     },
@@ -122,6 +123,20 @@ pub trait AuthoringStore {
     fn catalog(&self) -> &Self::Catalog;
     fn functions(&self) -> Option<&impl crate::function_store::FunctionStore> {
         None::<&crate::store::memory::MemoryExecutionStore>
+    }
+
+    fn publish_policy(
+        &self,
+    ) -> impl Future<Output = Result<crate::publish_proposals::PublishPolicy, StoreError>> {
+        std::future::ready(Ok(crate::publish_proposals::PublishPolicy::default()))
+    }
+
+    fn publish_proposals(
+        &self,
+        _query: crate::publish_proposals::ProposalQuery,
+    ) -> impl Future<Output = Result<Vec<crate::publish_proposals::PublishProposal>, StoreError>>
+    {
+        std::future::ready(Ok(Vec::new()))
     }
 
     /// R0-3: the project's agent directory and default agent. Hosts

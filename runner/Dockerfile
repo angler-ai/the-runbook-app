@@ -59,6 +59,7 @@ WORKDIR /app
 COPY --from=build /src/runner/package.json ./
 COPY --from=build /src/runner/node_modules ./node_modules
 COPY --from=build /src/runner/bin ./bin
+COPY deploy/runner-install /runner-install
 COPY --from=build /src/runner/packages/api/package.json ./packages/api/
 COPY --from=build /src/runner/packages/api/migrations ./packages/api/migrations
 COPY --from=build /src/runner/packages/api/dist ./packages/api/dist

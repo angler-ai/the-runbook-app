@@ -1,0 +1,14 @@
+{
+	admin off
+}
+http://@DOMAIN@ {
+	handle /.runbook-probe/@INSTALL@ {
+		respond "@INSTALL@" 200
+	}
+	handle {
+		redir https://@DOMAIN@{uri} permanent
+	}
+}
+@DOMAIN@ {
+	reverse_proxy server:8080
+}

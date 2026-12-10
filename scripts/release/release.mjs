@@ -10,14 +10,9 @@
 //       it is the newest of its line, latest when it is the newest release;
 //       newest among the PUBLISHED releases (a file of tags, one per line,
 //       e.g. `gh release list`), not every v* tag (re-check #6)
-//   node scripts/release/release.mjs floor postgres|cloudflare
+//   node scripts/release/release.mjs floor postgres
 //       the rollback floor (the oldest release whose code is safe on this
 //       schema), or nothing
-//   node scripts/release/release.mjs cloudflare-bundle OUTDIR [IMAGE_DIGEST]
-//       runbook-cloudflare-X.Y.Z.tar.gz: the built api Worker (deploy
-//       build), the sign-in Worker, the web UI with its _headers, every
-//       migration, the config templates, update.mjs (README §0a) and
-//       mfa-reset.mjs (README §7)
 //   node scripts/release/release.mjs notes vX.Y.Z > NOTES.md
 //       release notes: schema, upgrade notes (new migrations per store,
 //       contract migrations, this release's section of docs/release-notes.md), changes
@@ -27,18 +22,14 @@
 //   node scripts/release/release.mjs checksums DIR
 //       DIR/SHA256SUMS for every file in DIR (sha256sum -c format)
 //   node scripts/release/release.mjs sync-versions [vX.Y.Z] [--check]
-//       make Cargo.toml and the web, auth and Cloudflare package versions
+//       make Cargo.toml and the web and auth package versions
 //       (including their lockfile roots) agree; without a version, Cargo wins
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STORE_DIRS, rollbackFloor } from '../check-migrations.mjs';
-
-/** Each store's rollback floor (null: any release since UPD1). */
-export const floors = (root) => Object.fromEntries(Object.keys(STORE_DIRS).map((store) => [store, rollbackFloor(root, store)]));
+import { rollbackFloor } from '../check-migrations.mjs';
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const IMAGE_REPOSITORY = 'ghcr.io/angler-ai/runbook';
@@ -54,7 +45,7 @@ export function workspaceVersion(root = REPO) {
   return /^version\s*=\s*"([^"]+)"/m.exec(toml.slice(toml.indexOf('[workspace.package]')))?.[1] ?? null;
 }
 
-const PACKAGE_DIRS = ['web', 'auth', 'cloudflare'];
+const PACKAGE_DIRS = ['web', 'auth'];
 
 function packageVersionEntries(root) {
   const entries = [];
@@ -161,84 +152,10 @@ export function imageTags(tag, allTags, repository = IMAGE_REPOSITORY) {
 
 const migrationFiles = (root, dir) =>
   existsSync(join(root, dir)) ? readdirSync(join(root, dir)).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort() : [];
-export const STORES = {
-  postgres: 'crates/runbook-store-postgres/migrations',
-  d1: 'cloudflare/migrations/d1',
-  execution_do: 'cloudflare/migrations/do',
-  org_do: 'cloudflare/migrations/orgdo',
-  webhook_do: 'cloudflare/migrations/webhookdo',
-};
-/** Each store's schema head (postgres: the migration count, the others their last number). */
+const POSTGRES_MIGRATIONS = 'crates/runbook-store-postgres/migrations';
+
 export function schema(root = REPO) {
-  const out = {};
-  for (const [store, dir] of Object.entries(STORES)) {
-    const files = migrationFiles(root, dir);
-    out[store] = store === 'postgres' ? files.length : Math.max(0, ...files.map((f) => Number(f.slice(0, 4))));
-  }
-  return out;
-}
-
-/** Assemble the Cloudflare edition bundle from built outputs. Returns its path. */
-export function cloudflareBundle(outDir, { root = REPO, version = workspaceVersion(root), tar = 'tar', imageDigest = null } = {}) {
-  const name = `runbook-cloudflare-${version}`;
-  const stage = mkdtempSync(join(tmpdir(), 'runbook-bundle-'));
-  const top = join(stage, name);
-  const need = (path, hint) => {
-    if (!existsSync(join(root, path))) throw new Error(`${path} is missing: ${hint}`);
-    return join(root, path);
-  };
-  const copy = (from, to = from, filter) => cpSync(join(root, from), join(top, to), { recursive: true, filter });
-  try {
-    need('cloudflare/build/index.js', 'build the api Worker (cd cloudflare && node scripts/build-worker.mjs worker)');
-    need('auth/dist/worker.mjs', 'build the sign-in Worker (cd cloudflare && node scripts/build-worker.mjs auth)');
-    need('web/dist/index.html', 'build the web UI (cd web && node scripts/build-wasm.mjs && npm run build)');
-    copy('cloudflare/build', 'cloudflare/build', (src) => !/cf1-[\w-]+\.json$/.test(src));
-    for (const dir of Object.values(STORES).filter((d) => d.startsWith('cloudflare/'))) copy(dir);
-    copy('cloudflare/migrations/do-classes.json');
-    for (const file of ['wrangler.jsonc.example', 'wrangler.auth.jsonc.example', 'package.json', 'package-lock.json', 'README.md']) {
-      copy(`cloudflare/${file}`);
-    }
-    copy('cloudflare/scripts/update.mjs');
-    // The operator MFA reset (README §7, `npm run mfa:reset`).
-    copy('cloudflare/scripts/mfa-reset.mjs');
-    copy('auth/dist/worker.mjs');
-    copy('auth/drizzle/sqlite');
-    writeFileSync(
-      join(top, 'RELEASE.json'),
-      `${JSON.stringify(
-        {
-          version,
-          schema: schema(root),
-          // The oldest release whose code is safe on this release's schema,
-          // per edition (null: any release since UPD1).
-          // Per store (re-check #2): a Durable Object floor is not met by
-          // restoring D1.
-          rollback_floor: floors(root),
-          image: `${IMAGE_REPOSITORY}:${version}`,
-          image_digest: imageDigest,
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    return { top, stage, finish: (assets) => finishBundle({ assets, name, stage, outDir, tar, root }) };
-  } catch (error) {
-    rmSync(stage, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-function finishBundle({ assets, name, stage, outDir, tar }) {
-  try {
-    if (assets) cpSync(assets, join(stage, name, 'cloudflare', 'build-assets'), { recursive: true });
-    mkdirSync(outDir, { recursive: true });
-    const file = join(resolve(outDir), `${name}.tar.gz`);
-    const out = spawnSync(tar, ['-czf', file, '-C', stage, name], { encoding: 'utf8' });
-    if (out.status !== 0) throw new Error(`tar failed: ${out.stderr}`);
-    return file;
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+  return { postgres: migrationFiles(root, POSTGRES_MIGRATIONS).length };
 }
 
 /** The digest of the (single) image index an OCI archive holds. */
@@ -310,11 +227,10 @@ export function notes(tag, { root = REPO } = {}) {
     '## Upgrade notes',
     '',
     `- **Docker:** \`deploy/update.sh --to ${version}\` (backup, health check, rollback; docs/install.md §11).`,
-    `- **Cloudflare:** \`npm run update -- --to ${version}\` in \`cloudflare/\` (README §0a).`,
   );
   const added = {};
   const contracts = [];
-  for (const [store, dir] of Object.entries(STORES)) {
+  for (const [store, dir] of Object.entries({ postgres: POSTGRES_MIGRATIONS, auth: 'auth/drizzle/pg' })) {
     const files = previous
       ? git(root, ['diff', '--name-only', '--diff-filter=A', previous, tag, '--', dir]).split('\n').filter((f) => f.endsWith('.sql'))
       : migrationFiles(root, dir).map((f) => `${dir}/${f}`);
@@ -334,7 +250,7 @@ export function notes(tag, { root = REPO } = {}) {
     out.push(`- **No new migrations ${since}.**`);
   }
   out.push(
-    `- **Rollback floor:** ${Object.entries(floors(root)).map(([e, f]) => `${e} ${f ?? 'none'}`).join(', ')} ` +
+    `- **Rollback floor:** ${rollbackFloor(root) ?? 'none'} ` +
       '(an install running an older release needs `--restore-backup` to update, since its code is not safe on this schema).',
   );
   if (contracts.length) {
@@ -360,7 +276,6 @@ export function notes(tag, { root = REPO } = {}) {
     `- \`runbook-cli-${version}-{linux,macos}-{x86_64,aarch64}.tar.gz\`, \`runbook-server-${version}-linux-{x86_64,aarch64}.tar.gz\`.`,
     `- \`install.sh\`: installs the CLI for this machine, checked against SHA256SUMS: \`curl -fsSL https://github.com/angler-ai/the-runbook-app/releases/latest/download/install.sh | sh\`.`,
     '- `therunbook-skill.zip`: the therunbook agent skill, to upload to Claude or ChatGPT as a skill: <https://github.com/angler-ai/the-runbook-app/releases/latest/download/therunbook-skill.zip>.',
-    `- \`runbook-cloudflare-${version}.tar.gz\`: the Cloudflare edition (built Workers, web UI, migrations, templates).`,
     '- Verify downloads with `sha256sum -c SHA256SUMS`.',
     '',
   );
@@ -380,24 +295,14 @@ function main(argv) {
       console.log(checkTag(args[0] ?? '', workspaceVersion(), { mainRef: args[1] ?? null }));
       return;
     case 'floor':
-      console.log(rollbackFloor(REPO, args[0] ?? 'postgres') ?? '');
+      if (args[0] && args[0] !== 'postgres') throw new Error(`unknown store ${args[0]}`);
+      console.log(rollbackFloor(REPO) ?? '');
       return;
     case 'image-tags': {
       if (!args[2]) throw new Error('usage: image-tags vX.Y.Z REPOSITORY PUBLISHED_TAGS_FILE');
       const published = readFileSync(args[2], 'utf8').split('\n').map((t) => t.trim()).filter(Boolean);
       console.log(imageTags(args[0], [...published, args[0]], args[1]).join('\n'));
       return;
-    }
-    case 'cloudflare-bundle': {
-      if (!args[0]) throw new Error('usage: cloudflare-bundle OUTDIR');
-      if (args[1] && !/^sha256:[0-9a-f]{64}$/.test(args[1])) throw new Error('IMAGE_DIGEST must be sha256:<64 hex>');
-      const bundle = cloudflareBundle(args[0], { imageDigest: args[1] ?? null });
-      // The web UI with the _headers the assets engine applies (dev-stack.mjs).
-      const assets = mkdtempSync(join(tmpdir(), 'runbook-assets-'));
-      return import(join(REPO, 'cloudflare', 'scripts', 'dev-stack.mjs'))
-        .then(({ prepareAssets }) => prepareAssets(join(REPO, 'web', 'dist'), join(assets, 'out')))
-        .then(() => console.log(bundle.finish(join(assets, 'out'))))
-        .finally(() => rmSync(assets, { recursive: true, force: true }));
     }
     case 'notes':
       process.stdout.write(notes(args[0]));
@@ -409,7 +314,7 @@ function main(argv) {
       for (const line of checksums(args[0])) console.log(line);
       return;
     default:
-      throw new Error('usage: release.mjs sync-versions|check-tag|image-tags|floor|cloudflare-bundle|notes|oci-digest|checksums ... (see the header)');
+      throw new Error('usage: release.mjs sync-versions|check-tag|image-tags|floor|notes|oci-digest|checksums ... (see the header)');
   }
 }
 

@@ -1,0 +1,11 @@
+  caddy:
+    image: "@CADDY_IMAGE@"
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      ingress:
+        ipv4_address: @CADDY_IP@

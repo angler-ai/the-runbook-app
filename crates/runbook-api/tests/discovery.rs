@@ -46,6 +46,10 @@ fn meta_reports_the_release_version_and_schema() {
         step_runs: None,
     };
     let meta = config.meta();
+    assert_eq!(
+        serde_json::to_value(&meta).unwrap()["edition"],
+        "self_hosted"
+    );
     assert_eq!(meta.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(runbook_api::VERSION, env!("CARGO_PKG_VERSION"));
     assert_eq!(meta.schema["d1"], 1014);

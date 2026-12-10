@@ -52,7 +52,7 @@ pub(super) async fn prepare(
     let has_functions = b
         .files
         .iter()
-        .any(|file| crate::function_edition::source_uses_functions(&file.source));
+        .any(|file| crate::authoring::functions::source_uses_functions(&file.source));
     let Some(dependencies) = dependencies else {
         if has_functions {
             return Err(error(r, 422, "git_sync.function_manifest_required"));
@@ -61,12 +61,9 @@ pub(super) async fn prepare(
     };
     let files: Vec<Dependency> = parse(r, dependencies)?;
     let batch: GitBatchId = parse_id(r, &format!("gsb_{}", r.new_id))?;
-    let functions = store.functions().ok_or_else(|| {
-        crate::function_edition::unsupported(
-            &r.request_id,
-            "Function steps and Git dependency uploads",
-        )
-    })?;
+    let functions = store
+        .functions()
+        .ok_or_else(|| error(r, 503, "function.storage_unavailable"))?;
     let policy = functions
         .function_policy()
         .await

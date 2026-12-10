@@ -1,0 +1,184 @@
+---
+title: Run the runner on Kubernetes
+description: Prepare a Helm runner release, gVisor isolation and external PostgreSQL.
+sidebar:
+  order: 4
+---
+
+The [Helm chart](/getting-started/kubernetes/) provides the runner's
+Deployments, Services, database migration hook, sandbox admission rules and
+network policies. Use the local generator for a new stack, or supply existing
+enrollment IDs and Secret references for a runner-only release. The [GKE deployment](/runner/gke/) remains the production
+reference for Autopilot and Google-managed infrastructure.
+
+## Prepare sandbox isolation
+
+1. Install `runsc` and `containerd-shim-runsc-v1` on the eligible Linux
+   nodes and register the handler in containerd. Create the RuntimeClass
+   selected by `runner.sandbox.runtimeClass` (default `gvisor`). If the
+   RuntimeClass adds node selectors or `Equal`/`NoSchedule` tolerations,
+   provide the same selectors and toleration key/value pairs in
+   `runner.sandbox.nodeSelector` and `runner.sandbox.tolerations`.
+2. Check for the gVisor marker on every eligible node pool. The controller
+   attests the runtime before executing untrusted code. It refuses work
+   when the class is missing, the handler runs the wrong runtime or the
+   isolation probes fail.
+3. Create an exclusive namespace for `runner.sandbox.namespace` and label
+   it `pod-security.kubernetes.io/enforce=restricted`. Apply a namespace-wide
+   default-deny ingress and egress policy before installing. Do not allow
+   other workloads, identity injectors or broad NetworkPolicies there.
+4. Use a CNI that enforces `endPort`. Test that only the release's gateway Pod
+   IP on TCP 20000–29999 is reachable from the sandbox. Include DNS,
+   PostgreSQL, core, the Kubernetes API, metadata, public addresses,
+   Service translation and node-local paths in preflight. Where the CNI
+   exempts node-local traffic, block access at the node or move those
+   endpoints off the sandbox nodes before accepting work.
+
+Use the [gVisor containerd setup guide](https://gvisor.dev/docs/user_guide/containerd/quick_start/)
+for runtime setup and the [Kubernetes NetworkPolicy documentation](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+for policy semantics. The controller has namespaced sandbox permissions and
+requires a negative dry-run denial from the chart's admission policy. The
+sandbox service account has no Kubernetes API token. The chart embeds
+approved digests in the validation rule. Change the digest list through a
+Helm upgrade so the runner's allowlist and admission policy roll together.
+
+## Configure an enrolled runner
+
+Use matching core, runner and sandbox image digests from the release. Add
+built-in function catalog entries from that release to
+`global.images.functions`. A mirror can change the registry and repository
+when it preserves the digest. Add only reviewed digest references to
+`runner.sandbox.approvedImages`. Application processes each receive their
+own `process.json` Secret with string-valued environment entries.
+
+The enabled native graph uses runner API, worker, sandbox controller,
+vault and gateway roles. Set `runner.enrollment.installId`, `orgId`,
+`native.groupId` and `native.runnerId` to the typed IDs from enrollment.
+Set `runner.processSecrets` to the Secrets for each role, and
+`runner.vault.kek` to the keyring Secret name and key. For Anthropic,
+supply a separate group and runner in `runner.enrollment.anthropic` and
+enable `runner.anthropic.enabled`. The Claude API is the default platform.
+Provide the Anthropic peer token pairs required by the API's inbound
+configuration even when the sandbox worker is dormant.
+Explicitly opt in to the sandbox worker when using self-hosted Anthropic
+environments. Google features require a trusted-role identity, scoped
+routes and opt-in configuration. See [Google identity](/runner/google-identity/)
+for the binding model.
+
+Set the scoped `network.dns`, `network.database`, `network.apiServer`,
+`network.coreOrigin` and IPv4 `network.clusterCIDRs` values to match the
+cluster. Include pod, Service and node address ranges in the exclusions.
+Configure watch and exec connectivity to the Kubernetes API only for the
+controller. The core origin must be reachable over HTTPS from the trusted
+roles that use it. Vault can use the private core Service.
+
+### Enroll a new stack
+
+Generate a private bundle using the CLI from the target release:
+
+```sh
+runbook runner secrets generate --target kubernetes \
+  --release pilot --namespace runbook --owner-email owner@example.com \
+  --out-dir ./runbook-enrollment
+kubectl create -f ./runbook-enrollment/secrets.json
+helm install pilot deploy/helm/runbook --namespace runbook \
+  -f cluster.yaml -f ./runbook-enrollment/values.json --wait --timeout 10m
+```
+
+Create the namespace first. The release name, namespace and cluster domain
+must match the generator invocation. Use `--cluster-domain` if the cluster
+uses a different DNS suffix. Use `--runner-version` if the CLI version and
+runner image version differ, and `--uploads` if core serves evidence on a
+separate origin. The generated fragment supplies Secret names and enrollment
+IDs. In `cluster.yaml`, set the origin, image digests, database Secret
+references, sandbox namespace and network peers. Apply the operator-managed
+database Secrets separately.
+
+With External Secrets Operator, pass `--secret-format files`. Upload the
+keys from each directory under `keys/` to your secret store and materialize
+the matching Kubernetes Secret names and keys. Wait for those Secrets
+before installing. The private plan holds the token hashes and vault public
+key. The plaintext runtime tokens are stored in individual process Secrets.
+Keep the bundle private and reuse it when retrying an install. If Helm
+recorded a failed first install, inspect the failed hook and remove the failed
+release entry before retrying with `helm install`. Upgrades run the migration
+hooks and skip the install-time enrollment hook.
+
+After the migrations, an install hook verifies or writes the enrollment.
+Use [the owner sign-in link](/getting-started/kubernetes/#first-sign-in)
+and verify the runner before removing the temporary plan Secret:
+
+```sh
+kubectl -n runbook delete secret pilot-runbook-enrollment
+```
+
+Keep the original private plan with your recovery material. Routine upgrades
+use the runtime Secrets. Recreate the plan Secret only for an explicit
+enrollment replay or recovery.
+
+### Existing core enrollment
+
+Use the manual bootstrap-token, register and join steps in the
+[GKE enrollment walkthrough](/runner/gke/#register-the-runner), adapting the
+identities, URLs and Secret transport to Kubernetes. Use the exact private
+runner API Service URL in core before enrollment. For release `pilot` in
+namespace `runbook` on the default cluster domain, this is
+`http://pilot-runbook-api.runbook.svc.cluster.local:8090`. Enable private
+runner networking and pin this URL on an existing core. For a runner-only
+release, set `core.enabled: false`, `runner.coreOrigin`, the reachable
+`runner.vaultCoreUrl` and the allowed `network.coreIngress` peer. Keep the
+Service URL and enrolled IDs stable through upgrades.
+
+Stage matching role-specific tokens before applying ordinary Kubernetes
+Secrets, or wait for External Secrets Operator to materialize them. Include
+the API's worker token map and notifier configuration and matching
+`RUNNER_TOKEN_GATEWAY_VAULT` entries for function execution. Expose only
+Secret references through Helm values. The manual enrollment path uses the IDs and credentials returned by the existing core.
+
+### External PostgreSQL 16
+
+Use separate core and runner databases on the same PostgreSQL 16 server.
+The migration verifier checks access to the core database and the shared
+connection budget on that server. Prepare distinct API and vault logins
+and a migration owner. Revoke runtime login access to
+the core database before enabling the runner. The migration owner requires
+the ability to manage the prefixed effective roles and grant their
+memberships. Runtime logins must lack elevated privileges and object
+ownership. Set connection limits and `idle_in_transaction_session_timeout`
+(`15s`) for the API, vault and migration logins. Use the
+[runner database setup in the GKE module](https://github.com/angler-ai/the-runbook-app/tree/main/deploy/terraform/gcp-gke)
+as the reference for PostgreSQL 16 role grants. Replace its IAM logins and
+Cloud SQL proxy with your database's login credentials and verified TLS.
+
+Pass separate Secret key references for `runner.database.migrationUrl`,
+`apiUrl`, `schedulerUrl` and `vaultUrl`. Use the same API login for the
+API and scheduler pools. Configure the prefix, login names, connection
+limits and core connection budget under `runner.database`. For a
+custom CA mount, use `runner.database.ca` and set
+`sslrootcert=/runbook/db-ca/ca.crt` in the PostgreSQL URLs. Worker, sandbox
+controller and gateway have no database Secret.
+
+## Keys, updates and recovery
+
+The vault init container validates a copy of the KEK in memory with mode
+0600. The vault sees only the read-only copy. To rotate, drain execution
+and rotate the private key file offline within the same key ID. Keep the
+initial key version for the enrolled identity and all key versions needed
+to open old ciphertext. Update the Secret and restart vault, then verify
+the fingerprint and old ciphertext. Back up both databases, the keyring and
+the enrollment material together.
+
+Set a different `runner.revision` when updating in-place Secret values or
+use new versioned Secret references. Update both peers of any rotated
+process token together. Plan a brief drain and restart window for the
+single-replica runner Deployments. In-flight gateway listeners and sandbox
+ownership live in memory. Follow the [core upgrade and restore
+procedure](/getting-started/kubernetes/#upgrade-and-restore) for the matching
+image pair. After restoring the databases and keys, verify enrolled IDs,
+token hashes and the vault fingerprint before resuming work.
+
+Archive retention is off until you set `runner.retention.enabled`, provide a
+durable `archivePVC` and set the live and archive windows. Use scoped
+collector peers for OTLP/HTTP and a scrape-only Secret holding the runner
+API's metrics bearer token. The metrics option requires the Prometheus
+Operator ServiceMonitor CRD.

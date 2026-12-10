@@ -1,7 +1,4 @@
-// Delivery of sign-in codes. The transports take their I/O as arguments, so this
-// module has no Node or Workers imports and both bundles can include it:
-// server.ts passes nodemailer and node:fs, worker.ts passes its EMAIL binding.
-// Never log a code, an address or a provider error (they can contain both).
+// Delivery of sign-in codes. Never log a code, an address or a provider error.
 
 export interface CodeMessage {
   from: string;
@@ -27,37 +24,6 @@ export function codeMessage(from: string, to: string, otp: string): CodeMessage 
     subject: `${otp} is your The Runbook sign-in code`,
     text: `Your The Runbook sign-in code is ${otp}. It expires in 10 minutes and works once.\n\nIf you did not request this code, you can ignore this email.`,
     html: `<div style="font-family:system-ui,sans-serif;max-width:440px;margin:auto;padding:24px"><p>Your The Runbook sign-in code:</p><p style="font-size:32px;letter-spacing:8px;font-weight:700">${escapeHtml(otp)}</p><p style="color:#555">It expires in 10 minutes and works once. If you did not request this code, you can ignore this email.</p></div>`,
-  };
-}
-
-/** Cloudflare's `send_email` binding (the shape Shelf uses), or the test mock of it. */
-export interface EmailBinding {
-  send(message: { from: string; to: string; subject: string; text: string; html: string }): Promise<unknown>;
-}
-
-export function bindingTransport(binding: EmailBinding): MailTransport {
-  return {
-    async send(message) {
-      await binding.send(message);
-    },
-  };
-}
-
-/** Cloudflare Email Service's `send_email` binding: Shelf's call, a structured From. */
-export interface EmailServiceBinding {
-  send(message: { from: { name?: string; email: string }; to: string; subject: string; text: string; html: string }): Promise<unknown>;
-}
-
-/**
- * Cloudflare Email Service (RUNBOOK_AUTH_EMAIL_TRANSPORT=cloudflare): the code
- * goes out through the EMAIL binding as Shelf sends it. A rejection voids the
- * code (the caller); nothing here logs the message or the provider's error.
- */
-export function cloudflareTransport(binding: EmailServiceBinding, sender: { name?: string; email: string }): MailTransport {
-  return {
-    async send(message) {
-      await binding.send({ from: sender, to: message.to, subject: message.subject, text: message.text, html: message.html });
-    },
   };
 }
 

@@ -1,10 +1,8 @@
 // Send-code limits (PRD §18): a 60 s gap and an hourly cap per email address, and
 // an hourly cap per client IP. Keys are SHA-256 hashes, so the table holds no
-// addresses. One conditional upsert per key: on D1 there are no interactive
-// transactions, and on Postgres the row lock on conflict serializes racers.
+// addresses. A conditional upsert locks the row and serializes concurrent writes.
 import { and, count, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type * as pgSchema from './schema/pg';
-import type * as sqliteSchema from './schema/sqlite';
 
 export const LIMITS = {
   /** Minimum time between two codes for one address. */
@@ -59,12 +57,8 @@ type TotpSetup = { secret: string; backupCodes: string };
 export const totpSetupId = (sessionId: string) => `totp-setup:${sessionId}`;
 
 type Names = 'sendLimit' | 'verification' | 'oauthClient' | 'oauthConsent' | 'oauthAccessToken' | 'oauthRefreshToken' | 'session' | 'user' | 'passkey' | 'twoFactor' | 'mfaAudit';
-type Tables = Pick<typeof sqliteSchema, Names> | Pick<typeof pgSchema, Names>;
+type Tables = Pick<typeof pgSchema, Names>;
 
-/**
- * The same Drizzle statements on both dialects. `db` is a DrizzleD1Database or a
- * PostgresJsDatabase; their builder APIs agree on everything used here.
- */
 export function drizzleStore(db: any, tables: Tables): AuthStore {
   const t = tables.sendLimit;
   const { user, twoFactor, passkey, session, mfaAudit, oauthAccessToken, oauthRefreshToken } = tables;
@@ -81,17 +75,14 @@ export function drizzleStore(db: any, tables: Tables): AuthStore {
     isNull(mfaAudit.notifiedAt),
     or(isNull(mfaAudit.notifyAttemptedAt), lt(mfaAudit.notifyAttemptedAt, new Date(now.getTime() - 60_000))),
   );
-  // D1 batches execute atomically. On Postgres the row lock serializes both
-  // factor removals and reset for the same account before checking the guard.
+  // Lock the account before checking the guard for factor removals and resets.
   const apply = (queries: (tx: any) => any[], userId: string) =>
-    typeof db.batch === 'function'
-      ? db.batch(queries(db))
-      : db.transaction(async (tx: any) => {
-          await tx.select({ id: user.id }).from(user).where(eq(user.id, userId)).for('update');
-          const results = [];
-          for (const query of queries(tx)) results.push(await query);
-          return results;
-        });
+    db.transaction(async (tx: any) => {
+      await tx.select({ id: user.id }).from(user).where(eq(user.id, userId)).for('update');
+      const results = [];
+      for (const query of queries(tx)) results.push(await query);
+      return results;
+    });
   const liveSession = (userId: string, sessionId: string, fresh: boolean) => sql`EXISTS (
     SELECT 1 FROM ${session} WHERE ${session.id} = ${sessionId} AND ${session.userId} = ${userId}
       AND (NOT ${fresh} OR ${session.mfaVerifiedAt} IS NOT NULL)
@@ -125,7 +116,7 @@ export function drizzleStore(db: any, tables: Tables): AuthStore {
     },
     async mfaFactors(ids) {
       const found = [];
-      // D1 permits at most 100 bound parameters per statement.
+      // Keep each lookup bounded when many users are selected.
       for (let offset = 0; offset < ids.length; offset += 96) {
         const batch = ids.slice(offset, offset + 96);
         const users = await db.select({ id: user.id, email: user.email }).from(user)
@@ -301,8 +292,7 @@ export function drizzleStore(db: any, tables: Tables): AuthStore {
 
 /**
  * The per-IP limit's key for a client address, as the host reported it in its
- * client-address header (Rust's `x-runbook-client-ip`, Cloudflare's
- * `cf-connecting-ip`; nothing the client sent): an IPv4 address (or an
+ * client-address header (Rust's `x-runbook-client-ip`): an IPv4 address (or an
  * IPv4-mapped IPv6 one) as itself, an IPv6 address by its /64, which one
  * client controls whole (the Rust hosts and Better Auth's own limiter do the
  * same), anything else `unknown`.

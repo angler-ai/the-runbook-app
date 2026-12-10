@@ -8,7 +8,12 @@ use cel_core::{
     ResolvedProtoType, StructFieldValue, Timestamp, Value,
 };
 use serde::{Deserialize, Serialize};
-use std::{any::Any, collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    any::Any,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultType {
@@ -54,6 +59,59 @@ impl TypedExpression {
     pub fn result_type(&self) -> ResultType {
         self.result_type.clone()
     }
+    /// A conservative result set for string literals, conditionals and
+    /// direct fields of a caller-supplied enum root. Other expressions are unknown.
+    pub fn possible_strings<'a>(
+        &'a self,
+        enum_field: impl Fn(&str, &str) -> Option<&'a [String]>,
+    ) -> Option<BTreeSet<&'a str>> {
+        fn collect<'a>(
+            expr: &'a Expr,
+            enum_field: &impl Fn(&str, &str) -> Option<&'a [String]>,
+            values: &mut BTreeSet<&'a str>,
+        ) -> Option<()> {
+            let field = |root: &Expr, key: &str| match root {
+                Expr::Ident(name) => enum_field(name, key),
+                _ => None,
+            };
+            match expr {
+                Expr::String(value) => {
+                    values.insert(value);
+                }
+                Expr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                } => {
+                    collect(&then_expr.node, enum_field, values)?;
+                    collect(&else_expr.node, enum_field, values)?;
+                }
+                Expr::Member {
+                    expr,
+                    field: key,
+                    optional: false,
+                } => {
+                    values.extend(field(&expr.node, key)?.iter().map(String::as_str));
+                }
+                Expr::Index {
+                    expr,
+                    index,
+                    optional: false,
+                } => {
+                    let Expr::String(key) = &index.node else {
+                        return None;
+                    };
+                    values.extend(field(&expr.node, key)?.iter().map(String::as_str));
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let mut values = BTreeSet::new();
+        collect(&self.program.ast().expr().node, &enum_field, &mut values)?;
+        Some(values)
+    }
+
     pub(crate) fn schema_fingerprint(&self) -> [u8; 32] {
         self.descriptor.schema_fingerprint
     }

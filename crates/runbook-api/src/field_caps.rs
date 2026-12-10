@@ -1,11 +1,4 @@
-//! CF12b: caps on request values that a store keeps whole in one row.
-//!
-//! The JSON body cap (`http::JSON_BODY_BYTES`, 2 MiB + 64 KiB) admits a
-//! single value larger than the 2,000,000 bytes D1 and Durable Object
-//! SQLite hold in one string or row, so on Workers such a request failed
-//! with a retryable 503 that could never succeed. These caps hold each such
-//! value under the row limit, on both editions alike (they live here, in
-//! the shared API), and refuse more with `422 request.value_too_large`
+//! Caps on individual request fields keep event payloads bounded.
 //! naming the value's path. Values with a product limit of their own keep
 //! it: runbook sources (1 MiB), step outputs (64 KiB), memory entries
 //! (4 KiB), project variables (1 MiB a project), webhook fields.

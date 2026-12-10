@@ -765,13 +765,6 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
             }
         }
         "list_function_invocations" | "get_function_invocation" => {
-            if !function_webhook_capability(b).await {
-                return Err(BackendError::problem(
-                    501,
-                    "edition.unsupported",
-                    "This server does not support function webhook invocations.",
-                ));
-            }
             let project = segment("project", "project")?;
             let base = format!("/v1/projects/{project}/function-invocations");
             if name == "list_function_invocations" {

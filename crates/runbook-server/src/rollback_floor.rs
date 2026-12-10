@@ -21,7 +21,7 @@ pub fn floor_semver(text: &str) -> Option<(u64, u64, u64)> {
 ///
 /// UPD1 re-check #5: one strict grammar shared with the migration check
 /// (`scripts/check-migrations.mjs`, which rejects any near miss) and
-/// `cloudflare/scripts/update.mjs`: a line that is exactly
+/// the migration checker: a line that is exactly
 /// `-- contract(unused-since X.Y.Z): <reason>`, at column 0, and
 /// `rollback-floor = "X.Y.Z"` under `[workspace.metadata.runbook]`.
 pub fn rollback_floor<'a>(

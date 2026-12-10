@@ -263,6 +263,21 @@ impl AuthoringStore for PostgresAuthoringCatalog {
         let c = s.pool.get().await.map_err(connection)?;
         c.client().query("SELECT name,description,hash,manifest,provenance FROM runbook.skill_version WHERE org_id=$1 AND project_id=$2 ORDER BY name,seq DESC",&[&s.scope.org_id.as_str(),&s.scope.project_id.as_str()]).await.map_err(db)?.into_iter().map(|r|Ok(SkillVersion{name:r.get(0),description:r.get(1),hash:r.get::<_,Vec<u8>>(2).try_into().map_err(|_|StoreError::Backend("skill.invalid_hash"))?,manifest:decode(r.get(3))?,provenance:decode(r.get(4))?})).collect()
     }
+    async fn publish_policy(
+        &self,
+    ) -> Result<runbook_core::publish_proposals::PublishPolicy, StoreError> {
+        let c = self.store.pool.get().await.map_err(connection)?;
+        crate::publish_proposals::policy(c.client(), &self.store.scope).await
+    }
+
+    async fn publish_proposals(
+        &self,
+        query: runbook_core::publish_proposals::ProposalQuery,
+    ) -> Result<Vec<runbook_core::publish_proposals::PublishProposal>, StoreError> {
+        let c = self.store.pool.get().await.map_err(connection)?;
+        crate::publish_proposals::list(c.client(), &self.store.scope, query).await
+    }
+
     async fn commit_authoring(
         &self,
         revision: u64,
@@ -280,19 +295,17 @@ impl AuthoringStore for PostgresAuthoringCatalog {
    }}
    crate::publish::lock_project_catalog(c,&s.scope).await?;
    let response=match command {
+    AuthoringCommand::PublishReview(command)=>crate::publish_proposals::commit(c,s,now,*command).await?,
     AuthoringCommand::Create{record,source,diagnostics}=>draft_response(s.create_runbook_in(c,record,source).await?,diagnostics,201),
     AuthoringCommand::Save{runbook_id,revision,source,diagnostics}=>{
      match s.save_draft_in(c,&runbook_id,revision,source.clone()).await? {CommitResult::Conflict=>return Err(StoreError::InvalidBatch("catalog.draft_conflict")),CommitResult::Committed(next)=>draft_response(crate::publish::draft_view(&runbook_id,source,int(next)?)?,diagnostics,200)}
     },
     AuthoringCommand::Publish{runbook_id,revision,prepared}=>{
      let fresh=prepared.version_id.clone();
-     let published=s.publish_in(c,&runbook_id,revision,*prepared).await?;
+     let published=s.publish_in(c,&runbook_id,revision,*prepared,None).await?;
      if published.runbook_version_id==fresh && let Some(r)=&replay {
       let (kind,actor)=r.principal.split_once(':').unwrap_or(("principal",&r.principal));
-      c.execute("INSERT INTO runbook.git_audit(org_id,project_id,actor_kind,actor_id,action,runbook_id,occurred_at_ms)
-        SELECT org_id,project_id,$4,$5,'detached_published',runbook_id,$6 FROM runbook.runbook
-        WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND git_detached",
-        &[&org,&s.scope.project_id.as_str(),&runbook_id.as_str(),&kind,&actor,&now]).await.map_err(db)?;
+      record_detached_publish(c,&s.scope,&runbook_id,now,kind,actor).await?;
      }
      StoredResponse{status:201,body:serde_json::json!(published),etag:None}
     },
@@ -308,11 +321,28 @@ impl AuthoringStore for PostgresAuthoringCatalog {
     AuthoringCommand::Skill{version}=>{let version=s.record_skill_in(c,version).await?;let latest=s.is_latest_skill_in(c,&version).await?;StoredResponse{status:201,body:serde_json::json!(skill_view(version,latest)),etag:None}},
    };
    if self.fail.replace(false){return Err(StoreError::Backend("injected.authoring_before_replay"));}
-   if let Some(r)=replay {
+   if let Some(r)=replay && response.status != 429 {
     c.execute("DELETE FROM runbook.directory_request WHERE org_id=$1 AND expires_at<=$2",&[&org,&now]).await.map_err(db)?;
     c.execute("INSERT INTO runbook.directory_request(org_id,principal,operation,key,payload,response,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&org,&r.principal,&r.operation,&r.key,&encode(&r.payload)?,&encode(&response)?,&now.saturating_add(86_400_000)]).await.map_err(db)?;
    }
    Ok(response)
   }).await
     }
+}
+
+pub(crate) async fn record_detached_publish(
+    c: &tokio_postgres::Client,
+    scope: &TenantScope,
+    runbook: &RunbookId,
+    now: i64,
+    kind: &str,
+    actor: &str,
+) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO runbook.git_audit(org_id,project_id,actor_kind,actor_id,action,runbook_id,occurred_at_ms)
+         SELECT org_id,project_id,$4,$5,'detached_published',runbook_id,$6 FROM runbook.runbook
+         WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND git_detached",
+        &[&scope.org_id.as_str(), &scope.project_id.as_str(), &runbook.as_str(), &kind, &actor, &now],
+    ).await.map_err(db)?;
+    Ok(())
 }

@@ -62,10 +62,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-      - name: Check WebAssembly compatibility
-        run: cargo check --workspace --exclude runbook-store-postgres --exclude runbook-server --exclude runbook-cli --exclude runbook-store-objects --locked --target wasm32-unknown-unknown
-      - name: Check transactional store fake on WebAssembly
-        run: cargo check -p runbook-core --tests --locked --target wasm32-unknown-unknown
+      - name: Build the WebAssembly compiler and redactor
+        run: cargo build -p runbook-web-wasm -p runbook-redact-wasm --lib --locked --target wasm32-unknown-unknown
       - name: Test maintained CEL fork
         run: cargo test --manifest-path vendor/cel-core/Cargo.toml --locked
       - name: Check maintained CEL formatting

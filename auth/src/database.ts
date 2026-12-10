@@ -15,7 +15,7 @@
 //
 // These keys are taken out of the URL, so postgres.js never sends them to the
 // server as startup parameters. Problems never quote the URL.
-/** The node:tls options used here (the worker build has no Node types). */
+/** The node:tls options used here. */
 interface ConnectionOptions {
   ca?: string;
   /** The name the certificate must carry (verify-full). */

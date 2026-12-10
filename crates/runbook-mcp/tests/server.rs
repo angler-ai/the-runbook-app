@@ -1152,3 +1152,62 @@ fn docs_tools_use_the_connected_servers_bundle() {
         ]
     );
 }
+
+#[test]
+fn publishes_through_review_and_retries_the_exact_confirm_after_timeout() {
+    let mut backend = Fake::new(vec![
+        ok_etag(
+            json!({"runbook_id":RB,"revision":4,"source":"draft"}),
+            "\"r4\"",
+        ),
+        ok(
+            json!({"review_token":"signed","classification":"widening","disposition":"proposal","reasons":[]}),
+        ),
+        Err(BackendError::Transport("timeout".into())),
+        ok(
+            json!({"status":"open","proposal_id":"pp_review","review_url":"https://runbooks.example/p/ops/publish-proposals/pp_review"}),
+        ),
+    ]);
+    let result = call_tool(
+        &mut backend,
+        "publish_runbook",
+        &json!({
+            "runbook":RB,"revision":4,"idempotency_key":"approve-k",
+        }),
+    );
+    assert!(!is_error(&result), "{}", text(&result));
+    let output = control(&result);
+    assert_eq!(output["status"], "approval_requested");
+    assert_eq!(output["proposal_id"], "pp_review");
+    assert_eq!(output["review"]["classification"], "widening");
+    assert_eq!(
+        backend.calls[1].path,
+        format!("/v1/runbooks/{RB}/publish-review")
+    );
+    assert_eq!(backend.calls[2], backend.calls[3]);
+    assert_eq!(
+        backend.calls[2].idempotency_key.as_deref(),
+        Some("approve-k")
+    );
+}
+
+#[test]
+fn review_only_stops_for_an_ordinary_draft() {
+    let mut backend = Fake::new(vec![
+        ok_etag(
+            json!({"runbook_id":RB,"revision":4,"source":"draft"}),
+            "\"r4\"",
+        ),
+        problem(422, "function.review_not_required"),
+    ]);
+    let result = call_tool(
+        &mut backend,
+        "publish_runbook",
+        &json!({
+            "runbook":RB,"revision":4,"review_only":true,
+        }),
+    );
+    assert!(!is_error(&result), "{}", text(&result));
+    assert_eq!(control(&result)["status"], "reviewed");
+    assert_eq!(backend.calls.len(), 2);
+}

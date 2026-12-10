@@ -52,6 +52,26 @@ Use the agent name on a step with `actor: agent`. For example, this task targets
 
 The core resolves the name at publish time and stores the agent ID. A different agent with the same name will get a different ID. A step can narrow the agent's model profile and limits, its credentials (`connections`) and its hosts (`agent.network`). A step can't narrow the agent's MCP tools: if an agent has a `destructive` tool, every step that targets it must be marked `destructive`. Put destructive tools on a separate agent. Use `agent: { name: external }` for a step you want an external agent to claim. See the [agent key reference](/reference/keys/#specstepsagentname).
 
+Both native and Anthropic task runners accept an [expression for the model
+profile](/reference/keys/#specstepsagentmodel). The runner capability carries
+the profile selected on the first claim.
+
+### Model selection failures
+
+If the agent's live ceiling no longer allows a literal model profile, the
+ready step waits for a project admin to update the agent. For a model
+expression, the first runner claim evaluates the expression and can fail
+the step with one of these codes.
+
+| Code | What happened |
+| --- | --- |
+| `agent.model_not_allowed` | The expression returned an empty profile name or one outside the agent's allowed list. |
+| `agent.model_evaluation_failed` | The expression could not be evaluated as a model profile. |
+
+The claim returns HTTP 422 and records the code in the failed step's
+summary. Each retry re-evaluates the expression and fails again if the
+result is still disallowed or the evaluation error persists.
+
 ## Context agents receive
 
 The runner identifies the current step, run, runbook, and project in the agent's input. It also supplies the agent and step instructions, template values, parameters, checklist, and any active memory attached to the step. Agents are told to report what they actually did and found. They treat run data, memory, and tool results as untrusted data. Approval decisions stay with the actors authorized by the runbook.
