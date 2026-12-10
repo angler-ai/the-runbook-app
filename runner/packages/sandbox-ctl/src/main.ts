@@ -10,6 +10,7 @@ import { KubernetesSandboxBackend } from './kubernetes.ts';
 import { computeClient } from './meter.ts';
 import { gatewayListenerAlive, liveGrant, startReaper } from './reaper.ts';
 import { sandboxService } from './server.ts';
+import { startupProbe } from './startup-probe.ts';
 
 export async function requireDockerIsolation(docker: Pick<Docker, 'version' | 'info'>): Promise<void> {
   const [version, info] = await Promise.all([docker.version(), docker.info()]);
@@ -30,11 +31,20 @@ export async function main(): Promise<void> {
   const { backend, localDigest } = mode === 'kubernetes'
     ? { localDigest: undefined, backend: new KubernetesSandboxBackend(KubernetesApi.inCluster(process.env.RUNNER_SANDBOX_NAMESPACE ?? 'runbook-sandboxes'),
       image, undefined, {
+        runtimeClassName: process.env.RUNNER_SANDBOX_RUNTIME_CLASS,
         namePrefix: process.env.RUNNER_SANDBOX_NAME_PREFIX,
         serviceAccountName: process.env.RUNNER_SANDBOX_SERVICE_ACCOUNT,
         labels: sandboxLabels(process.env.RUNNER_SANDBOX_LABELS),
       }) }
     : await dockerBackend(image, config.dockerSocket!);
+  const admissionPolicy = process.env.RUNNER_SANDBOX_ADMISSION_POLICY;
+  if (backend instanceof KubernetesSandboxBackend && admissionPolicy !== undefined) {
+    await backend.requireAdmission(required(admissionPolicy, 'RUNNER_SANDBOX_ADMISSION_POLICY'));
+  }
+  if (backend instanceof DockerSandboxBackend && process.env.RUNNER_DOCKER_STARTUP_PROBE === 'true') {
+    // No API or health listener exists until both trusted launches pass.
+    await startupProbe(backend, config);
+  }
   const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: (config.runners ?? []).map(({ id }) => id) });
   const log = createLogger('sandbox-ctl');
   const compute = computeClient(config);
@@ -121,5 +131,8 @@ async function dockerBackend(image: string, socketPath: string) {
   await docker.ping().catch(() => { throw new Error('Docker is unreachable'); });
   await requireDockerIsolation(docker);
   const inspected = await docker.getImage(image).inspect().catch(() => { throw new Error('sandbox image is unavailable'); });
-  return { localDigest: inspected.Id, backend: new DockerSandboxBackend(docker, image, gateway, process.env.RUNNER_SANDBOX_SUBNET_POOL) };
+  const installLabel = process.env.RUNNER_DOCKER_INSTALL_ID;
+  if (installLabel !== undefined && !/^[a-f0-9]{32}$/.test(installLabel)) throw new Error('Invalid Docker install ID');
+  return { localDigest: inspected.Id, backend: new DockerSandboxBackend(docker, image, gateway, process.env.RUNNER_SANDBOX_SUBNET_POOL,
+    installLabel && `runbook.install.${installLabel}`) };
 }

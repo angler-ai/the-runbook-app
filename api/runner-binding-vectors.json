@@ -203,5 +203,421 @@
       ]
     },
     "hash": "et6wF6d1ztMWzT8qIRd4Z9fos2Lj6xo9ze6pYA8_tag"
+  },
+  {
+    "type": "api-key",
+    "config": {
+      "hosts": [
+        "SLACK.COM."
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "secret_source": {
+        "type": "gcp-secret-manager",
+        "resource": "projects/example-prod/secrets/slack-bot-token",
+        "version": 7
+      },
+      "request_policy": {
+        "version": 1,
+        "max_requests": 3,
+        "routes": [
+          {
+            "id": "post_message",
+            "method": "POST",
+            "path": "/api/chat.postMessage",
+            "effect": "write",
+            "parameters": {
+              "channel": {
+                "type": "string",
+                "max_length": 32
+              },
+              "text": {
+                "type": "string",
+                "max_length": 2000
+              }
+            },
+            "body": {
+              "channel": {
+                "$parameter": "channel"
+              },
+              "text": {
+                "$parameter": "text"
+              },
+              "details": [
+                {
+                  "": 1e-7,
+                  "𐀀": 1.25,
+                  "count": 100000000000000000000,
+                  "zero": 0
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "groups": [
+      "rg_native"
+    ],
+    "binding": {
+      "hosts": [
+        "slack.com"
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "test": {
+        "method": "GET",
+        "path": "/"
+      },
+      "groups": [
+        "rg_native"
+      ],
+      "request_policy": {
+        "version": 1,
+        "max_requests": 3,
+        "routes": [
+          {
+            "id": "post_message",
+            "method": "POST",
+            "path": "/api/chat.postMessage",
+            "effect": "write",
+            "parameters": {
+              "channel": {
+                "type": "string",
+                "max_length": 32
+              },
+              "text": {
+                "type": "string",
+                "max_length": 2000
+              }
+            },
+            "body": {
+              "channel": {
+                "$parameter": "channel"
+              },
+              "text": {
+                "$parameter": "text"
+              },
+              "details": [
+                {
+                  "": 1e-7,
+                  "𐀀": 1.25,
+                  "count": 100000000000000000000,
+                  "zero": 0
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "secret_source": {
+        "type": "gcp-secret-manager",
+        "resource": "projects/example-prod/secrets/slack-bot-token",
+        "version": "7"
+      }
+    },
+    "hash": "_-M9b2TQOwxcHwz_d-laDQltAsub37xgdh9nDpjFXl0"
+  },
+  {
+    "type": "google-identity",
+    "config": {
+      "service_account": "runner-identity@example-prod.iam.gserviceaccount.com",
+      "mode": "access_token",
+      "hosts": [
+        "CloudResourceManager.GoogleAPIs.com."
+      ],
+      "scopes": [
+        "https://www.googleapis.com/auth/cloud-platform.read-only",
+        "https://www.googleapis.com/auth/cloud-platform"
+      ],
+      "request_policy": {
+        "version": 1,
+        "max_requests": 2,
+        "routes": [
+          {
+            "id": "list",
+            "method": "GET",
+            "path": "/v1/projects",
+            "effect": "read"
+          }
+        ]
+      },
+      "test": {
+        "method": "GET",
+        "path": "/v1/projects"
+      }
+    },
+    "groups": [
+      "rg_native"
+    ],
+    "binding": {
+      "type": "google-identity",
+      "service_account": "runner-identity@example-prod.iam.gserviceaccount.com",
+      "groups": [
+        "rg_native"
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "mode": "access_token",
+      "hosts": [
+        "cloudresourcemanager.googleapis.com"
+      ],
+      "scopes": [
+        "https://www.googleapis.com/auth/cloud-platform",
+        "https://www.googleapis.com/auth/cloud-platform.read-only"
+      ],
+      "request_policy": {
+        "version": 1,
+        "max_requests": 2,
+        "routes": [
+          {
+            "id": "list",
+            "method": "GET",
+            "path": "/v1/projects",
+            "effect": "read"
+          }
+        ]
+      },
+      "test": {
+        "method": "GET",
+        "path": "/v1/projects"
+      }
+    },
+    "hash": "gZJT0DJMmDk8Tm3gibcCvuk16FK6yjPtuD1ZgK3qkzk"
+  },
+  {
+    "type": "google-identity",
+    "config": {
+      "service_account": "runner-identity@example-prod.iam.gserviceaccount.com",
+      "mode": "id_token",
+      "audience": "https://tools.example/",
+      "url": "https://TOOLS.EXAMPLE:443/mcp/"
+    },
+    "groups": [
+      "rg_native"
+    ],
+    "binding": {
+      "type": "google-identity",
+      "service_account": "runner-identity@example-prod.iam.gserviceaccount.com",
+      "groups": [
+        "rg_native"
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "mode": "id_token",
+      "audience": "https://tools.example/",
+      "url": "https://tools.example/mcp"
+    },
+    "hash": "Tvc_FYNZtC5W6RXdD9RgJgmgf_Fj1T0fXtWG6fbkOFY"
+  },
+  {
+    "type": "secret",
+    "config": {},
+    "groups": "all",
+    "binding": {
+      "hosts": [],
+      "test": {
+        "method": "GET",
+        "path": "/"
+      },
+      "groups": "all"
+    },
+    "hash": "EzGpRm6dXRuWBYLApySeHsxbPUInny7pTa6QCU7C5EE"
+  },
+  {
+    "type": "api-key",
+    "config": {
+      "hosts": [
+        "api.example.com"
+      ],
+      "auth_placement": {
+        "kind": "json_body",
+        "origin": "https://api.example.com",
+        "method": "POST",
+        "path": "/publish",
+        "pointer": "/nested/key~1slot",
+        "response_fields": {
+          "/ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "request_policy": {
+        "version": 1,
+        "max_requests": 1,
+        "routes": [
+          {
+            "id": "publish",
+            "method": "POST",
+            "path": "/publish",
+            "effect": "write",
+            "body": {
+              "nested": {
+                "key/slot": {
+                  "$credential": true
+                },
+                "other": 4
+              }
+            }
+          }
+        ]
+      }
+    },
+    "groups": "all",
+    "binding": {
+      "hosts": [
+        "api.example.com"
+      ],
+      "auth_placement": {
+        "kind": "json_body",
+        "origin": "https://api.example.com",
+        "method": "POST",
+        "path": "/publish",
+        "pointer": "/nested/key~1slot",
+        "response_fields": {
+          "/ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "request_policy": {
+        "version": 1,
+        "max_requests": 1,
+        "routes": [
+          {
+            "id": "publish",
+            "method": "POST",
+            "path": "/publish",
+            "effect": "write",
+            "body": {
+              "nested": {
+                "key/slot": {
+                  "$credential": true
+                },
+                "other": 4
+              }
+            }
+          }
+        ]
+      },
+      "groups": "all"
+    },
+    "hash": "xjuDt2nZNJBWemYjdbMQEKcnxnl0PslAgBtwKyzRS8o"
+  },
+  {
+    "type": "secret",
+    "config": {
+      "hosts": [
+        "tools.example"
+      ],
+      "request_policy": {
+        "version": 1,
+        "max_requests": 2,
+        "routes": [
+          {
+            "id": "list",
+            "method": "GET",
+            "path": "/v1/projects",
+            "effect": "read"
+          }
+        ]
+      }
+    },
+    "groups": "all",
+    "binding": {
+      "hosts": [
+        "tools.example"
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "test": {
+        "method": "GET",
+        "path": "/"
+      },
+      "request_policy": {
+        "version": 1,
+        "max_requests": 2,
+        "routes": [
+          {
+            "id": "list",
+            "method": "GET",
+            "path": "/v1/projects",
+            "effect": "read"
+          }
+        ]
+      },
+      "groups": "all"
+    },
+    "hash": "f_-jQELO6ALv4fSwdrrfPGZLupTD_PLrc-FTmenYUdY"
+  },
+  {
+    "type": "api-key",
+    "config": {
+      "hosts": [
+        "bigquery.googleapis.com"
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "request_policy": {
+        "version": 1,
+        "max_requests": 1,
+        "routes": [
+          {
+            "id": "query",
+            "method": "POST",
+            "path": "/query",
+            "effect": "read",
+            "parameters": {
+              "query": {
+                "type": "string",
+                "max_length": 65536
+              }
+            },
+            "body": {
+              "query": {
+                "$parameter": "query"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "groups": "all",
+    "binding": {
+      "hosts": [
+        "bigquery.googleapis.com"
+      ],
+      "header_name": "authorization",
+      "header_format": "Bearer {}",
+      "request_policy": {
+        "version": 1,
+        "max_requests": 1,
+        "routes": [
+          {
+            "id": "query",
+            "method": "POST",
+            "path": "/query",
+            "effect": "read",
+            "parameters": {
+              "query": {
+                "type": "string",
+                "max_length": 65536
+              }
+            },
+            "body": {
+              "query": {
+                "$parameter": "query"
+              }
+            }
+          }
+        ]
+      },
+      "test": {
+        "method": "GET",
+        "path": "/"
+      },
+      "groups": "all"
+    },
+    "hash": "l0yDs8DlxK6YsufbyOkGIJ4MQ2RgcwJlAMkrCa0-AGo"
   }
 ]

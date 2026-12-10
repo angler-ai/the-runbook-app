@@ -137,7 +137,7 @@ pub(crate) async fn step_operation<B: Backends>(
     params: &BTreeMap<String, String>,
     op: &'static str,
 ) -> Result<(u16, Value), Error> {
-    if backends.supports_functions() && crate::function_runner::is_draft_step(&params["sr"]) {
+    if crate::function_runner::is_draft_step(&params["sr"]) {
         return crate::function_runner::draft_operation(backends, r, runner, &params["sr"], op)
             .await;
     }
@@ -337,7 +337,7 @@ pub(crate) async fn issue<B: Backends>(
     params: &BTreeMap<String, String>,
 ) -> Result<(u16, Value), Error> {
     let request: GrantRequest = crate::runners::decode(r)?;
-    if backends.supports_functions() && crate::function_runner::is_draft_step(&params["sr"]) {
+    if crate::function_runner::is_draft_step(&params["sr"]) {
         return crate::function_runner::draft_grant(backends, runner, &params["sr"], &request)
             .await;
     }
@@ -839,10 +839,10 @@ pub(crate) async fn ready<B: Backends>(
                     version.parse::<u32>().ok() == Some(RUNNER_DECISION_CONTRACT)
                 }))
                 .then(|| backends.wall_clock_ms() - HEARTBEAT_STALE_MS),
-                function_since: (backends.supports_functions()
-                    && r.query
-                        .get("function_protocol_version")
-                        .is_some_and(|v| v == "1"))
+                function_since: (r
+                    .query
+                    .get("function_protocol_version")
+                    .is_some_and(|v| v == "1"))
                 .then(|| backends.wall_clock_ms() - HEARTBEAT_STALE_MS),
             },
         )

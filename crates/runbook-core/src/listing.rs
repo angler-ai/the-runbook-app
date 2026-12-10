@@ -1,12 +1,6 @@
 //! UI-1 / UI-1b: what the runbook list shows and searches for each runbook,
 //! derived from its current draft, and the list's search and page cut.
-//!
-//! Every edition derives a runbook's listing with [`DraftListing::of`]; the
-//! Workers edition stores it beside the draft when the draft is written
-//! (D1 `1018`), so a list request reads rows only, never a source (UI-1b).
-//! Postgres and the memory stores derive it while reading. The search and
-//! page rules here are the reference the D1 query must answer alike (the
-//! listing conformance case checks both).
+
 use crate::catalog::RunbookRecord;
 use serde_json::Value;
 
@@ -16,17 +10,10 @@ use serde_json::Value;
 pub const LISTED_DESCRIPTION_CHARS: usize = 300;
 
 /// UI-1b review round 1: `q` searches the first this many characters of
-/// each field (slug, title, description, each tag), on every edition, so
-/// the search text D1 stores beside a draft stays small (D1 rows are at
-/// most 2,000,000 bytes) whatever the draft says.
+/// each field (slug, title, description, each tag).
 pub const SEARCHED_CHARS: usize = 2_000;
 
-/// The version of [`DraftListing::of`] and of [`searched_terms`] (and of
-/// the D1 store's encoding of them). A store that keeps listings
-/// recomputes any row stored under another value; bump it whenever the
-/// derivation changes. The golden tests (`listing::tests::golden` here,
-/// `runbook-store-d1`'s `listing::tests::golden`) pin the derivation's
-/// output to this value and fail until it is bumped.
+/// Version of the listing and search derivation, pinned by the golden test.
 ///
 /// 2 (UI-1c): a field is lowercased before it is cut to [`SEARCHED_CHARS`].
 pub const LISTING_FORMAT: i64 = 2;

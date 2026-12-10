@@ -47,7 +47,7 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
         throw new StepStopped('capability_mismatch');
       }
       setLabels({ project: claims.project_id });
-      const profile = decision?.model_profile ?? step?.runner_limits?.model;
+      const profile = claims.model_profile ?? decision?.model_profile ?? step?.runner_limits?.model;
       const runner = await clients.request<RunnerStep>('api', '/internal/worker/step', {
         body: { capability: ctx.capability(), ...(profile && { profile }) },
         signal: ctx.signal,

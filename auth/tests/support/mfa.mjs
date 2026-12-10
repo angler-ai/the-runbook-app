@@ -133,6 +133,7 @@ export function mfaSuite(h) {
     const email = 'mfa-totp@example.test';
     h.canRegister.state.allowed.add(email);
     const { cookie } = await signInByEmail(h, email);
+    const { session_id: publicationSessionId } = await json(await readSession(h, cookie));
     const setup = await json(await post(h, '/two-factor/enable', {}, { cookie }));
     assert.equal((await json(await readSession(h, cookie))).mfa_enrolled, false);
     const confirmation = await post(h, '/two-factor/verify-totp', { code: totp(setup.totpURI, 1) }, { cookie });
@@ -144,13 +145,17 @@ export function mfaSuite(h) {
     assert.deepEqual(await json(verify), { status: true });
     assert.equal((await readSession(h, cookie)).status, 401);
     const verified = await json(await readSession(h, verifiedCookie));
+    assert.notEqual(verified.session_id, publicationSessionId);
+    assert.equal(verified.publication_session_id, publicationSessionId);
     assert.equal(verified.mfa_method, 'totp');
     assert.equal(verified.mfa_enrolled, true);
     assert.ok(verified.mfa_verified_at > Date.now() - 10_000);
     const backup = await post(h, '/two-factor/verify-backup-code', { code: setup.backupCodes[0] }, { cookie: verifiedCookie });
     const backupCookie = sessionCookie(backup);
     assert.deepEqual(await json(backup), { status: true });
-    assert.equal((await json(await readSession(h, backupCookie))).mfa_method, 'backup_code');
+    const backupSession = await json(await readSession(h, backupCookie));
+    assert.equal(backupSession.mfa_method, 'backup_code');
+    assert.equal(backupSession.publication_session_id, publicationSessionId);
     await h.resetLimits();
     const { cookie: firstFactorOnly } = await signInByEmail(h, email);
     assert.equal((await json(await readSession(h, firstFactorOnly))).mfa_verified_at, null);

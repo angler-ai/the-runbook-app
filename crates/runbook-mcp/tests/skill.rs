@@ -117,8 +117,18 @@ fn authoring_reference_states_publish_scope_and_no_weakening_rules() {
     );
     has(
         &a,
-        "otherwise report the draft revision and ask a human to publish it",
+        "when explicit runbooks:publish consent or project publish permission is missing",
         "publish scope",
+    );
+    has(
+        &a,
+        "only published means the version is live",
+        "publication outcome",
+    );
+    has(
+        &a,
+        "send the proposal link to a project admin",
+        "approval handoff",
     );
     has(
         &a,

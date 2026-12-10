@@ -790,12 +790,7 @@ fn archive_error(error: PortableError) -> &'static str {
 type RunEdit = Box<dyn Fn(&mut portable::RunUnit)>;
 type DataEdit = Box<dyn Fn(&mut ProjectData)>;
 
-/// CF12c (CF12b's final review, item 2): a start record past one Durable
-/// Object or D1 row (`start::MAX_START_ROW_BYTES`) imports natively, as an
-/// older native export may hold one (runs started before CF12b had no such
-/// bound). Only the Cloudflare edition, whose rows cannot hold it, refuses
-/// it before any write (`runbook-worker-conformance`). Before, every
-/// edition refused the whole archive with `archive.value_too_large`.
+/// Older archives can carry a start record above the current request limit.
 #[test]
 fn an_oversized_start_record_imports_natively() {
     let mut crafted = data(&fixture());

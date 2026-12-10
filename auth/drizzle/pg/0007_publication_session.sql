@@ -1,0 +1,1 @@
+ALTER TABLE "auth"."session" ADD COLUMN "publication_session_id" text;

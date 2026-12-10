@@ -2,6 +2,8 @@
 # UI's sources, and the API contract and schemas the UI imports (F97). Never
 # dependencies, build output, secrets or local tool state.
 **/target/
+**/target-v031ss/
+**/target-v031helm/
 target/
 **/node_modules/
 web/dist/
@@ -26,7 +28,14 @@ web/e2e/.*
 *-wt/
 **/.DS_Store
 **/*.swp
-deploy/
+deploy/*
+!deploy/postgres-init/
+!deploy/runner-install/
+deploy/runner-install/*
+!deploy/runner-install/api.mjs
+!deploy/runner-install/migrate.mjs
+!deploy/runner-install/migration-config.mjs
+!deploy/runner-install/validate.mjs
 docs/
 examples/
 skills/*

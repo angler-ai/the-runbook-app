@@ -140,7 +140,6 @@ fn profile_states_the_pilot_non_claims() {
         "no public Docker release",
         "no performance targets",
         "Postgres",
-        "Cloudflare",
     ] {
         assert!(
             doc.contains(phrase),

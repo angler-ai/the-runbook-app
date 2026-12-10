@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tls-origin
+  namespace: runbook-edge
+data:
+  default.conf: |
+    server {
+      listen 8443 ssl;
+      server_name runbook.example.test;
+      ssl_certificate /tls/tls.crt;
+      ssl_certificate_key /tls/tls.key;
+      location / {
+        proxy_pass http://smoke-runbook-core.runbook.svc.cluster.local:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tls-origin
+  namespace: runbook-edge
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: tls-origin}
+  template:
+    metadata:
+      labels: {app: tls-origin}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.28-alpine
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe:
+            tcpSocket: {port: https}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/conf.d, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: tls-origin}
+        - name: tls
+          secret: {secretName: tls-origin}

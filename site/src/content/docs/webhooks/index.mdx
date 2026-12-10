@@ -77,8 +77,7 @@ network).
 <Aside type="note" title="Docker/Kubernetes">
 Webhooks need `RUNBOOK_WEBHOOK_SECRET_KEY` (32 random bytes, base64), which
 seals the signing secrets at rest. Without it, webhook routes answer
-`503 webhooks.not_configured`. Keep it with your database backups. On
-Cloudflare the same key is the api Worker's `WEBHOOK_SECRET_KEY` secret.
+`503 webhooks.not_configured`. Keep it with your database backups.
 </Aside>
 
 ## Receive

@@ -18,7 +18,6 @@ import { fileURLToPath } from 'node:url';
 import { mintToken } from '../support/cli.ts';
 import type { E2EState, Person } from '../support/state.ts';
 import { bootstrapContainer, downContainer, upContainer, type Container } from './container.ts';
-import { bootstrapWorkers, downWorkers, upWorkers, workersPsql, type DevStack } from './workers.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const webDir = resolve(here, '../..');
@@ -37,8 +36,6 @@ export interface Stack {
   dbName: string | null;
   adminUrl: string | null;
   container: Container | null;
-  /** Workers mode (CF7): the local multi-Worker `wrangler dev`. */
-  workers: DevStack | null;
 }
 
 function log(message: string) {
@@ -348,7 +345,6 @@ let active: Stack | null = null;
 /** How seedWebToken reaches the database outside native mode. */
 function psqlOption(stack: Stack): { psql?: string[]; psqlEnv?: NodeJS.ProcessEnv } {
   if (stack.container) return { psql: stack.container.psql, psqlEnv: stack.container.env };
-  if (stack.workers) return { psql: workersPsql(repoRoot, stack.workers), psqlEnv: process.env };
   return {};
 }
 
@@ -358,7 +354,7 @@ export function stopActiveStack(): Promise<void> {
 }
 
 export async function startStack(
-  options: { container?: boolean; workers?: boolean } = {},
+  options: { container?: boolean } = {},
 ): Promise<Stack> {
   const stack: Stack = {
     state: undefined as unknown as E2EState,
@@ -367,14 +363,12 @@ export async function startStack(
     dbName: null,
     adminUrl: null,
     container: null,
-    workers: null,
   };
   active = stack;
   const containerMode = options.container === true;
-  const workersMode = options.workers === true;
-  if ((containerMode || workersMode) && (process.env.E2E_API_URL || process.env.E2E_BASE_URL)) {
+  if (containerMode && (process.env.E2E_API_URL || process.env.E2E_BASE_URL)) {
     throw new Error(
-      `${containerMode ? 'container' : 'workers'} mode picks its own URLs: unset E2E_API_URL and E2E_BASE_URL`,
+      `container mode picks its own URLs: unset E2E_API_URL and E2E_BASE_URL`,
     );
   }
   await rm(tokensDir, { recursive: true, force: true });
@@ -383,7 +377,7 @@ export async function startStack(
   await mkdir(runDir, { recursive: true });
   const pilotDir = join(tokensDir, 'pilot');
   const { cli, server } = binaries();
-  const used = containerMode || workersMode ? [cli] : [server, cli];
+  const used = containerMode ? [cli] : [server, cli];
   for (const bin of used) {
     if (!existsSync(bin)) {
       throw new Error(
@@ -399,21 +393,10 @@ export async function startStack(
   let bootstrapFile: string;
   // Container mode: the server's published port is the web origin too.
   const vitePort = process.env.E2E_BASE_URL ? 0 : await freePort();
-  let baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${vitePort}`;
+  const baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${vitePort}`;
 
   try {
-    if (workersMode) {
-      // The Worker serves the web UI itself: one origin, no Vite.
-      const workers = await upWorkers(repoRoot, webDir, runDir, log);
-      stack.workers = workers;
-      apiURL = workers.origin;
-      baseURL = workers.origin;
-      log("bootstrapping the owner (the Worker's /internal/bootstrap)");
-      const boot = await bootstrapWorkers(workers);
-      await mkdir(pilotDir, { recursive: true, mode: 0o700 });
-      bootstrapFile = join(pilotDir, 'owner.pat');
-      await writeSecret(bootstrapFile, boot.pat);
-    } else if (containerMode) {
+    if (containerMode) {
       const container = await upContainer({
         repoRoot,
         runDir,
@@ -489,11 +472,6 @@ export async function startStack(
     };
     delete setupEnv.RUNBOOK_TOKEN;
     if (databaseUrl) setupEnv.DATABASE_URL = databaseUrl;
-    if (stack.workers) {
-      // CF7: the seeds go into the stack's local D1 (d1-psql.mjs).
-      setupEnv.PILOT_PSQL = workersPsql(repoRoot, stack.workers).join(' ');
-      delete setupEnv.DATABASE_URL;
-    }
     if (stack.container) {
       // `docker compose … exec -T postgres psql`: the compose settings it
       // interpolates come from the environment.
@@ -638,7 +616,7 @@ export async function startStack(
     };
     await writeFile(statePath, JSON.stringify(stack.state, null, 2), { mode: 0o600 });
 
-    if (!process.env.E2E_BASE_URL && !containerMode && !workersMode) {
+    if (!process.env.E2E_BASE_URL && !containerMode) {
       log(`starting Vite on ${baseURL}`);
       const viteEnv: NodeJS.ProcessEnv = {
         ...process.env,
@@ -682,9 +660,6 @@ export function stopStack(stack: Stack): Promise<void> {
     await stopProcess(stack.server).catch((e: unknown) => problems.push(String(e)));
     if (stack.container) {
       await downContainer(stack.container, runDir).catch((e: unknown) => problems.push(String(e)));
-    }
-    if (stack.workers) {
-      await downWorkers(stack.workers).catch((e: unknown) => problems.push(String(e)));
     }
     if (stack.dbName && stack.adminUrl) {
       if (!DB_NAME.test(stack.dbName)) {

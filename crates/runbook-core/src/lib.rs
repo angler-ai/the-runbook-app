@@ -2,6 +2,7 @@
 pub mod directory;
 #[cfg(feature = "docs")]
 pub mod docs;
+pub mod enrollment;
 pub mod identity;
 pub mod inbox;
 pub mod pictures;
@@ -18,6 +19,8 @@ pub mod control;
 pub mod decisions;
 pub mod execution_credentials;
 pub mod publish;
+pub mod publish_proposals;
+pub mod publish_reach;
 pub mod quotas;
 pub mod run_budget;
 pub mod runtime;

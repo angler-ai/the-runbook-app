@@ -33,6 +33,7 @@ export interface RunningServer {
   port: number;
   url: string;
   methods: AuthConfig['methods'];
+  cliLinks: boolean;
   close(): Promise<void>;
 }
 
@@ -97,7 +98,7 @@ export async function startServer(env: Record<string, string | undefined> = proc
   const settings = serverSettings(env);
   let config: AuthConfig | null = null;
   try {
-    config = loadConfig(env, 'server');
+    config = loadConfig(env);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     throw new ConfigError([...error.problems, ...settings.problems]);
@@ -132,7 +133,7 @@ export async function startServer(env: Record<string, string | undefined> = proc
     clientIpHeader: 'x-runbook-client-ip',
     fetch: (input, init) => fetch(input, init),
   };
-  const app = createApp(deps, config.methods.length > 0 ? createAuth(deps) : null);
+  const app = createApp(deps, config.cliLinks || config.methods.length > 0 ? createAuth(deps) : null);
 
   const server: Server = createServer((req, res) => {
     void (async () => {
@@ -159,6 +160,7 @@ export async function startServer(env: Record<string, string | undefined> = proc
     port,
     url: `http://127.0.0.1:${port}`,
     methods: config.methods,
+    cliLinks: config.cliLinks,
     // HOST1: bounded, so SIGTERM from runbook-server (which waits about a
     // second and a half) ends with the pool closed: idle keep-alive
     // connections close at once, busy ones get a moment to finish.
@@ -181,7 +183,7 @@ async function operatorReset(email: string): Promise<void> {
   try {
     let config: AuthConfig | null = null;
     try {
-      config = loadConfig({ ...process.env, RUNBOOK_AUTH_INTERNAL_SECRET: 'operator-reset-no-listener-000000000', RUNBOOK_AUTH_CAN_REGISTER_URL: 'http://127.0.0.1:1/internal/can-register' }, 'server');
+      config = loadConfig({ ...process.env, RUNBOOK_AUTH_INTERNAL_SECRET: 'operator-reset-no-listener-000000000', RUNBOOK_AUTH_CAN_REGISTER_URL: 'http://127.0.0.1:1/internal/can-register' });
     } catch (error) {
       if (!(error instanceof ConfigError)) throw error;
     }
@@ -219,7 +221,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   process.stdout.write(`${JSON.stringify({ event: 'ready', port: running.port, methods: running.methods })}\n`);
-  if (running.methods.length === 0) process.stderr.write('runbook-auth: no sign-in method is configured; /api/auth answers 503 until one is.\n');
+  if (running.methods.length === 0 && !running.cliLinks) process.stderr.write('runbook-auth: no sign-in method is configured; /api/auth answers 503 until one is.\n');
   const stop = () => {
     void running.close().then(() => process.exit(0));
   };

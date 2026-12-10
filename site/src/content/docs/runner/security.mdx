@@ -59,12 +59,10 @@ browser verify the vault’s signed authorization URL against the registered
 vault identity before the browser follows it. CLI connections pin that
 identity in the browser handoff. The core
 receives the authorization callback on a per-credential URL and forwards
-its parameters in an assertion-bound POST. Keep proxy, load balancer and
-Workers logging from recording query strings for
+its parameters in an assertion-bound POST. Keep proxies and load balancers from recording query strings for
 `/v1/runner/oauth/callback/*`. The GKE module disables access logging on the
 shared core ingress backend. Apply equivalent request-log suppression on
-other deployments. Workers invocation logging should stay disabled
-for the API Worker. Callback responses redirect to a clean settings URL with
+other deployments. Callback responses redirect to a clean settings URL with
 `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 The native Compose vault uses private networks to reach the core, Postgres
@@ -73,8 +71,7 @@ credentials and signed assertions and can carry live access tokens between
 the vault and gateway. The Kubernetes sandbox controller can exec into
 sandboxes in its namespace. A core Cloud SQL superuser may reach the runner
 database and see encrypted data and metadata. The KEK remains scoped to the
-vault. Workers cores need a reachable runner endpoint, such as an mTLS
-endpoint or a Cloudflare Tunnel.
+vault.
 
 ## Configuration proposals and multi-factor authentication
 

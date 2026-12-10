@@ -7,8 +7,10 @@
 # checks it against the release's SHA256SUMS and puts `runbook` in
 # ~/.local/bin. Nothing runs as root.
 #
+# Pass --all first to start a single-server installation after installing the CLI.
+#
 # Settings (environment):
-#   RUNBOOK_VERSION      a version such as 0.2.6 (default: the latest release)
+#   RUNBOOK_VERSION      a version such as 0.3.0 (default: the latest release)
 #   RUNBOOK_INSTALL_DIR  where `runbook` goes (default: ~/.local/bin)
 #   RUNBOOK_REPO         owner/name of the GitHub repository
 #                        (default: angler-ai/the-runbook-app)
@@ -22,9 +24,18 @@ set -eu
 repo=${RUNBOOK_REPO:-angler-ai/the-runbook-app}
 dir=${RUNBOOK_INSTALL_DIR:-"$HOME/.local/bin"}
 version=${RUNBOOK_VERSION:-}
+release_version=''
 
 fail() { echo "runbook install: $*" >&2; exit 1; }
 say() { echo "runbook install: $*" >&2; }
+
+all=false
+case ${1:-} in
+  --all) all=true; version=${version:-$release_version}; shift ;;
+  "") ;;
+  *) fail "usage: install.sh [--all SERVER_OPTIONS...]" ;;
+esac
+case $dir in /*) ;; *) dir="$(pwd)/$dir" ;; esac
 
 command -v curl >/dev/null 2>&1 || fail "needs curl"
 command -v tar >/dev/null 2>&1 || fail "needs tar"
@@ -90,5 +101,10 @@ case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "$dir is not on your PATH; add it, for example: export PATH=\"$dir:\$PATH\"" ;;
 esac
+if [ "$all" = true ]; then
+  rm -rf "$tmp"
+  trap - EXIT INT TERM
+  exec "$dir/runbook" server up "$@"
+fi
 say "next: runbook login https://your-server"
 say "then: runbook skill install --therunbook   (adds the agent skill to Claude Code, Codex and Cursor)"

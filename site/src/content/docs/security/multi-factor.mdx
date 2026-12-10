@@ -41,6 +41,8 @@ In the web app, open **Profile** from the account menu, then **Manage security**
    somewhere safe. **Regenerate backup codes** makes ten new ones and voids
    the old ones.
 
+   The command records the reset and queues a security email to the sign-in address.
+
 </Steps>
 
 The same page lists your passkeys with when each was last used, lets you
@@ -165,18 +167,6 @@ change is recorded in the audit log.
    ```sh
    runbook-server admin mfa reset owner@example.com
    ```
-
-   On Cloudflare, run this from `cloudflare/` with a Wrangler login that
-   can access the sign-in Worker's D1 database:
-
-   ```sh
-   npm run mfa:reset -- owner@example.com --operator "Alex Doe"
-   ```
-
-   The script uses `wrangler.auth.prod.jsonc` by default. Pass
-   `--auth-config` if you use a different file. Both editions verify the
-   sign-in address, record the reset and queue a security email. Cloudflare
-   delivers it through the [auth Cron Trigger](/operating/upgrades/#upgrade-to-v011).
 
 </Steps>
 

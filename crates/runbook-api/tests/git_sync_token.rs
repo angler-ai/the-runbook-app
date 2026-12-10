@@ -26,10 +26,7 @@ fn issued(
     String,
     String,
 ) {
-    let mut router = router(true);
-    // The self-hosted edition supports functions; the frozen edition would
-    // answer token creation with 501 instead.
-    router.backends.functions_supported = true;
+    let router = router(true);
     let owner = run(router.backends.seed());
     run(router.backends.directory.commit(DirectoryCommit {
         org_id: org().parse().unwrap(),

@@ -109,7 +109,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         if route.method == "POST" && route.path == "/v1/projects/{p}/executions" {
             // U10: invalid start data shares rerun's code and field errors.
             op["description"] = json!(format!(
-                "{} Inputs or fields that do not satisfy the pinned version's schemas return 422 execution.inputs_invalid with one field error per problem (`path` under `inputs.`/`fields.`, `code` such as data.required, data.type_error, data.enum, data.range or data.unknown_field, and `message`), create nothing and leave the Idempotency-Key unspent, so a corrected retry of the same action may reuse it. Other start failures (an unusable snapshot, concurrency key or vars initialization) return 422 start.invalid. CF13: on the Cloudflare edition each of the new run's first rows is measured; one past what a storage row holds (2,000,000 bytes) is refused with 422 execution.row_too_large and nothing is written (the start record's own bound, request.value_too_large, usually refuses such a start first).",
+                "{} Inputs or fields that do not satisfy the pinned version's schemas return 422 execution.inputs_invalid with one field error per problem (`path` under `inputs.`/`fields.`, `code` such as data.required, data.type_error, data.enum, data.range or data.unknown_field, and `message`), create nothing and leave the Idempotency-Key unspent, so a corrected retry of the same action may reuse it. Other start failures (an unusable snapshot, concurrency key or vars initialization) return 422 start.invalid.",
                 op["description"].as_str().unwrap()
             ));
             op["responses"]["422"] = problem_response(
@@ -119,13 +119,12 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                     "start.invalid",
                     "request.value_too_large",
                     // CF13 review round 1: a first row past one object row.
-                    "execution.row_too_large",
                 ],
             );
         }
         if route.path.ends_with("/rerun") {
             op["description"] = json!(
-                "B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired. CF13: on the Cloudflare edition a new run's first row past one storage row is 422 execution.row_too_large, as for a start."
+                "B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired."
             );
             op["responses"]["422"] = problem_response(
                 "The original's data is invalid for the target version, or retention reduced the original to its summary row, or the new run's start record would pass one row (2,000,000 bytes less 64 KiB, with the target version's defaults: request.value_too_large).",
@@ -134,7 +133,6 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                     "execution.inputs_expired",
                     "request.value_too_large",
                     // CF13 review round 1: a first row past one object row.
-                    "execution.row_too_large",
                 ],
             );
         }

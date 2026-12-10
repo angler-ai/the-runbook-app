@@ -136,6 +136,9 @@ describe('StepSection', () => {
     expect(screen.getByText('metrics-watcher · sonnet')).toBeInTheDocument();
     expect(screen.getByText('Verdict fail')).toBeInTheDocument();
     expect(screen.getByText(/Error rate 3.4% exceeds threshold/)).toBeInTheDocument();
+    const outputs = screen.getByRole('button', { name: 'Outputs (3)' });
+    expect(outputs).toHaveAttribute('aria-expanded', 'false');
+    await user.click(outputs);
     expect(screen.getByText('0.034')).toBeInTheDocument();
     expect(screen.getByText('Check metrics endpoint')).toBeInTheDocument();
     expect(screen.getByText('mem_baseline_123')).toBeInTheDocument();
@@ -229,7 +232,7 @@ describe('UndeliveredNotice', () => {
 });
 
 describe('Untrusted content security (A10)', () => {
-  it('renders script tags, javascript urls, and img tags as literal text without execution elements', () => {
+  it('renders script tags, javascript urls, and img tags as literal text without execution elements', async () => {
     const maliciousSection: StepSectionType = {
       step_run_id: 'sr_xss',
       title: 'XSS Probe',
@@ -258,6 +261,8 @@ describe('Untrusted content security (A10)', () => {
         logLines={['<script>alert("log")</script>', '<img src="x" onerror="alert(2)">']}
       />,
     );
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Outputs (1)' }));
 
     // 1. Literal text appears on screen
     expect(screen.getByText('<script>alert(1)</script>')).toBeInTheDocument();
@@ -302,8 +307,9 @@ describe('Names, not raw user ids (walkthrough #1)', () => {
     logs: { href: '/logs' },
   };
 
-  it('shows the actor and decided_by by name', () => {
+  it('shows the actor and decided_by by name', async () => {
     render(<StepSection section={decided} nameOf={nameOf} />);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Outputs (3)' }));
     expect(screen.getAllByText('Alice Example')).toHaveLength(2);
     expect(screen.queryByText(ALICE)).not.toBeInTheDocument();
     expect(screen.getByText('usr_ is just text here')).toBeInTheDocument();

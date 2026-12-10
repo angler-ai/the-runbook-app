@@ -28,6 +28,36 @@ fn start_args(extra: &[&'static str]) -> Vec<&'static str> {
 }
 
 #[test]
+fn start_with_inputs_falls_back_when_schema_reads_are_forbidden() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![
+        Reply::json(
+            403,
+            json!({"code":"auth.scope_missing","missing_scope":"runbooks:read"}),
+        ),
+        started(),
+    ]);
+    let result = cli(
+        &host,
+        home.path(),
+        &start_args(&["--input", "count=12", "--input", "name=alpha"]),
+        &token(),
+        None,
+    );
+    assert_eq!(result.status.code(), Some(0), "{}", err(&result));
+    let warning = err(&result);
+    assert_eq!(warning.lines().count(), 1, "{warning}");
+    assert!(warning.contains("--input-json") && warning.contains("runbooks:read"));
+    let seen = server.join().unwrap();
+    assert_eq!(line(&seen[1]), "POST /v1/projects/ops/executions");
+    assert_eq!(
+        body_of(&seen[1])["inputs"],
+        json!({"count":12,"name":"alpha"})
+    );
+    assert!(body_of(&seen[1]).get("version").is_none());
+}
+
+#[test]
 fn start_wait_polls_until_terminal_and_exits_3_on_failure() {
     let home = tempfile::tempdir().unwrap();
     let (host, server) = serve(vec![

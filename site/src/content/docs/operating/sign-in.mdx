@@ -5,17 +5,26 @@ sidebar:
   order: 3
 ---
 
-import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside } from '@astrojs/starlight/components';
 
 People sign in with a one-time code sent to their email address, or with
 Google. There are no passwords. Sign-in runs in a small service of its own
 (`auth/`), which the server starts as a child process and proxies under
 `/api/auth/*`, so there is still one origin.
 
-## Turn it on
+## First-owner link
 
-<Tabs syncKey="edition">
-<TabItem label="Docker/Kubernetes">
+A single-server Docker install enables a local one-time link for its first
+owner. On the host, run `runbook server signin-link` to replace the link.
+Open it within 15 minutes and select **Sign in**. The session follows the
+organization's MFA policy, including any factor enrollment or verification.
+
+On another native deployment, set `RUNBOOK_AUTH_CLI_LINKS=true` and configure
+`RUNBOOK_AUTH_SECRET`. An operator with database access can run
+`runbook-server signin-link --owner-email EMAIL` using the active first owner's
+verified email. Configure SMTP if you want emailed sign-in codes or invitations.
+
+## Turn it on
 
 | Variable | |
 | --- | --- |
@@ -27,18 +36,6 @@ Google. There are no passwords. Sign-in runs in a small service of its own
 
 `serve` logs `auth service ready` once sign-in is up, and
 `/.well-known/runbook` lists the enabled methods.
-
-</TabItem>
-<TabItem label="Cloudflare">
-
-The sign-in Worker holds `RUNBOOK_AUTH_SECRET` and the shared
-`RUNBOOK_AUTH_INTERNAL_SECRET` as secrets; email codes go out through
-Cloudflare Email, which needs the Workers Paid plan. Keep the auth
-Worker's one-minute Cron Trigger for queued MFA security emails. See [Quick start on
-Cloudflare](/getting-started/cloudflare/).
-
-</TabItem>
-</Tabs>
 
 Without sign-in, the server still works with tokens: `bootstrap` prints the
 owner's token, and people use tokens they're given.
@@ -106,7 +103,7 @@ or creating tokens need (5 to 60 minutes, 10 by default). See
 An owner resets a member who lost their factors from **Organization
 settings › Members & Invitations › Reset MFA**. The operator resets
 the last owner and anyone who belongs to more than one organization.
-See the [recovery commands for both editions](/security/multi-factor/#if-you-lose-your-factors).
+See the [recovery commands](/security/multi-factor/#if-you-lose-your-factors).
 
 ## Roles
 

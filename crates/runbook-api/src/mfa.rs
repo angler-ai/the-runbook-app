@@ -1,4 +1,4 @@
-//! Session-level MFA policy, common to both editions.
+//! Session-level MFA policy.
 use crate::{
     Credential, Request, ResolvedSession, backends::Backends, directory::match_path,
     problem::Response, session::MfaMethod,
@@ -34,6 +34,18 @@ pub fn sensitive(method: &str, path: &str) -> bool {
         route_policy(method, path),
         Some(crate::routes::Mfa::Sensitive(_))
     )
+}
+
+// These handlers require actual browser proof independent of org sign-in policy.
+fn publish_browser_proof(r: &Request) -> bool {
+    (r.method == "PUT" && match_path("/v1/projects/{p}/publish-policy", &r.path).is_some())
+        || (r.method == "POST"
+            && [
+                "/v1/projects/{p}/publish-proposals/{proposal}/approve",
+                "/v1/projects/{p}/publish-proposals/{proposal}/reject",
+            ]
+            .iter()
+            .any(|path| match_path(path, &r.path).is_some()))
 }
 
 fn decision_step(method: &str, path: &str) -> Option<runbook_model::StepRunId> {
@@ -141,7 +153,7 @@ async fn bearer_gate<B: Backends>(backends: &B, r: &mut Request) -> Option<Respo
         && (r.path == "/v1/tokens"
             || match_path("/v1/orgs/{org}/runner/bootstrap-tokens", &r.path).is_some()
             || match_path("/v1/orgs/{org}/runner/join-tokens", &r.path).is_some());
-    let sensitive = sensitive(&r.method, &r.path);
+    let sensitive = sensitive(&r.method, &r.path) && !publish_browser_proof(r);
     let decision = decision_step(&r.method, &r.path);
     if !mint && !sensitive && decision.is_none() {
         return None;
@@ -340,7 +352,7 @@ pub(crate) async fn gate<B: Backends>(backends: &B, r: &mut Request) -> Option<R
         Ok(now) => now,
         Err(_) => return Some(Response::error(503, "storage.unavailable", &r.request_id)),
     };
-    let sensitive = sensitive(&r.method, &r.path);
+    let sensitive = sensitive(&r.method, &r.path) && !publish_browser_proof(r);
     if session.scopes.is_none() && r.method == "GET" && r.path == MY_SECURITY {
         let mut view = security_view(session, policy, role, now);
         // The session's own sign-in identity: the account its security
@@ -709,11 +721,21 @@ mod tests {
         for (method, path) in [
             ("PUT", "/v1/projects/p/function-policy"),
             ("POST", "/v1/projects/p/function-policy/reconcile-receipts"),
-            ("POST", "/v1/runbooks/rb/publish-review/confirm"),
+            ("PUT", "/v1/projects/p/publish-policy"),
+            ("POST", "/v1/projects/p/publish-proposals/id/approve"),
+            ("POST", "/v1/projects/p/publish-proposals/id/reject"),
             ("POST", "/v1/projects/p/function-receipts/id/resolve"),
         ] {
             assert!(super::sensitive(method, path), "{method} {path}");
         }
+    }
+
+    #[test]
+    fn function_confirm_uses_conditional_mfa() {
+        assert!(matches!(
+            super::route_policy("POST", "/v1/runbooks/rb/publish-review/confirm"),
+            Some(crate::routes::Mfa::Standard(_))
+        ));
     }
 
     #[test]

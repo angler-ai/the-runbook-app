@@ -24,6 +24,7 @@ import {
   stepHeadingId,
   UndeliveredNotice,
 } from '../../ui/execution';
+import { StepOutputDisclosures } from '../../ui/execution/StepOutputs';
 import { EmptyState, ErrorState, Skeleton, SplitPane } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import {
@@ -700,50 +701,52 @@ export function ExecutionDocumentPage({
           )}
         </section>
       ) : null}
-      <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
-        <TabsList aria-label="Run views" className="print:hidden">
-          {RUN_VIEWS.map((value) => (
-            <TabsTrigger key={value} value={value}>
-              {RUN_VIEW_LABELS[value]}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        <TabsContent value="graph">
-          <RunGraphView
-            executionId={executionId}
-            doc={doc}
-            me={me.data}
-            caps={caps}
-            documentAt={documentQuery.dataUpdatedAt}
-            names={names}
-            {...(compiler ? { compiler } : {})}
-            {...(projectSlug ? { projectSlug } : {})}
-            {...(callHref ? { callHref } : {})}
-            onShowDocument={() => setView('document')}
-          />
-        </TabsContent>
-        <TabsContent value="document">
-          <DocumentTab
-            doc={doc}
-            compiler={compiler}
-            names={names}
-            documentAt={documentQuery.dataUpdatedAt}
-          />
-        </TabsContent>
-        <TabsContent value="steps">{stepsView}</TabsContent>
-        <TabsContent value="checklist">
-          <ChecklistTab
-            doc={doc}
-            compiler={compiler}
-            names={names}
-            documentAt={documentQuery.dataUpdatedAt}
-            executionId={executionId}
-            me={me.data}
-            caps={caps}
-            runPaused={header.status === 'paused'}
-          />
-        </TabsContent>
-      </Tabs>
+      <StepOutputDisclosures key={executionId}>
+        <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
+          <TabsList aria-label="Run views" className="print:hidden">
+            {RUN_VIEWS.map((value) => (
+              <TabsTrigger key={value} value={value}>
+                {RUN_VIEW_LABELS[value]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <TabsContent value="graph">
+            <RunGraphView
+              executionId={executionId}
+              doc={doc}
+              me={me.data}
+              caps={caps}
+              documentAt={documentQuery.dataUpdatedAt}
+              names={names}
+              {...(compiler ? { compiler } : {})}
+              {...(projectSlug ? { projectSlug } : {})}
+              {...(callHref ? { callHref } : {})}
+              onShowDocument={() => setView('document')}
+            />
+          </TabsContent>
+          <TabsContent value="document">
+            <DocumentTab
+              doc={doc}
+              compiler={compiler}
+              names={names}
+              documentAt={documentQuery.dataUpdatedAt}
+            />
+          </TabsContent>
+          <TabsContent value="steps">{stepsView}</TabsContent>
+          <TabsContent value="checklist">
+            <ChecklistTab
+              doc={doc}
+              compiler={compiler}
+              names={names}
+              documentAt={documentQuery.dataUpdatedAt}
+              executionId={executionId}
+              me={me.data}
+              caps={caps}
+              runPaused={header.status === 'paused'}
+            />
+          </TabsContent>
+        </Tabs>
+      </StepOutputDisclosures>
     </div>
   );
 }

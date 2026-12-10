@@ -17,8 +17,9 @@ use zeroize::Zeroizing;
 
 mod config;
 mod doctor;
+mod kubernetes;
 mod reads;
-mod secrets;
+pub(crate) mod secrets;
 use config::{CatalogCommand, GroupCommand, McpServerCommand, PolicyCommand, VaultCommand};
 use reads::{BudgetScope, EnvironmentCommand, ProposalCommand, UsageLevel, UsagePeriod};
 
@@ -707,7 +708,7 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                         let expected: Value = serde_json::from_reader(file.take(64 * 1024))
                             .map_err(|_| fail("invalid --expected-config JSON"))?;
                         let binding = destination_binding(&expected).map_err(fail)?;
-                        Some(destination_hash(&expected["type"], &binding))
+                        Some(destination_hash(&expected["type"], &binding).map_err(fail)?)
                     } else {
                         binding_pin
                     };
@@ -968,7 +969,7 @@ fn verify_credential_receipt(
         destination["groups"] = json!("all");
     }
     let binding = destination_binding(&destination).map_err(|_| INVALID)?;
-    let binding_hash = destination_hash(&expected["type"], &binding);
+    let binding_hash = destination_hash(&expected["type"], &binding).map_err(|_| INVALID)?;
     let projects = match &expected["sharing"] {
         Value::Null => json!("none"),
         sharing => sharing["projects"].clone(),
@@ -1067,56 +1068,49 @@ fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
         groups.dedup();
         json!(groups)
     };
-    match kind {
-        // A secret binds like an API key without the header fields: the
-        // gateway substitutes its placeholder anywhere in the request.
+    if config.get("auth_placement").is_some() && kind != "api-key" {
+        return Err(BAD_DESTINATION);
+    }
+    let mut binding = match kind {
         "api-key" | "secret" => {
-            let hosts = match config.get("hosts") {
-                None if kind == "secret" => &[][..],
-                Some(value) => value.as_array().ok_or(BAD_DESTINATION)?.as_slice(),
-                None => return Err(BAD_DESTINATION),
-            };
-            if kind == "api-key" && hosts.is_empty() {
-                return Err(BAD_DESTINATION);
-            }
-            let mut hosts = hosts
-                .iter()
-                .map(|value| {
-                    let normalized = bound_text(value)?.trim().to_lowercase();
-                    Ok(normalized
-                        .strip_suffix('.')
-                        .unwrap_or(&normalized)
-                        .to_owned())
-                })
-                .collect::<Result<Vec<_>, &'static str>>()?;
-            hosts.sort_unstable();
-            hosts.dedup();
-            let method = &config["test"]["method"];
-            let method = if method.is_null() {
-                "GET"
+            let hosts = bound_hosts(config, kind == "secret")?;
+            let mut binding = json!({ "hosts": hosts, "groups": groups });
+            if let Some(placement) = config.get("auth_placement") {
+                if !placement.is_object()
+                    || placement["kind"] != "json_body"
+                    || ["header_name", "header_format", "test"]
+                        .iter()
+                        .any(|field| config.get(field).is_some())
+                {
+                    return Err(BAD_DESTINATION);
+                }
+                binding["auth_placement"] = placement.clone();
+                binding["request_policy"] = bound_policy(config)?.clone();
             } else {
-                bound_text(method)?
-            };
-            if !matches!(method, "GET" | "HEAD") {
-                return Err(BAD_DESTINATION);
+                binding["test"] = bound_test(&config["test"])?;
+                if kind == "api-key" {
+                    binding["header_name"] =
+                        json!(bound_text(&config["header_name"])?.to_lowercase());
+                    binding["header_format"] = json!(bound_text(&config["header_format"])?);
+                }
+                if config.get("request_policy").is_some() {
+                    binding["request_policy"] = bound_policy(config)?.clone();
+                    if kind == "secret" {
+                        binding["header_name"] =
+                            json!(bound_text_or(&config["header_name"], "authorization")?);
+                        binding["header_format"] =
+                            json!(bound_text_or(&config["header_format"], "Bearer {}")?);
+                    }
+                } else if kind == "secret"
+                    && (config.get("header_name").is_some()
+                        || config.get("header_format").is_some())
+                {
+                    return Err(BAD_DESTINATION);
+                }
             }
-            let path = &config["test"]["path"];
-            let path = if path.is_null() {
-                "/"
-            } else {
-                bound_text(path)?
-            };
-            if kind == "secret" {
-                return Ok(json!({
-                    "hosts": hosts, "test": { "method": method, "path": path }, "groups": groups,
-                }));
-            }
-            Ok(json!({
-                "hosts": hosts, "header_name": bound_text(&config["header_name"])?.to_lowercase(),
-                "header_format": bound_text(&config["header_format"])?,
-                "test": { "method": method, "path": path }, "groups": groups,
-            }))
+            Ok(binding)
         }
+        "google-identity" => google_identity_binding(config, groups),
         "model-provider" => {
             let provider = bound_text(&config["provider"])?;
             let (header, format) = match provider {
@@ -1137,7 +1131,133 @@ fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
             "header_format": "Bearer {}", "groups": groups,
         })),
         _ => Err(BAD_DESTINATION),
+    }?;
+    if let Some(source) = config.get("secret_source") {
+        if !matches!(kind, "api-key" | "secret" | "model-provider" | "mcp-bearer") {
+            return Err(BAD_DESTINATION);
+        }
+        binding["secret_source"] = bound_secret_source(source)?;
     }
+    Ok(binding)
+}
+
+fn bound_hosts(config: &Value, allow_empty: bool) -> Result<Vec<String>, &'static str> {
+    let hosts = match config.get("hosts") {
+        None if allow_empty => return Ok(Vec::new()),
+        Some(value) => value.as_array().ok_or(BAD_DESTINATION)?,
+        None => return Err(BAD_DESTINATION),
+    };
+    if !allow_empty && hosts.is_empty() {
+        return Err(BAD_DESTINATION);
+    }
+    let mut hosts = hosts
+        .iter()
+        .map(|value| {
+            let normalized = bound_text(value)?.trim().to_lowercase();
+            Ok(normalized
+                .strip_suffix('.')
+                .unwrap_or(&normalized)
+                .to_owned())
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
+    hosts.sort_unstable();
+    hosts.dedup();
+    Ok(hosts)
+}
+
+fn bound_text_or<'a>(value: &'a Value, default: &'a str) -> Result<&'a str, &'static str> {
+    if value.is_null() {
+        Ok(default)
+    } else {
+        bound_text(value)
+    }
+}
+
+fn bound_test(test: &Value) -> Result<Value, &'static str> {
+    let method = bound_text_or(&test["method"], "GET")?;
+    if !matches!(method, "GET" | "HEAD") {
+        return Err(BAD_DESTINATION);
+    }
+    Ok(json!({ "method": method, "path": bound_text_or(&test["path"], "/")? }))
+}
+
+// The vault validates the policy and includes the complete object in the binding.
+fn bound_policy(config: &Value) -> Result<&Value, &'static str> {
+    let policy = &config["request_policy"];
+    if !policy.is_object() {
+        return Err(BAD_DESTINATION);
+    }
+    Ok(policy)
+}
+
+fn bound_secret_source(source: &Value) -> Result<Value, &'static str> {
+    if !source.as_object().is_some_and(|source| source.len() == 3)
+        || source["type"] != "gcp-secret-manager"
+    {
+        return Err(BAD_DESTINATION);
+    }
+    let resource = bound_text(&source["resource"])?;
+    let version = match &source["version"] {
+        Value::Number(number) => {
+            let number = number.as_f64().ok_or(BAD_DESTINATION)?;
+            if number.fract() != 0.0 || !(1.0..=9_007_199_254_740_991.0).contains(&number) {
+                return Err(BAD_DESTINATION);
+            }
+            format!("{number:.0}")
+        }
+        value => bound_text(value)?.to_owned(),
+    };
+    if version != "latest"
+        && (version.len() > 19
+            || version.starts_with('0')
+            || !version.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(BAD_DESTINATION);
+    }
+    Ok(json!({ "type": "gcp-secret-manager", "resource": resource, "version": version }))
+}
+
+fn google_identity_binding(config: &Value, groups: Value) -> Result<Value, &'static str> {
+    let mode = bound_text(&config["mode"])?;
+    let mut binding = json!({
+        "type": "google-identity",
+        "mode": mode,
+        "service_account": bound_text(&config["service_account"])?,
+        "header_name": "authorization",
+        "header_format": "Bearer {}",
+        "groups": groups,
+    });
+    match mode {
+        "access_token" => {
+            let mut scopes = config["scopes"]
+                .as_array()
+                .ok_or(BAD_DESTINATION)?
+                .iter()
+                .map(bound_text)
+                .collect::<Result<Vec<_>, _>>()?;
+            scopes.sort_unstable();
+            binding["scopes"] = json!(scopes);
+        }
+        "id_token" => binding["audience"] = json!(bound_text(&config["audience"])?),
+        _ => return Err(BAD_DESTINATION),
+    }
+    if let Some(url) = config.get("url") {
+        if mode != "id_token"
+            || ["hosts", "test", "request_policy"]
+                .iter()
+                .any(|field| config.get(field).is_some())
+        {
+            return Err(BAD_DESTINATION);
+        }
+        binding["url"] = json!(bound_endpoint(url, false)?);
+    } else {
+        binding["hosts"] = json!(bound_hosts(config, false)?);
+        binding["request_policy"] = bound_policy(config)?.clone();
+        if let Some(test) = config.get("test") {
+            binding["test"] = bound_test(test)?;
+        }
+    }
+    Ok(binding)
 }
 
 fn oauth_url(value: &Value) -> Result<&str, &'static str> {
@@ -1224,7 +1344,7 @@ fn oauth_discovery(api: &ApiClient, install: &str, id: &str) -> Exit<Value> {
     )?;
     let metadata = json!({ "type": "mcp-oauth", "config": candidate["config"], "groups": candidate["groups"] });
     let binding = destination_binding(&metadata).map_err(fail)?;
-    candidate["binding_hash"] = json!(destination_hash(&metadata["type"], &binding));
+    candidate["binding_hash"] = json!(destination_hash(&metadata["type"], &binding).map_err(fail)?);
     Ok(candidate)
 }
 
@@ -1241,7 +1361,7 @@ fn oauth_connect(
         return Err(fail("discover and confirm the OAuth endpoints first"));
     }
     let binding = destination_binding(&credential).map_err(fail)?;
-    let digest = destination_hash(&credential["type"], &binding);
+    let digest = destination_hash(&credential["type"], &binding).map_err(fail)?;
     if pin.is_some_and(|pin| pin != digest) {
         return Err(fail("OAuth destination does not match --binding-pin"));
     }
@@ -1358,20 +1478,50 @@ fn verified_authorization<'a>(
     Ok(url)
 }
 
-fn destination_hash(kind: &Value, binding: &Value) -> String {
-    // All object member names in a binding are ASCII. Serialize in JCS
-    // order even when another workspace crate enables preserve_order.
-    fn sort_members(value: &mut Value) {
-        if let Value::Object(object) = value {
-            object.sort_keys();
-            for value in object.values_mut() {
-                sort_members(value);
+fn destination_hash(kind: &Value, binding: &Value) -> Result<String, &'static str> {
+    // Match RFC 8785: UTF-16 member order and ECMAScript number formatting.
+    // Request policies can contain arbitrary JSON objects in body templates.
+    fn write_canonical(value: &Value, output: &mut String) -> Result<(), &'static str> {
+        match value {
+            Value::Object(object) => {
+                let mut members = object.iter().collect::<Vec<_>>();
+                members
+                    .sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
+                output.push('{');
+                for (index, (key, value)) in members.into_iter().enumerate() {
+                    if index > 0 {
+                        output.push(',');
+                    }
+                    output.push_str(&json!(key).to_string());
+                    output.push(':');
+                    write_canonical(value, output)?;
+                }
+                output.push('}');
             }
+            Value::Array(values) => {
+                output.push('[');
+                for (index, value) in values.iter().enumerate() {
+                    if index > 0 {
+                        output.push(',');
+                    }
+                    write_canonical(value, output)?;
+                }
+                output.push(']');
+            }
+            Value::Number(number) => {
+                let number = number
+                    .as_f64()
+                    .filter(|number| number.is_finite())
+                    .ok_or(BAD_DESTINATION)?;
+                output.push_str(ryu_js::Buffer::new().format_finite(number));
+            }
+            _ => output.push_str(&value.to_string()),
         }
+        Ok(())
     }
-    let mut document = json!({ "binding": binding, "type": kind });
-    sort_members(&mut document);
-    B64.encode(Sha256::digest(document.to_string()))
+    let mut document = String::new();
+    write_canonical(&json!({ "binding": binding, "type": kind }), &mut document)?;
+    Ok(B64.encode(Sha256::digest(document)))
 }
 
 struct CredentialSetInput<'a> {
@@ -1404,7 +1554,7 @@ fn set_credential(
     let path = format!("credentials/{credential}");
     let metadata = proxy(api, install, "GET", &path, None)?;
     let destination = destination_binding(&metadata).map_err(fail)?;
-    let binding_hash = destination_hash(&metadata["type"], &destination);
+    let binding_hash = destination_hash(&metadata["type"], &destination).map_err(fail)?;
     if binding_pin.is_some_and(|pin| pin != binding_hash) {
         return Err(fail("credential destination does not match --binding-pin"));
     }
@@ -1525,7 +1675,7 @@ mod tests {
             "name": "new", "type": "mcp-bearer", "groups": "all", "config": {"url": "https://mcp.example"}
         });
         let binding_hash =
-            destination_hash(&expected["type"], &destination_binding(&expected).unwrap());
+            destination_hash(&expected["type"], &destination_binding(&expected).unwrap()).unwrap();
         let mut signed = Vec::new();
         for field in [
             "runbook-runner/credential-create/v1",
@@ -1557,7 +1707,7 @@ mod tests {
             let binding = destination_binding(&fixture).unwrap();
             assert_eq!(binding, fixture["binding"]);
             assert_eq!(
-                destination_hash(&fixture["type"], &binding),
+                destination_hash(&fixture["type"], &binding).unwrap(),
                 fixture["hash"]
             );
         }

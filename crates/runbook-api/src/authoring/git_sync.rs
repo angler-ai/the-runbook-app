@@ -37,7 +37,7 @@ pub(crate) fn handles(r: &Request) -> bool {
         && crate::directory::match_path(PUSH, &r.path).is_some()
     {
         return r.body.get("dependencies").is_some()
-            || crate::function_edition::sync_uses_functions(&r.body);
+            || crate::authoring::functions::sync_uses_functions(&r.body);
     }
     recognizes_new(&r.path)
         || [PUSH, DETACH]
@@ -54,7 +54,6 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
     /// Native Git requests may resolve function pins against authenticated
     /// heartbeat facts. Storage repeats the eligibility checks at promotion.
     pub fn with_function_registry(mut self, registry: RunnerStatusView) -> Self {
-        self.functions_supported = true;
         self.function_registry = Some(registry);
         self
     }
@@ -133,15 +132,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             project_id: project.clone(),
         });
         let function_planning = if path == PUSH
-            && (crate::function_edition::sync_uses_functions(&r.body)
-                || self.functions_supported && r.body.get("dependencies").is_some())
+            && (crate::authoring::functions::sync_uses_functions(&r.body)
+                || r.body.get("dependencies").is_some())
         {
-            if !self.functions_supported {
-                return Err(crate::function_edition::unsupported(
-                    &r.request_id,
-                    "Function steps and Git dependency uploads",
-                ));
-            }
             let b: SyncRequest = parse(r, &r.body)?;
             git_dependencies::prepare(r, &b, r.body.get("dependencies"), &store, &principal, now)
                 .await?
@@ -452,14 +445,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                 slug: Some(record.slug.clone()),
             },
         )?;
-        let uses_functions = crate::function_edition::source_uses_functions(&source);
+        let uses_functions = crate::authoring::functions::source_uses_functions(&source);
         if uses_functions || !request.dependencies.is_empty() {
-            if !self.functions_supported {
-                return Err(crate::function_edition::unsupported(
-                    &r.request_id,
-                    "Function steps and Git proposal attachments",
-                ));
-            }
             let path = git_base
                 .as_ref()
                 .map(|base| base.path.clone())

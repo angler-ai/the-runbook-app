@@ -39,6 +39,16 @@ If the coordinator restarts, sessions keep running at Anthropic. Another coordin
 
 ## Set up the Claude API platform
 
+For a [single-server Docker installation](/getting-started/docker/), the
+coordinator is already enrolled in Claude API mode. After verifying the vault
+fingerprint, begin with **Add the API key** below. Store the dedicated Claude
+Console workspace key in a Runbook-vault credential bound to the Anthropic
+group without project sharing. Share the provider and its profile with the
+default project, then use a small agent cost cap to try a step in Claude's
+managed sandbox.
+
+
+
 You need an installation with the [runner enrolled](/runner/setup/), the organization owner role for the first two steps, and a Claude Console workspace with an API key.
 
 1. **Run the coordinator.** On Docker, start the `anthropic` Compose profile. On GKE, set `runner_anthropic` in Terraform. See [Add the Anthropic Runner](/runner/setup/#add-the-anthropic-runner) and [Run the Anthropic Runner on GKE](/runner/gke/#run-the-anthropic-runner-on-gke).
@@ -333,6 +343,8 @@ With `runner_google_api_dns = "vpc"`, the module adds a record for `claude.googl
 | `environment.invalid` naming `environment_key_credential_id` | The credential can't be an environment key: it is shared with a project, has model delivery, or a provider, agent or MCP server uses it. Paste a new key in the environment's panel. |
 | `anthropic.environment_unsupported` | The environment has a custom image or setup script and uses the cloud sandbox. Switch it to self-hosted. |
 | `anthropic.environment_unavailable` | The agent has no environment. Choose one in the agent's configuration. |
+| Step fails with `agent.model_not_allowed` | The model expression returned a profile outside the allowed list. See [model selection failures](/runner/agents/#model-selection-failures). |
+| Step fails with `agent.model_evaluation_failed` | The model expression could not be evaluated. See [model selection failures](/runner/agents/#model-selection-failures). |
 | Step fails with `max_cost_unset` | Set `max_cost_usd` on the agent or the step. |
 | Step fails with `budget_reached` | The session used its whole budget. Raise the step's cost cap. |
 | The environment's panel asks for a key for a new `env_` ID | Anthropic archived the environment and Runbook replaced it. Generate a key for the new ID. |

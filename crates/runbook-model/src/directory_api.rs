@@ -4,7 +4,6 @@ use crate::*;
 pub struct DiscoveryView {
     pub api_base_url: String,
     pub auth_base_url: String,
-    pub edition: String,
     pub minimum_cli_version: String,
     /// Sign-in methods and the device endpoint (D48); defaulted so older
     /// discovery documents still decode.
@@ -31,6 +30,8 @@ pub struct ApiLimits {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MetaView {
+    /// Compatibility field for older clients. Always `self_hosted`.
+    #[schemars(extend("deprecated" = true))]
     pub edition: String,
     /// UPD1: the release this server runs (the workspace version; the
     /// number `runbook-server --version` and `runbook --version` print).
@@ -40,9 +41,7 @@ pub struct MetaView {
     /// Runner API compatibility advertised by this core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_contract_version: Option<u32>,
-    /// UPD1: the storage schema it runs on, by store: on the native server
-    /// `postgres` (the applied migration number), on Workers the heads of
-    /// `d1`, `execution_do`, `org_do` and `webhook_do` its code applies.
+    /// UPD1: the PostgreSQL schema version, keyed by `postgres`.
     #[serde(default)]
     pub schema: BTreeMap<String, u64>,
     pub capabilities: BTreeMap<String, bool>,
@@ -55,15 +54,6 @@ pub struct MetaView {
     /// Root trace sampling ratio for browser API calls (decimal from 0 to 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_sample_ratio: Option<String>,
-}
-impl MetaView {
-    /// Whether the deployment offers the PostgreSQL function feature set.
-    pub fn supports_functions(&self) -> bool {
-        self.capabilities
-            .get(crate::function::FUNCTIONS_CAPABILITY)
-            .copied()
-            .unwrap_or(false)
-    }
 }
 /// UI-1: accent colours per theme, from the server's configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

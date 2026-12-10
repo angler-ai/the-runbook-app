@@ -1,6 +1,6 @@
 // Better Auth's tables on Postgres (server.ts), in their own `auth` schema. Rust
 // never reads or writes this schema (D43, B2.1); the Rust side learns about
-// sessions only through POST /internal/session. Same shape as ./sqlite.ts.
+// sessions only through POST /internal/session.
 import { relations } from 'drizzle-orm';
 import { bigint, boolean, index, integer, jsonb, pgSchema, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
@@ -32,6 +32,7 @@ export const session = authSchema.table(
     userAgent: text('user_agent'),
     mfaVerifiedAt: at('mfa_verified_at'),
     mfaMethod: text('mfa_method'),
+    publicationSessionId: text('publication_session_id'),
     mfaGeneration: integer('mfa_generation').default(-1).notNull(),
     userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
   },

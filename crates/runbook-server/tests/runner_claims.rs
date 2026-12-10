@@ -43,14 +43,18 @@ struct Run {
 }
 /// A registered runner with one ready agent step.
 async fn setup(f: &Fixture) -> Run {
+    setup_model(f, "deep", json!({})).await
+}
+
+async fn setup_model(f: &Fixture, model: &str, inputs: Value) -> Run {
     let reg = f.register_runner(URL).await;
     f.allow_project(&reg).await;
     sync(f, &reg, agent(f, &reg, "v1", 1.0)).await;
     let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
         "metadata":{"id":"checks","title":"Checks"},
-        "spec":{"steps":[{"id":"check","title":"Check","actor":"agent",
+        "spec":{"inputs":inputs,"steps":[{"id":"check","title":"Check","actor":"agent",
             "connections":["datadog-readonly"],
-            "agent":{"name":"deploy-checker","model":"deep","max_cost_usd":0.5}}]}});
+            "agent":{"name":"deploy-checker","model":model,"max_cost_usd":0.5}}]}});
     let published = f.publish(&f.token, &source.to_string()).await;
     assert_eq!(published.status, 201, "{}", published.body);
     let exe = f
@@ -204,6 +208,74 @@ async fn grant_exp_equals_lease_deadline() {
         assert_eq!(claims.sub, run.check);
         assert_eq!(claims.group_id, run.reg.group);
         assert_eq!(claims.project_id, f.project.as_str());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn model_expression_is_recorded_and_fenced_by_the_capability() {
+    with_fixture(async |f| {
+        let run = setup_model(
+            f,
+            "${{ inputs.profile }}",
+            json!({"profile": {"type": "enum", "options": ["fast", "deep"], "default": "fast"}}),
+        )
+        .await;
+        assert!(step(f, &run, "check").await["runner"]["model"].is_null());
+        let claimed = claim(f, &run.reg.claim, &run.check).await;
+        assert_eq!(claimed.status, 200, "{}", claimed.body);
+        let issued = grant(f, &run, &run.check, &claimed.body, json!({})).await;
+        assert_eq!(issued.status, 200, "{}", issued.body);
+        let claims: GrantClaims = verify(
+            &jwks(f).await,
+            issued.body["grant"].as_str().unwrap(),
+            GRANT_TYP,
+            now_ms() / 1000,
+        )
+        .unwrap();
+        assert_eq!(claims.model_profile.as_deref(), Some("fast"));
+        assert_eq!(step(f, &run, "check").await["runner"]["model"], "fast");
+        let detail = f
+            .call(
+                "GET",
+                &format!("/v1/step-runs/{}", run.check),
+                &run.reg.claim,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(detail.status, 200, "{}", detail.body);
+        assert_eq!(detail.body["runner_limits"]["model"], "fast");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn disallowed_model_expression_fails_the_step_without_issuing_a_claim() {
+    with_fixture(async |f| {
+        let run = setup_model(
+            f,
+            "${{ inputs.profile }}",
+            json!({"profile": {"type": "string", "default": "unsupported"}}),
+        )
+        .await;
+        let claimed = claim(f, &run.reg.claim, &run.check).await;
+        assert_eq!(
+            claimed.code(),
+            "agent.model_not_allowed",
+            "{}",
+            claimed.body
+        );
+        let view = step(f, &run, "check").await;
+        assert_eq!(view["status"], "failed");
+        let summary = view["summary"].as_str().unwrap();
+        assert!(summary.contains("agent.model_not_allowed"), "{summary}");
+        assert!(
+            summary.contains("unsupported") && summary.contains("fast, deep"),
+            "{summary}"
+        );
+        assert!(view["runner"]["model"].is_null());
     })
     .await;
 }
@@ -848,9 +920,26 @@ async fn receipt_gateway(
     .unwrap()
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires DATABASE_URL and a trusted Node 26 validator (RUNBOOK_FUNCTION_NODE26)"]
-async fn function_publish_review_requires_current_runtime_and_environment_pins() {
+fn function_publish_review_requires_current_runtime_and_environment_pins() {
+    // This fixture calls the same router on its own thread for browser
+    // requests. Give it the stack used by the server's request executor.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(function_publish_review_scenario());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn function_publish_review_scenario() {
     use runbook_api::{Credential, Request, ResolvedSession, router::Router};
     use runbook_core::{
         auth_links::{AuthLinkStore, LinkRequest},
@@ -868,7 +957,7 @@ async fn function_publish_review_requires_current_runtime_and_environment_pins()
         );
         return;
     };
-    let release = std::process::Command::new(node)
+    let release = std::process::Command::new(&node)
         .arg("--version")
         .output()
         .unwrap();
@@ -893,8 +982,46 @@ async fn function_publish_review_requires_current_runtime_and_environment_pins()
             auth_user_id:"author".into(), verified_email:email.into(), user_id:f.user.clone(),
             name:"Author".into(), invitation:None, now_ms:now_ms(),
         }).await.unwrap();
+        // The owned database also hosts the real auth service. Test grant
+        // liveness here and exercise actual OAuth refresh in the auth suite.
+        let database: String = f.sql().await.client().query_one("SELECT current_database()", &[]).await.unwrap().get(0);
+        assert!(database.starts_with("rb_test_"));
+        let db_url = std::env::var("DATABASE_URL").unwrap();
+        let (base, query) = db_url.split_once('?').map_or((db_url.as_str(), String::new()), |(base, query)| (base, format!("?{query}")));
+        let (base, _) = base.rsplit_once('/').unwrap();
+        let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../auth/dist/server.mjs");
+        let capture = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{database}-auth-codes"));
+        let mut auth_config = runbook_server::config::AuthConfig::new(vec![
+            node.to_string_lossy().into_owned(), bundle.to_string_lossy().into_owned(),
+        ]);
+        auth_config.child_env = vec![
+            ("DATABASE_URL".into(), format!("{base}/{database}{query}")),
+            ("RUNBOOK_AUTH_SECRET".into(), "test-only-auth-secret-long-enough-for-the-service".into()),
+            ("RUNBOOK_AUTH_METHODS".into(), "email".into()),
+            ("RUNBOOK_AUTH_EMAIL_TRANSPORT".into(), "capture".into()),
+            ("RUNBOOK_AUTH_CAPTURE_FILE".into(), capture.display().to_string()),
+        ];
+        let origin = "http://127.0.0.1:1";
+        let child = runbook_server::auth_child::AuthChild::start(&auth_config, origin, origin).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !child.ready() {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }).await.expect("test auth service became ready");
+        let auth_session = runbook_server::session::Sessions::new(child, auth_config, origin);
+        let auth_db = f.sql().await;
+        auth_db.client().execute(r#"INSERT INTO auth."user"(id,name,email,email_verified) VALUES ('author','Author',$1,true)"#,
+            &[&email]).await.unwrap();
+        auth_db.client().batch_execute(
+            r#"INSERT INTO auth.oauth_client(id,client_id,redirect_uris) VALUES ('client','client','{}');
+             INSERT INTO auth.oauth_consent(id,client_id,user_id,scopes,created_at,updated_at)
+                VALUES ('fixture-consent','client','author','{runbooks:publish}', now(), now());
+             INSERT INTO auth.oauth_access_token(id,client_id,user_id,scopes,expires_at)
+                VALUES ('fixture-access-942','client','author','{runbooks:publish}', now()-interval '1 hour');"#
+        ).await.unwrap();
+        drop(auth_db);
         let router = Router::new(
-            PostgresBackends::new(&f.config, std::sync::Arc::new(tokio::sync::Semaphore::new(1)), None),
+            PostgresBackends::new(&f.config, std::sync::Arc::new(tokio::sync::Semaphore::new(1)), Some(auth_session)),
             router_config(&f.config),
         );
         sync(f, &reg, agent(f, &reg, "v1", 1.0)).await;
@@ -960,7 +1087,8 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             });
             let response = f.call("POST", &format!("/v1/runner-installs/{}/heartbeat",reg.install), &reg.directory,
                 json!({"groups":[],"runners":[{"id":reg.runner,"status":"ready","capacity":1,"running":0,
-                    "functions":{"protocol_version":1,"environments":environments,"catalog":[{"pin":pin,"name":"tools","status":catalog_status}],
+                    "functions":{"protocol_version":1,"environments":environments,"catalog":[{"pin":pin,"name":"tools","status":catalog_status,
+                        "default":status == "deprecated","removal_at":(status == "deprecated").then_some("2028-01-01")}],
                         "bindings":{(f.project.as_str()):{"inspect":binding("credential-inspect", "d", "read"),
                             "mutate":if status == "narrowed" { binding("credential-mutate", "f", "read") }
                                 else { json!({"pin":{"connection_id":"credential-mutate","fingerprint":binding_hash,
@@ -977,37 +1105,309 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         assert!(retired.body["review_token"].is_null());
         assert!(retired.body["blockers"].as_array().unwrap().iter().all(|blocker| blocker["code"] == "spec.function_image_retired"));
 
-        let confirm_with = async |token: &Value, n:i64| {
+        let other_browser_user = f.member("Second administrator", Some("admin")).await;
+        let other_email = "other-function-review@example.test";
+        let revision = directory.snapshot(&f.org).await.unwrap().revision;
+        directory.commit(DirectoryCommit {
+            org_id: f.org.clone(), expected_revision: revision,
+            mutations: vec![DirectoryMutation::BindVerifiedEmail {
+                user_id: other_browser_user.clone(), email: other_email.into(),
+            }],
+        }).await.unwrap();
+        directory.link_identity(&f.org, LinkRequest {
+            user_id: other_browser_user, auth_user_id: "other-reviewer".into(),
+            verified_email: other_email.into(), name: "Second administrator".into(),
+            invitation: None, now_ms: now_ms(),
+        }).await.unwrap();
+        let browser = async |method: &str, path: &str, body: Value, fresh: bool, n:i64| {
             router.handle(Request {
-                method:"POST".into(), path:confirm.clone(), query:Default::default(),
+                method:method.into(), path:path.into(), query:Default::default(),
                 credential:Some(Credential::Session(ResolvedSession {
-                    auth_user_id:"author".into(), email:email.into(), email_verified:true, name:None,
-                    picture_url:None, session_id:"function-review-session".into(), expires_at_ms:now_ms()+60_000,
-                    mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false), principal:None, scopes:None,
+                    auth_user_id:if n == 929 { "other-reviewer" } else { "author" }.into(),
+                    email:if n == 929 { other_email } else { email }.into(), email_verified:true, name:None,
+                    picture_url:None, session_id:if fresh { "function-review-rotated" } else { "function-review-session" }.into(),
+                    publication_session_id: fresh.then(|| "function-review-session".into()), expires_at_ms:now_ms()+60_000,
+                    mfa_verified_at:fresh.then(now_ms),
+                    mfa_method:fresh.then_some(runbook_api::session::MfaMethod::Passkey),
+                    mfa_enrolled:Some(fresh || n == 928), principal:None, scopes:None,
                 })),
-                idempotency_key:Some(format!("confirm-{n}")), body:json!({"review_token":token}),
-                request_id:format!("req_{n:026}"), new_id:format!("{n:026}"), if_match:Some(etag.clone()),
+                idempotency_key:Some(format!("confirm-{n}")), body,
+                request_id:format!("req_{n:026}"), new_id:format!("{n:026}"),
+                if_match:Some(if method == "PUT" { "\"publish-policy-0\"".into() } else { etag.clone() }),
                 client_ip:None,
             }).await
         };
+        let browser_review = async || browser("POST", &prepare, json!({}), false, 919).await;
+        let confirm_with = async |token: &Value, n:i64| {
+            browser("POST", &confirm, json!({"review_token":token}), false, n).await
+        };
         beat(1,"a","available").await;
-        let reviewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        let reviewed = browser_review().await;
         assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
+        let same_family = confirm_with(&reviewed.body["review_token"], 929).await;
+        assert_eq!(same_family.body["code"], "function.review_stale", "{}", same_family.body);
+        beat(1,"a","retired").await;
+        let mfa_before_admission = confirm_with(&reviewed.body["review_token"], 928).await;
+        assert_eq!(mfa_before_admission.body["code"], "auth.mfa_step_up", "{}", mfa_before_admission.body);
         beat(1,"b","available").await;
         let stale = confirm_with(&reviewed.body["review_token"], 920).await;
         assert_eq!((stale.status,stale.body["code"].as_str()), (409,Some("function.review_stale")));
 
-        let reviewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        let reviewed = browser_review().await;
         assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
         beat(2,"b","available").await;
         let stale = confirm_with(&reviewed.body["review_token"], 921).await;
         assert_eq!((stale.status,stale.body["code"].as_str()), (409,Some("function.review_stale")));
 
-        let reviewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        use runbook_core::credentials::{ActorKind, CredentialPrincipal, CredentialRecord, CredentialStore,
+            Scope, TokenKind, encode_secret, secret_hash};
+        use runbook_model::ProjectRole;
+        let agent_pat = f.pat(&f.user, ActorKind::Agent, &[Scope::RunbooksPublish]).await;
+        let other_pat = f.pat(&f.user, ActorKind::Human, &[Scope::RunbooksPublish]).await;
+        let read_only = f.pat(&f.user, ActorKind::Human, &[Scope::RunbooksRead]).await;
+        let inbox = format!("/v1/projects/{}/publish-proposals", f.project);
+        let headless_review = async |pat: &str| {
+            f.request("POST", &prepare, Some(pat), &[("if-match", &etag)], json!({})).await
+        };
+        let headless_confirm = async |pat: &str, token: &Value, key: &str| {
+            f.request("POST", &confirm, Some(pat), &[("if-match", &etag), ("idempotency-key", key)],
+                json!({"review_token":token})).await
+        };
+        let denied = headless_review(&read_only).await;
+        assert_eq!((denied.status, denied.code()), (403, "auth.scope_missing"));
+        let editor = f.member("Editor", Some("editor")).await;
+        let editor_pat = f.pat(&editor, ActorKind::Human, &[Scope::RunbooksPublish]).await;
+        let denied = headless_review(&editor_pat).await;
+        assert_eq!((denied.status, denied.code()), (403, "function.publish_forbidden"));
+        let agent_review = headless_review(&agent_pat).await;
+        assert_eq!(agent_review.body["classification"], "destructive");
+        assert_eq!(agent_review.body["disposition"], "proposal");
+        let seal = &agent_review.body["review_token"];
+        assert_eq!(confirm_with(seal, 930).await.body["code"], "function.review_stale");
+        assert_eq!(headless_confirm(&other_pat, seal, "wrong-credential").await.code(), "function.review_stale");
+        use runbook_core::notify::NotifyStore;
+        runbook_store_postgres::PostgresNotify::new(f.config.database.clone())
+            .save_slack_settings(&TenantScope {org_id:f.org.clone(),project_id:f.project.clone()},
+                Some(runbook_core::slack::SlackTarget::Channel("C12345678".into()).stored()), None).await.unwrap();
+        let proposed = headless_confirm(&agent_pat, seal, "proposal-key").await;
+        assert_eq!(proposed.status, 202, "{}", proposed.body);
+        let proposal_id = proposed.body["proposal_id"].as_str().unwrap();
+        assert_eq!(proposed.body["review_url"], format!("https://runbooks.example/p/{}/publish-proposals/{proposal_id}", f.project));
+        assert_eq!(headless_confirm(&agent_pat, seal, "proposal-key-2").await.body, proposed.body);
+        use runbook_store_postgres::publish_proposals::{claim_slack, finish_slack, prune_reviews};
+        let path = format!("{inbox}/{proposal_id}");
+        for attempt in 1..=3 {
+            let mut intents = claim_slack(&store, 10).await.unwrap();
+            assert_eq!(intents.len(), 1);
+            let claim = intents.pop().unwrap();
+            assert_eq!(claim.attempt, attempt);
+            assert_eq!(claim.intent.review_url, proposed.body["review_url"].as_str().unwrap());
+            let notification = serde_json::to_value(&claim.intent).unwrap();
+            assert_eq!(notification["runbook"], "native-function");
+            assert!(notification.get("review").is_none() && notification.get("credential").is_none());
+            assert!(claim_slack(&store, 10).await.unwrap().is_empty(), "leased attempt");
+            finish_slack(&store, &claim, false).await.unwrap();
+            assert!(claim_slack(&store, 10).await.unwrap().is_empty(), "backoff or exhausted");
+            f.sql().await.client().execute(
+                "UPDATE runbook.publish_slack_intent SET next_attempt_at_ms=0 WHERE proposal_id=$1",
+                &[&proposal_id],
+            ).await.unwrap();
+        }
+        assert!(claim_slack(&store, 10).await.unwrap().is_empty(), "bounded attempts");
+        let own = f.call("GET", &path, &agent_pat, Value::Null).await;
+        assert_eq!(own.status, 200, "{}", own.body);
+        assert_eq!(own.body["status"], "open");
+        assert_eq!(own.body["slack_notification_failed"], true);
+        assert_eq!(f.call("GET", &path, &other_pat, Value::Null).await.status, 404);
+        let approve = format!("{path}/approve");
+        let approval = json!({"review_digest":own.body["review_digest"]});
+        assert_eq!(browser("POST", &approve, approval.clone(), false, 931).await.body["code"], "auth.mfa_step_up");
+        assert_eq!(f.call("POST", &approve, &other_pat, approval.clone()).await.code(), "auth.browser_session_required");
+
+        let withdraw = format!("{path}/withdraw");
+        assert_eq!(f.call("POST", &withdraw, &other_pat, Value::Null).await.status, 404);
+        let other_project = runbook_core::directory::ProjectRecord {
+            id: "prj_00000000000000000000000999".parse().unwrap(),
+            org_id: f.org.clone(), slug: "other-project".into(), title: "Other project".into(),
+        };
+        let directory = runbook_store_postgres::PostgresDirectory::new(f.config.database.clone());
+        directory.commit(DirectoryCommit {
+            org_id: f.org.clone(), expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+            mutations: vec![DirectoryMutation::CreateProject(other_project.clone())],
+        }).await.unwrap();
+        let foreign = format!("/v1/projects/{}/publish-proposals/{proposal_id}/withdraw", other_project.id);
+        assert_eq!(f.call("POST", &foreign, &agent_pat, Value::Null).await.status, 404);
+        let withdrawn = f.call("POST", &withdraw, &agent_pat, Value::Null).await;
+        assert_eq!(withdrawn.body, json!({"status":"withdrawn"}));
+        assert_eq!(f.call("POST", &withdraw, &agent_pat, Value::Null).await.body, withdrawn.body);
+        assert_eq!(f.call("GET", &path, &agent_pat, Value::Null).await.body["status"], "withdrawn");
+        let superseded = headless_confirm(&agent_pat, seal, "to-be-superseded").await;
+        assert_eq!(superseded.status, 202, "{}", superseded.body);
+        let superseded_id = superseded.body["proposal_id"].as_str().unwrap();
+        let sent = claim_slack(&store, 10).await.unwrap().pop().unwrap();
+        assert_eq!(sent.proposal_id, superseded_id);
+        finish_slack(&store, &sent, true).await.unwrap();
+        let remaining: i64 = f.sql().await.client().query_one(
+            "SELECT count(*) FROM runbook.publish_slack_intent WHERE proposal_id=$1",
+            &[&superseded_id],
+        ).await.unwrap().get(0);
+        assert_eq!(remaining, 0);
+
+        let revoked_review = headless_review(&other_pat).await;
+        let revoked_proposal = headless_confirm(&other_pat, &revoked_review.body["review_token"], "revoke-proposal").await;
+        assert_eq!(revoked_proposal.status, 202, "{}", revoked_proposal.body);
+        let superseded_path = format!("{inbox}/{superseded_id}");
+        assert_eq!(f.call("GET", &superseded_path, &agent_pat, Value::Null).await.body["status"], "stale");
+        let audit: String = f.sql().await.client().query_one(
+            "SELECT details FROM runbook.git_audit WHERE proposal_id=$1 AND disposition='app_publish'
+             AND action='proposal_superseded'",
+            &[&superseded_id],
+        ).await.unwrap().get(0);
+        assert_eq!(serde_json::from_str::<Value>(&audit).unwrap()["stale_code"], "publish.proposal_superseded");
+        let revoked = format!("{inbox}/{}", revoked_proposal.body["proposal_id"].as_str().unwrap());
+        let revoked_detail = browser("GET", &revoked, Value::Null, false, 932).await;
+        let credentials = runbook_store_postgres::PostgresCredentials::new(f.config.database.clone());
+        let record = credentials.find_by_hash(&secret_hash(&other_pat)).await.unwrap().unwrap();
+        credentials.revoke(&f.org, &record.id, now_ms()).await.unwrap();
+        let revoked_approve = browser("POST", &format!("{revoked}/approve"),
+            json!({"review_digest":revoked_detail.body["review_digest"]}), true, 933).await;
+        assert_eq!(revoked_approve.body["code"], "publish.proposal_stale");
+
+        let service = encode_secret(TokenKind::Service, [77; 32]);
+        credentials.insert(CredentialRecord {
+            id:format!("tok_{:026}", 77).parse().unwrap(), kind:TokenKind::Service, hash:secret_hash(&service),
+            principal:CredentialPrincipal::Service { project_id:f.project.clone(), role:ProjectRole::Admin },
+            org_id:f.org.clone(), scopes:[Scope::RunbooksPublish].into_iter().collect(),
+            projects:Some([f.project.clone()].into_iter().collect()), expires_at:None,
+            revoked_at:None, last_used_at:None,
+        }).await.unwrap();
+        let expiry_review = headless_review(&service).await;
+        let expiring = headless_confirm(&service, &expiry_review.body["review_token"], "expire-proposal").await;
+        assert_eq!(expiring.status, 202, "{}", expiring.body);
+        let expiring_id = expiring.body["proposal_id"].as_str().unwrap();
+        let sql = f.sql().await;
+        sql.client().execute("UPDATE runbook.publish_proposal SET expires_at_ms=created_at_ms
+            WHERE org_id=$1 AND project_id=$2 AND proposal_id=$3",
+            &[&f.org.as_str(), &f.project.as_str(), &expiring_id]).await.unwrap();
+        drop(sql);
+        let expired_path = format!("{inbox}/{expiring_id}");
+        let expired = f.call("GET", &expired_path, &service, Value::Null).await;
+        assert_eq!(expired.body["status"], "expired");
+        let closed = browser("POST", &format!("{expired_path}/reject"),
+            json!({"review_digest":expired.body["review_digest"]}), true, 939).await;
+        assert_eq!(closed.body["code"], "publish.proposal_closed");
+
+        let oauth = async |path: &str, scopes: &str, body: Value, n: i64| {
+            router.handle(Request {
+                method:if path.contains("/publish-proposals/") { "GET" } else { "POST" }.into(), path:path.into(), query:Default::default(),
+                credential:Some(Credential::Session(ResolvedSession {
+                    auth_user_id:"author".into(), email:email.into(), email_verified:true,
+                    name:None, picture_url:None, session_id:format!("oauth:fixture-access-{n}"),
+                    publication_session_id:Some("fixture-consent".into()), expires_at_ms:now_ms()+60_000,
+                    mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false),
+                    principal:None, scopes:Some(scopes.into()),
+                })),
+                idempotency_key:Some(format!("oauth-{n}")), body,
+                request_id:format!("req_{n:026}"), new_id:format!("{n:026}"),
+                if_match:Some(etag.clone()), client_ip:None,
+            }).await
+        };
+        assert_eq!(oauth(&prepare, "runbooks:read", json!({}), 940).await.body["code"], "auth.scope_missing");
+        let oauth_review = oauth(&prepare, "runbooks:publish", json!({}), 941).await;
+        assert_eq!(oauth_review.body["disposition"], "proposal");
+        let oauth_proposal = oauth(&confirm, "runbooks:publish",
+            json!({"review_token":oauth_review.body["review_token"]}), 942).await;
+        assert_eq!(oauth_proposal.status, 202, "{}", oauth_proposal.body);
+        let reject_path = format!("{inbox}/{}", oauth_proposal.body["proposal_id"].as_str().unwrap());
+        let detail = browser("GET", &reject_path, Value::Null, false, 943).await;
+        let reject_body = json!({"review_digest":detail.body["review_digest"],"reason":"Do not widen this release"});
+        let rejected = browser("POST", &format!("{reject_path}/reject"), reject_body.clone(), true, 944).await;
+        assert_eq!(rejected.body, json!({"status":"rejected"}));
+        assert_eq!(browser("POST", &format!("{reject_path}/reject"), reject_body, true, 944).await.body, rejected.body);
+        let replay_payloads = f.sql().await.client().query(
+            "SELECT payload FROM runbook.directory_request WHERE operation LIKE 'publish.proposal:%'
+             OR operation LIKE 'function.publish:%'",
+            &[],
+        ).await.unwrap();
+        assert!(!replay_payloads.is_empty());
+        assert!(replay_payloads.iter().all(|row| {
+            let payload: &str = row.get(0);
+            let body = serde_json::from_str::<Value>(payload).unwrap();
+            body.as_object().is_some_and(|fields| fields.len() == 1)
+                && body["sha256"].as_str().is_some_and(|hash| hash.len() == 64)
+        }));
+
+
+
+        let submit_oauth = async |n: i64| {
+            let reviewed = oauth(&prepare, "runbooks:publish", json!({}), n).await;
+            let reply = oauth(&confirm, "runbooks:publish", json!({"review_token":reviewed.body["review_token"]}), n+1).await;
+            assert_eq!(reply.status, 202, "{}", reply.body);
+            format!("{inbox}/{}", reply.body["proposal_id"].as_str().unwrap())
+        };
+        let no_consent = submit_oauth(951).await;
+        f.sql().await.client().execute("UPDATE auth.oauth_consent SET scopes='{}' WHERE id='fixture-consent'", &[]).await.unwrap();
+        let stale = browser("POST", &format!("{no_consent}/approve"), approval.clone(), true, 953).await;
+        assert_eq!(stale.body["reason_code"], "auth.invalid_credential");
+        assert_eq!(browser("GET", &no_consent, Value::Null, false, 954).await.body["status"], "stale");
+        f.sql().await.client().execute("UPDATE auth.oauth_consent SET scopes='{runbooks:publish}' WHERE id='fixture-consent'", &[]).await.unwrap();
+
+        let retry_path = submit_oauth(955).await;
+        let refreshed_owner = oauth(&retry_path, "runbooks:publish", Value::Null, 957).await;
+        assert_eq!(refreshed_owner.body["status"], "open", "{}", refreshed_owner.body);
+        let approve = format!("{retry_path}/approve");
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET last_heartbeat_at_ms=0",
+            &[],
+        ).await.unwrap();
+        let unavailable = browser("POST", &approve, approval.clone(), true, 934).await;
+        assert_eq!(unavailable.body["code"], "spec.function_runner_unavailable", "{}", unavailable.body);
+        assert_eq!(oauth(&retry_path, "runbooks:publish", Value::Null, 958).await.body["status"], "open");
+        beat(2, "b", "deprecated").await;
+        let (first, second) = tokio::join!(
+            Box::pin(browser("POST", &approve, approval.clone(), true, 934)),
+            Box::pin(browser("POST", &approve, approval.clone(), true, 935)),
+        );
+        assert!(matches!((first.status, second.status), (200,409) | (409,200)), "{} {}", first.body, second.body);
+        let (winning_id, winning_body) = if first.status == 200 { (934, first.body) } else { (935, second.body) };
+        assert_eq!(winning_body["status"], "approved");
+        beat(2, "b", "available").await;
+        assert_eq!(browser("POST", &approve, approval, true, winning_id).await.body, winning_body);
+        assert_eq!(headless_confirm(&agent_pat, seal, "proposal-key").await.body, proposed.body);
+        assert_eq!(headless_confirm(&agent_pat, &json!("other-seal"), "proposal-key").await.code(), "request.idempotency_key_reused");
+
+        let reviewed = browser_review().await;
         assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
         let published = confirm_with(&reviewed.body["review_token"], 922).await;
         assert_eq!(published.status,201,"{}",published.body);
+        assert_eq!(published.body["runbook_version_id"], winning_body["version"]["runbook_version_id"]);
+        let rotated = browser("POST", &confirm, json!({"review_token":reviewed.body["review_token"]}), true, 922).await;
+        assert_eq!(rotated.body, published.body, "the exact confirm replays across MFA rotation");
+        let policy_path = format!("/v1/projects/{}/publish-policy", f.project);
+        let policy_body = json!({"agent_publish":"non_widening"});
+        assert_eq!(f.call("GET", &policy_path, &f.token, Value::Null).await.body["revision"], 0);
+        assert_eq!(browser("PUT", &policy_path, policy_body.clone(), false, 936).await.body["code"], "auth.mfa_step_up");
+        let changed = browser("PUT", &policy_path, policy_body.clone(), true, 937).await;
+        assert_eq!(changed.status, 200, "{}", changed.body);
+        assert_eq!(changed.body["revision"], 1);
+        assert_eq!(browser("PUT", &policy_path, policy_body, true, 938).await.body["code"], "publish.policy_changed");
         let renewed = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
+        assert_eq!(renewed.body["disposition"], "direct");
+        let limited_pat = f.pat(&f.user, ActorKind::Agent, &[Scope::RunbooksPublish]).await;
+        let limited_review = headless_review(&limited_pat).await;
+        let limited_record = credentials.find_by_hash(&secret_hash(&limited_pat)).await.unwrap().unwrap();
+        let key = format!("publish-review:{}:token:{}", f.org, limited_record.id);
+        for _ in 1..30 {
+            let result = runbook_store_postgres::rate_limit_hit(
+                &f.config.database, &key, 60_000, 30, std::time::Duration::from_secs(2),
+            ).await.unwrap();
+            assert!(result.is_ok());
+        }
+        let limited = headless_confirm(&limited_pat, &limited_review.body["review_token"], "limited-confirm").await;
+        assert_eq!(limited.code(), "publish.rate_limited", "{}", limited.body);
+        let no_op = headless_confirm(&f.token, &renewed.body["review_token"], "noop-function-publish").await;
+        assert_eq!(no_op.status, 201, "{}", no_op.body);
+        assert_eq!(no_op.body["runbook_version_id"], published.body["runbook_version_id"]);
         let comparison = &renewed.body["functions"][1];
         assert_eq!(comparison["before"]["connections"]["inspect"]["rules"]["request_policy"]["routes"][0]["id"], "read");
         assert_eq!(comparison["before"]["connections"], comparison["after"]["connections"]);
@@ -1167,7 +1567,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 method:"POST".into(),path:format!("{listing}/{}/resolve", unknown["id"].as_str().unwrap()),
                 query:Default::default(),credential:Some(Credential::Session(ResolvedSession {
                     auth_user_id:"author".into(),email:email.into(),email_verified:true,name:None,picture_url:None,
-                    session_id:"function-review-session".into(),expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
+                    session_id:"function-review-session".into(), publication_session_id: None,expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
                     mfa_enrolled:Some(false),principal:None,scopes:None,
                 })),idempotency_key:Some(format!("operator-confirmation-{index}")),
                 body:if applied {
@@ -1221,11 +1621,72 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             assert_eq!(report_success(&confirmed_step,&recovering.body,true,replay["outputs"].clone()).await.status,200);
         }
 
+        beat(3, "b", "available").await;
+        let revoked_grant = submit_oauth(961).await;
+        let detail = browser("GET", &revoked_grant, Value::Null, false, 963).await;
+        f.sql().await.client().execute("DELETE FROM auth.oauth_consent WHERE id='fixture-consent'", &[]).await.unwrap();
+        let stale = browser("POST", &format!("{revoked_grant}/approve"),
+            json!({"review_digest":detail.body["review_digest"]}), true, 964).await;
+        assert_eq!(stale.body["reason_code"], "auth.invalid_credential");
+        assert_eq!(browser("GET", &revoked_grant, Value::Null, false, 965).await.body["status"], "stale");
+        let next = headless_review(&agent_pat).await;
+        let cap_db = f.sql().await;
+        let cap_anchor = proposal_id;
+        let cap_ids = cap_db.client().query(
+            "INSERT INTO runbook.runbook(org_id,project_id,runbook_id,slug,origin,archived,draft_source,draft_revision)
+             SELECT org_id,project_id,'rb_' || lpad((900+n)::text,26,'0'),'cap-fixture-' || n,origin,false,draft_source,draft_revision
+             FROM runbook.runbook CROSS JOIN generate_series(1,11) n WHERE runbook_id=$1
+             ORDER BY n RETURNING runbook_id",
+            &[&id],
+        ).await.unwrap();
+        let now = now_ms();
+        for (index, runbook) in cap_ids.iter().enumerate() {
+            let runbook: &str = runbook.get(0);
+            let expiry = if index == 10 { now - 1 } else { now + 72_000_000 + 60_000 * index as i64 };
+            cap_db.client().execute(
+                "INSERT INTO runbook.publish_proposal(org_id,project_id,proposal_id,runbook_id,draft_revision,
+                 credential_key,review_digest,status,created_at_ms,expires_at_ms,intent,review,review_url)
+                 SELECT org_id,project_id,'pp_cap_' || $3, $3,draft_revision,credential_key,review_digest,'open',$4,$5,intent,review,review_url
+                 FROM runbook.publish_proposal WHERE org_id=$1 AND proposal_id=$2",
+                &[&f.org.as_str(), &cap_anchor, &runbook, &(now - 1000), &expiry],
+            ).await.unwrap();
+        }
+        let capped = headless_confirm(&agent_pat, &next.body["review_token"], "superseded-by-publish").await;
+        assert_eq!(capped.status, 429, "{}", capped.body);
+        let retry_after = capped.headers["retry-after"].parse::<u64>().unwrap();
+        assert!((71_995..=72_000).contains(&retry_after), "{retry_after}");
+        assert_eq!(capped.body["retry_after"], retry_after);
+        let oldest: &str = cap_ids[0].get(0);
+        cap_db.client().execute(
+            "UPDATE runbook.publish_proposal SET expires_at_ms=$2 WHERE runbook_id=$1",
+            &[&oldest, &now],
+        ).await.unwrap();
+        drop(cap_db);
+        let pending = headless_confirm(&agent_pat, &next.body["review_token"], "superseded-by-publish").await;
+        assert_eq!(pending.status, 202, "{}", pending.body);
+        let reviewed = browser_review().await;
+        let direct = confirm_with(&reviewed.body["review_token"], 990).await;
+        assert_eq!(direct.status, 201, "{}", direct.body);
+        let pending_id = pending.body["proposal_id"].as_str().unwrap();
+        let pending_path = format!("{inbox}/{pending_id}");
+        assert_eq!(f.call("GET", &pending_path, &agent_pat, Value::Null).await.body["status"], "stale");
+
+        f.sql().await.client().execute(
+            "UPDATE runbook.publish_proposal SET decided_at_ms=0 WHERE proposal_id=$1",
+            &[&pending_id],
+        ).await.unwrap();
+        prune_reviews(&store, 10).await.unwrap();
+        let pruned = f.call("GET", &pending_path, &agent_pat, Value::Null).await;
+        assert!(pruned.body["review"]["after_source"].is_null());
+        assert_eq!(pruned.body["review"]["artifacts"], json!({}));
+        assert_eq!(pruned.body["status"], "stale");
+        beat(2, "b", "available").await;
+
         let test = async |body: Value, n: i64| router.handle(Request {
             method:"POST".into(), path:format!("/v1/projects/{}/function-tests", f.project), query:Default::default(),
             credential:Some(Credential::Session(ResolvedSession {
                 auth_user_id:"author".into(), email:email.into(), email_verified:true, name:None,
-                picture_url:None, session_id:"function-review-session".into(), expires_at_ms:now_ms()+60_000,
+                picture_url:None, session_id:"function-review-session".into(), publication_session_id: None, expires_at_ms:now_ms()+60_000,
                 mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false), principal:None, scopes:None,
             })),
             idempotency_key:Some(format!("test-{n}")), body, request_id:format!("req_{n:026}"),
@@ -1248,12 +1709,6 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         // Use the same auth tables as the browser session service.
         let sql = f.sql().await;
         let auth = sql.client();
-        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0000_init.sql")).await.unwrap();
-        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0001_oauth_provider.sql")).await.unwrap();
-        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0002_mfa.sql")).await.unwrap();
-        auth.batch_execute(include_str!("../../../auth/drizzle/pg/0004_mfa_reset_generation.sql")).await.unwrap();
-        auth.execute(r#"INSERT INTO auth."user"(id,name,email,email_verified) VALUES ('author','Author',$1,true)"#,
-            &[&email]).await.unwrap();
         auth.execute("INSERT INTO auth.session(id,user_id,token,expires_at,updated_at) VALUES ('function-review-session','author','fixture-session', now()+interval '1 minute',now())",
             &[]).await.unwrap();
 
@@ -1293,6 +1748,22 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         store.set_function_policy(1, FunctionPolicy::default()).await.unwrap();
         let disabled = test(draft, 925).await;
         assert_eq!((disabled.status,disabled.body["code"].as_str()), (409,Some("function.beta_disabled")));
+        let ordinary = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"native-function","title":"Native function"},
+            "spec":{"steps":[{"id":"investigate","actor":"agent","agent":{"name":"deploy-checker"}}]}});
+        let saved = f.request("PATCH", &format!("/v1/runbooks/{id}/draft"), Some(&f.token),
+            &[("if-match",&etag)], json!({"source":ordinary.to_string()})).await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        let next_etag = &saved.headers["etag"];
+        let unnecessary = f.request("POST", &prepare, Some(&agent_pat),
+            &[("if-match",next_etag)], json!({})).await;
+        assert_eq!(unnecessary.code(), "function.review_not_required");
+        let direct = f.request("POST", &format!("/v1/runbooks/{id}/versions"), Some(&agent_pat),
+            &[("if-match",next_etag)], json!({})).await;
+        assert_eq!(direct.status, 201, "{}", direct.body);
+        assert_eq!(headless_confirm(&agent_pat, seal, "proposal-key").await.body, proposed.body,
+            "an exact replay survives draft and published head advancement");
+
     }).await;
 }
 
@@ -1358,7 +1829,7 @@ async fn function_authoring_without_a_runner_and_keyed_agent_review() {
             method:"POST".into(),path:format!("/v1/projects/{}/function-tests",f.project),query:Default::default(),
             credential:Some(Credential::Session(ResolvedSession {
                 auth_user_id:"author".into(),email:email.into(),email_verified:true,name:None,picture_url:None,
-                session_id:"no-runner-authoring".into(),expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
+                session_id:"no-runner-authoring".into(), publication_session_id: None,expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
                 mfa_enrolled:Some(false),principal:None,scopes:None,
             })),
             idempotency_key:Some("test-without-runner".into()),if_match:None,client_ip:None,
@@ -1470,7 +1941,7 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
                 query: Default::default(),
                 credential: Some(Credential::Session(ResolvedSession {
                     auth_user_id: who.into(), email: format!("{who}@example.test"), email_verified: true,
-                    name: None, picture_url: None, session_id: format!("review-{who}"),
+                    name: None, picture_url: None, session_id: format!("review-{who}"), publication_session_id: None,
                     expires_at_ms: now_ms() + 60_000, mfa_enrolled: Some(true),
                     mfa_verified_at: fresh.then(now_ms), mfa_method: fresh.then_some(MfaMethod::Totp),
                     principal: None, scopes: None,

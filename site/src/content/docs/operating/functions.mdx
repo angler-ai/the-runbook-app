@@ -13,12 +13,6 @@ in the project. Publishing a runbook pins the exact function version,
 runtime, and image digest, so a later library edit never changes a published
 runbook.
 
-This page covers the self-hosted PostgreSQL edition. On the Cloudflare
-edition, function library, policy, test, usage, artifact, and receipt routes
-return HTTP 501 with code `edition.unsupported`. The same code rejects a
-publish whose source contains a function step or a step idempotency key, and
-a Google identity connection change.
-
 ## Turn functions on
 
 Open **Project settings, then Functions**. A project admin can:
@@ -103,10 +97,36 @@ the review goes stale. Refresh the diff before you publish. Confirming the
 review needs the same MFA step-up as other protected writes. Publishing
 alone runs nothing.
 
-Function-bearing publication needs a first-party human who satisfies the
-project rule. That includes numbered versions, imported snapshots you make
-runnable, and Git promotion. CLI publishers can prepare and inspect a
-review. The decision happens in the web UI. After you publish, **Run
+Browser publishers still use the protected confirmation flow. Headless CLI,
+MCP, and API credentials with explicit `runbooks:publish` also need a
+project admin role or an editor role allowed by the function policy.
+The project's **Headless function publishing** setting controls the outcome:
+
+- **Publish within approved reach** is the default. Changes to a function's
+  code or library version can publish when the function ID, execution
+  environment, and retained connection pins match. New reach, destructive
+  functions, and missing historical facts require approval.
+- **Require approval for every change** sends all reviewed headless
+  function publications to the project inbox.
+- **Publish classifiable changes** allows widening and destructive reach
+  and queues changes when historical facts are missing.
+
+Use `runbook publish <runbook> --project <project> --review-only` to inspect
+the reach and disposition. Run without `--review-only` to confirm, or use
+`publish_runbook` in MCP. **Approval requested** includes a link and leaves
+the current version live. A project admin can approve the exact reviewed
+revision or reject it from **Publication approvals** after a fresh
+second-factor check. Changed drafts, policies, or pins require a new
+review. Open proposals expire after 24 hours. Configured project Slack
+channels receive an approval link.
+
+For example, with the default policy, Alert Investigator can publish a prompt
+edit or a new version of the same library function while its BigQuery and
+digest connection pins stay equal. Changing the BigQuery location or
+recreating a connection under the same name requires approval.
+
+Git promotion and runnable imports keep their separate review rules.
+After you publish, **Run
 details** shows function version, runtime release and digest, environment
 version, attempts, compute, and redacted logs. For a keyed step it shows
 **Operation recorded**, **Already recorded**, or **Outcome unknown**, with
@@ -228,17 +248,6 @@ distinct path.
   A proposal upload updates no public library head.
 - `sync pull` keeps its published YAML export behavior. Unrelated files
   outside the batch are ignored.
-
-On Cloudflare, the CLI checks the edition capability before it collects
-dependencies. It rejects a batch with a `.py` or `.ts` function file, a
-function reference, or a function step, with the self-hosted PostgreSQL
-requirement. The API rejects the same content before it stages anything.
-
-<Aside type="note" title="Edition boundary">
-Function steps, the library, draft tests, Google identity, idempotency
-keys, and receipts are self-hosted PostgreSQL features in this release. Keep
-YAML-only sync on Cloudflare as before.
-</Aside>
 
 ## Next
 

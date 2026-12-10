@@ -23,7 +23,7 @@ function fakeRelease({ tamper = false, listed = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'install-sh-'));
   const bin = join(root, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'runbook'), `#!/bin/sh\necho "runbook ${version}"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'runbook'), `#!/bin/sh\nif [ "$1" = --version ]; then echo "runbook ${version}"; else printf "%s\\n" "$@" > "$HOME/server-args"; fi\n`, { mode: 0o755 });
   const release = join(root, 'release');
   mkdirSync(release);
   const tar = spawnSync('tar', ['-czf', join(release, asset), '-C', bin, 'runbook']);
@@ -49,21 +49,21 @@ async function serve(dir) {
 }
 
 /** Runs install.sh asynchronously so the in-process server can answer it. */
-function run(env) {
+function run(env, args) {
   return new Promise((resolve) => {
-    const child = spawn('sh', [script], { env: { PATH: process.env.PATH, HOME: env.HOME, ...env } });
+    const child = spawn('sh', [script, ...args], { env: { PATH: process.env.PATH, HOME: env.HOME, ...env } });
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += chunk));
     child.on('close', (status) => resolve({ status, stderr }));
   });
 }
 
-async function install(options, env = {}) {
+async function install(options, env = {}, args = []) {
   const { root, release } = fakeRelease(options);
   const { server, base } = await serve(release);
   const dir = join(root, 'install');
   try {
-    const out = await run({ HOME: root, RUNBOOK_VERSION: version, RUNBOOK_DOWNLOAD_BASE: base, RUNBOOK_INSTALL_DIR: dir, ...env });
+    const out = await run({ HOME: root, RUNBOOK_VERSION: version, RUNBOOK_DOWNLOAD_BASE: base, RUNBOOK_INSTALL_DIR: dir, ...env }, args);
     return { ...out, dir, root };
   } finally {
     server.close();
@@ -136,7 +136,7 @@ test('the binaries step reuses the image build: both use the same cargo cache id
   const workflow = readFileSync(join(repo, '.github/workflows/release.yml'), 'utf8');
   const image = workflow.slice(workflow.indexOf('docker/build-push-action'), workflow.indexOf('name: The image digest'));
   assert.match(image, /build-args: \|\n\s+RUNBOOK_CACHE_ID=release\n/);
-  const binaries = workflow.slice(workflow.indexOf('name: CLI and server binaries'), workflow.indexOf('name: Cloudflare edition bundle'));
+  const binaries = workflow.slice(workflow.indexOf('name: CLI and server binaries'), workflow.indexOf('name: Notes, install.sh'));
   assert.match(binaries, /RUNBOOK_CACHE_ID: release\n/);
   assert.match(readFileSync(join(repo, 'scripts/release/binaries.sh'), 'utf8'), /RUNBOOK_CACHE_ID="\$\{RUNBOOK_CACHE_ID:-release\}"/);
 });
@@ -158,4 +158,15 @@ test('publish logs Docker in to ghcr.io before attesting the image', () => {
   const login = publish.indexOf('docker login ghcr.io --username "$ACTOR" --password-stdin');
   assert.ok(login > 0, 'docker login missing');
   assert.ok(login < publish.indexOf('push-to-registry: true'));
+});
+
+test('--all calls the downloaded binary with server up and its original arguments', async () => {
+  const args = ['--owner-email', 'owner@example.test', '--non-interactive', '--data-dir', 'a path'];
+  const { status, stderr, root } = await install({}, {}, ['--all', ...args]);
+  try {
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(readFileSync(join(root, 'server-args'), 'utf8').trim().split('\n'), ['server', 'up', ...args]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

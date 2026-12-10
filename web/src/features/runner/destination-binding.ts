@@ -1,5 +1,9 @@
 import { oauthBinding } from '../../../../runner/packages/shared/src/oauth-binding.ts';
 import { secretManagerReference } from '../../../../runner/packages/shared/src/credential-source.ts';
+import {
+  bodyAuthPlacement,
+  parseRequestPolicy,
+} from '../../../../runner/packages/shared/src/request-policy.ts';
 import { toBase64Url } from './encoding.ts';
 
 export interface DestinationConfig {
@@ -64,16 +68,37 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
     config.secret_source === undefined
       ? {}
       : { secret_source: secretManagerReference(config.secret_source) };
+  if (config.auth_placement !== undefined && type !== 'api-key') return invalid();
+  if (config.secret_source !== undefined && (type === 'mcp-oauth' || type === 'google-identity'))
+    return invalid();
   switch (type) {
-    case 'api-key':
+    case 'api-key': {
+      const hosts = bindingHosts(config.hosts);
+      if (config.auth_placement !== undefined) {
+        if (
+          [config.header_name, config.header_format, config.test].some(
+            (value) => value !== undefined,
+          )
+        )
+          return invalid();
+        const request_policy = parseRequestPolicy(config.request_policy);
+        const auth_placement = bodyAuthPlacement(config.auth_placement, hosts, request_policy);
+        return { hosts, auth_placement, request_policy, groups, ...source };
+      }
+      const policy =
+        config.request_policy === undefined
+          ? {}
+          : { request_policy: parseRequestPolicy(config.request_policy) };
       return {
-        hosts: bindingHosts(config.hosts),
+        hosts,
         header_name: text(config.header_name).toLowerCase(),
         header_format: text(config.header_format),
         test: testRequest(config.test),
         groups,
+        ...policy,
         ...source,
       };
+    }
     case 'secret':
       return {
         hosts:
@@ -82,8 +107,41 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
             : bindingHosts(config.hosts),
         test: testRequest(config.test),
         groups,
+        ...(config.request_policy !== undefined && {
+          header_name: text(config.header_name ?? bearer.header_name),
+          header_format: text(config.header_format ?? bearer.header_format),
+          request_policy: parseRequestPolicy(config.request_policy),
+        }),
         ...source,
       };
+    case 'google-identity': {
+      const mode = config.mode;
+      if (mode !== 'access_token' && mode !== 'id_token') return invalid();
+      const base = {
+        type,
+        service_account: text(config.service_account),
+        mode,
+        groups,
+        ...bearer,
+        ...(mode === 'id_token'
+          ? { audience: text(config.audience) }
+          : { scopes: sortedUnique(config.scopes) }),
+      };
+      if (config.url !== undefined) {
+        if (
+          mode !== 'id_token' ||
+          [config.hosts, config.test, config.request_policy].some((value) => value !== undefined)
+        )
+          return invalid();
+        return { ...base, url: endpoint(config.url) };
+      }
+      return {
+        ...base,
+        hosts: bindingHosts(config.hosts),
+        request_policy: parseRequestPolicy(config.request_policy),
+        ...(config.test !== undefined && { test: testRequest(config.test) }),
+      };
+    }
     case 'model-provider': {
       const provider = text(config.provider);
       if (!Object.hasOwn(providerHeaders, provider)) return invalid();
@@ -105,8 +163,7 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
   }
 }
 
-// RFC 8785 member order for binding objects. The supported binding data is
-// strings, arrays of strings and objects, so no numeric normalization is needed.
+// RFC 8785 member order with ECMAScript serialization of primitive values.
 export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (typeof value === 'object' && value !== null) {

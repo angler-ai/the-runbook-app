@@ -78,6 +78,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`list_project_members`](#list_project_members) | List a project's members and their project roles (every page). |
 | [`list_project_vars`](#list_project_vars) | List a project's variables: their declarations and values. Needs runbooks:read on the project. |
 | [`list_projects`](#list_projects) | List the projects you can see (prj_ ID, slug, title, archived, org_id), across every page. Use a project's ID or slug wherever a tool takes `project`. CLI: runbook project list --json. |
+| [`list_publish_proposals`](#list_publish_proposals) | List visible publication proposals for a project. Requires runbooks:publish. Use the next_cursor to read another page. |
 | [`list_runbook_archives`](#list_runbook_archives) | List a runbook's daily archives (UTC days with their sizes). Downloading one is done with the CLI. |
 | [`list_runbook_versions`](#list_runbook_versions) | List every published version of a runbook (number, rbv_ ID, Git branch and commit). |
 | [`list_runbooks`](#list_runbooks) | List the runbooks of a project (rb_ ID, slug, origin). CLI: runbook list --project &#60;p&#62; --json. |
@@ -108,7 +109,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`pause_execution`](#pause_execution) | Pause an execution: no new steps start until it is resumed. Needs executions:admin. |
 | [`pause_runner_agent`](#pause_runner_agent) | Pause a runner agent. Requires runner:admin. |
 | [`pin_runner_mcp_snapshot`](#pin_runner_mcp_snapshot) | Pin a discovered MCP tool snapshot. Requires runner:admin. |
-| [`publish_runbook`](#publish_runbook) | Publish a draft revision as the next version (needs runbooks:publish). Without the scope it returns next_action ask_human_to_publish: hand the runbook and revision to a person instead. CLI: runbook publish &#60;runbook&#62;. |
+| [`publish_runbook`](#publish_runbook) | Review and publish an exact draft revision with explicit runbooks:publish consent. Function changes can return approval_requested with a proposal link. Only published means the version is live. Use review_only to stop before publishing or requesting approval. CLI: runbook publish &#60;runbook&#62;. |
 | [`push_function`](#push_function) | Save Python or TypeScript source as a library version. An update requires the current head ETag from get_function. Needs runbooks:write and the project function beta. |
 | [`read_doc`](#read_doc) | Read Markdown from this server release by path, optionally limited to a heading and its subsections. Use search_docs and read_doc before guessing about setup, runners, credentials, the YAML language, or the CLI. |
 | [`redeliver_webhook`](#redeliver_webhook) | Send a delivery's event again under a new delivery ID. Needs webhooks:manage. |
@@ -149,6 +150,7 @@ The same tools, resources and prompts are served locally over stdio
 | [`update_runner_provider`](#update_runner_provider) | update model provider configuration. Requires runner:admin. Refer to a model-provider credential by ID. Use runbook runner credential set for API keys. |
 | [`update_webhook`](#update_webhook) | Change a webhook subscription; omitted fields are unchanged. Enabling resets its delivery health. Needs webhooks:manage. Creating one or rotating its secret is done with the CLI, which shows the secret to a person once. |
 | [`validate_runbook`](#validate_runbook) | Compile runbook YAML without saving it; returns diagnostics and the worst-case step budget. With a project, skills, users, teams and variables resolve against it. CLI: runbook spec validate &#60;file&#62;. |
+| [`withdraw_publish_proposal`](#withdraw_publish_proposal) | Withdraw your submitting credential or OAuth grant’s open proposal. Requires runbooks:publish. Repeat calls return the same withdrawn status. |
 
 ### `append_log`
 
@@ -855,6 +857,17 @@ Hints: read-only.
 | --- | --- | --- | --- |
 | `org_id` | string |  | Organization ID, defaults to every visible organization |
 
+### `list_publish_proposals`
+
+List visible publication proposals for a project. Requires runbooks:publish. Use the next_cursor to read another page.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cursor` | string |  | Pagination cursor from next_cursor |
+| `project` | string | yes | Project ID or slug |
+
 ### `list_runbook_archives`
 
 List a runbook's daily archives (UTC days with their sizes). Downloading one is done with the CLI.
@@ -1177,12 +1190,13 @@ Pin a discovered MCP tool snapshot. Requires runner:admin.
 
 ### `publish_runbook`
 
-Publish a draft revision as the next version (needs runbooks:publish). Without the scope it returns next_action ask_human_to_publish: hand the runbook and revision to a person instead. CLI: runbook publish &#60;runbook&#62;.
+Review and publish an exact draft revision with explicit runbooks:publish consent. Function changes can return approval_requested with a proposal link. Only published means the version is live. Use review_only to stop before publishing or requesting approval. CLI: runbook publish &#60;runbook&#62;.
 
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `idempotency_key` | string |  | Reuse the same key to retry this exact write safely (generated when omitted; returned on errors) |
 | `project` | string |  | Project ID or slug |
+| `review_only` | boolean |  | Review the selected revision without publishing or requesting approval |
 | `revision` | integer | yes | The draft revision to publish (the one you saved and reviewed) |
 | `runbook` | string | yes | Runbook: an rb_ ID, or its slug (metadata.id) together with project |
 
@@ -1641,6 +1655,15 @@ Hints: read-only.
 | --- | --- | --- | --- |
 | `project` | string |  | Project ID or slug |
 | `source` | string | yes | Runbook YAML |
+
+### `withdraw_publish_proposal`
+
+Withdraw your submitting credential or OAuth grant’s open proposal. Requires runbooks:publish. Repeat calls return the same withdrawn status.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `project` | string | yes | Project ID or slug |
+| `proposal_id` | string | yes | Publication proposal ID |
 
 ## Resources
 

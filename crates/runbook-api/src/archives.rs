@@ -131,7 +131,8 @@ where
             Err(Failure(status, code)) => {
                 let mut response = Response::error(status, code, &r.request_id);
                 if code == "archive.rewrite_pending" {
-                    response.retry_after = Some(RETRY_AFTER_SECONDS);
+                    response.retry_after =
+                        std::num::NonZeroU32::new(u32::from(RETRY_AFTER_SECONDS));
                 }
                 response
             }

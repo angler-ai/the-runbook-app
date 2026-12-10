@@ -1,0 +1,67 @@
+name: Single-server install smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      install_version:
+        description: Version to put in the initial local CLI release
+        default: '0.3.0'
+        type: string
+      update_version:
+        description: Higher version to put in the local update release
+        default: '0.3.1'
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/single-server-smoke.yml'
+      - 'install.sh'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'crates/**'
+      - 'auth/**'
+      - 'web/**'
+      - 'runner/**'
+      - 'deploy/smoke/single-server*'
+      - 'deploy/runner-install/**'
+      - 'deploy/postgres-init/**'
+      - 'scripts/release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      INSTALL_VERSION: ${{ inputs.install_version || '0.3.0' }}
+      UPDATE_VERSION: ${{ inputs.update_version || '0.3.1' }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.8.1'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Prepare disposable Linux host
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(docker version --format '{{.Server.Version}}' | cut -d. -f1)" -ge 28
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update
+          sudo apt-get install -y skopeo iproute2
+          rustup toolchain install
+      - name: Build local release images and exercise the installation
+        run: deploy/smoke/single-server.sh
+      - name: Upload timing and result counts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: single-server-results
+          path: ${{ runner.temp }}/single-server-results.json
+          if-no-files-found: error

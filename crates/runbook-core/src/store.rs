@@ -208,13 +208,8 @@ pub enum CommitResult {
     Committed(u64),
     Conflict,
 }
-/// CF13: the code of a commit refused because one of its rows would pass
-/// what a store keeps in one row ([`MAX_ROW_BYTES`] on Durable Object
-/// SQLite and D1). Retrying cannot help, so it is a 422, which clients do
-/// not retry, never a retryable `503 storage.unavailable`.
+/// Historical problem code recognized by clients talking to older servers.
 pub const ROW_TOO_LARGE: &str = "execution.row_too_large";
-/// Durable Object SQLite's (and D1's) limit on one string, BLOB or row.
-pub const MAX_ROW_BYTES: usize = 2_000_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreError {
     NotFound,

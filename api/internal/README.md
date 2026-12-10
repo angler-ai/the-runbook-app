@@ -1,8 +1,7 @@
-# Internal contract between the api Worker (or native server) and the sign-in service
+# Internal contract between the server and sign-in service
 
-UPD1 review #8. During an update the two run different releases for a moment
-(the sign-in Worker deploys first, then the api Worker; a rollback goes the
-other way), so each must work with the other's previous release.
+The server starts the sign-in service as a child process and authenticates
+its internal requests with a per-boot secret.
 
 | Route | Caller | Request | Answer |
 | --- | --- | --- | --- |

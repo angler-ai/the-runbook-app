@@ -4,15 +4,15 @@ Better Auth behind a small Hono gateway (D43). It authenticates and does nothing
 else: organizations, users, roles and invitations live in the Rust directory.
 Two sign-in methods, never passwords (PRD §18): email one-time codes and Google.
 
-| Entry | Runtime | Database | Codes sent by | Client IP header |
-| --- | --- | --- | --- | --- |
-| `src/server.ts` → `dist/server.mjs` | Node 22+ or Bun (Docker, self-hosted) | Postgres, schema `auth` | SMTP (nodemailer) or `capture` | `x-runbook-client-ip` |
-| `src/worker.ts` → `dist/worker.mjs` | Cloudflare Workers | D1, tables `auth_*` | the `EMAIL` `send_email` binding | `cf-connecting-ip` |
+The Rust server starts `dist/server.mjs` as a child process. The service
+runs on Node 22+ or Bun, stores its tables in PostgreSQL's `auth` schema
+and delivers codes through SMTP. Rust passes the verified client address
+in `x-runbook-client-ip`.
 
 ```
 npm ci --ignore-scripts
-npm run build        # esbuild bundles: dist/worker.mjs, dist/server.mjs
-npm run check        # tsc, once for the Worker types and once for Node
+npm run build        # esbuild bundles dist/server.mjs
+npm run check        # type-check the server
 npm test             # build, then node --test tests/*.test.mjs
 DATABASE_URL=postgres://runbook_dev@localhost:5432/runbook_dev \
   lockf ../../.locks/pg.lock npm test   # also the Postgres suites
@@ -21,16 +21,14 @@ DATABASE_URL=postgres://runbook_dev@localhost:5432/runbook_dev \
 Without `DATABASE_URL` the Postgres suites are skipped. With it, the harness
 creates owned databases named `rb_test_auth_<pid>_<n>`, uses only those and drops
 them; the role needs `CREATEDB`. Tests make no network requests: Google's token
-and JWKS endpoints are answered from a local RSA key (Miniflare's
-`outboundService` on D1, a replaced global `fetch` on Node), can-register is a
+and JWKS endpoints are answered from a local RSA key through a mocked global `fetch`, can-register is a
 loopback stub, and SMTP is a loopback fake.
 
 ## Configuration
 
-Read from the environment (Worker: bindings and vars). A bad configuration lists
+Read from the environment. A bad configuration lists
 every problem at once: `server.ts` prints them and exits with status 78
-(`EX_CONFIG`); the Worker logs them and answers every request with
-`503 auth.misconfigured`.
+(`EX_CONFIG`).
 
 | Variable | Meaning |
 | --- | --- |
@@ -38,16 +36,16 @@ every problem at once: `server.ts` prints them and exits with status 78
 | `RUNBOOK_AUTH_METHODS` | `email`, `google` or both, comma separated. When set (and not empty) it is authoritative and every listed method must be fully configured. When unset, each method whose settings are present is on. |
 | `RUNBOOK_AUTH_ALLOWED_DOMAINS` | Comma list of email domains, exact match (`example.test` does not admit `sub.example.test`). Empty means any. |
 | `RUNBOOK_SMTP_URL` | `smtp://` or `smtps://` URL, credentials included. Turns on email codes (server). |
-| `RUNBOOK_SMTP_FROM` | From address for codes, e.g. `The Runbook <login@example.test>`. The Worker uses it with its `EMAIL` binding. |
+| `RUNBOOK_SMTP_FROM` | From address for codes, e.g. `The Runbook <login@example.test>`. |
 | `RUNBOOK_GOOGLE_CLIENT_ID`, `RUNBOOK_GOOGLE_CLIENT_SECRET` | Google OAuth client. Both or neither. Redirect URI: `{RUNBOOK_ORIGIN}/api/auth/callback/google`. |
-| `RUNBOOK_AUTH_EMAIL_TRANSPORT` | `smtp` (server default), `binding` (Worker default) or `capture` (test-only, server-only). |
+| `RUNBOOK_AUTH_EMAIL_TRANSPORT` | `smtp` (default) or `capture` (test-only). |
 | `RUNBOOK_AUTH_CAPTURE_FILE` | With `capture`: the JSONL file codes are appended to. Refused unless `RUNBOOK_ORIGIN` is loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`). |
 | `RUNBOOK_ORIGIN` | The public origin, e.g. `https://runbooks.example.test`. Required with any method. `https` gives `__Secure-` cookies. |
 | `RUNBOOK_AUTH_INTERNAL_SECRET` | Per-boot shared secret, 32+ characters, always required. Rust presents it to `/internal/*`; this service presents it to can-register. |
 | `RUNBOOK_AUTH_CAN_REGISTER_URL` | Rust's internal can-register URL. Required with any method. |
-| `DATABASE_URL` | Server only, required. The same database as `runbook-server`. |
-| `RUNBOOK_AUTH_PORT` | Server only. Loopback port; `0` (default) picks a free one. The host is always `127.0.0.1`. `runbook-server` always passes the port it chose. |
-| `RUNBOOK_AUTH_MIGRATIONS_DIR` | Server only. Defaults to `../drizzle/pg` next to `dist/server.mjs`. |
+| `DATABASE_URL` | Required. The same database as `runbook-server`. |
+| `RUNBOOK_AUTH_PORT` | Loopback port; `0` (default) picks a free one. The host is always `127.0.0.1`. `runbook-server` always passes the port it chose. |
+| `RUNBOOK_AUTH_MIGRATIONS_DIR` | Defaults to `../drizzle/pg` next to `dist/server.mjs`. |
 
 With no method configured the service still starts, `/internal/health` reports
 `methods: []`, and `/api/auth/*` answers `503 auth.not_configured` (D48).
@@ -242,9 +240,8 @@ their next sign-in. Each entry has `user_id`, `name`, `email` and `role`.
 
 An owner reset calls `POST /internal/mfa/reset` on the auth service with
 `{auth_user_ids, actor}` after authorizing the owner in Rust. The server's
-operator invokes `runbook-server admin mfa reset <email>`; on Cloudflare,
-`npm run mfa:reset -- <email> --operator <name>` from `cloudflare/`. Both revoke sessions
-and OAuth tokens, delete factors and record a reset audit event in the auth schema.
+operator invokes `runbook-server admin mfa reset <email>`. A reset revokes sessions
+and OAuth tokens, deletes factors and records a reset audit event in the auth schema.
 The user receives a security notification when mail transport is configured.
 
 ## OAuth 2.1 for remote MCP clients (MCP2)
@@ -324,10 +321,6 @@ POST /internal/oauth/grants/revoke   {"auth_user_ids": [...], "client_id": "..."
   200 {"revoked": true | false}      consent deleted, its tokens revoked
 ```
 
-**Workers note.** The plugin's init writes to the database (it seeds the resource row),
-so every request awaits Better Auth's context: on Workers, I/O started by one request and
-left pending cannot be awaited by another.
-
 ## Capture file (test-only)
 
 One JSON object per line:
@@ -335,33 +328,15 @@ One JSON object per line:
 
 ## Schema and migrations
 
-`src/schema/sqlite.ts` (tables `auth_user`, `auth_session`, `auth_account`,
-`auth_verification`, `auth_rate_limit`, `auth_send_limit`, and MCP2's
-`auth_oauth_client`, `auth_oauth_resource`, `auth_oauth_client_resource`,
-`auth_oauth_access_token`, `auth_oauth_refresh_token`, `auth_oauth_consent`,
-`auth_oauth_client_assertion` in `0001_oauth_provider.sql`) and `src/schema/pg.ts`
-(the same tables in schema `auth`). `auth.config.ts` is the Better Auth CLI input
-for regenerating the expected tables; `npm run db:generate` writes
-`drizzle/{sqlite,pg}/`. Better Auth checks the Drizzle schema against what it needs
-on first use, so drift fails both suites. The Postgres migration uses
-`CREATE SCHEMA IF NOT EXISTS` because drizzle's migrator creates the schema first
-for its own `auth.__drizzle_migrations` table.
+`src/schema/pg.ts` defines the tables in the `auth` schema.
+`auth.config.ts` supplies the Better Auth CLI options for regenerating its
+expected schema. `npm run db:generate` writes migrations to `drizzle/pg/`.
+Drizzle creates the schema for its `auth.__drizzle_migrations` table before
+applying the service migrations.
 
 ## Dependencies
 
-Exact pins. `better-auth`, `@better-auth/drizzle-adapter` and `@better-auth/passkey` 1.7.5, `drizzle-orm`
-0.45.2, `hono` 4.13.8, `drizzle-kit` 0.31.10, `esbuild` 0.28.2, `miniflare`
-5.20260918.0-alpha, `typescript` 7.0.2 and `@cloudflare/workers-types`
-5.20260920.1 are Shelf's versions, and `package-lock.json` was seeded from Shelf's
-lockfile so every shared transitive package resolves to Shelf's version. Not in
-Shelf: `nodemailer` 10.2.1 (SMTP; MIT-0, no dependencies), `postgres` 3.4.9
-(postgres.js, the Postgres driver; Unlicense, no dependencies),
-`@better-auth/oauth-provider` 1.7.5 (MCP2; MIT; its dependencies `jose` and `zod` and its
-peers were already in the lockfile; installed with `--legacy-peer-deps` because npm would
-otherwise move `@better-auth/core` to the newest 1.7.x, which its exact peer pins refuse),
-and
-`@types/node` 26.6.5 with `undici-types` 8.9.0 (the versions `web/` already locks).
-The Node HTTP adapter is ~40 lines in `server.ts` instead of `@hono/node-server`.
+The package manifest and lockfile pin dependencies.
 
 ### Authenticator setup confirmation
 
@@ -406,19 +381,5 @@ Passkey registration challenges belong to the browser session that started them.
 
 MFA factor enrollment, removal and reset queue security mail in the same
 transaction as the audit event. Native auth retries pending delivery once a
-minute. Cloudflare installations should configure the auth Worker's
-`scheduled` handler with a one-minute Cron Trigger (`* * * * *`). When mail
+minute. When mail
 is unavailable, pending audit entries remain eligible for retry.
-
-
-### Cloudflare operator recovery
-
-An operator with write access to the installation's auth D1 database can
-recover the last owner (or a shared account) without a public endpoint. From
-`cloudflare/`, `npm run mfa:reset -- <email> --operator <name>` does it with wrangler: it shows
-the account, asks for confirmation, and runs the reset as a single D1 SQL
-import. It invalidates pending ceremonies, removes factors, revokes sessions
-and OAuth tokens, records the operator reset and queues the security
-notification. It then reads back the operator audit row. See
-cloudflare/README.md §7, "Operator MFA reset". Re-enroll with an allowed
-passkey when MFA is required and no factors remain.

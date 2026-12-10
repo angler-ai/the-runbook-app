@@ -1,0 +1,68 @@
+{{- if and .Values.core.enabled .Values.core.userContentOrigin
+    (eq (include "runbook.originHost" .Values.core.origin) (include "runbook.originHost" .Values.core.userContentOrigin)) }}
+{{- fail "core.origin and core.userContentOrigin must have distinct hosts" }}
+{{- end }}
+
+{{- if .Values.runner.enabled }}
+{{- $runner := .Values.runner }}
+{{- $db := $runner.database }}
+{{- if eq $runner.sandbox.namespace .Release.Namespace }}
+{{- fail "runner.sandbox.namespace must be distinct from the release namespace" }}
+{{- end }}
+{{- if and .Values.core.enabled (hasPrefix "http://" .Values.core.origin) (not $runner.developmentHTTP) }}
+{{- fail "runner.developmentHTTP is required when the core origin uses HTTP" }}
+{{- end }}
+{{- if and (not .Values.core.enabled) (hasPrefix "http://" $runner.vaultCoreUrl)
+    (not (regexMatch "^http://[a-z0-9-]+[.][a-z0-9-]+[.]svc[.]" $runner.vaultCoreUrl)) (not $runner.developmentHTTP) }}
+{{- fail "runner.vaultCoreUrl must use HTTPS or a private Kubernetes Service URL" }}
+{{- end }}
+{{- with $runner.enrollment.anthropic }}
+{{- if or (eq .groupId $runner.enrollment.native.groupId) (eq .runnerId $runner.enrollment.native.runnerId) }}
+{{- fail "native and Anthropic runner and group IDs must be distinct" }}
+{{- end }}
+{{- end }}
+{{- if or (eq $db.coreName $db.name) (eq $db.apiLogin $db.vaultLogin) }}
+{{- fail "runner requires distinct core/runner databases and distinct API/vault logins" }}
+{{- end }}
+{{- range list "api" "scheduler" "worker" "vault" }}
+{{- $role := printf "%s_%s" $db.rolePrefix . }}
+{{- if or (eq $role $db.apiLogin) (eq $role $db.vaultLogin) }}
+{{- fail "runner database login names must differ from all prefixed effective roles" }}
+{{- end }}
+{{- end }}
+{{- $apiBudget := add (mul $db.poolSize 2) (ternary 1 0 $runner.retention.enabled) }}
+{{- if or (lt (int64 $db.connectionLimits.api) $apiBudget) (lt (int $db.connectionLimits.vault) (int $db.poolSize))
+    (lt (int $db.connectionLimits.bootstrap) 2) }}
+{{- fail "runner database connection limits must cover API and scheduler pools, vault, archive and migration connections" }}
+{{- end }}
+{{- $secretNames := list }}
+{{- range include "runbook.roles" . | fromJsonArray }}
+{{- $secretNames = append $secretNames (index $runner.processSecrets .) }}
+{{- end }}
+{{- if ne (len $secretNames) (len (uniq $secretNames)) }}
+{{- fail "each enabled runner role requires its own process Secret" }}
+{{- end }}
+{{- if and $runner.retention.enabled (lt (int $runner.retention.archiveDays) (int $runner.retention.liveDays)) }}
+{{- fail "runner.retention.archiveDays must be at least liveDays" }}
+{{- end }}
+{{- range .Values.global.images.functions }}
+{{- if not (hasSuffix (printf "@%s" .pin.image_digest) .image) }}
+{{- fail "each function image must match its catalog pin digest" }}
+{{- end }}
+{{- if or (ne .name .pin.profile) (ne .pin.profile .runtime.profile) (ne .pin.release .runtime.release) }}
+{{- fail "each function catalog runtime must match its profile and release pin" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+
+{{- $bootstrap := .Values.core.bootstrap }}
+{{- if and $bootstrap.ownerEmail (not .Values.core.enabled) }}
+{{- fail "core.bootstrap.ownerEmail requires core.enabled" }}
+{{- end }}
+{{- if and $bootstrap.planSecret (not (and $bootstrap.ownerEmail .Values.runner.enabled)) }}
+{{- fail "core.bootstrap.planSecret requires an owner email and runner.enabled" }}
+{{- end }}
+{{- if and $bootstrap.ownerEmail .Values.runner.enabled (not $bootstrap.planSecret) }}
+{{- fail "enrolled bootstrap requires core.bootstrap.planSecret" }}
+{{- end }}

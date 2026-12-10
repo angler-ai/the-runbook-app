@@ -23,7 +23,6 @@ impl DiscoveryConfig {
         DiscoveryView {
             api_base_url: format!("{}/v1", self.origin),
             auth_base_url: format!("{}/api/auth", self.origin),
-            edition: "self_hosted".into(),
             minimum_cli_version: self.minimum_cli_version.clone(),
             // D48: no sign-in method is configured until AUTH2/AUTH5.
             auth: AuthDiscovery::default(),
@@ -66,7 +65,7 @@ pub fn self_hosted_upload_limits() -> UploadLimits {
 }
 
 // ---------------------------------------------------------------------------
-// UI-1: the theme colour override, read the same way on both editions.
+// UI-1: the theme colour override.
 
 /// Accent colour for both themes.
 pub const THEME_ACCENT: &str = "RUNBOOK_THEME_ACCENT";
@@ -171,8 +170,7 @@ fn colours(pair: &[Option<Colour>; 2]) -> ThemeColors {
 }
 
 /// UI-1: the theme override from the `RUNBOOK_THEME_*` variables, `get`
-/// reading one by name (both editions: the environment natively, the
-/// Worker's vars on Workers). The base variables apply to both themes;
+/// reading one by name from the environment. The base variables apply to both themes;
 /// each dark variable, when set, replaces its base value in the dark theme
 /// only. Empty or blank means unset; nothing set is `None`. A set value
 /// that is not `#rrggbb` (either case; `#rgb`, names and a missing `#` are

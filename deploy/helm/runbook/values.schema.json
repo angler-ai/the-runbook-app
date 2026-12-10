@@ -1,0 +1,943 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$"},
+    "secretKeyRef": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+        "key": {"type": "string", "pattern": "^[a-zA-Z0-9._-]+$"}
+      },
+      "required": ["name", "key"],
+      "additionalProperties": false
+    },
+    "networkPeer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ipBlock": {
+              "type": "object",
+              "properties": {
+                "cidr": {"type": "string", "pattern": "^[0-9A-Fa-f:.]+/[0-9]{1,3}$"},
+                "except": {
+                  "type": "array",
+                  "items": {"type": "string", "pattern": "^[0-9A-Fa-f:.]+/[0-9]{1,3}$"},
+                  "minItems": 0
+                }
+              },
+              "required": ["cidr"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["ipBlock"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "namespaceSelector": {
+              "type": "object",
+              "properties": {
+                "matchLabels": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}},
+                "matchExpressions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {"type": "string", "minLength": 1},
+                      "operator": {"enum": ["In", "NotIn", "Exists", "DoesNotExist"]},
+                      "values": {"type": "array", "items": {"type": "string"}, "minItems": 0}
+                    },
+                    "required": ["key", "operator"],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            },
+            "podSelector": {
+              "type": "object",
+              "properties": {
+                "matchLabels": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}},
+                "matchExpressions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {"type": "string", "minLength": 1},
+                      "operator": {"enum": ["In", "NotIn", "Exists", "DoesNotExist"]},
+                      "values": {"type": "array", "items": {"type": "string"}, "minItems": 0}
+                    },
+                    "required": ["key", "operator"],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          },
+          "additionalProperties": false,
+          "minProperties": 1
+        }
+      ]
+    },
+    "runtimeClass": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]+(?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9]+(?:[-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "functionImage": {
+      "type": "object",
+      "properties": {
+        "name": {"enum": ["python@3.12", "python@3.13", "node@24", "node@26"]},
+        "image": {"$ref": "#/definitions/image"},
+        "pin": {
+          "type": "object",
+          "properties": {
+            "environment_id": {"type": "string", "pattern": "^builtin:"},
+            "environment_version": {"type": "integer", "minimum": 1},
+            "profile": {"enum": ["python@3.12", "python@3.13", "node@24", "node@26"]},
+            "release": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+            "image_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}
+          },
+          "required": ["environment_id", "environment_version", "profile", "release", "image_digest"],
+          "additionalProperties": false
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "profile": {"enum": ["python@3.12", "python@3.13", "node@24", "node@26"]},
+            "release": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+            "interpreter_path": {"type": "string", "pattern": "^/"}
+          },
+          "required": ["profile", "release", "interpreter_path"],
+          "additionalProperties": false
+        },
+        "status": {"enum": ["available", "deprecated", "retired"]},
+        "default": {"type": "boolean"},
+        "timeout_s": {"type": "integer", "minimum": 1, "maximum": 300},
+        "replacement": {"type": "string", "minLength": 1},
+        "removal_at": {"type": "string", "minLength": 1}
+      },
+      "required": ["name", "image", "pin", "runtime", "status"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "deprecated"}}},
+          "then": {"required": ["replacement", "removal_at"]}
+        }
+      ]
+    }
+  },
+  "type": "object",
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "clusterDomain": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+        "imagePullSecrets": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"}},
+        "images": {
+          "type": "object",
+          "properties": {
+            "core": {"$ref": "#/definitions/image"},
+            "runner": {"$ref": "#/definitions/image"},
+            "sandbox": {"$ref": "#/definitions/image"},
+            "functions": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/functionImage"}}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "core": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "developmentHTTP": {"type": "boolean"},
+        "origin": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
+        "userContentOrigin": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
+        "keysSecret": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+        "replicas": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "database": {
+          "type": "object",
+          "properties": {
+            "url": {"$ref": "#/definitions/secretKeyRef"},
+            "directUrl": {"$ref": "#/definitions/secretKeyRef"},
+            "ca": {"$ref": "#/definitions/secretKeyRef"}
+          },
+          "additionalProperties": false
+        },
+        "databasePoolSize": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "authDatabasePoolSize": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "bootstrap": {
+          "type": "object",
+          "properties": {
+            "ownerEmail": {"type": "string", "pattern": "^[^ @\\s]+@[^ @\\s]+$", "maxLength": 254},
+            "planSecret": {"$ref": "#/definitions/secretKeyRef"}
+          },
+          "additionalProperties": false
+        },
+        "auth": {
+          "type": "object",
+          "properties": {
+            "cliLinks": {"type": "boolean"},
+            "methods": {"type": "string"},
+            "allowedDomains": {"type": "string"},
+            "smtp": {
+              "type": "object",
+              "properties": {"url": {"$ref": "#/definitions/secretKeyRef"}, "from": {"type": "string", "minLength": 1}},
+              "required": ["url", "from"],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "trustedProxies": {"type": "string"},
+        "shutdownTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 300},
+        "allowNewerSchema": {"type": "boolean"},
+        "revision": {"type": "string"},
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+            "limits": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+          },
+          "required": ["requests", "limits"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["enabled", "developmentHTTP"],
+      "additionalProperties": false
+    },
+    "runner": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "developmentHTTP": {"type": "boolean"},
+        "coreOrigin": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
+        "vaultCoreUrl": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
+        "enrollment": {
+          "type": "object",
+          "properties": {
+            "installId": {"type": "string", "pattern": "^ri_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+            "orgId": {"type": "string", "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+            "native": {
+              "type": "object",
+              "properties": {
+                "runnerId": {"type": "string", "pattern": "^rn_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+                "groupId": {"type": "string", "pattern": "^rg_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+                "capacity": {"type": "integer", "minimum": 1, "maximum": 10000}
+              },
+              "additionalProperties": false
+            },
+            "anthropic": {
+              "type": "object",
+              "properties": {
+                "runnerId": {"type": "string", "pattern": "^rn_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+                "groupId": {"type": "string", "pattern": "^rg_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+                "capacity": {"type": "integer", "minimum": 1, "maximum": 10000}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "database": {
+          "type": "object",
+          "properties": {
+            "migrationUrl": {"$ref": "#/definitions/secretKeyRef"},
+            "apiUrl": {"$ref": "#/definitions/secretKeyRef"},
+            "schedulerUrl": {"$ref": "#/definitions/secretKeyRef"},
+            "vaultUrl": {"$ref": "#/definitions/secretKeyRef"},
+            "ca": {"$ref": "#/definitions/secretKeyRef"},
+            "poolSize": {"type": "integer", "minimum": 1, "maximum": 10},
+            "rolePrefix": {"type": "string", "pattern": "^[a-z][a-z0-9_]{2,29}$"},
+            "coreName": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"},
+            "name": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"},
+            "apiLogin": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"},
+            "vaultLogin": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"},
+            "coreConnections": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+            "connectionLimits": {
+              "type": "object",
+              "properties": {
+                "api": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "vault": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "bootstrap": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+              },
+              "required": ["api", "vault", "bootstrap"],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "processSecrets": {
+          "type": "object",
+          "properties": {
+            "api": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "worker": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "sandbox-ctl": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "vault": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "gateway": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "anthropic": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "anthropic-sandbox": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"}
+          },
+          "additionalProperties": false
+        },
+        "revision": {"type": "string"},
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+            "limits": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+          },
+          "required": ["requests", "limits"],
+          "additionalProperties": false
+        },
+        "vault": {
+          "type": "object",
+          "properties": {"kek": {"$ref": "#/definitions/secretKeyRef"}},
+          "additionalProperties": false
+        },
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "namespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+            "runtimeClass": {"$ref": "#/definitions/runtimeClass"},
+            "approvedImages": {"type": "array", "items": {"$ref": "#/definitions/image"}},
+            "maxPods": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+            "tolerations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {"key": {"type": "string", "minLength": 1}, "value": {"type": "string"}},
+                "required": ["key", "value"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["runtimeClass"],
+          "additionalProperties": false
+        },
+        "anthropic": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "platform": {"enum": ["claude-api", "google-cloud"]},
+            "sandboxWorker": {"type": "boolean"},
+            "googleProject": {"type": "string", "minLength": 1}
+          },
+          "required": ["enabled", "platform", "sandboxWorker"],
+          "additionalProperties": false
+        },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "archivePVC": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "liveDays": {"type": "integer", "minimum": 1, "maximum": 36500},
+            "archiveDays": {"type": "integer", "minimum": 1, "maximum": 36500},
+            "anthropicDays": {"type": "integer", "minimum": 1, "maximum": 3650}
+          },
+          "additionalProperties": false
+        },
+        "coreCA": {"$ref": "#/definitions/secretKeyRef"}
+      },
+      "required": ["enabled", "developmentHTTP", "anthropic", "retention"],
+      "additionalProperties": false
+    },
+    "exposure": {
+      "type": "object",
+      "properties": {
+        "mode": {"enum": ["none", "ingress", "gateway"]},
+        "ingress": {
+          "type": "object",
+          "properties": {
+            "className": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+            "tlsSecret": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "userContentTlsSecret": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+          },
+          "additionalProperties": false
+        },
+        "gateway": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+            "namespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+            "sectionName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+          },
+          "required": ["name", "namespace", "sectionName"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["mode"],
+      "additionalProperties": false
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "dns": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "database": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "edge": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "apiServer": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "coreOrigin": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "coreIngress": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "coreEgress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "to": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "protocol": {"enum": ["TCP", "UDP", "SCTP"]}
+                  },
+                  "required": ["port"],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": ["to", "ports"],
+            "additionalProperties": false
+          }
+        },
+        "anthropic": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "to": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "protocol": {"enum": ["TCP", "UDP", "SCTP"]}
+                  },
+                  "required": ["port"],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": ["to", "ports"],
+            "additionalProperties": false
+          }
+        },
+        "google": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "to": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "protocol": {"enum": ["TCP", "UDP", "SCTP"]}
+                  },
+                  "required": ["port"],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": ["to", "ports"],
+            "additionalProperties": false
+          }
+        },
+        "apiServerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "clusterCIDRs": {"type": "array", "items": {"type": "string", "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/[1-9][0-9]?$"}},
+        "vaultCore": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}}
+      },
+      "additionalProperties": false
+    },
+    "integrations": {
+      "type": "object",
+      "properties": {
+        "google": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "vaultServiceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+            "anthropicServiceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+            "vertexTargets": {"type": "object"},
+            "identityTargets": {"type": "array", "items": {"type": "object"}}
+          },
+          "required": ["enabled"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["google"],
+      "additionalProperties": false
+    },
+    "observability": {
+      "type": "object",
+      "properties": {
+        "logLevel": {"enum": ["debug", "info"]},
+        "otlp": {
+          "type": "object",
+          "properties": {
+            "endpoint": {"type": "string", "pattern": "^https?://"},
+            "peers": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+          },
+          "additionalProperties": false
+        },
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "peers": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+            "token": {"$ref": "#/definitions/secretKeyRef"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["global", "core", "runner", "network", "exposure"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "not": {
+        "properties": {
+          "core": {"properties": {"enabled": {"enum": [false]}}, "required": ["enabled"]},
+          "runner": {"properties": {"enabled": {"enum": [false]}}, "required": ["enabled"]}
+        },
+        "required": ["core", "runner"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"core": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+        "required": ["core"]
+      },
+      "then": {
+        "properties": {
+          "core": {
+            "properties": {
+              "origin": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
+              "keysSecret": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+              "database": {"required": ["url"]}
+            },
+            "required": ["origin", "keysSecret", "database"]
+          },
+          "global": {"properties": {"images": {"required": ["core"]}}, "required": ["images"]},
+          "network": {
+            "properties": {
+              "dns": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "database": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1}
+            },
+            "required": ["dns", "database"]
+          }
+        },
+        "required": ["core", "global", "network"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "core": {
+            "properties": {"enabled": {"enum": [true]}, "developmentHTTP": {"enum": [false]}},
+            "required": ["enabled", "developmentHTTP"]
+          }
+        },
+        "required": ["core"]
+      },
+      "then": {
+        "properties": {
+          "core": {
+            "properties": {
+              "origin": {"type": "string", "pattern": "^https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
+              "userContentOrigin": {"type": "string", "pattern": "^https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"exposure": {"properties": {"mode": {"enum": ["ingress", "gateway"]}}, "required": ["mode"]}},
+        "required": ["exposure"]
+      },
+      "then": {
+        "properties": {
+          "core": {
+            "properties": {
+              "enabled": {"enum": [true]},
+              "origin": {"type": "string", "pattern": "^https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"}
+            },
+            "required": ["enabled", "origin"]
+          },
+          "network": {
+            "properties": {"edge": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1}},
+            "required": ["edge"]
+          }
+        },
+        "required": ["core", "network"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"exposure": {"properties": {"mode": {"enum": ["ingress"]}}, "required": ["mode"]}},
+        "required": ["exposure"]
+      },
+      "then": {
+        "properties": {"exposure": {"properties": {"ingress": {"required": ["className", "tlsSecret"]}}, "required": ["ingress"]}},
+        "required": ["exposure"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"exposure": {"properties": {"mode": {"enum": ["gateway"]}}, "required": ["mode"]}},
+        "required": ["exposure"]
+      },
+      "then": {"properties": {"exposure": {"required": ["gateway"]}}, "required": ["exposure"]}
+    },
+    {
+      "if": {
+        "properties": {"runner": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "global": {"properties": {"images": {"required": ["runner", "sandbox"]}}, "required": ["images"]},
+          "runner": {
+            "properties": {
+              "enrollment": {
+                "properties": {
+                  "installId": {"type": "string", "pattern": "^ri_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+                  "orgId": {"type": "string", "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+                  "native": {"required": ["runnerId", "groupId", "capacity"]}
+                },
+                "required": ["installId", "orgId", "native"]
+              },
+              "database": {
+                "required": [
+                  "migrationUrl",
+                  "apiUrl",
+                  "schedulerUrl",
+                  "vaultUrl",
+                  "rolePrefix",
+                  "coreName",
+                  "name",
+                  "apiLogin",
+                  "vaultLogin",
+                  "coreConnections",
+                  "connectionLimits"
+                ]
+              },
+              "processSecrets": {"required": ["api", "worker", "sandbox-ctl", "vault", "gateway"]},
+              "vault": {"required": ["kek"]},
+              "sandbox": {"required": ["namespace"]}
+            },
+            "required": ["enrollment", "database", "processSecrets", "vault", "sandbox"]
+          },
+          "network": {
+            "properties": {
+              "dns": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "database": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "apiServer": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "coreOrigin": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+              "clusterCIDRs": {
+                "type": "array",
+                "items": {"type": "string", "pattern": "^[0-9A-Fa-f:.]+/[0-9]{1,3}$"},
+                "minItems": 1
+              }
+            },
+            "required": ["dns", "database", "apiServer", "coreOrigin", "clusterCIDRs"]
+          }
+        },
+        "required": ["global", "runner", "network"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "core": {"properties": {"enabled": {"enum": [false]}}, "required": ["enabled"]},
+          "runner": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}
+        },
+        "required": ["core", "runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {"required": ["coreOrigin", "vaultCoreUrl"]},
+          "network": {
+            "properties": {"coreIngress": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1}},
+            "required": ["coreIngress"]
+          }
+        },
+        "required": ["runner", "network"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "runner": {
+            "properties": {"enabled": {"enum": [true]}, "developmentHTTP": {"enum": [false]}},
+            "required": ["enabled", "developmentHTTP"]
+          }
+        },
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {
+            "properties": {
+              "coreOrigin": {"type": "string", "pattern": "^https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "runner": {
+            "properties": {"anthropic": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+            "required": ["anthropic"]
+          }
+        },
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {
+            "properties": {
+              "enabled": {"enum": [true]},
+              "processSecrets": {"required": ["anthropic"]},
+              "enrollment": {
+                "properties": {"anthropic": {"required": ["runnerId", "groupId", "capacity"]}},
+                "required": ["anthropic"]
+              }
+            },
+            "required": ["enabled", "processSecrets", "enrollment"]
+          },
+          "network": {
+            "properties": {
+              "anthropic": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "to": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+                    "ports": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                          "protocol": {"enum": ["TCP", "UDP", "SCTP"]}
+                        },
+                        "required": ["port"],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "required": ["to", "ports"],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": ["anthropic"]
+          }
+        },
+        "required": ["runner", "network"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "runner": {
+            "properties": {"anthropic": {"properties": {"sandboxWorker": {"enum": [true]}}, "required": ["sandboxWorker"]}},
+            "required": ["anthropic"]
+          }
+        },
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {
+            "properties": {
+              "anthropic": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]},
+              "processSecrets": {"required": ["anthropic-sandbox"]}
+            },
+            "required": ["anthropic", "processSecrets"]
+          }
+        },
+        "required": ["runner"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "runner": {
+            "properties": {
+              "anthropic": {
+                "properties": {"enabled": {"enum": [true]}, "platform": {"enum": ["google-cloud"]}},
+                "required": ["enabled", "platform"]
+              }
+            },
+            "required": ["anthropic"]
+          }
+        },
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {"properties": {"anthropic": {"required": ["googleProject"]}}, "required": ["anthropic"]},
+          "integrations": {
+            "properties": {"google": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+            "required": ["google"]
+          }
+        },
+        "required": ["runner", "integrations"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "runner": {
+            "properties": {"retention": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+            "required": ["retention"]
+          }
+        },
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {
+            "properties": {"enabled": {"enum": [true]}, "retention": {"required": ["archivePVC", "liveDays", "archiveDays"]}},
+            "required": ["enabled", "retention"]
+          }
+        },
+        "required": ["runner"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"runner": {"properties": {"retention": {"required": ["anthropicDays"]}}, "required": ["retention"]}},
+        "required": ["runner"]
+      },
+      "then": {
+        "properties": {
+          "runner": {
+            "properties": {"anthropic": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+            "required": ["anthropic"]
+          }
+        },
+        "required": ["runner"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "integrations": {
+            "properties": {"google": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]}},
+            "required": ["google"]
+          }
+        },
+        "required": ["integrations"]
+      },
+      "then": {
+        "properties": {
+          "runner": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]},
+          "network": {
+            "properties": {
+              "google": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "to": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+                    "ports": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                          "protocol": {"enum": ["TCP", "UDP", "SCTP"]}
+                        },
+                        "required": ["port"],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "required": ["to", "ports"],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": ["google"]
+          }
+        },
+        "required": ["runner", "network"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"observability": {"properties": {"otlp": {"required": ["endpoint"]}}, "required": ["otlp"]}},
+        "required": ["observability"]
+      },
+      "then": {
+        "properties": {
+          "observability": {
+            "properties": {
+              "otlp": {
+                "properties": {
+                  "peers": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1},
+                  "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+                },
+                "required": ["peers", "port"]
+              }
+            },
+            "required": ["otlp"]
+          }
+        },
+        "required": ["observability"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "observability": {
+            "properties": {
+              "metrics": {
+                "properties": {"peers": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}, "minItems": 1}},
+                "required": ["peers"]
+              }
+            },
+            "required": ["metrics"]
+          }
+        },
+        "required": ["observability"]
+      },
+      "then": {
+        "properties": {
+          "runner": {"properties": {"enabled": {"enum": [true]}}, "required": ["enabled"]},
+          "observability": {"properties": {"metrics": {"required": ["token"]}}, "required": ["metrics"]}
+        },
+        "required": ["runner", "observability"]
+      }
+    }
+  ]
+}

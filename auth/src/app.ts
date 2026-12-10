@@ -5,6 +5,7 @@
 //   - the trusted-origin check on every unsafe /api/auth method (Shelf);
 //   - sanitized bodies for the routes that take one;
 //   - the domain restriction and the send-code limits before a code is sent.
+import { CLI_TOKEN, cliSigninPlugin } from './cli-signin';
 import { safeReturnTo } from './return-to';
 import { betterAuth } from 'better-auth';
 import { emailOTP } from 'better-auth/plugins';
@@ -30,11 +31,11 @@ const MAX_BODY_BYTES = 16 * 1024;
 
 export interface AppDeps {
   config: AuthConfig;
-  /** Better Auth's `database` option: a Drizzle adapter for D1 or Postgres. */
+  /** Better Auth's `database` option: the PostgreSQL Drizzle adapter. */
   database: Parameters<typeof betterAuth>[0]['database'];
   store: AuthStore;
   transport: MailTransport | null;
-  /** Header that carries the client IP: `cf-connecting-ip` or `x-runbook-client-ip`. */
+  /** Header Rust sets with the client IP. */
   clientIpHeader: string;
   /** Used for can-register; Better Auth's own Google calls use the global fetch. */
   fetch: Fetch;
@@ -62,11 +63,15 @@ export function createAuth(deps: AppDeps) {
     database: typeof deps.database === 'function' ? guardedAuthAdapter(deps.database) : deps.database,
     trustedOrigins: [config.origin],
     telemetry: { enabled: false },
+    // Better Auth's experimental tracing can stall its OAuth seed query under
+    // Bun 1.3.12 in Kubernetes, leaving every request waiting for auth.$context.
+    experimental: { instrumentation: { enabled: false } },
     emailAndPassword: { enabled: false },
     session: { expiresIn: SESSION_TTL_SECONDS, updateAge: SESSION_UPDATE_AGE_SECONDS, freshAge: SESSION_FRESH_AGE_SECONDS, additionalFields: {
       mfaVerifiedAt: { type: 'date', required: false, input: false },
       mfaMethod: { type: 'string', required: false, input: false },
       mfaGeneration: { type: 'number', required: false, input: false },
+      publicationSessionId: { type: 'string', required: false, input: false },
     } },
     advanced: {
       // Better Auth only knows the __Secure- prefix, so it is off and the name
@@ -81,7 +86,7 @@ export function createAuth(deps: AppDeps) {
     rateLimit: {
       enabled: true, storage: 'database', window: 60, max: 100,
       // The auth gateway reserves these attempts by account, factor and address.
-      customRules: { '/two-factor/verify-totp': false, '/two-factor/verify-backup-code': false },
+      customRules: { '/sign-in/cli': { window: 3600, max: LIMITS.ipPerHour }, '/two-factor/verify-totp': false, '/two-factor/verify-backup-code': false },
     },
     databaseHooks: databaseHooks(config, deps.fetch, store),
     socialProviders: google
@@ -114,6 +119,7 @@ export function createAuth(deps: AppDeps) {
       // MCP2: the OAuth 2.1 authorization server for remote MCP clients.
       ...oauthPlugins(config.origin),
       ...mfaPlugins(deps),
+      ...(config.cliLinks ? [cliSigninPlugin(deps)] : []),
       ...(transport && config.email
       ? [
           emailOTP({
@@ -156,17 +162,18 @@ function allowedRoute(config: AuthConfig, method: string, path: string): boolean
     'POST /revoke-sessions',
     'POST /revoke-other-sessions',
   ];
+  if (config.cliLinks) routes.push('POST /sign-in/cli');
   if (config.methods.includes('email')) routes.push('POST /email-otp/send-verification-otp', 'POST /sign-in/email-otp');
   if (config.methods.includes('google')) routes.push('POST /sign-in/social', 'GET /callback/google');
   const m = method === 'HEAD' ? 'GET' : method;
   return routes.includes(`${m} ${path}`) || MFA_ROUTES.has(`${m} ${path}`) || CLIENT_ENDPOINTS.has(`${m} ${path}`) || BROWSER_ROUTES.has(`${m} ${path}`);
 }
 
-async function readJson(request: Request): Promise<Json | null> {
+async function readJson(request: Request, limit = MAX_BODY_BYTES): Promise<Json | null> {
   const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) return null;
+  if (declared > limit) return null;
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return null;
+  if (text.length > limit) return null;
   try {
     const value: unknown = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : null;
@@ -200,14 +207,10 @@ export interface App {
  * still runs, reports `methods: []` and answers /api/auth with 503.
  */
 export function createApp(deps: AppDeps, auth: Auth | null): App {
-  const { config, transport } = deps;
+  const { config } = deps;
   const app = new Hono();
   app.use('*', async (c, next) => {
-    // Better Auth initialises lazily, and the OAuth plugin's init writes to
-    // the database (it seeds the /mcp resource row). On Workers that I/O
-    // belongs to the request that started it, so every request awaits it:
-    // otherwise a first request that never reaches Better Auth (a 404)
-    // strands it and every later request waits forever.
+    // Complete the OAuth plugin's database setup before handling a request.
     if (auth) await auth.$context;
     await next();
     c.header('cache-control', 'no-store');
@@ -215,13 +218,7 @@ export function createApp(deps: AppDeps, auth: Auth | null): App {
     const proof = await proofFor(config.internalSecret, c.req.header(NONCE_HEADER));
     if (proof) c.header(PROOF_HEADER, proof);
   });
-  mountInternal(
-    app,
-    config,
-    auth,
-    deps,
-    transport && config.email ? { transport, from: config.email.from } : null,
-  );
+  mountInternal(app, config, auth, deps);
   const gateway: GatewayDeps | null = auth
     ? {
         origin: config.origin!,
@@ -296,7 +293,13 @@ export function createApp(deps: AppDeps, auth: Auth | null): App {
 
     let request = raw;
     let otpEmail: string | null = null;
-    if (path === '/email-otp/send-verification-otp' || path === '/sign-in/email-otp') {
+    if (path === '/sign-in/cli') {
+      const body = url.search ? null : await readJson(raw, 512);
+      if (!body || Object.keys(body).length !== 1 || typeof body.token !== 'string' || !CLI_TOKEN.test(body.token)) {
+        return problem(401, 'auth.cli_link_invalid', 'This sign-in link is unavailable. Issue a fresh link on the server.');
+      }
+      request = withBody(raw, { token: body.token });
+    } else if (path === '/email-otp/send-verification-otp' || path === '/sign-in/email-otp') {
       const body = await readJson(raw);
       const email = normalizeEmail(body?.email);
       otpEmail = email;
@@ -306,9 +309,7 @@ export function createApp(deps: AppDeps, auth: Auth | null): App {
         if (body.type !== 'sign-in') return problem(400, 'auth.invalid_request', 'Only sign-in codes are sent.');
         // Per client first: the address is what an abuser varies (Shelf).
         const now = Date.now();
-        // Gate fix 1: only the host's header (Rust's x-runbook-client-ip, set from
-        // the peer or the client a trusted proxy names; Cloudflare's
-        // cf-connecting-ip), never a client-sent X-Forwarded-For.
+        // Rust sets this header from the peer or from a trusted proxy.
         const ip = clientKey(raw.headers.get(deps.clientIpHeader));
         if (!(await deps.store.claim(`ip:${await sha256Hex(ip)}`, now, 0, LIMITS.ipPerHour))) {
           return problem(429, 'auth.rate_limited', 'Too many sign-in codes requested from this address. Try again later.', { 'retry-after': '3600' });

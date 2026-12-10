@@ -1,0 +1,21 @@
+core:
+  origin: https://runbook.example.test
+  keysSecret: core-keys
+  database:
+    url: {name: core-db, key: url}
+network:
+  dns:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: kube-system}
+      podSelector:
+        matchLabels: {k8s-app: kube-dns}
+  database:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: runbook-db}
+      podSelector:
+        matchLabels: {app: postgres}
+  edge:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: runbook-edge}
+      podSelector:
+        matchLabels: {app: tls-origin}

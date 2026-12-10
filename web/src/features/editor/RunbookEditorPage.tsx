@@ -1,5 +1,5 @@
 import {
-  editionMessage,
+  functionsUnavailableMessage,
   functionApi,
   useFunctionAccess,
   useFunctionsAvailable,
@@ -1195,12 +1195,13 @@ function EditorSession({
 
       {hasFunctions && !functionsAvailable && (
         <p role="status" className="mb-4 text-sm text-fg-muted">
-          {editionMessage}
+          {functionsUnavailableMessage}
         </p>
       )}
       {reviewingFunctions && functionsAvailable && runbookId && base.etag && (
         <PublishReview
           runbook={runbookId}
+          project={projectRef}
           etag={base.etag}
           revision={base.revision}
           canConfirm={functionAccess.canPublish && !dirty}

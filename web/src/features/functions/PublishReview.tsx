@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ApiError, type Schemas } from '../../api/client';
@@ -12,10 +13,38 @@ import {
 } from '../../ui/primitives/dialog';
 import { functionApi, functionError, type Review } from './api';
 import { FunctionCode } from './FunctionCode';
+import { reachLabels } from './publishApi';
+
+const reasonLabels: Record<string, string> = {
+  'function.added': 'Function added',
+  'function.identity_changed': 'Function identity changed',
+  'function.identity_missing': 'Prior function identity unavailable',
+  'function.execution_changed': 'Execution environment or group changed',
+  'function.execution_missing': 'An execution pin is missing',
+  'function.binding_added': 'Connection added',
+  'function.connection_changed': 'Connection identity changed',
+  'function.binding_changed': 'Connection policy or effects changed',
+  'function.binding_missing': 'Prior connection pin unavailable',
+  'function.destructive_reach': 'Destructive function reach',
+};
 
 export function FunctionReviewDetails({ review }: { review: Review }) {
   return (
     <div className="grid gap-5">
+      {review.classification && (
+        <section className="grid gap-2 text-sm" aria-label="Function reach">
+          <h3 className="font-semibold">Function reach · {reachLabels[review.classification]}</h3>
+          {review.reasons?.length ? (
+            <ul className="list-disc pl-5">
+              {review.reasons.map((reason, index) => (
+                <li key={index}>
+                  {reasonLabels[reason.code] ?? reason.code} · {reason.path}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      )}
       {[
         ['Validation problems', review.diagnostics],
         ['Publication blocked', review.blockers],
@@ -165,6 +194,7 @@ export function FunctionReviewDetails({ review }: { review: Review }) {
 
 export function PublishReview({
   runbook,
+  project,
   etag,
   revision,
   canConfirm,
@@ -173,14 +203,16 @@ export function PublishReview({
   onReload,
 }: {
   runbook: string;
+  project?: string;
   etag: string;
   revision: number | null;
   canConfirm: boolean;
   onClose: () => void;
-  onPublished: (version: Schemas['VersionView']) => void;
+  onPublished: (version: Schemas['PublishedVersionView']) => void;
   onReload: () => void;
 }) {
   const [message, setMessage] = useState<string>();
+  const [proposal, setProposal] = useState<Schemas['PublishProposalAccepted']>();
   const [stale, setStale] = useState(false);
   const [draftChanged, setDraftChanged] = useState(false);
   const attempt = useRef<{ token: string; key: string }>(null);
@@ -197,7 +229,10 @@ export function PublishReview({
       if (attempt.current?.token !== token) attempt.current = { token, key: crypto.randomUUID() };
       return functionApi.confirm(runbook, etag, token, attempt.current.key);
     },
-    onSuccess: onPublished,
+    onSuccess(result) {
+      if ('proposal_id' in result) setProposal(result);
+      else onPublished(result);
+    },
     onError(error) {
       if (
         error instanceof ApiError &&
@@ -232,9 +267,34 @@ export function PublishReview({
         {review.isFetching && <p role="status">Preparing review…</p>}
         {review.isError && <p role="alert">{functionError(review.error)}</p>}
         {review.data && <FunctionReviewDetails review={review.data} />}
-        {!canConfirm && (
-          <p role="status">A browser session with permission to publish functions is required.</p>
+        {project && (
+          <Link
+            className="text-sm underline"
+            to="/p/$project/publish-proposals"
+            params={{ project }}
+          >
+            Publication approvals
+          </Link>
         )}
+        {proposal ? (
+          <p role="status">
+            Approval requested.{' '}
+            {project && (
+              <Link
+                className="underline"
+                to="/p/$project/publish-proposals/$proposal"
+                params={{ project, proposal: proposal.proposal_id }}
+              >
+                Open approval
+              </Link>
+            )}
+          </p>
+        ) : review.data?.disposition === 'proposal' ? (
+          <p role="status">Confirmation sends this revision to a project admin for approval.</p>
+        ) : review.data?.disposition === 'direct' ? (
+          <p role="status">Confirmation publishes this revision.</p>
+        ) : null}
+        {!canConfirm && <p role="status">This account needs permission to publish functions.</p>}
         {message && <p role="alert">{message}</p>}
         <DialogFooter>
           <Button variant="secondary" disabled={confirm.isPending} onClick={onClose}>
@@ -264,7 +324,14 @@ export function PublishReview({
             </Button>
           ) : null}
           <Button
-            disabled={!token || stale || review.isFetching || !canConfirm || confirm.isPending}
+            disabled={
+              !token ||
+              stale ||
+              review.isFetching ||
+              !canConfirm ||
+              confirm.isPending ||
+              Boolean(proposal)
+            }
             onClick={() => {
               if (token) {
                 setMessage(undefined);
@@ -272,7 +339,11 @@ export function PublishReview({
               }
             }}
           >
-            {confirm.isPending ? 'Publishing…' : 'Publish reviewed version'}
+            {confirm.isPending
+              ? 'Submitting…'
+              : review.data?.disposition === 'proposal'
+                ? 'Request approval'
+                : 'Publish reviewed version'}
           </Button>
         </DialogFooter>
       </DialogContent>

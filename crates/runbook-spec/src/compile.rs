@@ -56,6 +56,7 @@ pub struct CompiledRunbook {
     bindings: crate::bindings::Bindings,
     project_variables: DataSchema,
     scopes: crate::scopes::CheckedScopes,
+    warnings: Vec<Diagnostic>,
 }
 impl CompiledRunbook {
     pub fn skill_hashes(&self) -> &BTreeMap<String, [u8; 32]> {
@@ -102,6 +103,9 @@ impl CompiledRunbook {
             return Err(error("spec.function_review_required"));
         }
         crate::scopes::outputs_limit(&self.ir).map_err(|e| vec![e])
+    }
+    pub fn warnings(&self) -> &[Diagnostic] {
+        &self.warnings
     }
     pub fn ir(&self) -> &NormalizedRunbook {
         &self.ir
@@ -203,6 +207,7 @@ fn finish(
         bindings,
         project_variables,
         scopes,
+        warnings: vec![],
     })
 }
 /// Compile immutable typed semantics. A6 publication policy remains a separate
@@ -281,28 +286,53 @@ fn compile_inner(
     .map_err(|e| vec![e])?;
     crate::context::admit(&bindings, &context.project_variables)?;
     crate::admission::project_source(&context.project_variables)?;
-    finish(
+    let mut compiled = finish(
         ir,
         bindings,
         context.project_variables.clone(),
         &spec.source_spans,
         None,
         feature_path.is_none() || options.is_some_and(|options| options.reviewed.is_some()),
-    )
+    )?;
+    let locate = |e| crate::scopes::locate(e, &spec.source_spans);
+    compiled.warnings = crate::agents::check_model_expressions(&compiled, context.agents.as_ref())
+        .map_err(|errors| errors.into_iter().map(locate).collect::<Vec<_>>())?
+        .into_iter()
+        .map(locate)
+        .collect();
+    Ok(compiled)
 }
-/// Restore checked semantics using only pinned facts. The stored hash is checked
-/// for consistency, not authenticity; callers verify the expected catalog hash.
-pub fn restore(bytes: &[u8]) -> Result<CompiledRunbook, Vec<Diagnostic>> {
+fn decode_snapshot(bytes: &[u8]) -> Result<crate::snapshot::UnvalidatedSnapshot, Vec<Diagnostic>> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         return Err(error("spec.snapshot_limit"));
     }
-    let stored = crate::snapshot::decode(bytes, limits()).map_err(|e| {
+    crate::snapshot::decode(bytes, limits()).map_err(|e| {
         error(if e == crate::wire::Error::Limit {
             "spec.snapshot_limit"
         } else {
             "spec.invalid_snapshot"
         })
-    })?;
+    })
+}
+
+/// Decode a catalog snapshot for reach comparison only. Legacy pins can be
+/// absent, so callers must verify the catalog digest and classify missing facts
+/// conservatively. This does not produce executable or publishable IR.
+pub fn publication_baseline(
+    bytes: &[u8],
+    expected_hash: &[u8; 32],
+) -> Result<NormalizedRunbook, Vec<Diagnostic>> {
+    let stored = decode_snapshot(bytes)?;
+    if &stored.hash != expected_hash {
+        return Err(error("spec.snapshot_pins_mismatch"));
+    }
+    Ok(stored.ir)
+}
+
+/// Restore checked semantics using only pinned facts. The stored hash is checked
+/// for consistency, not authenticity; callers verify the expected catalog hash.
+pub fn restore(bytes: &[u8]) -> Result<CompiledRunbook, Vec<Diagnostic>> {
+    let stored = decode_snapshot(bytes)?;
     crate::context::admit(&stored.bindings, &stored.project_variables)?;
     crate::admission::project_source(&stored.project_variables)?;
     let ir = crate::admission::validate_ir(stored.ir)?;

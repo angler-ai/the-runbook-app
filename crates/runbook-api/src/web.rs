@@ -1,7 +1,4 @@
-//! The web UI's place on the app origin (B2), shared by the native server
-//! (`runbook-server/src/web_assets.rs`) and the Cloudflare edition (CF7):
-//! the path prefixes the API owns, never served as files, and the headers
-//! every web response carries.
+//! The web asset headers and paths reserved for the API.
 
 /// Path prefixes the server owns, now or as planned routes. Matched as a
 /// whole segment (`/v1` and `/v1/...`, not `/v1x`) on both the raw and the

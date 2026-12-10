@@ -2,10 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname as contractDir, join } from 'node:path';
 import { fileURLToPath as contractPath } from 'node:url';
 const CONTRACT = join(contractDir(contractPath(import.meta.url)), '..', '..', '..', 'api', 'internal');
-// The AUTH1 fail-first behaviours, run once on Miniflare/D1 (tests/d1.test.mjs)
-// and once on Node/Postgres (tests/pg.test.mjs). A harness `h` provides:
+// Sign-in integration tests for the PostgreSQL child.
+// A harness `h` provides:
 //   request(path, init)        -> Response from the service (redirects not followed)
-//   ipHeader                   'cf-connecting-ip' | 'x-runbook-client-ip'
+//   ipHeader                   'x-runbook-client-ip'
 //   mail()                     -> [{to, code}] delivered so far
 //   count(table, email)        -> rows in user/session/verification for an email
 //   setSessionExpiry(id, ms)   -> rewrites a session's expiry
@@ -290,8 +290,7 @@ export function behaviourSuite(h) {
     const body = await ok.json();
     assert.deepEqual(Object.keys(body).sort(), ['auth_user_id', 'email', 'email_verified', 'expires_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'session_id']);
     // UPD1 review #8: every recorded version of this answer (api/internal/)
-    // is still met, field by field and type by type: the api Worker of the
-    // previous release reads it during an update.
+    // is still met, field by field and type by type.
     for (const name of readdirSync(CONTRACT).filter((n) => /^auth-session\.v\d+\.json$/.test(n))) {
       const recorded = JSON.parse(readFileSync(join(CONTRACT, name), 'utf8'));
       for (const [key, value] of Object.entries(recorded)) assert.equal(typeof body[key], typeof value, `${name}: ${key}`);

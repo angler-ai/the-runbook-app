@@ -20,7 +20,7 @@ pub use version::{ENGINE_VERSION, LEGACY_ENGINE_VERSION, legacy_engine_version};
 mod runner;
 pub use runner::{
     AgentTargetRef, CredentialRelease, ExternalTarget, RecordedCost, RunnerStepState,
-    admit_decision, decision_open, person_approved,
+    admit_decision, decision_open, evaluate_model_profile, person_approved,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

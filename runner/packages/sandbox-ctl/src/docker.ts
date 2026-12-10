@@ -172,14 +172,14 @@ export class DockerSandboxBackend {
 
   private async seedTrustedVolume(): Promise<string> {
     const metadata = await this.docker.getImage(this.image).inspect();
-    const name = 'runbook-trusted-' + createHash('sha256').update(metadata.Id).digest('hex');
-    await this.docker.createVolume({ Name: name, Driver: 'local' });
+    const name = 'runbook-trusted-' + createHash('sha256').update(this.sandboxLabel + ':' + metadata.Id).digest('hex');
+    await this.docker.createVolume({ Name: name, Driver: 'local', Labels: { [this.sandboxLabel]: '1' } });
     // Docker copies the trusted image directory into an empty named volume
     // when it is attached. The custom container can only mount it read-only.
     const seed = await this.docker.createContainer({
       Image: metadata.Id, Entrypoint: [TRUSTED_HELPER], Cmd: ['version'],
-      User: '10001:10001', Healthcheck: { Test: ['NONE'] },
-      HostConfig: { NetworkMode: 'none', ReadonlyRootfs: true, CapDrop: ['ALL'],
+      User: '10001:10001', Healthcheck: { Test: ['NONE'] }, Labels: { [this.sandboxLabel]: '1' },
+      HostConfig: { Runtime: 'runc', NetworkMode: 'none', ReadonlyRootfs: true, CapDrop: ['ALL'],
         Mounts: [{ Type: 'volume', Source: name, Target: '/runbook-trusted' }] },
     });
     try {
@@ -251,7 +251,7 @@ export class DockerSandboxBackend {
     const stage = await this.docker.createContainer({
       name: `${id}-stage`, Image: this.image, Entrypoint: [TRUSTED_HELPER], Cmd: sourceArguments('docker', fn),
       User: '0:0', Healthcheck: { Test: ['NONE'] }, Labels: { [this.sandboxLabel]: '1' },
-      HostConfig: { NetworkMode: 'none', ReadonlyRootfs: true, CapDrop: ['ALL'], PidsLimit: FUNCTION_LIMITS.pids,
+      HostConfig: { Runtime: 'runc', NetworkMode: 'none', ReadonlyRootfs: true, CapDrop: ['ALL'], PidsLimit: FUNCTION_LIMITS.pids,
         SecurityOpt: ['no-new-privileges', 'seccomp=builtin'], LogConfig: { Type: 'none', Config: {} },
         Mounts: [sourceMount] },
     });
@@ -269,7 +269,7 @@ export class DockerSandboxBackend {
       Env: (imageConfig.Env ?? []).map((entry) => entry.split('=', 1)[0]!),
       Labels: { [this.sandboxLabel]: '1' },
       HostConfig: {
-        NetworkMode: network.id, IpcMode: 'none', Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], PidsLimit: FUNCTION_LIMITS.pids,
+        Runtime: 'runc', NetworkMode: network.id, IpcMode: 'none', Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], PidsLimit: FUNCTION_LIMITS.pids,
         SecurityOpt: ['no-new-privileges', 'seccomp=builtin'], LogConfig: { Type: 'none', Config: {} },
         NanoCpus: resources.vcpu * 1e9, Memory: resources.gib * 2 ** 30,
         MemorySwap: resources.gib * 2 ** 30,

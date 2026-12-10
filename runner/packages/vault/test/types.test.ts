@@ -49,6 +49,9 @@ describe('credential types', () => {
       ] },
     };
     expect(credentialBinding('api-key', config, 'all')).toEqual({ ...config, groups: 'all' });
+    expect(() => credentialBinding('api-key', { ...config, auth_placement: {
+      ...config.auth_placement, response_fields: { '/ok': { type: 'string', max_length: 4097 } },
+    } }, 'all')).toThrow('invalid JSON body authentication placement');
     expect(() => credentialBinding('api-key', { ...config, header_name: 'authorization' }, 'all')).toThrow();
     for (const placement of [{ origin: 'https://other.example.com' }, { path: '/other' }, { method: 'GET' }, { pointer: '/nested/key~2slot' }]) {
       expect(() => credentialBinding('api-key', { ...config, auth_placement: { ...config.auth_placement, ...placement } }, 'all')).toThrow();

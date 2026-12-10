@@ -68,7 +68,6 @@ pub fn email_config(
             _ => Err(invalid()),
         },
         // The Worker's transports; on native they are not this binary's.
-        Some("binding") | Some("cloudflare") => Ok(None),
         Some(_) => Err(invalid()),
     }
 }

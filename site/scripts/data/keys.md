@@ -1583,8 +1583,32 @@ default agent, then stays open to external agents.
 type: string
 as: step
 
-The model profile the runner agent uses for this task; one the agent
-allows (`spec.agent_outside_ceiling`).
+Use an allowed model profile name or a whole `${{ ... }}` expression
+that returns a string. Profile names are case-sensitive. Publish checks
+literals, conditional branches with known values, and input enums against
+the agent ceiling (`spec.agent_outside_ceiling`). For other expressions,
+publish warns with `spec.agent_model_dynamic`.
+
+If a literal profile is outside the live ceiling when the step is ready,
+the step waits for an admin to update the agent. The first runner claim
+evaluates a model expression in the task's scope. A result outside the
+allowed list fails the step with `agent.model_not_allowed`. An evaluation
+error fails it with `agent.model_evaluation_failed`. Retries re-evaluate
+the expression and fail again if the result is still disallowed or the
+error persists. The run page and `runbook run get --json` show the
+selected profile.
+
+With `model` defaulting to an empty string, `force` to `false`, and
+`cadence` supplied for each run, you can use `fast` for unattended hourly
+work and `Default` for everything else. Both profiles must be on the agent.
+
+```yaml title="Expression example"
+- id: investigate_alert
+  actor: agent
+  agent:
+    name: alert-investigator
+    model: "${{ inputs.model != '' ? inputs.model : (inputs.force || inputs.cadence != 'hourly' ? 'Default' : 'fast') }}"
+```
 
 ```yaml
 - id: compare_error_rate
@@ -3100,7 +3124,7 @@ a matching type (`spec.call_unknown_output`, `spec.call_output_type`).
 
 # Function steps
 
-Function steps are available in the PostgreSQL edition. A project administrator
+A project administrator
 enables the beta and attaches a runner group that serves the selected runtime.
 Publishing pins the reviewed source, runtime, Environment and connections.
 

@@ -325,19 +325,8 @@ where
         }
     };
     commit.record.context.parent = Some(link);
-    match commit_start_with_policy(store, directory, scope, commit.clone()).await {
-        // A saved start answers a retry without committing. On Cloudflare
-        // the saved start may be half-committed (its D1 batch done, the
-        // child's object never initialized): commit it again, as the start
-        // route does, which replays the D1 half and initializes the object.
-        Ok(_) => match store.load(&child).await {
-            Err(StoreError::NotFound) => {
-                store.commit_start(commit).await?;
-                Ok(ChildStart::Started)
-            }
-            Ok(_) => Ok(ChildStart::Started),
-            Err(error) => Err(error.into()),
-        },
+    match commit_start_with_policy(store, directory, scope, commit).await {
+        Ok(_) => Ok(ChildStart::Started),
         Err(error) => {
             // Another worker's start of this very child got there first.
             if linked_child(store, &child, &parent.id, step_run_id).await? {

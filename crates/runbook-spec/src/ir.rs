@@ -543,6 +543,18 @@ pub struct AgentLimits {
     pub network: Option<Vec<String>>,
 }
 impl AgentLimits {
+    /// Task model expressions use the same template marker as step inputs.
+    pub fn model_expression(&self) -> Option<&str> {
+        self.model.as_deref().filter(|model| model.contains("${{"))
+    }
+
+    /// For tasks, an expression is never itself a profile name.
+    pub fn literal_model(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .filter(|_| self.model_expression().is_none())
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }

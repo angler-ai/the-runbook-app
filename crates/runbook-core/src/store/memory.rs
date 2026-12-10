@@ -1069,6 +1069,7 @@ mod memory_git {
         directory::{DirectoryError, DirectoryStore, memory::MemoryDirectory},
         directory_operations::{RequestReplay, StoredResponse},
         git_sync::{storage::*, *},
+        publish_proposals::*,
     };
     use runbook_model::*;
 
@@ -1086,6 +1087,8 @@ mod memory_git {
         anchors: BTreeMap<RunbookId, (GitImportAnchor, String)>,
         detached: std::collections::BTreeSet<RunbookId>,
         authoring_replay: BTreeMap<ReplayKey, (String, StoredResponse)>,
+        publish_policy: PublishPolicy,
+        publish_proposals: BTreeMap<String, PublishProposal>,
     }
 
     #[derive(Clone, Default)]
@@ -1190,6 +1193,261 @@ mod memory_git {
         )
     }
 
+    fn publish_review(
+        db: &mut Database,
+        scope: &TenantScope,
+        git: &mut GitProject,
+        now: i64,
+        command: PublishCommand,
+    ) -> Result<StoredResponse, StoreError> {
+        match command {
+            PublishCommand::SetPolicy {
+                expected,
+                mode,
+                user,
+                ..
+            } => {
+                if expected != git.publish_policy.revision {
+                    return Err(StoreError::InvalidBatch("publish.policy_changed"));
+                }
+                git.publish_policy = PublishPolicy {
+                    agent_publish: mode,
+                    revision: expected + 1,
+                    changed_by: Some(user),
+                    changed_at_ms: Some(now),
+                };
+                Ok(response(
+                    200,
+                    &git.publish_policy,
+                    Some(git.publish_policy.etag()),
+                ))
+            }
+            PublishCommand::Confirm {
+                intent,
+                prepared,
+                review,
+                proposal,
+            } => {
+                if intent.publish_policy_revision != git.publish_policy.revision {
+                    return Err(StoreError::InvalidBatch("function.review_stale"));
+                }
+                let Some((id, url)) = proposal else {
+                    let version = publish_review_version(db, scope, now, &intent, *prepared)?;
+                    supersede(git, &intent.runbook_id, now);
+                    return Ok(response(201, version, None));
+                };
+                if let Some(pins) = crate::function_store::publication_functions(
+                    &prepared.source,
+                    &prepared.snapshot,
+                )? {
+                    let functions = db
+                        .catalog
+                        .functions
+                        .get(scope)
+                        .ok_or(StoreError::InvalidBatch("function.policy_changed"))?;
+                    functions.check_publication(prepared.function_policy_revision, &pins)?;
+                }
+                let draft = db
+                    .catalog
+                    .get_draft(scope, &intent.runbook_id)
+                    .ok_or(StoreError::NotFound)?;
+                if draft.revision.get() != intent.draft_revision {
+                    return Err(StoreError::InvalidBatch("catalog.draft_conflict"));
+                }
+                if memory_base(db, scope, &intent.runbook_id) != intent.base_version_id {
+                    return Err(StoreError::InvalidBatch("function.review_stale"));
+                }
+                if let Some(row) = git.publish_proposals.values().find(|row| {
+                    row.status.live(row.expires_at, now) == ProposalStatus::Open
+                        && row.intent.credential == intent.credential
+                        && row.intent.runbook_id == intent.runbook_id
+                        && row.intent.draft_revision == intent.draft_revision
+                        && row.intent.review_digest == intent.review_digest
+                }) {
+                    return Ok(row.accepted());
+                }
+                let counted: Vec<_> = db
+                    .git
+                    .projects
+                    .iter()
+                    .filter(|(other, _)| other.org_id == scope.org_id)
+                    .flat_map(|(_, project)| project.publish_proposals.values())
+                    .chain(git.publish_proposals.values())
+                    .filter(|row| {
+                        row.status.live(row.expires_at, now) == ProposalStatus::Open
+                            && row.intent.credential == intent.credential
+                            && row.intent.runbook_id != intent.runbook_id
+                    })
+                    .map(|row| row.expires_at)
+                    .collect();
+                if counted.len() as i64 >= MAX_OPEN_PER_CREDENTIAL {
+                    let oldest = counted.into_iter().min().expect("counted proposals");
+                    let seconds = oldest.saturating_sub(now).saturating_add(999) / 1000;
+                    return Ok(response(
+                        429,
+                        serde_json::json!({"code":"publish.rate_limited","retry_after":seconds}),
+                        None,
+                    ));
+                }
+                supersede(git, &intent.runbook_id, now);
+                let row = PublishProposal {
+                    proposal_id: id.clone(),
+                    status: ProposalStatus::Open,
+                    intent: *intent,
+                    created_at: now,
+                    expires_at: now.saturating_add(PROPOSAL_TTL_MS),
+                    review,
+                    review_url: url,
+                    slack_notification_failed: false,
+                    decided_at: None,
+                    approver: None,
+                    result_version_id: None,
+                };
+                let answer = row.accepted();
+                git.publish_proposals.insert(id, row);
+                Ok(answer)
+            }
+            PublishCommand::Withdraw {
+                id,
+                credential,
+                approver,
+            } => {
+                let row = git
+                    .publish_proposals
+                    .get_mut(&id)
+                    .filter(|row| row.intent.credential == credential || approver.is_some())
+                    .ok_or(StoreError::NotFound)?;
+                match row.status.live(row.expires_at, now) {
+                    ProposalStatus::Withdrawn => {}
+                    ProposalStatus::Open => {
+                        row.status = ProposalStatus::Withdrawn;
+                        row.decided_at = Some(now);
+                        row.approver = approver;
+                    }
+                    _ => {
+                        return Ok(response(
+                            409,
+                            serde_json::json!({"code":"publish.proposal_closed"}),
+                            None,
+                        ));
+                    }
+                }
+                Ok(response(
+                    200,
+                    serde_json::json!({"status":"withdrawn"}),
+                    None,
+                ))
+            }
+            PublishCommand::Decide {
+                id,
+                digest,
+                user,
+                decision,
+                ..
+            } => {
+                let row = git
+                    .publish_proposals
+                    .get_mut(&id)
+                    .ok_or(StoreError::NotFound)?;
+                row.status = row.status.live(row.expires_at, now);
+                if row.status != ProposalStatus::Open {
+                    let code = if row.status == ProposalStatus::Stale
+                        && !matches!(decision, ProposalDecision::Reject { .. })
+                    {
+                        "publish.proposal_stale"
+                    } else {
+                        "publish.proposal_closed"
+                    };
+                    return Ok(response(409, serde_json::json!({"code":code}), None));
+                }
+                if row.intent.review_digest != digest {
+                    return Err(StoreError::InvalidBatch("publish.proposal_stale"));
+                }
+                row.approver = Some(user);
+                row.decided_at = Some(now);
+                let failure = match decision {
+                    ProposalDecision::Reject { .. } => {
+                        row.status = ProposalStatus::Rejected;
+                        return Ok(response(
+                            200,
+                            serde_json::json!({"status":"rejected"}),
+                            None,
+                        ));
+                    }
+                    ProposalDecision::Stale { code } => code,
+                    ProposalDecision::Approve(prepared)
+                        if row.intent.publish_policy_revision == git.publish_policy.revision
+                            && row.intent.snapshot_digest == prepared.snapshot_digest =>
+                    {
+                        match publish_review_version(db, scope, now, &row.intent, *prepared) {
+                            Ok(version) => {
+                                row.status = ProposalStatus::Approved;
+                                row.result_version_id = Some(version.runbook_version_id.clone());
+                                let runbook = row.intent.runbook_id.clone();
+                                supersede(git, &runbook, now);
+                                return Ok(response(
+                                    200,
+                                    serde_json::json!({"status":"approved","version":version}),
+                                    None,
+                                ));
+                            }
+                            Err(StoreError::InvalidBatch(code)) => code.into(),
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    ProposalDecision::Approve(_) => "publish.review_changed".into(),
+                };
+                row.status = ProposalStatus::Stale;
+                Ok(response(
+                    409,
+                    serde_json::json!({"code":"publish.proposal_stale","reason_code":failure}),
+                    None,
+                ))
+            }
+        }
+    }
+
+    fn supersede(git: &mut GitProject, runbook: &RunbookId, now: i64) {
+        for row in git.publish_proposals.values_mut() {
+            if &row.intent.runbook_id == runbook
+                && row.status.live(row.expires_at, now) == ProposalStatus::Open
+            {
+                row.status = ProposalStatus::Stale;
+                row.decided_at = Some(now);
+            }
+        }
+    }
+
+    fn memory_base(db: &Database, scope: &TenantScope, id: &RunbookId) -> Option<VersionId> {
+        db.catalog
+            .resolve_version(scope, id, None)
+            .ok()
+            .map(|version| version.runbook_version_id)
+    }
+
+    fn publish_review_version(
+        db: &mut Database,
+        scope: &TenantScope,
+        now: i64,
+        intent: &PublishIntent,
+        prepared: crate::publish::PreparedPublication,
+    ) -> Result<PublishedVersionView, StoreError> {
+        if memory_base(db, scope, &intent.runbook_id) != intent.base_version_id {
+            return Err(StoreError::InvalidBatch("function.review_stale"));
+        }
+        let fresh = prepared.version_id.clone();
+        let view = db.catalog.publish_revision(
+            scope,
+            &intent.runbook_id,
+            intent.draft_revision,
+            prepared,
+        )?;
+        if view.runbook_version_id == fresh {
+            outbox(db, scope, &intent.runbook_id, &view, now)?;
+        }
+        Ok(view)
+    }
+
     impl AuthoringStore for MemoryAuthoringCatalog {
         type Catalog = MemoryExecutionStore;
 
@@ -1233,6 +1491,61 @@ mod memory_git {
                 .skills)
         }
 
+        async fn publish_policy(&self) -> Result<PublishPolicy, StoreError> {
+            Ok(self
+                .store
+                .database
+                .borrow()
+                .git
+                .projects
+                .get(&self.store.scope)
+                .map(|git| git.publish_policy.clone())
+                .unwrap_or_default())
+        }
+
+        async fn publish_proposals(
+            &self,
+            query: ProposalQuery,
+        ) -> Result<Vec<PublishProposal>, StoreError> {
+            let db = self.store.database.borrow();
+            let mut proposals: Vec<_> = db
+                .git
+                .projects
+                .get(&self.store.scope)
+                .into_iter()
+                .flat_map(|git| git.publish_proposals.values())
+                .filter_map(|proposal| {
+                    let status = proposal
+                        .status
+                        .live(proposal.expires_at, self.store.clock.get());
+                    if query
+                        .id
+                        .as_ref()
+                        .is_some_and(|id| id != &proposal.proposal_id)
+                        || query
+                            .owner
+                            .as_ref()
+                            .is_some_and(|owner| owner != &proposal.intent.credential.key())
+                        || query.status.is_some_and(|filter| filter != status)
+                        || query.before.as_ref().is_some_and(|(ms, id)| {
+                            (proposal.created_at, &proposal.proposal_id) >= (*ms, id)
+                        })
+                    {
+                        return None;
+                    }
+                    Some(PublishProposal {
+                        status,
+                        ..proposal.clone()
+                    })
+                })
+                .collect();
+            proposals.sort_by(|a, b| {
+                (b.created_at, &b.proposal_id).cmp(&(a.created_at, &a.proposal_id))
+            });
+            proposals.truncate(query.limit as usize);
+            Ok(proposals)
+        }
+
         async fn commit_authoring(
             &self,
             revision: u64,
@@ -1261,6 +1574,9 @@ mod memory_git {
                 }
                 let now = self.store.clock.get();
                 let result = match command {
+                    AuthoringCommand::PublishReview(command) => {
+                        publish_review(db, scope, &mut git, now, *command)?
+                    }
                     AuthoringCommand::Create {
                         record,
                         source,
@@ -1299,6 +1615,7 @@ mod memory_git {
                         let view =
                             db.catalog
                                 .publish_revision(scope, &runbook_id, revision, *prepared)?;
+                        supersede(&mut git, &runbook_id, now);
                         if view.runbook_version_id == fresh {
                             outbox(db, scope, &runbook_id, &view, now)?;
                             let detached = git.detached.contains(&runbook_id)
@@ -1371,7 +1688,9 @@ mod memory_git {
                         sync_response(&ops, &published, &archive, branch, commit_sha)
                     }
                 };
-                if let Some(r) = replay {
+                if let Some(r) = replay
+                    && result.status != 429
+                {
                     git.authoring_replay
                         .insert(key(&r), (payload_digest(&r), result.clone()));
                 }

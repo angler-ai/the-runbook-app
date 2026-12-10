@@ -6,13 +6,16 @@
 # EXISTS runbook, which PostgreSQL authorizes against the database even
 # when the schema exists), so it owns the `runbook` schema and everything
 # the migrations put in it. POSTGRES_USER stays the administrator for
-# backups and maintenance. Values reach SQL as psql variables, never
-# spliced into it.
+# backups and maintenance. psql reads the values from its environment and quotes
+# them before use in SQL.
 set -eu
 : "${RUNBOOK_DB_USER:?set RUNBOOK_DB_USER}"
 : "${RUNBOOK_DB_PASSWORD:?set RUNBOOK_DB_PASSWORD}"
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-  -v app_user="$RUNBOOK_DB_USER" -v app_password="$RUNBOOK_DB_PASSWORD" -v db="$POSTGRES_DB" <<'SQL'
+  <<'SQL'
+\getenv app_user RUNBOOK_DB_USER
+\getenv app_password RUNBOOK_DB_PASSWORD
+\getenv db POSTGRES_DB
 CREATE ROLE :"app_user" LOGIN PASSWORD :'app_password'
   NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 REVOKE ALL ON DATABASE :"db" FROM PUBLIC;

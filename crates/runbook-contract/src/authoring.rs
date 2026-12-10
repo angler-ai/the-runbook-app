@@ -55,7 +55,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             parameters.extend([json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":100}}),json!({"name":"cursor","in":"query","schema":{"type":"string"},"description":"Opaque scope/filter-bound cursor; mismatches return 400 request.invalid_cursor."})]);
         }
         if route.method == "GET" && route.path == "/v1/projects/{p}/runbooks" {
-            parameters.extend([json!({"name":"q","in":"query","schema":{"type":"string"},"description":"UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set (the Workers edition bounds the work per request): follow next_cursor until it is null; a short page is not the end of the list."}),json!({"name":"tag","in":"query","schema":{"type":"string"},"description":"UI-1: comma-separated tags the runbook must all carry (exact match after trimming). Write a comma inside a tag as \\, and a backslash as \\\\. Empty means absent. Bound into the cursor."})]);
+            parameters.extend([json!({"name":"q","in":"query","schema":{"type":"string"},"description":"UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set: follow next_cursor until it is null; a short page is not the end of the list."}),json!({"name":"tag","in":"query","schema":{"type":"string"},"description":"UI-1: comma-separated tags the runbook must all carry (exact match after trimming). Write a comma inside a tag as \\, and a backslash as \\\\. Empty means absent. Bound into the cursor."})]);
         }
         if route.method == "GET" && route.path == "/v1/projects/{p}/runbooks/{slug}" {
             op["description"] = json!(
@@ -116,7 +116,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
     }
 }
 
-pub(super) fn register_functions(paths: &mut Map<String, Value>) {
+pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut Map<String, Value>) {
+    publish_schemas(schemas);
+
     for route in FUNCTION_ROUTES {
         let method = route.method.to_ascii_lowercase();
         let mut parameters: Vec<_> = route
@@ -127,6 +129,8 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
             .collect();
         let query_strings: &[&str] = if route.path.ends_with("/function-receipts") {
             &["cursor", "receipt", "execution_id", "step_run_id", "state"]
+        } else if route.path.ends_with("/publish-proposals") {
+            &["cursor", "status"]
         } else {
             &[]
         };
@@ -135,7 +139,10 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
                 "in":"query","name":name,"schema":{"type":"string"}
             })
         }));
-        if route.path.ends_with("/function-receipts") || route.path.ends_with("/versions") {
+        if route.path.ends_with("/function-receipts")
+            || route.path.ends_with("/versions")
+            || route.path.ends_with("/publish-proposals")
+        {
             parameters.push(json!({"in":"query","name":"limit","schema":{"type":"integer","minimum":1,"maximum":100}}));
         }
         if route.path.ends_with("/versions") {
@@ -164,7 +171,10 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
                     "runner:release"
                 }
             }
-            (_, path) if path.contains("function-policy") => "project:admin",
+            (_, path) if path.contains("function-policy") || path.ends_with("/publish-policy") => {
+                "project:admin"
+            }
+            (_, path) if path.contains("/publish-proposals") => "runbooks:publish",
             ("POST", path) if path.contains("publish-review") || path.ends_with("/resolve") => {
                 "runbooks:publish"
             }
@@ -194,19 +204,124 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
             "auth.forbidden",
             "tokens.project_not_covered"
         ]);
-        responses.insert(
-            "501".into(),
-            problem_response(
-                "Available only on self-hosted PostgreSQL.",
-                &["edition.unsupported"],
-            ),
-        );
+        let reviewing = route.path.ends_with("/publish-review");
+        let confirming = route.path.ends_with("/publish-review/confirm");
+        let policy = route.path.ends_with("/publish-policy");
+        let proposals = route.path.contains("/publish-proposals");
+        let withdraw = route.path.ends_with("/withdraw");
+        let decision = proposals && route.method == "POST" && !withdraw;
+        if reviewing || confirming || (policy && route.method == "PUT") {
+            parameters.push(
+                json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"}}),
+            );
+        }
+        if confirming || decision {
+            parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}));
+        }
+        if reviewing || confirming {
+            responses["409"]["x-error-codes"] =
+                json!(["function.review_stale", "request.idempotency_key_reused"]);
+            responses["412"]["x-error-codes"] = json!(["catalog.draft_conflict"]);
+            responses["422"]["x-error-codes"] = json!([
+                "function.review_not_required",
+                "spec.function_runner_unavailable",
+                "spec.function_image_retired"
+            ]);
+            responses["428"]["x-error-codes"] = json!([
+                "request.if_match_required",
+                "request.idempotency_key_required"
+            ]);
+            responses["429"]["x-error-codes"] = json!(["publish.rate_limited"]);
+            responses["429"]["headers"]["Retry-After"] = json!({"schema":{"type":"integer"}});
+        }
+        if decision {
+            responses["409"]["x-error-codes"] = json!([
+                "publish.proposal_stale",
+                "publish.proposal_closed",
+                "request.idempotency_key_reused"
+            ]);
+            responses["428"]["x-error-codes"] = json!(["request.idempotency_key_required"]);
+        }
+        if withdraw {
+            responses["409"]["x-error-codes"] = json!(["publish.proposal_closed"]);
+        }
+        if route.path.ends_with("/approve") {
+            responses["422"]["x-error-codes"] = json!(["spec.function_runner_unavailable"]);
+        }
+        if policy && route.method == "PUT" {
+            responses["412"]["x-error-codes"] = json!(["publish.policy_changed"]);
+        }
+        if decision || confirming || policy && route.method == "PUT" {
+            responses["403"]["x-error-codes"] = json!([
+                "auth.scope_missing",
+                "auth.forbidden",
+                "auth.mfa_step_up",
+                "auth.browser_session_required",
+                "function.publish_forbidden"
+            ]);
+        }
+        let typed = |name: &str, description: &str| {
+            json!({
+                "description":description,
+                "content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{name}")}}}
+            })
+        };
+        if reviewing {
+            responses["200"] = typed(
+                "FunctionPublishReview",
+                "Reviewed draft, or blocked with diagnostics.",
+            );
+        } else if confirming {
+            responses["201"] = typed("PublishedVersionView", "Published version.");
+            responses.insert(
+                "202".into(),
+                typed(
+                    "PublishProposalAccepted",
+                    "Approval requested. No version has been published.",
+                ),
+            );
+        } else if policy {
+            responses["200"] = typed(
+                "ProjectPublishPolicy",
+                "Current project publication policy.",
+            );
+        } else if decision {
+            responses["200"] = typed(
+                if route.path.ends_with("/approve") {
+                    "PublishProposalApproved"
+                } else {
+                    "PublishProposalRejected"
+                },
+                "Recorded proposal decision.",
+            );
+        } else if withdraw {
+            responses["200"] = typed("PublishProposalWithdrawn", "Proposal withdrawn.");
+        } else if proposals {
+            responses["200"] = typed(
+                if route.path.ends_with("/publish-proposals") {
+                    "PublishProposalPage"
+                } else {
+                    "PublishProposalDetail"
+                },
+                "Visible publication proposals.",
+            );
+        }
+        if policy || reviewing {
+            responses["200"]["headers"]["ETag"] = json!({"schema":{"type":"string"}});
+        }
         let mut op = json!({
             "operationId":format!("{}_{}", route.method.to_ascii_lowercase(),
                 route.path.trim_start_matches('/').replace(['/', '{', '}'], "_")),
-            "description":"PostgreSQL-only function operation.",
+            "description":if confirming {
+                "Revalidates the sealed review. A browser checks sensitive MFA. Authorized headless callers publish or open a proposal according to the project policy."
+            } else if decision {
+                "Requires a current project admin in a browser with fresh MFA and an idempotency key."
+            } else if withdraw {
+                "Withdraws an open proposal owned by the submitting credential or grant, or by decision of a browser project admin."
+            } else if policy && route.method == "PUT" {
+                "Requires a current project admin in a browser with fresh MFA and the policy ETag."
+            } else { "Function operation." },
             "x-implementation":"implemented",
-            "x-edition":"postgres",
             "x-required-scopes":[scope],
             "security":[{"bearerAuth":[]}],
             "parameters":parameters,
@@ -220,6 +335,21 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
             })
         };
         let body = match (route.method, route.path) {
+            ("PUT", _) if policy => Some(object(
+                &["agent_publish"],
+                json!({
+                    "agent_publish":{"$ref":"#/components/schemas/AgentPublish"}
+                }),
+            )),
+            ("POST", path) if decision => Some(object(
+                &["review_digest"],
+                if path.ends_with("/reject") {
+                    json!({"review_digest":string,"reason":{"type":"string","maxLength":2048}})
+                } else {
+                    json!({"review_digest":string})
+                },
+            )),
+
             ("POST", path) if path.ends_with("/functions") => Some(object(
                 &["path", "source"],
                 json!({"path":string,"name":string,"source":string,"origin":{"type":"object","additionalProperties":true}}),
@@ -274,4 +404,101 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>) {
         }
         paths.entry(route.path).or_insert_with(|| json!({}))[method] = op;
     }
+}
+
+fn publish_schemas(schemas: &mut Map<String, Value>) {
+    let reference = |name: &str| json!({"$ref":format!("#/components/schemas/{name}")});
+    let array = |schema: Value| json!({"type":"array","items":schema});
+    let string = json!({"type":"string"});
+    let optional = json!({"type":["string","null"]});
+    let integer = json!({"type":"integer"});
+    let optional_int = json!({"type":["integer","null"]});
+    let object = |properties: Value| {
+        let required: Vec<_> = properties.as_object().unwrap().keys().collect();
+        json!({"type":"object","required":required,"properties":properties,"additionalProperties":false})
+    };
+    let class = reference("PublishClassification");
+    let reasons = array(reference("PublishReachReason"));
+    schemas.extend([
+        ("AgentPublish".into(), json!({"type":"string","enum":["auto","non_widening","propose"]})),
+        ("PublishClassification".into(), json!({"type":"string","enum":["non_widening","widening","destructive","unknown"]})),
+        ("PublishProposalStatus".into(), json!({"type":"string","enum":["open","approved","rejected","withdrawn","stale","expired"]})),
+        ("PublishReachReason".into(), object(json!({"code":string,"path":string,"before":optional,"after":optional}))),
+        ("ProjectPublishPolicy".into(), object(json!({
+            "agent_publish":reference("AgentPublish"),"revision":integer,"changed_by":optional,"changed_at_ms":optional_int,
+        }))),
+        ("PublishReviewStep".into(), object(json!({
+            "node":string,"source_digest":optional,
+            "version":{"anyOf":[reference("FunctionVersionPin"),{"type":"null"}]},
+            "inputs":{},"outputs":{},
+            "execution":{"anyOf":[reference("FunctionExecutionPin"),{"type":"null"}]},
+            "environment":{"anyOf":[reference("FunctionEnvironmentRelease"),{"type":"null"}]},
+            "connections":{"type":"object","additionalProperties":true},
+        }))),
+    ]);
+    let issue = array(
+        json!({"type":"object","required":["code"],"properties":{"code":string,"path":string,"message":optional},"additionalProperties":true}),
+    );
+    let review = json!({
+        "draft_revision":integer,"base_version_id":optional,
+        "classification":{"anyOf":[class,{"type":"null"}]},"reasons":reasons,
+        "disposition":{"type":"string","enum":["direct","proposal","blocked"]},
+        "diagnostics":issue,"blockers":issue,"warnings":issue,
+        "functions":array(object(json!({
+            "before":{"anyOf":[reference("PublishReviewStep"),{"type":"null"}]},
+            "after":{"anyOf":[reference("PublishReviewStep"),{"type":"null"}]}
+        }))),
+        "artifacts":{"type":"object","additionalProperties":string},
+    });
+    let mut prepare = review.clone();
+    prepare["review_token"] = optional.clone();
+    schemas.insert("FunctionPublishReview".into(), object(prepare));
+    let mut stored = review;
+    stored["before_source"] = optional.clone();
+    stored["after_source"] = optional.clone();
+    schemas.insert("StoredPublishReview".into(), object(stored));
+
+    let summary = json!({
+        "proposal_id":string,"status":reference("PublishProposalStatus"),"review_url":string,
+        "runbook_id":string,"runbook_slug":string,"draft_revision":integer,"base_version_id":optional,
+        "classification":class,"proposer":{"type":"object","additionalProperties":true},
+        "slack_notification_failed":{"type":"boolean"},
+        "created_at":integer,"expires_at":integer,"decided_at":optional_int,"approver":optional,"result_version_id":optional,
+    });
+    schemas.insert("PublishProposal".into(), object(summary.clone()));
+    let mut detail = summary;
+    detail["review_digest"] = string.clone();
+    detail["snapshot_digest"] = string.clone();
+    detail["reasons"] = reasons;
+    detail["review"] = reference("StoredPublishReview");
+    schemas.extend([
+        ("PublishProposalDetail".into(), object(detail)),
+        (
+            "PublishProposalPage".into(),
+            object(json!({
+                "items":array(reference("PublishProposal")), "next_cursor":optional,
+            })),
+        ),
+        (
+            "PublishProposalAccepted".into(),
+            object(json!({
+                "status":{"const":"open"},"proposal_id":string,"draft_revision":integer,
+                "classification":class,"expires_at":integer,"review_url":string,
+            })),
+        ),
+        (
+            "PublishProposalApproved".into(),
+            object(json!({
+                "status":{"const":"approved"},"version":reference("PublishedVersionView"),
+            })),
+        ),
+        (
+            "PublishProposalWithdrawn".into(),
+            object(json!({"status":{"const":"withdrawn"}})),
+        ),
+        (
+            "PublishProposalRejected".into(),
+            object(json!({"status":{"const":"rejected"}})),
+        ),
+    ]);
 }

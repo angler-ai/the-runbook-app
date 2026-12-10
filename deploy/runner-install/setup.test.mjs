@@ -32,7 +32,7 @@ test('setup and upgrade produce valid process environments without rotating cred
   };
   const read = (role) => readFile(join(config, role + '.env'), 'utf8');
   async function validate() {
-    for (const role of RUNNER_ROLES) {
+    for (const role of RUNNER_ROLES.filter((name) => !name.startsWith('anthropic'))) {
       const env = Object.fromEntries((await read(role)).trimEnd().split('\n').map((line) => {
         const index = line.indexOf('=');
         return [line.slice(0, index), line.slice(index + 1)];

@@ -11,51 +11,6 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Synthetic token identifier for the D1/Postgres comparison."
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ["(?:^|/)cloudflare/tests/d1-psql\\.test\\.mjs$"]
-regexes = [
-  "\\A\\x74ok_01JABCDEFGHJKMNPQRSTVWXYZ0\\z",
-]
-
-[[allowlists]]
-description = "Synthetic internal signing secret for the Worker harness."
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ["(?:^|/)cloudflare/tests/harness\\.mjs$"]
-regexes = [
-  "\\A\\x63f7-internal-secret-0123456789abcdef0123456789\\z",
-]
-
-[[allowlists]]
-description = "Synthetic token identifier for the local-origin test."
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ["(?:^|/)cloudflare/tests/local-origin\\.test\\.mjs$"]
-regexes = [
-  "\\A\\x74ok_01JABCDEFGHJKMNPQRSTVWXYZ9\\z",
-]
-
-[[allowlists]]
-description = "Synthetic signing secret for the test Worker."
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ["(?:^|/)cloudflare/tests/portable\\.test\\.mjs$"]
-regexes = [
-  "\\A\\x63f8-operator-secret-0123456789abcdef0123456789\\z",
-]
-
-[[allowlists]]
-description = "Synthetic signing secret for the shard test."
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ["(?:^|/)cloudflare/tests/shards\\.test\\.mjs$"]
-regexes = [
-  "\\A\\x63f11-operator-secret-0123456789abcdef0123456789\\z",
-]
-
-[[allowlists]]
 description = "Expected request field names in the CLI tests."
 condition = "AND"
 targetRules = ["generic-api-key"]

@@ -164,6 +164,45 @@ pub(crate) async fn registry_status(
     })
 }
 
+pub(crate) async fn insert_install(
+    c: &Client,
+    org: &str,
+    install: &NewInstall,
+    now_ms: i64,
+) -> Result<(), tokio_postgres::Error> {
+    c.execute(
+        "INSERT INTO runbook.runner_installs (id, org_id, url, version, contract_version, \
+                 directory_token_hash, release_token_hash, join_token_hash, created_at_ms) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        &[
+            &install.id.as_str(),
+            &org,
+            &install.url,
+            &install.version,
+            &i32_of(install.contract_version),
+            &install.directory.as_bytes().as_slice(),
+            &install.release.as_bytes().as_slice(),
+            &install.join.as_bytes().as_slice(),
+            &now_ms,
+        ],
+    )
+    .await?;
+    if let Some(key) = &install.vault_identity_key {
+        c.execute(
+                    "WITH recorded AS (
+                         INSERT INTO runbook.runner_vault_identity_history (install_id, public_key, changed_at_ms)
+                         VALUES ($1,$2,$3) RETURNING sequence, install_id, public_key, changed_at_ms
+                     )
+                     INSERT INTO runbook.runner_vault_identity_audit
+                       (sequence, install_id, org_id, action, actor, public_key, occurred_at_ms)
+                     SELECT sequence, install_id, $4, 'runner.vault_identity_enrolled', 'installer bootstrap',
+                       public_key, changed_at_ms FROM recorded",
+                    &[&install.id.as_str(), key, &now_ms, &org],
+                ).await?;
+    }
+    Ok(())
+}
+
 impl RunnerStore for PostgresRunners {
     async fn create_bootstrap(
         &self,
@@ -245,43 +284,13 @@ impl RunnerStore for PostgresRunners {
             if url != install.url {
                 return Err(RunnerError::UrlMismatch);
             }
-            c.execute(
-                "INSERT INTO runbook.runner_installs (id, org_id, url, version, contract_version, \
-                 directory_token_hash, release_token_hash, join_token_hash, created_at_ms) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                &[
-                    &install.id.as_str(),
-                    &org.as_str(),
-                    &install.url,
-                    &install.version,
-                    &i32_of(install.contract_version),
-                    &install.directory.as_bytes().as_slice(),
-                    &install.release.as_bytes().as_slice(),
-                    &install.join.as_bytes().as_slice(),
-                    &now_ms,
-                ],
-            )
-            .await
-            .map_err(store)?;
+            insert_install(c, org.as_str(), &install, now_ms).await.map_err(store)?;
             c.execute(
                 "UPDATE runbook.runner_bootstrap_tokens SET used_at_ms = $2 WHERE token_hash = $1",
                 &[&bootstrap.as_bytes().as_slice(), &now_ms],
             )
             .await
             .map_err(store)?;
-            if let Some(key) = &install.vault_identity_key {
-                c.execute(
-                    "WITH recorded AS (
-                         INSERT INTO runbook.runner_vault_identity_history (install_id, public_key, changed_at_ms)
-                         VALUES ($1,$2,$3) RETURNING sequence, install_id, public_key, changed_at_ms
-                     )
-                     INSERT INTO runbook.runner_vault_identity_audit
-                       (sequence, install_id, org_id, action, actor, public_key, occurred_at_ms)
-                     SELECT sequence, install_id, $4, 'runner.vault_identity_enrolled', 'installer bootstrap',
-                       public_key, changed_at_ms FROM recorded",
-                    &[&install.id.as_str(), key, &now_ms, &org.as_str()],
-                ).await.map_err(store)?;
-            }
             Ok(InstallRecord {
                 id: install.id,
                 org_id: org,

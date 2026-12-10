@@ -46,6 +46,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    #[command(subcommand, about = "Manage a local single-server installation")]
+    Server(runbook_cli::server::ServerCommand),
     #[command(subcommand, about = "Manage CLI contexts")]
     Context(ContextCommands),
     #[command(subcommand, about = "Manage and validate runbook specs")]
@@ -119,7 +121,9 @@ pub enum Commands {
 impl Commands {
     pub fn talks_to_server(&self) -> bool {
         match self {
-            Commands::Context(_) | Commands::Spec(SpecCommands::Validate(_)) => false,
+            Commands::Server(_)
+            | Commands::Context(_)
+            | Commands::Spec(SpecCommands::Validate(_)) => false,
             Commands::Skill(cmd) => cmd.talks_to_server(),
             Commands::Runner(args) => !args.is_local(),
             _ => true,
@@ -128,7 +132,7 @@ impl Commands {
 
     pub fn is_json_or_jsonl(&self) -> bool {
         match self {
-            Commands::Context(_) => false,
+            Commands::Server(_) | Commands::Context(_) => false,
             Commands::Spec(SpecCommands::Validate(args)) => args.json,
             Commands::Run(run_cmd) => match run_cmd {
                 RunCommands::Start(args) => args.json,
@@ -376,8 +380,17 @@ pub struct RunStartArgs {
     #[arg(long, env = "RUNBOOK_PROJECT", help = "Project ID or slug")]
     pub project: String,
 
-    #[arg(long = "input", help = "Input parameter (key=val)")]
+    #[arg(
+        long = "input",
+        help = "Input parameter (key=value, interpreted using the published schema)"
+    )]
     pub inputs: Vec<String>,
+
+    #[arg(
+        long = "input-json",
+        help = "Input parameter with explicit JSON (key=<json>)"
+    )]
+    pub inputs_json: Vec<String>,
 
     #[arg(long = "field", help = "Field parameter (key=val)")]
     pub fields: Vec<String>,
@@ -667,11 +680,50 @@ fn handle_spec_validate(
     if report.ok { Ok(0) } else { Ok(2) }
 }
 
+fn start_input_form(
+    client: &ApiClient,
+    project: &str,
+    runbook: &str,
+    version: Option<&Value>,
+) -> Result<(String, Value), ApiError> {
+    let runbook = client.get_json(&format!("/v1/projects/{project}/runbooks/{runbook}"))?;
+    let id = runbook["runbook_id"]
+        .as_str()
+        .ok_or_else(|| ApiError::Transport("runbook response did not include its ID".into()))?;
+    let selector = match version {
+        Some(Value::String(id)) => id.clone(),
+        Some(number) => number.to_string(),
+        None => "latest".to_owned(),
+    };
+    let published = client.get_json(&format!("/v1/runbooks/{id}/versions/{selector}"))?;
+    let pinned = published["runbook_version_id"].as_str().ok_or_else(|| {
+        ApiError::Transport("published version response did not include its ID".into())
+    })?;
+    let form = client.get_json(&format!("/v1/runbooks/{id}/versions/{pinned}/form"))?;
+    Ok((pinned.into(), form))
+}
+
 fn handle_run_start(client: &ApiClient, args: RunStartArgs) -> Result<i32, String> {
     validate_project_ref(&args.project)?;
-    let (runbook_name, version) = parse_runbook_ref(&args.runbook)?;
-    let inputs = parse_key_value_pairs(&args.inputs)?;
+    let (runbook_name, mut version) = parse_runbook_ref(&args.runbook)?;
+    let mut inputs = runbook_cli::parse_run_inputs(&args.inputs, &args.inputs_json, &Value::Null)?;
     let fields = parse_key_value_pairs(&args.fields)?;
+    if !args.inputs.is_empty() {
+        match start_input_form(client, &args.project, &runbook_name, version.as_ref()) {
+            Ok((pinned, form)) => {
+                inputs = runbook_cli::parse_run_inputs(
+                    &args.inputs,
+                    &args.inputs_json,
+                    &form["inputs"],
+                )?;
+                version = Some(Value::String(pinned));
+            }
+            Err(ApiError::Problem { status: 403, .. }) => eprintln!(
+                "warning: input schema access denied; using JSON parsing for --input. Use --input-json or a token with runbooks:read."
+            ),
+            Err(e) => return Ok(runbook_cli::cliutil::api_failed_json(e, args.json)),
+        }
+    }
 
     let mut body_map = Map::new();
     body_map.insert("runbook".to_string(), Value::String(runbook_name));
@@ -1512,6 +1564,7 @@ fn run() -> i32 {
     }
 
     match cli.command {
+        Commands::Server(command) => runbook_cli::server::run(command),
         Commands::Spec(SpecCommands::Validate(args)) => match handle_spec_validate(
             args,
             runbook_cli::credstore::StateDir::from_env(xdg.as_deref(), home.as_deref()).as_ref(),

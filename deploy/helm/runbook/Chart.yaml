@@ -1,0 +1,7 @@
+apiVersion: v2
+name: runbook
+description: The Runbook on Kubernetes with external PostgreSQL
+type: application
+version: 0.3.0
+appVersion: "0.3.0"
+kubeVersion: ">=1.30.0-0"

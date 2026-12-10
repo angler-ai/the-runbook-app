@@ -1,4 +1,4 @@
-/// UPD1: the release version, one number for every binary and both editions:
+/// UPD1: the release version, one number for every binary:
 /// the workspace version (`[workspace.package] version` in Cargo.toml).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod backends;
@@ -8,7 +8,6 @@ pub mod discovery;
 pub mod docs;
 pub mod evidence;
 pub mod execution_access;
-pub mod function_edition;
 mod function_runner;
 pub mod grants;
 pub mod http;
@@ -50,9 +49,8 @@ pub struct Request {
     pub request_id: String,
     pub new_id: String,
     pub if_match: Option<String>,
-    /// The client's address as the host determined it (natively the TCP
-    /// peer, or the client a trusted proxy named; on Cloudflare
-    /// `cf-connecting-ip`), when known. Recorded on device codes.
+    /// The client address from the TCP peer or a trusted proxy, when known.
+    /// Recorded on device codes.
     pub client_ip: Option<String>,
 }
 pub mod variables;
@@ -105,6 +103,8 @@ pub struct ResolvedSession {
     /// they upload one.
     pub picture_url: Option<String>,
     pub session_id: String,
+    /// Publication identity: browser session family or OAuth consent ID.
+    pub publication_session_id: Option<String>,
     pub expires_at_ms: i64,
     pub mfa_verified_at: Option<i64>,
     pub mfa_method: Option<session::MfaMethod>,

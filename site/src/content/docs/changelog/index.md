@@ -8,6 +8,68 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.3.0
+
+Released 2026-12-10.
+
+- **Self-hosted PostgreSQL.** The Runbook ships as a Docker image backed by
+  PostgreSQL. The Cloudflare Workers edition and its D1, R2 and Durable Object
+  stores have been removed. Docker Compose and the GKE Terraform module
+  remain supported, along with the Runbook and Anthropic runners.
+- **Kubernetes Helm chart.** Deploy core against external PostgreSQL with
+  migration hooks and HTTPS through Ingress or Gateway API. The chart also
+  includes gVisor runner workloads and can enroll a new stack in one install
+  using locally generated, role-specific Secrets.
+- `install.sh --all` installs the app and both runners on a dedicated Linux
+  Docker host. It supports loopback access and public HTTPS through Caddy.
+- The sandbox controller checks confined Docker isolation before runners accept work.
+- Single-server updates back up both databases before migration. Operators can
+  restore a verified backup or uninstall while keeping data and backups.
+- Local enrollment creates the first owner, default project, Runbook Runner
+  and Anthropic Runner in one database transaction. Both runner groups start
+  with access to the default project.
+- Native deployments can enable one-time sign-in links for the first owner
+  without configuring SMTP. Links expire after 15 minutes and follow the
+  organization's existing MFA policy.
+- New Compose runner setups configure the gateway-to-vault credential for
+  live function fences and identity issuance.
+- **Headless function publishing.** The CLI, MCP and API can review and
+  confirm a function-bearing runbook publish without a browser. The project
+  setting `agent_publish` defaults to `non_widening`, which sends changes
+  that widen function reach for approval. Use `auto` to allow classifiable
+  changes or `propose` to require approval for every change. A project admin
+  reviews proposals in the web app with fresh MFA. Configured project Slack
+  channels receive a review link. Submitters can withdraw open proposals.
+  Open proposals expire after 24 hours. Review contents are pruned 30 days
+  after resolution or expiry.
+- **Run details.** Step summaries render a safe subset of Markdown. Step
+  outputs start collapsed.
+- **Request policies.** String parameters can be up to 64 KiB. Editing a
+  vault credential in the app preserves its request policy. The CLI and app
+  use the same rules to match vault credentials to destinations.
+- CLI sign-in no longer stalls with the bundled sign-in service.
+- **Agent model selection.** `agent.model` accepts a `${{ }}` expression.
+  Inputs declared with `type: enum` and `options: [...]` let publish check
+  every possible model against the agent's allowed profiles. The resolved
+  profile is recorded on the step.
+- `runbook run start --input` preserves literal values for inputs declared
+  as strings when the CLI can read the input schema. Use `--input-json` to
+  pass explicit JSON.
+- The `connections:` diagnostic identifies the agent and credential and
+  explains that the credential must appear in the agent's credential
+  ceiling, even when an MCP server authenticates through a vault.
+
+**Upgrade.** Back up PostgreSQL and update the core and sign-in service
+before updating the runners. The GKE Terraform module requires no variable
+changes when upgrading from 0.2.6.
+
+**Schema and rollback.** PostgreSQL migrations 0063 to 0065 and the sign-in
+service migration 0007 are additive. The rollback floor is 0.3.0 because
+older binaries cannot replay the new model-selection event. When upgrading
+from an earlier release, `deploy/update.sh` requires `--restore-backup` or
+`--no-rollback`. Rolling back below 0.3.0 requires restoring the backup taken
+before the upgrade.
+
 ## 0.2.6
 
 Released 2026-12-07.

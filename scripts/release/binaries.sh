@@ -27,7 +27,7 @@ for platform in "$@"; do
     linux/arm64) arch=aarch64 ;;
     *) echo "unsupported platform $platform" >&2; exit 2 ;;
   esac
-  docker buildx build --quiet --build-arg RUNBOOK_CACHE_ID="${RUNBOOK_CACHE_ID:-release}" --platform "$platform" --output "type=local,dest=$work/$arch" "$repo" >/dev/null
+  docker buildx build --quiet --build-arg RUNBOOK_RELEASE_IMAGES --build-arg RUNBOOK_CACHE_ID="${RUNBOOK_CACHE_ID:-release}" --platform "$platform" --output "type=local,dest=$work/$arch" "$repo" >/dev/null
   for bin in runbook runbook-server; do
     case $bin in runbook) name=runbook-cli ;; *) name=$bin ;; esac
     mkdir -p "$work/$arch-$bin"

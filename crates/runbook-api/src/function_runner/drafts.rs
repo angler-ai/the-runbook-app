@@ -17,7 +17,7 @@ async fn testing<B: Backends>(
     worker: &RunnerId,
     sr: &str,
 ) -> Result<(TenantScope, DraftFunctionTest, DraftTestState), Error> {
-    if !backends.supports_functions() || !is_draft_step(sr) {
+    if !is_draft_step(sr) {
         return Err(FORBIDDEN);
     }
     let (scope, draft, state) = backends

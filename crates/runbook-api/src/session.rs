@@ -2,7 +2,7 @@
 //!
 //! - The session cookie is resolved by a [`SessionResolver`]: natively the
 //!   auth child's internal `POST /internal/session` (cached 30 s by the
-//!   cookie's SHA-256), on Workers a service binding.
+//!   cookie's SHA-256).
 //! - On first use a session is linked to a directory user (D45) and, on
 //!   every request, authorizes as `auth_links::session_credential`
 //!   ([`link`]).
@@ -186,6 +186,7 @@ pub fn parse_session(v: &Value) -> Option<ResolvedSession> {
             .filter(|n| !n.is_empty()),
         picture_url: text("image").filter(|url| url.starts_with("https://")),
         session_id: text("session_id")?,
+        publication_session_id: text("publication_session_id"),
         expires_at_ms,
         mfa_verified_at,
         mfa_method,

@@ -1,0 +1,56 @@
+{{- $core := .Values.core }}
+{{- $exposure := .Values.exposure }}
+{{- $name := printf "%s-core" (include "runbook.fullname" .) }}
+{{- $hosts := list (dict "name" $name "host" (include "runbook.originHost" (default "" $core.origin)) "port" 8080 "tls" $exposure.ingress.tlsSecret) }}
+{{- if $core.userContentOrigin }}
+{{- $hosts = append $hosts (dict "name" (printf "%s-content" (include "runbook.fullname" .)) "host" (include "runbook.originHost" $core.userContentOrigin) "port" 8081 "tls" $exposure.ingress.userContentTlsSecret) }}
+{{- end }}
+{{- if eq $exposure.mode "ingress" }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  {{- with $exposure.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $exposure.ingress.className | quote }}
+  tls:
+    {{- range $hosts }}
+    - hosts: [{{ .host | quote }}]
+      secretName: {{ required "exposure.ingress requires a TLS Secret per host" .tls | quote }}
+    {{- end }}
+  rules:
+    {{- range $hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port: {number: {{ .port }}}
+    {{- end }}
+{{- else if eq $exposure.mode "gateway" }}
+{{- range $hosts }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  parentRefs:
+    - name: {{ $exposure.gateway.name | quote }}
+      namespace: {{ $exposure.gateway.namespace | quote }}
+      sectionName: {{ $exposure.gateway.sectionName | quote }}
+  hostnames: [{{ .host | quote }}]
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: {{ .port }}
+{{- end }}
+{{- end }}

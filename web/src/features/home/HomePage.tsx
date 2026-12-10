@@ -32,6 +32,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { ApiError } from '../../api/client';
 import { useMe, useRunbooks } from '../../api/hooks';
+import { RunMarkdown } from '../../ui/execution/RunMarkdown';
 import { EmptyState, Skeleton } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { cn } from '../../ui/primitives/cn';
@@ -736,6 +737,13 @@ function Failed({
   );
 }
 
+function failedSummaryPreview(text: string): string {
+  const maxLength = 300;
+  const lines = text.slice(0, maxLength).split(/\r\n?|\n/, 3);
+  const preview = lines.slice(0, 2).join('\n');
+  return text.length > maxLength || lines.length > 2 ? `${preview.trimEnd()}…` : preview;
+}
+
 function FailedRunRow({
   run,
   document,
@@ -752,19 +760,25 @@ function FailedRunRow({
     <li>
       <Link to="/x/$exe" params={{ exe: run.id }} className={rowLink}>
         <XCircle className="mt-0.5 size-4 shrink-0 text-danger-text" aria-hidden="true" />
-        <span className="grid min-w-0 flex-1 gap-0.5">
+        <div className="grid min-w-0 flex-1 gap-0.5">
           <span className="truncate text-sm font-medium text-fg">{run.title}</span>
           {step ? (
-            <span className="min-w-0 text-xs text-fg-muted">
+            <div className="min-w-0 text-xs text-fg-muted">
               <span className="text-fg">Failed at {step.title}</span>
-              {step.summary ? <span className="line-clamp-2"> — {step.summary}</span> : null}
-            </span>
+              {step.summary ? (
+                <RunMarkdown
+                  text={failedSummaryPreview(step.summary)}
+                  className="line-clamp-2"
+                  insideLink
+                />
+              ) : null}
+            </div>
           ) : loading ? (
             <Skeleton className="h-3.5 w-48" />
           ) : (
             <span className="text-xs text-fg-muted">The run failed.</span>
           )}
-        </span>
+        </div>
         <span className="shrink-0 font-mono text-2xs text-fg-muted">
           {ago(now - (run.completed_at_ms ?? run.created_at_ms))}
         </span>

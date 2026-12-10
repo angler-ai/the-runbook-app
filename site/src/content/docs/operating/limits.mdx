@@ -19,8 +19,7 @@ import { Aside } from '@astrojs/starlight/components';
 | `RUNBOOK_MAX_SKILL_BYTES` | 64 MiB | A skill upload |
 | `RUNBOOK_DATABASE_POOL_SIZE` | 16 | Pooled PostgreSQL connections |
 
-On Cloudflare, set the `RUNBOOK_LIMIT_*` names under `vars` in
-`wrangler.prod.jsonc`. `/v1/meta` reports the limits in force.
+`/v1/meta` reports the limits in force.
 
 ## The language
 

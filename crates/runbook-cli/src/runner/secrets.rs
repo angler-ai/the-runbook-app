@@ -1,4 +1,5 @@
 //! Process secret keys. Keep the links in sync with shared/src/config.ts.
+use super::kubernetes::KubernetesArgs;
 use crate::cliutil::{Exit, OK, fail, print_json, usage};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Subcommand;
@@ -34,6 +35,7 @@ const LINKS: &[(&str, &str)] = &[
     ("sandbox-ctl", "vault"),
     ("vault", "gateway"),
     ("gateway", "api"),
+    ("gateway", "vault"),
     ("anthropic", "api"),
     ("anthropic", "vault"),
     ("anthropic", "gateway"),
@@ -63,11 +65,16 @@ pub(super) enum SecretsCommand {
     },
     #[command(
         about = "Generate process secret JSON files for a new installation",
-        long_about = "Generate process secret JSON files for a new installation. Files are created with mode 0600 on Unix. Replace marked placeholders before deployment. To add Anthropic to an existing installation, merge the new keys by hand or with your secret manager."
+        long_about = "Generate process secret JSON files for a new installation. Files are created with mode 0600 on Unix. Replace marked placeholders before deployment. To add Anthropic to an existing installation, merge the new keys by hand or with your secret manager. Use --target kubernetes to stage a local enrollment plan, Secret inputs and Helm values instead of the process-file placeholders."
     )]
     Generate {
         #[arg(long)]
         out_dir: PathBuf,
+        /// Generate a local enrollment bundle for Kubernetes.
+        #[arg(long, value_enum)]
+        target: Option<DeploymentTarget>,
+        #[command(flatten)]
+        kubernetes: KubernetesArgs,
         /// Include Anthropic process secrets.
         #[arg(long)]
         anthropic: bool,
@@ -78,6 +85,11 @@ pub(super) enum SecretsCommand {
         #[arg(long, requires = "runner_id", value_name = "ID=URL")]
         worker_url: Vec<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(super) enum DeploymentTarget {
+    Kubernetes,
 }
 
 #[derive(Serialize)]
@@ -226,9 +238,13 @@ fn fresh_token() -> Exit<String> {
 }
 
 type Secret = BTreeMap<String, String>;
-type Secrets = BTreeMap<String, Secret>;
+pub(crate) type Secrets = BTreeMap<String, Secret>;
 
-fn assemble(anthropic: bool, ids: &[String], urls: &BTreeMap<&str, &str>) -> Exit<Secrets> {
+pub(crate) fn assemble(
+    anthropic: bool,
+    ids: &[String],
+    urls: &BTreeMap<&str, &str>,
+) -> Exit<Secrets> {
     let multiple = ids.len() > 1;
     let workers: Vec<_> = if multiple {
         ids.iter()
@@ -441,10 +457,24 @@ impl SecretsCommand {
             }
             Self::Generate {
                 out_dir,
+                target,
+                kubernetes,
                 anthropic,
                 runner_id,
                 worker_url,
             } => {
+                if target.is_some() {
+                    if anthropic || !runner_id.is_empty() || !worker_url.is_empty() {
+                        return Err(usage(
+                            "Kubernetes enrollment generates its own IDs and peer URLs",
+                        ));
+                    }
+                    kubernetes.run(&out_dir, as_json)?;
+                    return Ok(OK);
+                }
+                if kubernetes.supplied() {
+                    return Err(usage("Kubernetes options require --target kubernetes"));
+                }
                 let urls = worker_urls(&runner_id, &worker_url)?;
                 let files = write_files(&out_dir, &assemble(anthropic, &runner_id, &urls)?)?;
                 if as_json {
@@ -519,12 +549,15 @@ mod tests {
             assert_eq!(endpoint_key(process, "worker", process, true), key);
         }
         assert!(inbound.insert(("worker", "api")));
+        assert!(config.contains("RUNNER_TOKEN_GATEWAY_VAULT"));
+        assert!(inbound.insert(("gateway", "vault")));
         assert_eq!(inbound, expected);
         // Native wake links are defined by the scheduler's separate notifier config.
         let notifier =
             fs::read_to_string(root.join("runner/packages/api/src/scheduler/notify.ts")).unwrap();
         assert!(notifier.contains("env.RUNNER_WORKER_NOTIFIERS"));
         assert!(outbound.insert(("api", "worker")));
+        assert!(outbound.insert(("gateway", "vault")));
         assert_eq!(
             endpoint_key("api", "api", "worker", false),
             "RUNNER_WORKER_NOTIFIERS"

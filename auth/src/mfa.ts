@@ -125,6 +125,8 @@ export function mfaPlugins(deps: AppDeps) {
             const previous = ctx.context.session?.session;
             const signedIn = ctx.context.newSession?.session;
             if (previous && signedIn && previous.token !== signedIn.token) {
+              const family = (previous as { publicationSessionId?: string }).publicationSessionId ?? previous.id;
+              await ctx.context.internalAdapter.updateSession(signedIn.token, { publicationSessionId: family });
               await ctx.context.internalAdapter.deleteSession(previous.token);
             }
           }),
@@ -148,6 +150,7 @@ export function mfaPlugins(deps: AppDeps) {
             await bindMfaGeneration((current.session as { mfaGeneration?: number }).mfaGeneration ?? 0);
             const replacement = await ctx.context.internalAdapter.createSession(current.user.id, false, {
               ...current.session, mfaVerifiedAt: new Date(), mfaMethod: method,
+              publicationSessionId: (current.session as { publicationSessionId?: string }).publicationSessionId ?? current.session.id,
             });
             if (!replacement) throw new APIError('INTERNAL_SERVER_ERROR');
             await setSessionCookie(ctx, { session: replacement, user: current.user });
@@ -194,6 +197,7 @@ export async function sessionFacts(auth: Auth, { session, user }: LiveSession) {
     ...(typeof user.name === 'string' && user.name.trim() !== '' ? { name: user.name.trim() } : {}),
     ...(typeof user.image === 'string' && user.image.startsWith('https://') ? { image: user.image } : {}),
     session_id: session.id,
+    ...(session.publicationSessionId ? { publication_session_id: session.publicationSessionId } : {}),
     expires_at: new Date(session.expiresAt).getTime(),
     mfa_verified_at: session.mfaVerifiedAt ? new Date(session.mfaVerifiedAt).getTime() : null,
     mfa_method: session.mfaMethod ?? null,

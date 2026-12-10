@@ -1,10 +1,7 @@
 //! CF13 review round 1, item 2: a per-run budget on the stored event log.
 //!
 //! Every request on a run loads all of it (its events, and the projection
-//! and engine state rebuilt from them), and nothing bounded how large a run
-//! could grow: on Workers the old 2 MB head capped it by accident, and
-//! CF13's split rows lifted that. The log is now held to a budget, the
-//! same on both editions:
+//! and engine state rebuilt from them), so the log has a budget.
 //!
 //! - **What counts.** The bytes of the run's event log as every store keeps
 //!   it (each envelope's JSON, [`log_bytes`]). Reports carry what grows a
@@ -21,11 +18,7 @@
 //!   or cancel a run at its budget. Past the budget a run grows only by
 //!   such small writes and the engine's own bounded events.
 //! - **The default** is [`DEFAULT_MAX_RUN_BYTES`] (8 MiB), configurable
-//!   with `RUNBOOK_LIMIT_RUN_BYTES` (the server's environment, the api
-//!   Worker's vars). Measured (`runbook-worker/tests/run_memory.rs`, the
-//!   CF13 review round 1 decisions), one report request holds about 7.3
-//!   times the log at its peak, so a run at 8 MiB peaks near 61 MB, half
-//!   of a Worker isolate's 128 MB; 32 MiB would need about 240 MB.
+//!   with `RUNBOOK_LIMIT_RUN_BYTES`.
 //! - **The hard ceiling (CF13b).** The budget refuses only requests' large
 //!   events; the engine's own (a call's result, a `set` step's new values)
 //!   and small writes still grow a run past it. At [`run_ceiling`] (one and
@@ -89,12 +82,7 @@ pub fn admits(budget: u64, logged: u64, event: u64) -> bool {
     event <= SMALL_WRITE_BYTES || logged.saturating_add(event) <= budget
 }
 
-/// The hard ceiling on a run's event log, derived from its `budget`: one
-/// and a half times it (CF13b). Not twice: a request holds about 7 to 8
-/// times the log at its peak (`runbook-worker/tests/run_memory.rs`: 95.1 MB
-/// at a 13.1 MB log, 106.8 MB at 15.1 MB, the ceiling and one closing
-/// settle past it), so 16 MiB and its close would need about 134 MB, past
-/// a Worker isolate's 128 MB.
+/// The run's hard ceiling, one and a half times its configured budget.
 pub fn run_ceiling(budget: u64) -> u64 {
     budget.saturating_add(budget / 2)
 }

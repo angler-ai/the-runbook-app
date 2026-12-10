@@ -72,6 +72,7 @@ pub fn apply(
             | Event::StepAssigneeResolved { .. }
             | Event::StepBlockedNotificationQueued { .. }
             | Event::AgentTargetResolved { .. }
+            | Event::AgentModelSelected { .. }
             | Event::FunctionSendStarted { .. }
             | Event::FunctionSendConfirmed { .. }
             | Event::FunctionOutcomeUnknown { .. }
@@ -784,6 +785,26 @@ pub fn apply(
             step_run_id,
             target,
         } => crate::runner::target_resolved(&mut next, state, step_id, step_run_id, target)?,
+        Event::AgentModelSelected {
+            step_run_id,
+            profile,
+            reads,
+        } => {
+            let index = state.step_index(step_run_id)?;
+            let step = &mut next.steps[index];
+            if step.status != StepStatus::Ready
+                || step.runner.model_profile.is_some()
+                || profile.is_empty()
+                || !matches!(state.node(&step.step_id).map(|node| &node.kind),
+                    Some(runbook_spec::ir::NodeKind::Task(task))
+                        if matches!(task.agent_target, Some(runbook_spec::ir::AgentTarget::Runner { .. }))
+                            && task.agent_limits.as_ref().and_then(runbook_spec::ir::AgentLimits::model_expression).is_some())
+            {
+                return Err(EngineError::new("agent.invalid_model_selection"));
+            }
+            step.runner.model_profile = Some(profile.clone());
+            crate::data::append_reads(&mut step.reads, reads.iter().cloned());
+        }
         Event::StepWaiting {
             step_run_id,
             reason,

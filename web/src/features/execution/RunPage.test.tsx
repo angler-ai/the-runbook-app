@@ -96,7 +96,6 @@ function handlers(doc: () => Doc, options: Options = {}) {
     http.get('*/v1/me', () => HttpResponse.json(me)),
     http.get('*/v1/meta', () =>
       HttpResponse.json({
-        edition: 'self_hosted',
         version: '0.0.0',
         schema: {},
         capabilities: {},
@@ -409,13 +408,13 @@ describe('the live execution graph', () => {
     expect(link).toHaveAttribute('href', '/p/ops/functions/reply?version=3');
   });
 
-  it('shows the runner agent in the graph and step panel', async () => {
+  it('shows the runner agent and its selected profile in the graph and step panel', async () => {
     renderRun(`/x/${RUN_ID}`, () => {
       const doc = waitingOnApproval();
       const section = doc.sections.find((s) => s.path === 'changelog')!;
       const step = doc.header.steps.find((s) => s.id === section.step_run_id)!;
       if (section.actor?.kind !== 'agent') throw new Error('Expected an agent actor');
-      section.actor = { ...section.actor, name: 'rn_1', principal_id: 'runner:rn_1', model: null };
+      section.actor = { ...section.actor, name: 'rn_1', principal_id: 'runner:rn_1', model: 'claude-provider-model' };
       step.runner = { agent_id: 'agt_1', agent_name: 'release-reviewer', model: 'sonnet' };
       return doc;
     });
@@ -435,6 +434,9 @@ describe('the live execution graph', () => {
     fireEvent.click(within(migrations).getByRole('button', { name: /database migrations/i }));
     const panel = await screen.findByRole('complementary', { name: 'Step details' });
     expect(within(panel).getByText(/two additive migrations/i)).toBeInTheDocument();
+    const outputs = within(panel).getByRole('button', { name: 'Outputs (1)' });
+    expect(outputs).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.setup().click(outputs);
     expect(within(panel).getByRole('rowheader', { name: 'pending' })).toBeInTheDocument();
     expect(within(panel).getByText('Definition')).toBeInTheDocument();
     await userEvent.setup().click(within(panel).getByRole('button', { name: /show log/i }));
@@ -936,6 +938,58 @@ describe('the Document view', () => {
       (f) => f.textContent,
     );
     expect(folded.join(' ')).not.toContain('Build and sign');
+  });
+
+  it('collapses outputs and expands long, duplicate and Markdown values on demand', async () => {
+    const doc = midRollout();
+    const build = doc.sections.find((section) => section.path === 'build')!;
+    build.summary = '*Summary*\n\n• Reported by the agent';
+    const long = `${'x'.repeat(310)} end of output`;
+    build.outputs = {
+      summary: build.summary,
+      multi: 'First line\nSecond line',
+      long,
+      ref: 'C0CQ42:1796000042',
+      note: '`inline code`',
+    };
+    const user = userEvent.setup();
+    renderRun(`/x/${RUN_ID}?view=document`, () => doc);
+    const article = await screen.findByRole('article', { name: /as a document/i });
+    const step = within(article.querySelector<HTMLElement>('[data-step="build"]')!);
+    const outputs = step.getByRole('button', { name: 'Outputs (5)' });
+    expect(outputs).toHaveAttribute('aria-expanded', 'false');
+    expect(step.queryByText('C0CQ42:1796000042')).not.toBeInTheDocument();
+    await user.click(outputs);
+    expect(outputs).toHaveAttribute('aria-expanded', 'true');
+    expect(await step.findByText('C0CQ42:1796000042')).toBeInTheDocument();
+    expect(await step.findByText('`inline code`')).toHaveClass('font-mono');
+    expect(step.getByText('Same as summary')).toBeInTheDocument();
+    expect(step.getAllByText('Summary', { selector: 'strong' })).toHaveLength(1);
+    const duplicate = within(step.getByRole('row', { name: /summary same as summary/i }));
+    await user.click(duplicate.getByRole('button', { name: 'Show more' }));
+    expect(await duplicate.findByText('Summary', { selector: 'strong' })).toBeInTheDocument();
+    await user.click(duplicate.getByRole('button', { name: 'Show less' }));
+    expect(duplicate.getByText('Same as summary')).toBeInTheDocument();
+    expect(
+      within(step.getByRole('row', { name: /^multi / })).getByRole('button', { name: 'Show more' }),
+    ).toBeInTheDocument();
+    const longValue = within(step.getByRole('row', { name: /^long / }));
+    expect(longValue.queryByText(/end of output/)).not.toBeInTheDocument();
+    await user.click(longValue.getByRole('button', { name: 'Show more' }));
+    expect(await longValue.findByText(long)).toBeInTheDocument();
+    await user.click(longValue.getByRole('button', { name: 'Show less' }));
+    expect(longValue.queryByText(/end of output/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Steps' }));
+    expect(await screen.findByRole('button', { name: 'Outputs (5)' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await user.click(screen.getByRole('tab', { name: 'Document' }));
+    expect(await screen.findByRole('button', { name: 'Outputs (5)' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
   });
 
   it('opens a child run in the app, without reloading the page', async () => {

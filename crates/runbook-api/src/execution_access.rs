@@ -284,10 +284,11 @@ pub(crate) async fn claimed_read<B: Backends>(
         Some(runbook_spec::ir::AgentTarget::Runner { .. })
     ) {
         body["runner_limits"] = json!(runbook_model::RunnerStepLimits {
-            model: task
+            model: step.runner.model_profile.clone().or_else(|| task
                 .agent_limits
                 .as_ref()
-                .and_then(|limits| limits.model.clone()),
+                .and_then(runbook_spec::ir::AgentLimits::literal_model)
+                .map(str::to_owned)),
             max_tokens: task
                 .agent_limits
                 .as_ref()

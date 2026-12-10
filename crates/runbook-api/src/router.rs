@@ -1,11 +1,6 @@
-//! CF0: the API router. One dispatch order for every host: the native
-//! server's worker thread and a Workers `fetch` handler call
-//! [`Router::handle`] with an owned [`Request`] and get a [`Response`].
-//!
-//! The host decides beforehand what never reaches a router: transport
-//! limits, `/internal/*` callers (loopback with the per-boot secret on the
-//! native server, a service binding on Workers), the auth service proxy,
-//! event streams and the user-content origin.
+//! The API router translates an owned [`Request`] to a [`Response`].
+//! Transport limits, auth proxying, event streams, and the user-content
+//! origin are handled by the server.
 use crate::{
     Credential, Request,
     authoring::{AuthoringLimits, AuthoringService},
@@ -83,7 +78,7 @@ impl<B: Backends> Router<B> {
 
     /// AUTH2 `POST /internal/can-register`, for a host that has already
     /// established the caller is its auth service (natively loopback plus
-    /// the per-boot secret, on Workers a service binding). Without sign-in
+    /// the per-boot secret). Without sign-in
     /// it does not exist.
     pub async fn can_register(&self, request: Request) -> Response {
         match &self.config.sign_in {
@@ -108,24 +103,6 @@ impl<B: Backends> Router<B> {
         {
             return Response::error(403, "auth.forbidden", &request.request_id);
         }
-        if !self.backends.supports_functions() {
-            if request.method == "POST"
-                && request.path == "/v1/tokens"
-                && request.body.get("kind").and_then(Value::as_str) == Some("git_sync")
-            {
-                return crate::function_edition::unsupported(
-                    &request.request_id,
-                    "Git sync tokens",
-                );
-            }
-            if crate::function_edition::path_is_native(&request.path) {
-                return crate::function_edition::unsupported(&request.request_id, "Function APIs");
-            }
-            if let Some(response) = crate::function_edition::shared_request(&request) {
-                return response;
-            }
-        }
-
         // `/internal/*` is the host's own services' only, through their own
         // entry points ([`Router::can_register`]); a host that forwards
         // every path still exposes none of it.
@@ -293,15 +270,15 @@ impl<B: Backends> Router<B> {
                             )
                         });
                 }
-                let mut service = AuthoringService::new(
+                let service = AuthoringService::new(
                     b.directory(),
                     b.credentials(),
                     b.authoring(),
                     self.config.authoring.clone(),
                 );
-                service.functions_supported = b.supports_functions();
-                if crate::function_edition::path_is_native(&r.path) {
-                    return service.handle_function(b, &r).await;
+                if crate::authoring::functions::recognizes(&r.path) {
+                    return Box::pin(service.handle_function(b, &r, &self.config.discovery.origin))
+                        .await;
                 }
                 service.handle(r).await
             }),
@@ -334,10 +311,9 @@ impl<B: Backends> Router<B> {
         let limits = &self.config.authoring;
         body["capabilities"]["executions"] = json!(true);
         body["capabilities"]["authoring"] = json!(true);
-        body["capabilities"]["functions"] = json!(self.backends.supports_functions());
-        body["capabilities"]["function_webhook_targets"] =
-            json!(self.backends.supports_functions());
-        body["capabilities"]["webhook_status_filters"] = json!(self.backends.supports_functions());
+        body["capabilities"]["functions"] = json!(true);
+        body["capabilities"]["function_webhook_targets"] = json!(true);
+        body["capabilities"]["webhook_status_filters"] = json!(true);
         body["capabilities"]["skills"] = json!(true);
         body["capabilities"]["mcp"] = json!(true);
         body["limits"]["source_bytes"] = json!(limits.source_bytes);
@@ -443,7 +419,7 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::Actors
     } else if crate::executions::recognizes(path) {
         Area::Executions
-    } else if crate::authoring::recognizes(path) || crate::function_edition::path_is_native(path) {
+    } else if crate::authoring::recognizes(path) || crate::authoring::functions::recognizes(path) {
         Area::Authoring
     } else {
         Area::Directory

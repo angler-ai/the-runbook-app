@@ -23,8 +23,7 @@ the code alone does not show.
 ## Migrations: expand/contract
 
 An update can be undone by running the previous release's code again
-(`deploy/update.sh` restarts the previous image; `cloudflare/scripts/update.mjs`
-runs `wrangler rollback`). The schema is **not** rolled back: the database
+(`deploy/update.sh` restarts the previous image). The schema is **not** rolled back: the database
 stays as the new release migrated it. That is only safe if every migration
 keeps the previous release's code working. So:
 
@@ -49,14 +48,9 @@ keeps the previous release's code working. So:
 
 `scripts/check-migrations.mjs` (step "Migration safety" of `scripts/check.sh`)
 enforces this for new files under
-`crates/runbook-store-postgres/migrations/`, `cloudflare/migrations/d1/`
-and the Durable Object schemas (`cloudflare/migrations/do/`, `orgdo/`,
-`webhookdo/`), and the sign-in service's (`auth/drizzle/pg/`,
-`auth/drizzle/sqlite/`). It lexes the SQL the way each database does
-(Postgres nests block comments and has dollar quoting; SQLite does neither
-and has backtick names), splits statements on every `;` outside quotes,
-dollar quoting and SQLite trigger bodies, and allows only what it can prove
-additive: creating tables (not TEMP, not `IF NOT EXISTS`, which may name an
+`crates/runbook-store-postgres/migrations/` and `auth/drizzle/pg/`. It
+lexes PostgreSQL, splits statements outside quotes and dollar quoting,
+and allows only what it can prove additive: creating tables (not TEMP, not `IF NOT EXISTS`, which may name an
 existing one), indexes, views, schemas, sequences and types; `ADD COLUMN`
 without inline constraints (nullable, or `NOT NULL` with a `DEFAULT`);
 `INSERT`/`SELECT` calling only plain functions (`lower`, `coalesce`,
@@ -102,46 +96,29 @@ or a plain `CREATE INDEX` on a large table lock it while the update runs
 `-- contract(unused-since X.Y.Z): <reason>` and `-- expand-only: <reason>`.
 The check rejects anything that looks like one but is not (another case,
 indentation, missing spaces or reason); every parser of the rollback floor
-(the check, `cloudflare/scripts/update.mjs`, runbook-server's `build.rs`)
+(the check and the server's build script)
 reads only this form, and `scripts/tests/fixtures/floor-annotations.sql`
 keeps them in agreement.
 Once releases are tagged, `unused-since` must name one that exists. The
 files that existed when the rule arrived are listed in the script's
 `BASELINE` and are not checked; never add a file to it.
 
-**The rollback floor**, per store (`postgres`, `d1`, `execution_do`,
-`org_do`, `webhook_do`). The newest `unused-since` in a store's migrations is
-its rollback floor: code older than it is not safe on the new schema, so an install
-running it can only update with `--restore-backup` (deploy/update.sh,
-`npm run update`), never by restarting its old code. Raise the floor by
-hand for what migrations do not show (a new value written for the first
-time) with `[workspace.metadata.runbook] rollback-floor = "X.Y.Z"` in the
-workspace `Cargo.toml` (it applies to every store). `runbook-server
---version`, the image label `ai.angler.runbook.rollback-floor` (postgres)
-and the bundle's `RELEASE.json` (every store) report it. On Cloudflare a
-Durable Object floor cannot be met by restoring D1: an install below it can
-only update with `--accept-no-rollback`.
+**The rollback floor** is the newest `unused-since` across the server and
+sign-in migrations. An older installation needs `deploy/update.sh
+--restore-backup` to update. For a change the migrations do not show, set
+`[workspace.metadata.runbook] rollback-floor = "X.Y.Z"` in `Cargo.toml`.
+`runbook-server --version` and the image label
+`ai.angler.runbook.rollback-floor` report it.
 
-Also:
-
-- **Never edit an applied migration.** Each runner stores a file's SHA-256;
-  an edited file is refused (`postgres.migration_history_mismatch`,
-  `d1.migration_history_mismatch`, `do.migration_history_mismatch`), and
-  the D1 and DO files are pinned by hash in their tests. Add the next
-  numbered file instead.
-- **Each edition reports its schema** in `/v1/meta` (`schema`), and the
-  native server refuses a database a newer release migrated
-  (`postgres.schema_newer_than_code`) unless `RUNBOOK_ALLOW_NEWER_SCHEMA=true`
-  (the rollback path). On Workers, the D1 and Durable Object runners accept
-  versions they do not know when every file they know is applied unchanged,
-  because `wrangler rollback` cannot set a variable.
+Never edit an applied migration. The server checks the recorded SHA-256 and
+reports `postgres.migration_history_mismatch` if a file changed. Add a new
+numbered file. The server reports the schema in `/v1/meta` and refuses to
+serve a newer schema unless `RUNBOOK_ALLOW_NEWER_SCHEMA=true` for rollback.
 
 ## New values
 
 A store reads a closed set of values for a status, a kind or a role and
-refuses one it does not know (for example the D1 directory's roles,
-`crates/runbook-store-d1/src/directory.rs`, and admission's kinds,
-`admission.rs`). After a rollback the previous release reads rows the newer
+refuses one it does not know. After a rollback the previous release reads rows the newer
 one wrote, including during its health check, so:
 
 - a new value is **read-tolerant one release before it is written**: release
@@ -165,7 +142,7 @@ file there (see its README).
 
 ## Releases
 
-One version number covers every binary and both editions: `[workspace.package]
+One version number covers every binary: `[workspace.package]
 version` in `Cargo.toml`. `runbook-server --version` (with the schema and
 rollback floor), `runbook --version` (and `runbook version`, which also asks
 the server) and `/v1/meta` report it.
@@ -177,8 +154,7 @@ To release: run `node scripts/release/release.mjs sync-versions X.Y.Z`
 `.github/workflows/release.yml` then runs two jobs. `build` (read-only)
 refuses a tag that does not match `Cargo.toml` or whose commit is not on
 `main`, builds the image for amd64 and arm64 into an OCI archive, the CLI and
-server binaries, the Cloudflare bundle (its `RELEASE.json` names the image
-digest and the rollback floors), the notes (schema, rollback floor, new
+server binaries, the notes (schema, rollback floor, new
 migrations per store, contract migrations, the new-values checklist,
 changes) and `SHA256SUMS`, and pushes nothing. `publish` pushes the image
 to `ghcr.io/angler-ai/runbook:X.Y.Z` by digest, attests the image and
@@ -198,9 +174,49 @@ an ephemeral or separate runner, or GitHub's runners once the repository is
 public. While it is private the workflow runs on the default
 self-hosted runner (it needs docker with buildx, skopeo, gh and git). Every
 step is a script you can run locally: `node scripts/release/release.mjs
-sync-versions|check-tag|image-tags|floor|cloudflare-bundle|notes|oci-digest|checksums`
+sync-versions|check-tag|image-tags|floor|notes|oci-digest|checksums`
 and `scripts/release/binaries.sh`. The workflow refuses a release whose
 package versions disagree or whose exact release-notes section is missing.
 
-`deploy/update.sh` and `cloudflare/scripts/update.mjs` install these releases
+`deploy/update.sh` installs these releases
 (or build a tag from a checkout with `--source git` / `--source checkout`).
+
+### Single-server CLI compatibility
+
+Every single-server CLI release must keep `runbook server __interfaces --json`.
+It returns an object with `update` and `bundle` arrays of supported positive
+integer interface versions. Callers ignore additional keys and select the
+highest common version of each interface. Keep supporting the previous
+release's interface versions and document any required intermediate upgrade.
+
+- Update v1 uses `server __update-v1 --data-dir PATH --to X.Y.Z` to prepare
+  the target and adds `--backup ID` to activate it. The caller owns the
+  installation lock and passes the shared descriptor as
+  `RUNBOOK_UPDATE_LOCK_FD`. Preparation leaves the running release alone.
+  Activation requires the recorded verified backup and a quiesced serving
+  stack. It sets the recovery marker before migration and commits the new
+  version after readiness. Keep the v1 database service names `postgres`
+  and `runner-postgres` and their PostgreSQL custom dump formats.
+- Bundle v1 uses `server __bundle`. Its JSON has integer `version: 1`,
+  the `images` object with its own release version, and the string fields
+  `compose`, `caddy_service`, `caddyfile`, and `init_role`. Readers ignore
+  additional fields. Later bundle interfaces use `server __bundle-vN`.
+- Keep the meaning and types of the v1 `install.json` fields. The strings
+  `id` and `project` identify the install and Compose project, `version`
+  identifies the active release in `releases/<version>/`, `origin` is the
+  public base URL and `owner_email` is the enrolled owner's email. The
+  `networks` object records subnet octets and the boolean `secrets_staged`
+  records whether initial secrets were staged. The nullable strings
+  `last_verified_backup` and `recovery_backup` identify the last verified
+  backup and the backup required for recovery, respectively. A null or
+  absent recovery field permits normal operation. Preserve unknown fields
+  when writing lifecycle state. The optional integer `port` is the published
+  loopback port. A missing field defaults to 8080 for loopback installs.
+
+- Public lifecycle commands use the cached executable at
+  `releases/<version>/runbook` when invoked with a different CLI version.
+  Preserve the command-line arguments and transfer the held lock through
+  `RUNBOOK_SERVER_LOCK_FD` on exec. The cached worker commands
+  `__restore-v1 --data-dir PATH --backup ID [--confirm-install ID]` and
+  `__restart-v1 --data-dir PATH` use `RUNBOOK_UPDATE_LOCK_FD`. Restore
+  runs in the backup release and restart runs in the installed release.

@@ -1,14 +1,57 @@
 ---
 title: Upgrades and rollback
-description: Update to a new release with verified images, an automatic backup and rollback on failure.
+description: Update to a new release with verified images, offline backups and explicit recovery on failure.
 sidebar:
   order: 5
 ---
 
+## Single-server Docker installs
+
+```sh
+runbook server status
+runbook server update --to 0.3.0
+```
+
+The update verifies the target CLI and pulls its images while the current
+release serves traffic. It then stops the application and runners, reads back
+both PostgreSQL dumps in full, and saves them with the previous release, config
+and credentials. Use your installation's `--data-dir` for each command if you
+chose a custom path. After an update, server lifecycle commands use the cached
+CLI for the installed release. Rerun `install.sh` to update the CLI on your
+PATH for other commands.
+
+If backup fails after the stack stops, Runbook tries to restart the previous
+release. If a migration or readiness check fails after migration starts, Runbook
+reports the exact recovery command.
+
+```sh
+runbook server restore --backup BACKUP_ID
+```
+
+To restore a healthy installation, pass `--confirm-install INSTALL_ID` using
+the ID from `runbook server status`. Runbook first takes a verified safety backup
+so you can recover the current data if the restore fails. Restore replaces both
+databases and starts the matching release. Changes made after the dump are lost.
+Runner archives, Caddy data and external Claude sessions are outside that rewind.
+Restore revokes outstanding owner links. Run `runbook server signin-link` for a
+new one.
+
+`runbook server uninstall` removes containers, networks and sandbox resources
+while keeping data. Run `server up` to start again. To remove the volumes and
+local credentials, pass `--purge --confirm-install INSTALL_ID`. Purge retains
+named backups in the installation's `backups/` directory and prints the path.
+Those backups contain database contents, credentials and encryption keys. To
+prune manually, wait until lifecycle commands are idle and check
+`runbook server status`. Keep the IDs shown as **Last verified backup** and
+**Restore required from backup**. Remove individual directories for older
+backups you no longer need, including the safety backups printed during
+confirmed restores. Update backups and restore safety backups use the same
+directory and can both be restored with `server restore --backup`.
+
 import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Each release is a `vX.Y.Z` tag with a GitHub Release (the CLI and server
-binaries, the Cloudflare bundle, `SHA256SUMS`, and release notes with the
+binaries, `SHA256SUMS`, and release notes with the
 upgrade notes and schema version) and the image
 `ghcr.io/angler-ai/runbook`, tagged `X.Y.Z`, `X.Y` and `latest` for
 `linux/amd64` and `linux/arm64`. Read the [release notes](/changelog/)
@@ -22,14 +65,6 @@ before updating.
      `runbook-server migrate` separately. The sign-in service applies its
      own migrations (`0002`–`0006` for MFA) in the `auth` schema before logging `auth service ready`.
      Finish replacing old replicas before checking sensitive actions.
-   - **Cloudflare:** From `cloudflare/`, run `npm run update -- --to 0.1.1`.
-     The updater bookmarks D1, applies the core and sign-in migrations,
-     then deploys the sign-in Worker before the API Worker. For a manual
-     update, apply both sets of migrations before traffic. Run
-     `npx wrangler d1 migrations apply DB --remote -c wrangler.auth.prod.jsonc`
-     for the sign-in Worker, using your own config if it differs. Keep
-     `"triggers": { "crons": ["* * * * *"] }` in that config so the Worker
-     sends queued security emails.
 2. **Check `GET /v1/meta`, then update the runner if you have one.** Verify
    the target release and a `runner_contract_version` of at least 4. Stop
    old runner API instances and let active writes finish before applying
@@ -43,7 +78,7 @@ before updating.
 
 ## Update
 
-<Tabs syncKey="edition">
+<Tabs>
 <TabItem label="Docker compose">
 
 ```sh
@@ -74,7 +109,7 @@ deploy/update.sh --to 0.3     # the newest 0.3.x
 
 </Steps>
 
-Pin a line in `deploy/.env` with `RUNBOOK_UPDATE_PIN=0.3` (or `0.3.1`), so a
+Pin a line in `deploy/.env` with `RUNBOOK_UPDATE_PIN=0.3` (or `0.3.0`), so a
 plain `deploy/update.sh` only takes patch releases. With an external
 database, back up with your provider's tools and pass `--skip-backup`.
 
@@ -91,32 +126,6 @@ A native binary: stop the server, back up, install the release's
 `sha256sum -c SHA256SUMS`), run `runbook-server migrate` and start it.
 
 </TabItem>
-<TabItem label="Cloudflare">
-
-From `cloudflare/`, with your two configs and a wrangler login:
-
-```sh
-npm run update -- --dry-run          # the plan; read-only
-npm run update                       # the latest release, asking first
-npm run update -- --to 0.3.1 --yes   # a named release
-```
-
-<Steps>
-
-1. **Preflight:** both configs, `wrangler whoami`, the deployed release from
-   `/v1/meta`, the target. A downgrade is refused. Each Worker's current
-   version is recorded for rollback.
-2. **Verify** the release bundle against `SHA256SUMS` and its build
-   provenance.
-3. **Back up and migrate:** a D1 Time Travel bookmark per database (saved
-   to `.update/`), then the pending D1 migrations. Durable Object schemas
-   migrate inside each object on first use.
-4. **Deploy** the sign-in Worker, then the api Worker.
-5. **Verify** that `/v1/meta` reports the new version and schema heads.
-
-</Steps>
-
-</TabItem>
 </Tabs>
 
 ## Rollback
@@ -127,7 +136,7 @@ written by the newer one. Runner database migrations have their own
 compatibility requirements. After runner migration `0018`, an old runner
 API cannot write credentials.
 
-<Tabs syncKey="edition">
+<Tabs>
 <TabItem label="Docker compose">
 
 If the restart or the health check fails, the script offers to roll back
@@ -150,15 +159,6 @@ a scratch database and swaps the two by rename, keeping the old one as
 Roll back to the previous image with `RUNBOOK_ALLOW_NEWER_SCHEMA=true`.
 Restore the database backup only when you must, since it loses everything
 written after it.
-
-</TabItem>
-<TabItem label="Cloudflare">
-
-If the deploy or the check fails, each Worker that deployed is rolled back
-with `wrangler rollback` to its recorded version. The schema stays as
-migrated. Restoring D1 from the bookmark (only with `--restore-backup`)
-loses everything written since, and doesn't restore Durable Object or R2
-state.
 
 </TabItem>
 </Tabs>

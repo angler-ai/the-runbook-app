@@ -13,11 +13,10 @@ Each runner has its own pages: **Overview**, **Agents**, **Proposals**, **Connec
 
 There are two runners. The **Runbook Runner** runs the agent loop in this section's own worker and its own sandboxes. The **Anthropic Runner** starts a Claude Managed Agents session for each step and keeps credentials, approvals, budgets and audit in Runbook. An agent chooses its runner by its runner group. See [Anthropic Runner](/runner/anthropic/).
 
-Either edition of the core can use the runner. On Cloudflare the core runs
-in Workers and the runner runs on separate infrastructure you manage.
 Docker sandboxes suit development and single-tenant installations. Control
 of the Docker host gives access to the whole runner stack.
 
+- [Run the runner on Kubernetes with Helm](/runner/kubernetes/) using existing enrollment data.
 - [Follow the runner setup guide](/runner/setup-guide/) for the whole path in order, on Docker or GKE, with the Anthropic Runner after it.
 - [Set up a runner](/runner/setup/) and check that a first step runs.
 - [Add credentials](/runner/credentials/) for providers, MCP servers, and API access.

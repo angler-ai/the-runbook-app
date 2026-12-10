@@ -2,7 +2,7 @@
 # The Runbook: update a docker compose install to a newer release (UPD1).
 #
 #   deploy/update.sh                  # to the latest release, asking first
-#   deploy/update.sh --to 0.3.1 --yes # a named release
+#   deploy/update.sh --to 0.3.0 --yes # a named release
 #   deploy/update.sh --to 0.3         # the newest 0.3.x (pin a minor line)
 #   deploy/update.sh --dry-run        # print the plan, change nothing
 #   deploy/update.sh --rollback       # undo the last update (previous image)

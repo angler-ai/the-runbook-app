@@ -5,7 +5,7 @@
 import { expect, test } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { OWNER, startNative, startWorkers, type OAuthStack } from './stacks.ts';
+import { OWNER, startNative, type OAuthStack } from './stacks.ts';
 
 let stack: OAuthStack;
 // The MCP client's loopback redirect (RFC 8252): a real listener, as a
@@ -14,7 +14,6 @@ let callback: Server;
 let REDIRECT = '';
 
 test.beforeAll(async () => {
-  const info = test.info();
   test.setTimeout(180_000);
   callback = createServer((_, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' });
@@ -23,7 +22,7 @@ test.beforeAll(async () => {
   await new Promise<void>((resolve) => callback.listen(0, '127.0.0.1', resolve));
   const address = callback.address();
   REDIRECT = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}/callback`;
-  stack = info.project.name === 'workers' ? await startWorkers() : await startNative();
+  stack = await startNative();
 });
 test.afterAll(async () => {
   await stack?.stop();

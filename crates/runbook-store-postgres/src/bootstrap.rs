@@ -1,6 +1,11 @@
 //! Native local bootstrap: migration lock, directory and credentials in one transaction.
 use crate::{Error, PostgresStore, credentials, directory, migrate};
-use runbook_core::{CommitResult, credentials::*, directory::*};
+use runbook_core::{
+    CommitResult,
+    credentials::*,
+    directory::*,
+    runners::{NewInstall, NewRunner},
+};
 use runbook_model::ProjectRole;
 use std::fmt;
 
@@ -21,6 +26,14 @@ pub struct BootstrapSeed {
     pub owner_email: Option<String>,
     pub personal: Option<CredentialRecord>,
     pub service: Option<CredentialRecord>,
+}
+/// Local registration uses already staged runtime secrets. The store only
+/// receives credential hashes and a digest of the immutable bootstrap input.
+pub struct BootstrapEnrollment {
+    pub fingerprint: SecretHash,
+    pub legacy_fingerprints: [SecretHash; 2],
+    pub install: NewInstall,
+    pub runners: [NewRunner; 2],
 }
 #[derive(Debug)]
 pub struct DoctorReport {
@@ -62,8 +75,26 @@ impl PostgresStore {
         seed: BootstrapSeed,
         fail: Option<BootstrapFault>,
     ) -> Result<(), Error> {
+        self.bootstrap_transaction(seed, fail, None).await
+    }
+
+    pub async fn bootstrap_with_enrollment(
+        self,
+        seed: BootstrapSeed,
+        enrollment: BootstrapEnrollment,
+    ) -> Result<(), Error> {
+        self.bootstrap_transaction(seed, None, Some(enrollment))
+            .await
+    }
+
+    async fn bootstrap_transaction(
+        self,
+        seed: BootstrapSeed,
+        fail: Option<BootstrapFault>,
+        enrollment: Option<BootstrapEnrollment>,
+    ) -> Result<(), Error> {
         self.client().batch_execute("BEGIN").await?;
-        let result = self.bootstrap_inner(seed, fail).await;
+        let result = self.bootstrap_inner(seed, fail, enrollment).await;
         match result {
             Ok(()) => {
                 self.client().batch_execute("COMMIT").await?;
@@ -79,6 +110,7 @@ impl PostgresStore {
         &self,
         seed: BootstrapSeed,
         fail: Option<BootstrapFault>,
+        enrollment: Option<BootstrapEnrollment>,
     ) -> Result<(), Error> {
         let c = self.client();
         // A fresh instance only: never on a newer release's schema.
@@ -86,6 +118,21 @@ impl PostgresStore {
         // Migration advisory lock serializes concurrent bootstrap attempts.
         let occupied: bool = c.query_one("SELECT EXISTS (SELECT 1 FROM runbook.organization) OR EXISTS (SELECT 1 FROM runbook.instance_bootstrap)", &[]).await?.get(0);
         if occupied {
+            if let Some(plan) = &enrollment {
+                let matches = c.query_one(
+                    "SELECT EXISTS (SELECT 1 FROM runbook.instance_bootstrap
+                     WHERE enrollment_hash IN ($1, $2, $3) AND org_id = $4 AND user_id = $5 AND project_id = $6)",
+                    &[&plan.fingerprint.as_bytes().as_slice(),
+                        &plan.legacy_fingerprints[0].as_bytes().as_slice(),
+                        &plan.legacy_fingerprints[1].as_bytes().as_slice(),
+                        &seed.organization.id.as_str(), &seed.owner.id.as_str(), &seed.project.id.as_str()],
+                ).await?.get(0);
+                return if matches {
+                    Ok(())
+                } else {
+                    Err(Error("bootstrap.enrollment_conflict"))
+                };
+            }
             return Err(Error("bootstrap.already_initialized"));
         }
         let tokens_ok = match (&seed.personal, &seed.service) {
@@ -111,7 +158,15 @@ impl PostgresStore {
         {
             return Err(Error("bootstrap.invalid_seed"));
         }
-        c.execute("INSERT INTO runbook.instance_bootstrap(singleton, org_id, user_id, project_id) VALUES (true,$1,$2,$3)", &[&seed.organization.id.as_str(),&seed.owner.id.as_str(),&seed.project.id.as_str()]).await?;
+        if enrollment.is_some() && (seed.personal.is_some() || seed.service.is_some()) {
+            return Err(Error("bootstrap.invalid_seed"));
+        }
+        let fingerprint = enrollment
+            .as_ref()
+            .map(|plan| plan.fingerprint.as_bytes().as_slice());
+        c.execute("INSERT INTO runbook.instance_bootstrap(singleton, org_id, user_id, project_id, enrollment_hash) VALUES (true,$1,$2,$3,$4)",
+            &[&seed.organization.id.as_str(), &seed.owner.id.as_str(), &seed.project.id.as_str(), &fingerprint]).await?;
+        let project = seed.project.id.clone();
         let commit = DirectoryCommit {
             org_id: seed.organization.id.clone(),
             expected_revision: 0,
@@ -155,6 +210,31 @@ impl PostgresStore {
             credentials::insert_on(c, service)
                 .await
                 .map_err(|_| Error("bootstrap.credential_failed"))?;
+        }
+        if let Some(plan) = enrollment {
+            let org = seed.organization.id.as_str();
+            let install = plan.install.id.as_str();
+            let now: i64 = c
+                .query_one(
+                    "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                    &[],
+                )
+                .await?
+                .get(0);
+            crate::runners::insert_install(c, org, &plan.install, now).await?;
+            for runner in plan.runners {
+                let kind = runner.kind.as_str();
+                let group = runner.group_id.as_str();
+                c.execute("INSERT INTO runbook.runner_groups (id, install_id, org_id, name, kind, all_projects)
+                           VALUES ($1,$2,$3,$4,$5,false)",
+                    &[&group, &install, &org, &runner.group_name, &kind]).await?;
+                c.execute("INSERT INTO runbook.runner_group_projects (group_id, project_id) VALUES ($1,$2)",
+                    &[&group, &project.as_str()]).await?;
+                c.execute("INSERT INTO runbook.runner_runners (id, install_id, group_id, org_id, name, version, claim_token_hash, created_at_ms, kind)
+                           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                    &[&runner.id.as_str(), &install, &group, &org, &runner.name, &runner.version,
+                        &runner.claim.as_bytes().as_slice(), &now, &kind]).await?;
+            }
         }
         fault(fail, BootstrapFault::BeforeCommit)
     }

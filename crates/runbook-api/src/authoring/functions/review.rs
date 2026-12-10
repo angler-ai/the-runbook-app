@@ -1,5 +1,10 @@
 use super::*;
-use runbook_core::signing::{FUNCTION_REVIEW_TYP, JwtSigner, KeyPurpose, verify};
+use runbook_core::{
+    publish::PreparedPublication,
+    publish_proposals::*,
+    publish_reach::{CLASSIFIER_VERSION, classify},
+    signing::{FUNCTION_REVIEW_TYP, JwtSigner, KeyPurpose, verify},
+};
 use runbook_model::function::FunctionEnvironmentRelease;
 use runbook_spec::functions::FunctionSource;
 
@@ -16,6 +21,7 @@ struct ReviewSeal {
     runbook: RunbookId,
     draft: u64,
     digest: String,
+    credential: SubmitterCredential,
     exp: i64,
 }
 
@@ -31,6 +37,12 @@ struct StepReview {
     connections: BTreeMap<String, ReviewedBinding>,
 }
 
+pub(super) struct ReviewedPublication {
+    pub intent: PublishIntent,
+    pub publication: PreparedPublication,
+    pub review: Value,
+}
+
 impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringService<D, C, F> {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn publish_review<B: Backends>(
@@ -42,54 +54,31 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         store: &F::Store,
         runbook: &RunbookId,
         policy: &FunctionPolicy,
-        principal: Principal,
+        record: &CredentialRecord,
         now: i64,
+        origin: &str,
     ) -> Result<StoredResponse, Error> {
         let confirm = r.path.ends_with("/confirm");
-        let catalog = store.catalog();
+        let credential = proposals::credential(r, record)?;
+
         let replay = if confirm {
-            let key = r
-                .idempotency_key
-                .as_deref()
-                .filter(|k| !k.trim().is_empty() && k.len() <= 256)
-                .ok_or_else(|| error(r, 428, "request.idempotency_key_required"))?;
-            let replay = RequestReplay {
-                principal: principal_key(principal),
-                operation: format!("function.publish:{runbook}"),
-                key: key.to_owned(),
-                payload: json!({"body":r.body,"if_match":r.if_match}),
-            };
-            let saved = self
-                .directory
-                .lookup_replay(&directory.org_id, directory.revision, &replay)
-                .await
-                .map_err(|_| error(r, 503, "storage.unavailable"))?;
-            match saved {
-                ReplayResult::Applied(answer) => return Ok(answer),
-                ReplayResult::KeyReused => {
-                    return Err(error(r, 409, "request.idempotency_key_reused"));
-                }
-                ReplayResult::Conflict => return Err(error(r, 409, "directory.concurrent_change")),
-                ReplayResult::Missing => Some(replay),
+            proposals::require_publisher(r, record, directory, &scope.project_id, policy)?;
+            if r.is_browser_session() {
+                proposals::require_browser_mfa(r, directory, now, false)?;
             }
+            let replay = proposals::replay(r, &credential, format!("function.publish:{runbook}"))?;
+            if let Some(saved) = self.publish_replay(r, directory, &replay).await? {
+                return Ok(saved);
+            }
+            Some(replay)
         } else {
             None
         };
-        let record = catalog
-            .read_runbook(runbook)
-            .await
-            .map_err(|e| store_error(r, e))?
-            .ok_or_else(|| error(r, 404, "resource.not_found"))?;
-        if record.origin == RunbookOrigin::Git {
-            return Err(error(r, 409, "runbook.git_managed"));
+
+        if !confirm && !r.body.is_null() && r.body != json!({}) {
+            return Err(error(r, 422, "request.invalid"));
         }
-        let draft = catalog
-            .get_draft(runbook)
-            .await
-            .map_err(|e| store_error(r, e))?
-            .ok_or_else(|| error(r, 404, "resource.not_found"))?;
-        require_match(r, &draft_etag(&draft), "catalog.draft_conflict")?;
-        let reviewed = if confirm {
+        let seal = if confirm {
             let input: Confirm = parse(r, &r.body)?;
             if input.review_token.len() > 4096 {
                 return Err(stale(r));
@@ -108,25 +97,171 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             if seal.runbook != *runbook
                 || seal.org != scope.org_id
                 || seal.project != scope.project_id
-                || seal.draft != draft.revision.get()
+                || seal.credential != credential
                 || seal.exp <= now / 1000
             {
                 return Err(stale(r));
             }
             Some(seal)
         } else {
-            if !r.body.is_null() && r.body != json!({}) {
-                return Err(error(r, 422, "request.invalid"));
-            }
             None
         };
+        let reviewed = self
+            .prepare_publication(
+                backends,
+                r,
+                directory,
+                scope,
+                store,
+                runbook,
+                policy,
+                record,
+                credential.clone(),
+                now,
+                seal.as_ref().map(|seal| seal.draft),
+            )
+            .await?;
+        let ReviewedPublication {
+            intent,
+            publication,
+            mut review,
+        } = match reviewed {
+            Ok(reviewed) => reviewed,
+            Err(blocked) if !confirm => return Ok(blocked),
+            Err(blocked) => return Err(blocked_review(r, &blocked)),
+        };
+        if let Some(seal) = seal {
+            if intent.review_digest != seal.digest {
+                return Err(stale(r));
+            }
+            catalog_snapshot(r, store, &publication).await?;
+            let proposal = (review["disposition"] == "proposal").then(|| {
+                let id = format!("pp_{}", r.new_id);
+                let url = format!(
+                    "{}/p/{}/publish-proposals/{id}",
+                    origin.trim_end_matches('/'),
+                    scope.project_id
+                );
+                (id, url)
+            });
+            let command = PublishCommand::Confirm {
+                intent: Box::new(intent),
+                prepared: Box::new(publication),
+                proposal,
+                review,
+            };
+            return store
+                .commit_authoring(
+                    directory.revision,
+                    replay,
+                    AuthoringCommand::PublishReview(Box::new(command)),
+                )
+                .await
+                .map_err(|e| proposals::publish_error(r, e))
+                .and_then(|answer| proposals::decision_response(r, answer));
+        }
+
+        let keys = backends
+            .signing_keys()
+            .await
+            .map_err(|_| error(r, 503, "signing.unavailable"))?;
+        let token = keys
+            .sign(
+                KeyPurpose::UserAssertion,
+                FUNCTION_REVIEW_TYP,
+                &ReviewSeal {
+                    project: scope.project_id.clone(),
+                    org: scope.org_id.clone(),
+                    runbook: runbook.clone(),
+                    draft: intent.draft_revision,
+                    digest: intent.review_digest,
+                    credential,
+                    exp: now / 1000 + 900,
+                },
+            )
+            .map_err(|_| error(r, 503, "signing.unavailable"))?;
+        review["review_token"] = json!(token);
+        Ok(StoredResponse {
+            status: 200,
+            etag: Some(format!("\"draft-{runbook}-{}\"", intent.draft_revision)),
+            body: review,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn prepare_publication<B: Backends>(
+        &self,
+        backends: &B,
+        r: &Request,
+        directory: &DirectorySnapshot,
+        scope: &TenantScope,
+        store: &F::Store,
+        runbook: &RunbookId,
+        policy: &FunctionPolicy,
+        submitting: &CredentialRecord,
+        credential: SubmitterCredential,
+        now: i64,
+        expected_revision: Option<u64>,
+    ) -> Result<Result<ReviewedPublication, StoredResponse>, Error> {
+        let catalog = store.catalog();
+        let record = catalog
+            .read_runbook(runbook)
+            .await
+            .map_err(|e| store_error(r, e))?
+            .ok_or_else(|| error(r, 404, "resource.not_found"))?;
+        if record.origin == RunbookOrigin::Git {
+            return Err(error(r, 409, "runbook.git_managed"));
+        }
+        let draft = catalog
+            .get_draft(runbook)
+            .await
+            .map_err(|e| store_error(r, e))?
+            .ok_or_else(|| error(r, 404, "resource.not_found"))?;
+        if !r.path.contains("/publish-proposals/") {
+            require_match(r, &draft_etag(&draft), "catalog.draft_conflict")?;
+        }
+        if expected_revision.is_some_and(|revision| revision != draft.revision.get()) {
+            return Err(stale(r));
+        }
         if !source_uses_functions(&draft.source) {
-            return Err(if confirm {
+            return Err(if expected_revision.is_some() {
                 stale(r)
             } else {
                 error(r, 422, "function.review_not_required")
             });
         }
+        if !matches!(credential, SubmitterCredential::Browser { .. }) || expected_revision.is_some()
+        {
+            proposals::require_publisher(r, submitting, directory, &scope.project_id, policy)?;
+        }
+        if !r.path.contains("/publish-proposals/") && !r.is_browser_session() {
+            backends
+                .rate_limit(
+                    &format!("publish-review:{}:{}", scope.org_id, credential.key()),
+                    60_000,
+                    30,
+                )
+                .await
+                .map_err(|limit| match limit {
+                    crate::backends::Limited::Retry(seconds) => proposals::rate_limited(r, seconds),
+                    crate::backends::Limited::Unavailable => error(r, 503, "storage.unavailable"),
+                })?;
+        }
+        let latest = match store.version_data(runbook, None).await {
+            Ok(v) => Some(v),
+            Err(StoreError::NotFound) => None,
+            Err(e) => return Err(store_error(r, e)),
+        };
+        let previous_version = latest.as_ref().map(|version| version.version_id.clone());
+        let blocked = |mut body: Value| {
+            body["review_token"] = Value::Null;
+            body["draft_revision"] = json!(draft.revision);
+            body["base_version_id"] = json!(previous_version);
+            body["classification"] = Value::Null;
+            body["reasons"] = json!([]);
+            body["disposition"] = json!("blocked");
+            Ok(Err(response(200, body)))
+        };
         let context = self
             .compile_context(r, directory, &scope.project_id, store, &draft.source)
             .await?;
@@ -147,21 +282,12 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         .await?;
         let compiled = match compiled {
             Ok(value) => value,
-            Err(_) if confirm => return Err(stale(r)),
             Err(errors) => {
-                return Ok(response(
-                    200,
-                    json!({
-                        "review_token": null, "diagnostics": runbook_spec::authoring::wire_diagnostics(errors),
-                        "blockers": [], "functions": [],
-                    }),
-                ));
+                return blocked(json!({
+                    "diagnostics": runbook_spec::authoring::wire_diagnostics(errors),
+                    "blockers": [], "functions": [], "artifacts": {}, "warnings": [],
+                }));
             }
-        };
-        let latest = match store.version_data(runbook, None).await {
-            Ok(v) => Some(v),
-            Err(StoreError::NotFound) => None,
-            Err(e) => return Err(store_error(r, e)),
         };
         let previous = match &latest {
             Some(version) => {
@@ -171,8 +297,11 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     })
                     .await
                     .map_err(|e| store_error(r, e))?;
+                if <[u8; 32]>::from(Sha256::digest(&bytes)) != version.snapshot_digest {
+                    return Err(error(r, 503, "catalog.invalid_snapshot"));
+                }
                 Some(
-                    runbook_spec::restore(&bytes)
+                    runbook_spec::publication_baseline(&bytes, &version.semantic_hash)
                         .map_err(|_| error(r, 503, "catalog.invalid_snapshot"))?,
                 )
             }
@@ -216,7 +345,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         let mut artifacts = sources.clone();
         let mut previous_steps = BTreeMap::new();
         if let Some(previous) = &previous {
-            for (node, task) in previous.ir().function_feature_tasks() {
+            for (node, task) in previous.function_feature_tasks() {
                 if let Some(step) = &task.function {
                     let connections = step
                         .execution
@@ -334,28 +463,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .map(|before| json!({"before":before,"after":null})),
         );
         if !blockers.is_empty() || !diagnostics.is_empty() {
-            if confirm {
-                // Preserve the specific admission diagnostic when only availability
-                // changed; all other invalidated reviews must be prepared again.
-                if let Some((blocker, code)) = blockers.iter().find_map(|blocker| {
-                    let code = blocker["code"].as_str()?;
-                    matches!(
-                        code,
-                        "spec.function_runner_unavailable" | "spec.function_image_retired"
-                    )
-                    .then_some((blocker, code))
-                }) {
-                    let mut problem = error(r, 422, code);
-                    problem.body["detail"] = blocker["message"].clone();
-                    problem.body["next_action"] = blocker["next_action"].clone();
-                    return Err(problem);
-                }
-                return Err(stale(r));
-            }
-            return Ok(response(
-                200,
-                json!({"review_token":null,"diagnostics":diagnostics,"blockers":blockers,"functions":diffs,"artifacts":artifacts}),
-            ));
+            return blocked(json!({"diagnostics":diagnostics,"blockers":blockers,
+                "functions":diffs,"artifacts":artifacts,"warnings":[]}));
         }
         let heads = runbook_spec::parse(&draft.source)
             .ok()
@@ -374,7 +483,6 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 )
             })
             .collect::<Vec<_>>();
-        let previous_version = latest.as_ref().map(|version| version.version_id.clone());
         let source = draft.source.clone();
         let slug = record.slug;
         let version_id: VersionId = parse_id(r, &format!("rbv_{}", r.new_id))?;
@@ -390,80 +498,146 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             let compiled = runbook_spec::parse(&source)
                 .and_then(|spec| runbook_spec::compile_with_functions(&spec, &context, &options))
                 .map_err(runbook_spec::authoring::wire_diagnostics)?;
-            runbook_core::publish::prepare_compiled(&slug, &source, compiled, version_id)
-        })
-        .await?;
-        let mut publication = match publication {
-            Ok(p) => p,
-            Err(_) if confirm => return Err(stale(r)),
-            Err(errors) => {
-                diagnostics.extend(errors);
-                return Ok(response(
-                    200,
-                    json!({"review_token":null,"diagnostics":diagnostics,"blockers":blockers,"functions":diffs,"artifacts":artifacts}),
-                ));
-            }
-        };
-        let digest = hex(&fingerprint(&json!({
-            "policy":policy.revision, "snapshot":hex(&publication.snapshot_digest),
-            "before_version":previous_version, "heads":heads, "functions":diffs,
-        })));
-        if let Some(reviewed) = reviewed {
-            if digest != reviewed.digest {
-                return Err(stale(r));
-            }
-            publication.function_policy_revision = Some(policy.revision);
-            publication.function_review = Some(runbook_core::publish::FunctionReviewFence {
-                previous_version,
-                heads,
+            let exact = latest.as_ref().is_some_and(|version| {
+                version.source == source && &version.semantic_hash == compiled.hash()
             });
-            catalog
-                .put(
-                    BlobKey::Shared {
-                        hash: publication.snapshot_digest,
-                    },
-                    &publication.snapshot,
-                )
-                .await
-                .map_err(|e| store_error(r, e))?;
-            return store
-                .commit_authoring(
-                    directory.revision,
-                    replay,
-                    AuthoringCommand::Publish {
-                        runbook_id: runbook.clone(),
-                        revision: draft.revision.get(),
-                        prepared: Box::new(publication),
-                    },
-                )
-                .await
-                .map_err(|e| function_error(r, e));
-        }
-        let keys = backends
-            .signing_keys()
-            .await
-            .map_err(|_| error(r, 503, "signing.unavailable"))?;
-        let token = keys
-            .sign(
-                KeyPurpose::UserAssertion,
-                FUNCTION_REVIEW_TYP,
-                &ReviewSeal {
-                    project: scope.project_id.clone(),
-                    org: scope.org_id.clone(),
-                    runbook: runbook.clone(),
-                    draft: draft.revision.get(),
-                    digest,
-                    exp: now / 1000 + 900,
+            let reach = classify(previous.as_ref(), compiled.ir(), exact);
+            runbook_core::publish::prepare_compiled(&slug, &source, compiled, version_id).map(
+                |publication| {
+                    (
+                        publication,
+                        reach,
+                        exact,
+                        slug,
+                        latest.map(|version| version.source),
+                    )
                 },
             )
-            .map_err(|_| error(r, 503, "signing.unavailable"))?;
-        Ok(StoredResponse {
-            status: 200,
-            etag: Some(draft_etag(&draft)),
-            body: json!({"review_token":token,"diagnostics": diagnostics,"blockers":blockers,
-                "warnings":publication.warnings,"functions":diffs,"artifacts":artifacts}),
         })
+        .await?;
+        let (mut publication, (classification, reasons), exact, slug, previous_source) =
+            match publication {
+                Ok(p) => p,
+                Err(errors) => {
+                    diagnostics.extend(errors);
+                    return blocked(json!({"diagnostics":diagnostics,"blockers":blockers,
+                    "functions":diffs,"artifacts":artifacts,"warnings":[]}));
+                }
+            };
+        let publish_policy = store
+            .publish_policy()
+            .await
+            .map_err(|e| store_error(r, e))?;
+        let disposition = if matches!(credential, SubmitterCredential::Browser { .. })
+            || publish_policy.agent_publish.direct(classification, exact)
+        {
+            "direct"
+        } else {
+            "proposal"
+        };
+        // Execution pins carry the release and image identity. The catalog
+        // presentation can change while an identical pin remains admissible.
+        let mut sealed_diffs = diffs.clone();
+        for diff in &mut sealed_diffs {
+            if let Some(after) = diff["after"].as_object_mut() {
+                after.remove("environment");
+            }
+        }
+        let digest = hex(&fingerprint(&json!({
+            "function_policy":policy.revision, "publish_policy":publish_policy.revision,
+            "classifier":CLASSIFIER_VERSION, "classification":classification,"reasons":reasons,
+            "snapshot":hex(&publication.snapshot_digest), "before_version":previous_version,
+            "heads":heads, "functions":sealed_diffs,
+        })));
+        let intent = PublishIntent {
+            runbook_id: runbook.clone(),
+            runbook_slug: slug,
+            draft_revision: draft.revision.get(),
+            base_version_id: previous_version.clone(),
+            publish_policy_revision: publish_policy.revision,
+            function_policy_revision: policy.revision,
+            classifier_version: CLASSIFIER_VERSION,
+            mode: publish_policy.agent_publish,
+            classification,
+            review_digest: digest,
+            snapshot_digest: publication.snapshot_digest,
+            proposer: submitting.principal.clone(),
+            oauth_proof: match &r.credential {
+                Some(Credential::Session(session)) if session.scopes.is_some() => session
+                    .mfa_verified_at
+                    .zip(session.mfa_method)
+                    .map(|(verified_at, method)| OAuthProof {
+                        verified_at,
+                        method: serde_json::to_value(method)
+                            .expect("MFA method serializes")
+                            .as_str()
+                            .expect("MFA method has a string label")
+                            .to_owned(),
+                    }),
+                _ => None,
+            },
+            credential,
+        };
+        publication.function_policy_revision = Some(policy.revision);
+        publication.function_review = Some(runbook_core::publish::FunctionReviewFence {
+            previous_version: previous_version.clone(),
+            heads,
+        });
+        let mut review = json!({
+            "draft_revision":draft.revision,"base_version_id":previous_version,
+            "classification":classification,"reasons":reasons,"disposition":disposition,
+            "diagnostics":diagnostics,"blockers":blockers,"warnings":publication.warnings,
+            "functions":diffs,"artifacts":artifacts,
+        });
+        if disposition == "proposal" && expected_revision.is_some() {
+            review["before_source"] = json!(previous_source);
+            review["after_source"] = json!(publication.source);
+        }
+        Ok(Ok(ReviewedPublication {
+            intent,
+            publication,
+            review,
+        }))
     }
+}
+
+pub(super) async fn catalog_snapshot(
+    r: &Request,
+    store: &impl AuthoringStore,
+    publication: &PreparedPublication,
+) -> Result<(), Error> {
+    store
+        .catalog()
+        .put(
+            BlobKey::Shared {
+                hash: publication.snapshot_digest,
+            },
+            &publication.snapshot,
+        )
+        .await
+        .map_err(|e| store_error(r, e))
+}
+
+pub(super) fn blocked_review(r: &Request, blocked: &StoredResponse) -> Error {
+    if let Some((blocker, code)) = blocked.body["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|blocker| {
+            let code = blocker["code"].as_str()?;
+            matches!(
+                code,
+                "spec.function_runner_unavailable" | "spec.function_image_retired"
+            )
+            .then_some((blocker, code))
+        })
+    {
+        let mut problem = error(r, 422, code);
+        problem.body["detail"] = blocker["message"].clone();
+        problem.body["next_action"] = blocker["next_action"].clone();
+        return problem;
+    }
+    stale(r)
 }
 
 fn stale(r: &Request) -> Error {

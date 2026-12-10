@@ -79,7 +79,7 @@ sign-in](/security/multi-factor/).
   Security Policy and no CORS. Cookie sessions need `X-Runbook-CSRF: 1` and
   a matching `Origin` for every change.
 - HTTPS-configured app and file hosts send
-  `Strict-Transport-Security` on both editions.
+  `Strict-Transport-Security`.
 - Uploaded files are served only from a **separate origin** with
   `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`, no
   cookies, and short-lived signed URLs, so a malicious file can never act as

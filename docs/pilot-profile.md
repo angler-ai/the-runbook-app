@@ -1,7 +1,7 @@
 # Pilot profile
 
 This page states what the native pilot supports: the runbook spec and
-language profile, the runtime limits that apply, the editions and stores, and
+language profile, the runtime limits that apply, the storage backend, and
 what the pilot does **not** claim. It is the profile named
 `token-authenticated-pilot` (version 1) in
 [`conformance/spec/pilot-capabilities.json`](../conformance/spec/pilot-capabilities.json).
@@ -15,7 +15,7 @@ difference.
 
 ## Scope of the pilot
 
-- **Edition.** One self-hosted native server (`runbook-server`) and the
+- **Deployment.** One self-hosted server (`runbook-server`) and the
   `runbook` CLI, with one organization, authenticated by tokens only:
   personal access tokens (`trb_pat_`), project service tokens (`trb_svc_`)
   and execution-scoped access/refresh pairs (`trb_exe_` / `trb_exr_`). See
@@ -24,10 +24,6 @@ difference.
   (`runbook-store-postgres`), reached through `DATABASE_URL` (plus optional
   `DATABASE_URL_DIRECT` for the live-event listener behind a transaction
   pooler). Blobs live in Postgres. The in-memory store exists for tests only.
-- **Cloudflare is deferred.** The Workers / Durable Objects / D1 / R2 adapter
-  (B2c) is not part of the pilot. The model, spec, engine and core crates
-  pass a `wasm32-unknown-unknown` compile check (`scripts/check.sh`); a
-  compile check is not a Workers runtime verification.
 - **Spec.** `apiVersion: therunbook.app/v1`, `kind: Runbook` only. Unknown
   non-extension keys are rejected (`spec.unknown_key`); `x-*` keys are
   preserved verbatim and never executed.
@@ -288,13 +284,13 @@ Publication constraints that apply on top of the tables:
 | Data depth / schema declarations | 64 / 4,096 | compiler |
 | Indexed custom fields | 10 per runbook | compiler, run search |
 | Worst-case step runs | computed and reported by `runbook spec validate`; overflow is `spec.step_budget_overflow` | compiler |
-| Step runs per run | No cap by default. `RUNBOOK_LIMIT_STEP_RUNS` sets one (both editions): a run that would open one more step run fails with `limit.step_runs_exceeded` and keeps what it did; the run view's `terminal_reason` says so. `/v1/meta` reports it (`limits.step_runs`); the editor warns at publish time when the worst case is over it | engine, server |
+| Step runs per run | No cap by default. `RUNBOOK_LIMIT_STEP_RUNS` sets one: a run that would open one more step run fails with `limit.step_runs_exceeded` and keeps what it did; the run view's `terminal_reason` says so. `/v1/meta` reports it (`limits.step_runs`); the editor warns at publish time when the worst case is over it | engine, server |
 | `spec.agents.params` | 4,096 encoded bytes | compiler |
 | Request body | about 2 MiB on every route; skill uploads keep 64 MiB (`RUNBOOK_MAX_REQUEST_BYTES`); a tokenless request with a body is 401 before it is read | server (F45) |
 | Step outputs (PRD §17: 64 KB per step) | **Enforced** (F9): 64 KiB encoded JSON, `422 step.outputs_too_large` | claims |
 | Step log (PRD §17: 5 MB per step) | **Enforced** (F9): 5 MiB per step across appended lines (report logs alone also at most 5 MiB), `422 step.logs_too_large` | claims |
 | A run's outputs together (CF13 review round 1) | **Enforced**: at most 256 declared outputs (`expression.schema_limit`), and 900 KiB for all of a run's output values (and their reads) together as stored; a run that would succeed with more fails with `execution.outputs_too_large`, and a failed or cancelled run closes with the outputs past it null (engine version 5; runs started under older engine versions keep theirs) | compiler, engine |
-| A run's stored size (CF13 review round 1) | **Enforced**: a run's event log is held to 8 MiB by default (`RUNBOOK_LIMIT_RUN_BYTES`); a request whose own event carries more than 4 KiB and would pass it is refused (422 `execution.too_large`); claims, cancels and short reports always pass, so such a run can still be finished or cancelled. A hard ceiling of one and a half times the budget (CF13b, engine version 6) holds the engine's own events and small writes too, from the run's activation on: past it the run is faulted with `limit.run_size_exceeded`, every open step is cancelled, no `catch`, group `finally` or top-level `finally` runs, and it closes in the same commit, failed with that reason (a cancelled run stays cancelled; a failing run keeps a reason it recorded, and one failing from a plain step failure, which records none, gets this one) | core (both editions) |
+| A run's stored size (CF13 review round 1) | **Enforced**: a run's event log is held to 8 MiB by default (`RUNBOOK_LIMIT_RUN_BYTES`); a request whose own event carries more than 4 KiB and would pass it is refused (422 `execution.too_large`); claims, cancels and short reports always pass, so such a run can still be finished or cancelled. A hard ceiling of one and a half times the budget (CF13b, engine version 6) holds the engine's own events and small writes too, from the run's activation on: past it the run is faulted with `limit.run_size_exceeded`, every open step is cancelled, no `catch`, group `finally` or top-level `finally` runs, and it closes in the same commit, failed with that reason (a cancelled run stays cancelled; a failing run keeps a reason it recorded, and one failing from a plain step failure, which records none, gets this one) | core |
 | Evidence files (PRD §17, §14) | The configured upload limits (none by default when self-hosted): type (PNG, JPEG, WebP, GIF, PDF, text, JSON; HEIC and SVG refused), bytes per image and per file, images per step run, files per execution, storage per organization; size and magic bytes are checked at finalize | uploads (UP1) |
 | Skill upload | bounded by the 64 MiB request body (base64 content, so less than that of files), lower with `RUNBOOK_MAX_SKILL_BYTES`; file paths at most 255 bytes | server |
 | Personal access token lifetime | default 90 days, at most 1 year, never past the issuing PAT | token routes |

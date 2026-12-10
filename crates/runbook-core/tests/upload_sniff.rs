@@ -3,10 +3,10 @@
 use runbook_core::uploads::{
     SniffedType, UploadLimits, UploadRefusal,
     limits::{
-        ACCEPTED_IMAGE_TYPES, CLIENT_RESIZE_LONG_EDGE, Edition, FILES_PER_EXECUTION,
-        FREE_FILE_BYTES, FREE_IMAGE_BYTES, FREE_STORAGE_BYTES, IMAGE_MAX_DIMENSION,
-        IMAGES_PER_STEP_RUN, PAID_FILE_BYTES, PAID_IMAGE_BYTES, THUMBNAIL_MAX_DIMENSION, check,
-        check_counts, for_edition, free, paid, self_hosted,
+        ACCEPTED_IMAGE_TYPES, CLIENT_RESIZE_LONG_EDGE, FILES_PER_EXECUTION, FREE_FILE_BYTES,
+        FREE_IMAGE_BYTES, FREE_STORAGE_BYTES, IMAGE_MAX_DIMENSION, IMAGES_PER_STEP_RUN,
+        PAID_FILE_BYTES, PAID_IMAGE_BYTES, THUMBNAIL_MAX_DIMENSION, check, check_counts, free,
+        paid, self_hosted,
     },
     sniff::{mime, sniff},
 };
@@ -369,14 +369,6 @@ fn runbook_model_upload_limits_values_equal_constants() {
     assert_eq!(sh_limits.files_per_execution, None);
     assert_eq!(sh_limits.storage_bytes, None);
     assert_eq!(sh_limits.client_resize_long_edge, CLIENT_RESIZE_LONG_EDGE);
-
-    // Edition helper equality
-    assert_eq!(for_edition(Edition::Free), free_limits);
-    assert_eq!(for_edition(Edition::Paid), paid_limits);
-    assert_eq!(for_edition(Edition::SelfHosted), sh_limits);
-    assert_eq!(Edition::Free.limits(), free_limits);
-    assert_eq!(Edition::Paid.limits(), paid_limits);
-    assert_eq!(Edition::SelfHosted.limits(), sh_limits);
 }
 
 /// Integration fix: an `ftyp` box shorter than 16 bytes followed by more

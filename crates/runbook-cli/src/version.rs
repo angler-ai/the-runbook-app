@@ -20,7 +20,6 @@ pub fn handle(host: &str, args: &VersionArgs) -> i32 {
             json!({
                 "host": host,
                 "version": meta.get("version").cloned().unwrap_or(Value::Null),
-                "edition": meta.get("edition").cloned().unwrap_or(Value::Null),
                 "schema": meta.get("schema").cloned().unwrap_or(Value::Null),
             })
         });
@@ -40,11 +39,10 @@ pub fn handle(host: &str, args: &VersionArgs) -> i32 {
     }
 }
 
-/// `0.2.0 (self_hosted, schema postgres 31)`; a server older than UPD1
+/// `0.2.0 (schema postgres 31)`; a server older than UPD1
 /// reports no version.
 fn describe(meta: &Value) -> String {
     let version = meta["version"].as_str().unwrap_or("unknown (before UPD1)");
-    let edition = meta["edition"].as_str().unwrap_or("unknown edition");
     let schema: Vec<String> = meta["schema"]
         .as_object()
         .into_iter()
@@ -52,9 +50,9 @@ fn describe(meta: &Value) -> String {
         .map(|(store, head)| format!("{store} {head}"))
         .collect();
     if schema.is_empty() {
-        format!("{version} ({edition})")
+        version.to_owned()
     } else {
-        format!("{version} ({edition}, schema {})", schema.join(", "))
+        format!("{version} (schema {})", schema.join(", "))
     }
 }
 

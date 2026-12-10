@@ -420,6 +420,8 @@ pub struct AuthConfig {
     pub command: Vec<String>,
     /// RUNBOOK_AUTH_METHODS (`email`, `google`), listed in discovery.
     pub methods: Vec<String>,
+    /// Enable locally issued one-time owner links.
+    pub cli_links: bool,
     /// RUNBOOK_AUTH_ALLOWED_DOMAINS, lowercased; empty allows any domain.
     pub allowed_domains: Vec<String>,
     /// D44: how long a resolved session is trusted without asking the child.
@@ -436,6 +438,7 @@ impl AuthConfig {
         Self {
             command,
             methods: Vec::new(),
+            cli_links: false,
             allowed_domains: Vec::new(),
             session_cache_ttl: Duration::from_secs(30),
             restart_min: Duration::from_millis(250),
@@ -673,6 +676,11 @@ impl ServerConfig {
                 _ => return Err(Error("config.invalid_private_webhooks")),
             };
         }
+        let cli_links = match std::env::var("RUNBOOK_AUTH_CLI_LINKS").ok().as_deref() {
+            Some("true" | "1") => true,
+            Some("false" | "0" | "") | None => false,
+            Some(_) => return Err(Error("config.invalid_cli_signin_links")),
+        };
         if std::env::var("RUNBOOK_AUTH_SECRET").is_ok_and(|v| !v.trim().is_empty()) {
             let command = match std::env::var("RUNBOOK_AUTH_COMMAND") {
                 Ok(v) => v.split_whitespace().map(str::to_owned).collect(),
@@ -685,6 +693,7 @@ impl ServerConfig {
                 return Err(Error("config.invalid_auth_command"));
             }
             let mut auth = AuthConfig::new(command);
+            auth.cli_links = cli_links;
             if let Ok(value) = std::env::var("RUNBOOK_AUTH_METHODS") {
                 for method in value.split(',').map(str::trim).filter(|m| !m.is_empty()) {
                     if !matches!(method, "email" | "google") {
@@ -703,6 +712,8 @@ impl ServerConfig {
                     .collect();
             }
             config.auth = Some(auth);
+        } else if cli_links {
+            return Err(Error("config.cli_signin_auth_secret_required"));
         }
         let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         if let Some(value) = set("RUNBOOK_RETENTION_LIVE_DAYS") {

@@ -9,12 +9,6 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 ## PostgreSQL
 
-<Aside type="note" title="Docker/Kubernetes">
-The Cloudflare edition keeps state in D1 and Durable Objects and blobs in
-R2; there is nothing to choose. Everything below is for the container
-edition.
-</Aside>
-
 All state lives in PostgreSQL 14 or newer: the directory, runbooks and
 their versions, runs and their events, webhook deliveries and, by default,
 blobs. Any PostgreSQL works: your own, RDS, Cloud SQL, Neon and others.

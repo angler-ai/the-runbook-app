@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 toml = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 runbook-spec = { path = "../runbook-spec" }
@@ -31,6 +32,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] 
 hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rpassword = "7"
+ryu-js = "1"
 sha2 = "0.10"
 zeroize = "1"
 runbook-core = { path = "../runbook-core" }
@@ -51,7 +53,6 @@ keyring = { version = "=3.6.3", default-features = false, features = ["apple-nat
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
-tempfile = "3"
 # The agent-loop end-to-end test (tests/agent_loop_e2e.rs) runs the real
 # server on an owned PostgreSQL database.
 runbook-server = { path = "../runbook-server" }

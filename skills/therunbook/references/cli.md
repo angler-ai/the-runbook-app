@@ -162,7 +162,9 @@ Downloading is for people:
 | `get_runbook_source` | `runbook pull <runbook> [--project <p>] -o <file>` | Prints the draft revision on stderr (`--json`: in the output). |
 | `validate_runbook` | `runbook spec validate <file> --json` | The CLI validates offline and reports teams, users, skills and called runbooks it cannot resolve; the tool validates on the server and resolves them (pass `project`). |
 | `save_runbook_draft` | `runbook push <file> --draft --project <p> [--revision <n>]` | `--revision` is the expected revision: the save fails without writing if the draft moved. Leave it out for a new runbook (MCP: `expected_revision: 0`). |
-| `publish_runbook` | `runbook publish <runbook> [--project <p>] [--revision <n>]` | Needs `runbooks:publish`; without it, 403 and `next_action: ask_human_to_publish`. |
+| `publish_runbook` | `runbook publish <runbook> [--project <p>] [--revision <n>]` | Requires explicit `runbooks:publish`. `--review-only` returns reach and the expected disposition. `approval_requested` includes the proposal link and leaves the published version unchanged. |
+| `list_publish_proposals` | `runbook project publish-proposals list --project <p>` | Lists proposals visible to the publishing credential. |
+| `withdraw_publish_proposal` | `runbook project publish-proposals withdraw <id> --project <p>` | Withdraws an open proposal as the submitting credential or grant. A browser project admin can also withdraw it through the API. |
 | `list_runbook_versions` | `runbook versions list <runbook> [--project <p>] --json` | Every published version: number, `rbv_` ID, and Git branch and commit for synced runbooks. |
 | `get_runbook_version` | `runbook versions get <runbook> <version> [--project <p>] --json` | A version by number, `rbv_` ID or `latest`. The CLI prints its source (`--json` adds its IDs); MCP puts the source in the data block. |
 
@@ -353,6 +355,9 @@ proposal, approve it first and use the resulting credential ID.
 ## Project functions
 
 The PostgreSQL project function library is available through the CLI.
+`runbook project publish-policy get <project> --json` shows the headless
+publication policy. The default permits non-widening function changes and
+queues wider, destructive, or unknown changes for a browser approver.
 
 - `runbook function push <file> [--project <p>] [--json]` uploads a UTF-8 `.py` or `.ts` file. The filename stem sets the library name. The CLI reads the current head for conditional updates and sends an idempotency key.
 - `runbook function list [--project <p>] [--json]` lists current project functions.
@@ -360,7 +365,7 @@ The PostgreSQL project function library is available through the CLI.
 - `runbook function versions <name> [--before <n>] [--limit <n>] [--project <p>] [--json]` lists one page of immutable versions. Use the response's `next_before` value with `--before` to continue.
 - `runbook function usage <name> [--project <p>] [--json]` lists the runbook versions and steps that use a function.
 
-On a capable PostgreSQL server, `runbook sync push` submits local function and skill dependencies in the same request as the runbooks. A dry run reports validation separately from publication blockers. A blocked push can be staged for review and retried with `--retry-batch` after the runner and pins are available. Registered Git targets read files from the submitted commit. Cloudflare supports YAML-only sync and resolves skills from the project library.
+`runbook sync push` submits local function and skill dependencies in the same request as the runbooks. A dry run reports validation separately from publication blockers. A blocked push can be staged for review and retried with `--retry-batch` after the runner and pins are available. Registered Git targets read files from the submitted commit.
 
 Native agent steps with `idempotency_key` are blocked in v0.2.4. The native
 agent directory cannot prove that all configured tool and network mutations

@@ -4,6 +4,7 @@ pub mod auth_child;
 pub mod auth_proxy;
 pub mod backends;
 pub mod bootstrap;
+pub mod cli_signin;
 pub mod client_ip;
 pub mod config;
 pub mod daily_archives;
@@ -42,10 +43,14 @@ pub struct BootstrapArgs {
     pub owner_email: Option<String>,
     pub owner_name: Option<String>,
     pub with_token: bool,
+    pub enrollment_plan_stdin: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Bootstrap(BootstrapArgs),
+    SigninLink {
+        owner_email: String,
+    },
     Doctor,
     /// UPD1: apply pending migrations and exit (a Kubernetes Job).
     Migrate,
@@ -75,7 +80,7 @@ pub enum Command {
         into_existing_org: bool,
     },
 }
-const USAGE: &str = "usage: runbook-server <bootstrap|doctor|migrate|copy-blobs|serve|admin|assign-owner|export|import|--version>";
+const USAGE: &str = "usage: runbook-server <bootstrap|signin-link|doctor|migrate|copy-blobs|serve|admin|assign-owner|export|import|--version>";
 /// UPD1: what `runbook-server --version` prints: the release (the workspace
 /// version, which `/v1/meta` also reports), the Postgres schema this code
 /// migrates to, and its rollback floor (the oldest release whose code is
@@ -97,8 +102,7 @@ pub fn rollback_floor() -> Option<&'static str> {
 mod floor {
     include!("rollback_floor.rs");
 }
-const BOOTSTRAP_USAGE: &str =
-    "usage: bootstrap [--owner-email <email> [--owner-name <name>] [--with-token]]";
+const BOOTSTRAP_USAGE: &str = "usage: bootstrap [--owner-email <email> [--owner-name <name>] [--with-token | --enrollment-plan-stdin]]";
 const EXPORT_USAGE: &str = "usage: export --org <id> --project <id|slug> --out <dir>";
 const IMPORT_USAGE: &str = "usage: import --in <dir|day.zip> [--org <id>] [--into-existing-org]";
 /// Parse the arguments following `admin` with clap's help and diagnostics.
@@ -153,6 +157,10 @@ pub fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, 
                 };
                 match flag.as_str() {
                     "--with-token" if !parsed.with_token => parsed.with_token = true,
+                    "--enrollment-plan-stdin" if !parsed.enrollment_plan_stdin => {
+                        parsed.enrollment_plan_stdin = true;
+                    }
+
                     "--owner-email" if parsed.owner_email.is_none() => {
                         parsed.owner_email = Some(value()?)
                     }
@@ -162,10 +170,22 @@ pub fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, 
                     _ => return Err(Error(BOOTSTRAP_USAGE)),
                 }
             }
-            if parsed.owner_email.is_none() && (parsed.with_token || parsed.owner_name.is_some()) {
+            if (parsed.with_token || parsed.owner_name.is_some() || parsed.enrollment_plan_stdin)
+                && parsed.owner_email.is_none()
+                || parsed.with_token && parsed.enrollment_plan_stdin
+            {
                 return Err(Error(BOOTSTRAP_USAGE));
             }
             Command::Bootstrap(parsed)
+        }
+        Some("signin-link") => {
+            let usage = Error("usage: signin-link --owner-email <email>");
+            match (args.next().as_deref(), args.next()) {
+                (Some("--owner-email"), Some(owner_email)) if !owner_email.trim().is_empty() => {
+                    Command::SigninLink { owner_email }
+                }
+                _ => return Err(usage),
+            }
         }
         Some("doctor") => Command::Doctor,
         Some("migrate") => Command::Migrate,
@@ -292,8 +312,8 @@ mod tests {
         assert_eq!(floor([a, b], meta).as_deref(), Some("0.10.5"));
         let other = "[package.metadata.runbook]\nrollback-floor = \"9.9.9\"\n";
         assert_eq!(floor([a], other).as_deref(), Some("0.2.0"));
-        // New webhook and credential semantics require 0.2.6 code.
-        assert_eq!(rollback_floor(), Some("0.2.6"));
+        // Persisted model selections require 0.3.0 code.
+        assert_eq!(rollback_floor(), Some("0.3.0"));
     }
     /// UPD1 re-check #5: the floor parsers agree on one fixture (the JS
     /// migration check and update.mjs read the same file).
@@ -487,6 +507,7 @@ mod tests {
                 owner_email: Some("ada@example.test".into()),
                 owner_name: None,
                 with_token: false,
+                enrollment_plan_stdin: false,
             }))
         );
         assert_eq!(
@@ -502,6 +523,7 @@ mod tests {
                 owner_email: Some("ada@example.test".into()),
                 owner_name: Some("Ada Lovelace".into()),
                 with_token: true,
+                enrollment_plan_stdin: false,
             }))
         );
         for bad in [

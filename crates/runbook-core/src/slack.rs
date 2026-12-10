@@ -289,6 +289,60 @@ pub trait SlackTransport {
     ) -> impl Future<Output = Result<serde_json::Value, String>>;
 }
 
+pub async fn publish_approval_slack<N: NotifyStore, D: DirectoryStore, T: SlackTransport>(
+    notify: &N,
+    directory: &D,
+    transport: &T,
+    app: Option<&SlackApp>,
+    scope: &TenantScope,
+    intent: &crate::publish_proposals::PublishSlackIntent,
+) -> Result<(), StoreError> {
+    let Some(settings) = notify.slack_settings(scope).await? else {
+        return Err(StoreError::Backend("slack.settings_unavailable"));
+    };
+    let name = if let Some(id) = &intent.sponsor {
+        directory
+            .snapshot(&scope.org_id)
+            .await
+            .ok()
+            .and_then(|snapshot| snapshot.users.get(id).map(|user| user.name.clone()))
+            .unwrap_or_else(|| "a project publisher".into())
+    } else {
+        "a project service".into()
+    };
+    use crate::publish_reach::Classification::*;
+    let reach = match intent.classification {
+        NonWidening => "non-widening",
+        Widening => "widening",
+        Destructive => "destructive",
+        Unknown => "unknown reach",
+    };
+    let text = format!(
+        "Publish approval requested for {} (draft revision {}) by {}. Function reach: {}. Expires <!date^{}^{{date_short_pretty}} at {{time}}|within 24 hours>. <{}|Open approval>",
+        escape_mrkdwn(&intent.runbook),
+        intent.draft_revision,
+        escape_mrkdwn(&name),
+        reach,
+        intent.expires_at / 1000,
+        intent.review_url,
+    );
+    let result = match SlackTarget::parse(&settings.target) {
+        SlackTarget::Webhook(url) => transport.post_slack(&url, &text).await,
+        SlackTarget::Channel(channel) => {
+            let Some(app) = app else {
+                return Err(StoreError::Backend("slack.app_unavailable"));
+            };
+            let message = serde_json::json!({"channel":channel,"text":text,
+                "unfurl_links":false,"unfurl_media":false});
+            transport
+                .slack_api(&app.bot_token, "chat.postMessage", &[], Some(&message))
+                .await
+                .map(|_| ())
+        }
+    };
+    result.map_err(|_| StoreError::Backend("slack.post_failed"))
+}
+
 /// Post this intent to the project's Slack: its webhook (stage 1), or its
 /// channel (or the app's default channel) through the app (stage 2).
 /// Returns whether a message was posted. Best-effort by design: callers

@@ -6,34 +6,13 @@
 export type Method = 'email' | 'google';
 export const ALL_METHODS: readonly Method[] = ['email', 'google'];
 
-/** Which entry point is loading the configuration. */
-export type Runtime = 'server' | 'worker';
-
 export type EmailConfig =
   | { transport: 'smtp'; smtpUrl: string; from: string }
   | { transport: 'capture'; captureFile: string; from: string }
-  | { transport: 'binding'; from: string }
-  /**
-   * Cloudflare Email Service through the `send_email` binding named EMAIL
-   * (Shelf's shape: a structured From). `from` is RUNBOOK_EMAIL_FROM as given.
-   */
-  | { transport: 'cloudflare'; from: string; sender: { name?: string; email: string } };
-
-/** `Name <addr@host>` or a bare `addr@host`, for Cloudflare Email Service. */
-export function parseSender(value: string): { name?: string; email: string } | null {
-  const addr = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
-  const named = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(value);
-  if (named) {
-    const [, name, email] = named;
-    if (!addr.test(email)) return null;
-    return name ? { name, email } : { email };
-  }
-  return addr.test(value.trim()) ? { email: value.trim() } : null;
-}
-
 export interface AuthConfig {
   /** Enabled sign-in methods, in a fixed order. Empty is valid (D48). */
   methods: Method[];
+  cliLinks: boolean;
   /** `RUNBOOK_ORIGIN`, e.g. `https://runbooks.example.test`. Null only with no methods. */
   origin: string | null;
   /** `RUNBOOK_AUTH_SECRET`. Null only with no methods. */
@@ -117,7 +96,7 @@ function parseHttpUrl(key: string, raw: string, problems: string[]): string | nu
  * whose settings are present is enabled. Half-configured settings are an error
  * either way, so a typo never silently disables sign-in.
  */
-export function loadConfig(env: Record<string, unknown>, runtime: Runtime): AuthConfig {
+export function loadConfig(env: Record<string, unknown>): AuthConfig {
   const problems: string[] = [];
 
   // --- Host contract (always required) -------------------------------------
@@ -130,37 +109,21 @@ export function loadConfig(env: Record<string, unknown>, runtime: Runtime): Auth
   const smtpUrl = str(env, 'RUNBOOK_SMTP_URL');
   const from = str(env, 'RUNBOOK_SMTP_FROM');
   const captureFile = str(env, 'RUNBOOK_AUTH_CAPTURE_FILE');
-  const hasBinding = runtime === 'worker' && typeof env.EMAIL === 'object' && env.EMAIL !== null;
   let email: EmailConfig | null = null;
   const emailProblems: string[] = [];
-  const transport = transportRaw ?? (runtime === 'worker' ? (hasBinding ? 'binding' : undefined) : smtpUrl ? 'smtp' : undefined);
+  const transport = transportRaw ?? (smtpUrl ? 'smtp' : undefined);
   if (transport === 'smtp') {
-    if (runtime === 'worker') emailProblems.push('the Worker sends codes through its EMAIL binding; RUNBOOK_AUTH_EMAIL_TRANSPORT=smtp is server-only');
     if (!smtpUrl) emailProblems.push('RUNBOOK_SMTP_URL is required for email codes');
     else if (!/^smtps?:\/\//i.test(smtpUrl)) emailProblems.push('RUNBOOK_SMTP_URL must start with smtp:// or smtps://');
     if (!from) emailProblems.push('RUNBOOK_SMTP_FROM is required for email codes');
-    if (smtpUrl && from && runtime === 'server' && /^smtps?:\/\//i.test(smtpUrl)) email = { transport: 'smtp', smtpUrl, from };
+    if (smtpUrl && from && /^smtps?:\/\//i.test(smtpUrl)) email = { transport: 'smtp', smtpUrl, from };
   } else if (transport === 'capture') {
-    if (runtime === 'worker') emailProblems.push('RUNBOOK_AUTH_EMAIL_TRANSPORT=capture is server-only (it writes a local file)');
     if (!captureFile) emailProblems.push('RUNBOOK_AUTH_CAPTURE_FILE is required with RUNBOOK_AUTH_EMAIL_TRANSPORT=capture');
-    if (captureFile && runtime === 'server') email = { transport: 'capture', captureFile, from: from ?? 'The Runbook <login@example.test>' };
-  } else if (transport === 'binding') {
-    if (runtime !== 'worker') emailProblems.push('RUNBOOK_AUTH_EMAIL_TRANSPORT=binding is Worker-only');
-    else if (!hasBinding) emailProblems.push('RUNBOOK_AUTH_EMAIL_TRANSPORT=binding needs an EMAIL send_email binding');
-    if (!from) emailProblems.push('RUNBOOK_SMTP_FROM (the From address) is required for email codes');
-    if (hasBinding && from) email = { transport: 'binding', from };
-  } else if (transport === 'cloudflare') {
-    const fromRaw = str(env, 'RUNBOOK_EMAIL_FROM');
-    const sender = fromRaw ? parseSender(fromRaw) : null;
-    if (runtime !== 'worker') emailProblems.push('RUNBOOK_AUTH_EMAIL_TRANSPORT=cloudflare is Worker-only (the native edition sends through SMTP)');
-    else if (!hasBinding) emailProblems.push('RUNBOOK_AUTH_EMAIL_TRANSPORT=cloudflare needs a send_email binding named EMAIL');
-    if (!fromRaw) emailProblems.push('RUNBOOK_EMAIL_FROM (the sender, e.g. "The Runbook <login@example.com>") is required with RUNBOOK_AUTH_EMAIL_TRANSPORT=cloudflare');
-    else if (!sender) emailProblems.push('RUNBOOK_EMAIL_FROM must be an address or "Name <address>"');
-    if (hasBinding && fromRaw && sender && runtime === 'worker') email = { transport: 'cloudflare', from: fromRaw, sender };
+    if (captureFile) email = { transport: 'capture', captureFile, from: from ?? 'The Runbook <login@example.test>' };
   } else if (transport !== undefined) {
-    emailProblems.push(`RUNBOOK_AUTH_EMAIL_TRANSPORT must be smtp, capture, binding or cloudflare, got ${JSON.stringify(transport)}`);
+    emailProblems.push(`RUNBOOK_AUTH_EMAIL_TRANSPORT must be smtp or capture, got ${JSON.stringify(transport)}`);
   } else if (from) {
-    emailProblems.push(runtime === 'worker' ? 'RUNBOOK_SMTP_FROM is set but the Worker has no EMAIL binding' : 'RUNBOOK_SMTP_FROM is set but RUNBOOK_SMTP_URL is not');
+    emailProblems.push('RUNBOOK_SMTP_FROM is set but RUNBOOK_SMTP_URL is not');
   }
 
   // --- Google ---------------------------------------------------------------
@@ -178,7 +141,7 @@ export function loadConfig(env: Record<string, unknown>, runtime: Runtime): Auth
     const listed = methodsRaw.split(',').map((m) => m.trim().toLowerCase()).filter(Boolean);
     for (const m of listed) if (!(ALL_METHODS as readonly string[]).includes(m)) problems.push(`RUNBOOK_AUTH_METHODS: unknown method ${JSON.stringify(m)} (expected email and/or google)`);
     methods = ALL_METHODS.filter((m) => listed.includes(m));
-    if (methods.includes('email') && !email && emailProblems.length === 0) emailProblems.push(runtime === 'worker' ? 'RUNBOOK_AUTH_METHODS lists email but there is no EMAIL binding and RUNBOOK_SMTP_FROM' : 'RUNBOOK_AUTH_METHODS lists email but RUNBOOK_SMTP_URL and RUNBOOK_SMTP_FROM are not set');
+    if (methods.includes('email') && !email && emailProblems.length === 0) emailProblems.push('RUNBOOK_AUTH_METHODS lists email but RUNBOOK_SMTP_URL and RUNBOOK_SMTP_FROM are not set');
     if (methods.includes('google') && !google && googleProblems.length === 0) googleProblems.push('RUNBOOK_AUTH_METHODS lists google but RUNBOOK_GOOGLE_CLIENT_ID and RUNBOOK_GOOGLE_CLIENT_SECRET are not set');
   } else {
     methods = ALL_METHODS.filter((m) => (m === 'email' ? email !== null : google !== null));
@@ -186,7 +149,10 @@ export function loadConfig(env: Record<string, unknown>, runtime: Runtime): Auth
   problems.push(...emailProblems, ...googleProblems);
 
   // --- Settings every method needs --------------------------------------------
-  const wantsMethods = methods.length > 0 || emailProblems.length > 0 || googleProblems.length > 0;
+  const cliRaw = str(env, 'RUNBOOK_AUTH_CLI_LINKS');
+  const cliLinks = cliRaw === 'true' || cliRaw === '1';
+  if (cliRaw !== undefined && !cliLinks && cliRaw !== 'false' && cliRaw !== '0') problems.push('RUNBOOK_AUTH_CLI_LINKS must be true or false');
+  const wantsMethods = cliLinks || methods.length > 0 || emailProblems.length > 0 || googleProblems.length > 0;
   const secret = str(env, 'RUNBOOK_AUTH_SECRET');
   const originRaw = str(env, 'RUNBOOK_ORIGIN');
   const canRegisterRaw = str(env, 'RUNBOOK_AUTH_CAN_REGISTER_URL');
@@ -215,7 +181,8 @@ export function loadConfig(env: Record<string, unknown>, runtime: Runtime): Auth
   return {
     methods,
     origin,
-    secret: methods.length > 0 ? (secret as string) : null,
+    cliLinks,
+    secret: cliLinks || methods.length > 0 ? (secret as string) : null,
     allowedDomains,
     email: methods.includes('email') ? email : null,
     google: methods.includes('google') ? google : null,

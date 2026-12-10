@@ -405,8 +405,10 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         if ('level' in reservation) return { status: 402, body: reservation };
         hold = reservation;
         bounded.throwIfAborted();
-        const hasConnections = Object.keys(fn.execution.connections).length > 0;
-        network = hasConnections || options.kubernetes ? await backend.allocateNetwork(id) : { id: 'none' };
+        // Invocation source reads use the same authenticated listener as
+        // connections. The core checks the reviewed source grant on each read.
+        const needsListener = fn.purpose.kind === 'invocation' || Object.keys(fn.execution.connections).length > 0;
+        network = needsListener || options.kubernetes ? await backend.allocateNetwork(id) : { id: 'none' };
         const provision = async (): Promise<SandboxListenerResponse> => {
           bounded.throwIfAborted();
           if (claims.exp * 1000 - Date.now() < 15_000) {
@@ -414,7 +416,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
             if (!fresh) throw gone();
             ({ claims, capability } = fresh);
           }
-          if (!hasConnections) return { proxy_url: '', listener_secret: '', ca_pem: '' };
+          if (!needsListener) return { proxy_url: '', listener_secret: '', ca_pem: '' };
           if (!options.kubernetes && !network!.gatewayAddress) throw unavailable();
           listenerRequested = true;
           const reply = await gateway('POST', '', { sandbox_id: id, capability, listen_host: network!.gatewayAddress, function_egress: environment.egress });

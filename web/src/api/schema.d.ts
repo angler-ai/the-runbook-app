@@ -181,7 +181,7 @@ export interface paths {
         head?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         patch: operations["patch_v1_executions__exe_"];
         trace?: never;
@@ -311,7 +311,7 @@ export interface paths {
         put?: never;
         /**
          * Rerun an execution
-         * @description B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired. CF13: on the Cloudflare edition a new run's first row past one storage row is 422 execution.row_too_large, as for a start.
+         * @description B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired.
          */
         post: operations["post_v1_executions__exe__rerun"];
         delete?: never;
@@ -331,7 +331,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_executions__exe__signals__name_"];
         delete?: never;
@@ -383,7 +383,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__claim"];
         delete?: never;
         options?: never;
@@ -398,7 +398,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_function-invocations__id__function-artifact"];
         put?: never;
         post?: never;
@@ -417,7 +417,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__grants"];
         delete?: never;
         options?: never;
@@ -434,7 +434,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__heartbeat"];
         delete?: never;
         options?: never;
@@ -451,7 +451,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__receipt-confirm"];
         delete?: never;
         options?: never;
@@ -468,7 +468,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__receipt-send"];
         delete?: never;
         options?: never;
@@ -485,7 +485,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__release"];
         delete?: never;
         options?: never;
@@ -502,7 +502,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__report"];
         delete?: never;
         options?: never;
@@ -519,7 +519,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_function-invocations__id__source-execution"];
         delete?: never;
         options?: never;
@@ -665,7 +665,7 @@ export interface paths {
         };
         /**
          * List my open human tasks and approvals across accessible projects
-         * @description Implemented on Postgres and Cloudflare (B8f). Query parameters: kind, limit and cursor. Newest assignment first, then execution and step run ID. Requires an active human directory user. Users with no project grants receive an empty page. Reading tasks for accessible projects requires executions:read. Service and execution credentials cannot use this inbox. Return open human steps (including checklists and handoffs) and approvals assigned to that user or their directory teams, limited to the intersection of directory project access and any credential project restrictions. Team membership alone grants no project access. Return each step run once even when several assignments match; unrelated users receive an empty page. Completion or a completed approval decision removes the item. This summary grants no claim or voting authority; mutations recheck eligibility. Rows derive only from execution outbox entries applied idempotently by execution and sequence, ignoring older sequences. Postgres updates them in the same transaction; Cloudflare permits the adapter's documented bounded derived-row delay.
+         * @description Query parameters: kind, limit and cursor. Newest assignment first, then execution and step run ID. Requires an active human directory user. Users with no project grants receive an empty page. Reading tasks for accessible projects requires executions:read. Service and execution credentials cannot use this inbox. Return open human steps (including checklists and handoffs) and approvals assigned to that user or their directory teams, limited to the intersection of directory project access and any credential project restrictions. Team membership alone grants no project access. Return each step run once even when several assignments match; unrelated users receive an empty page. Completion or a completed approval decision removes the item. This summary grants no claim or voting authority; mutations recheck eligibility. Rows derive only from execution outbox entries applied idempotently by execution and sequence, ignoring older sequences. PostgreSQL updates them in the same transaction.
          */
         get: operations["get_v1_me_tasks"];
         put?: never;
@@ -705,7 +705,7 @@ export interface paths {
         };
         /**
          * Read a memory entry or one of its revisions
-         * @description Implemented on Postgres and Cloudflare (MEM3). Requires runbooks:read; the ETag names the current revision. revision=n reads that prior revision (edits never rewrite history); GET /v1/memory/{mem}/revisions lists them with their writers. An agent's or service's token reads only the current revision of an active, unexpired entry (anything else is 404); execution credentials read only an active, unexpired entry of their own runbook or project, never a past revision. An entry in another project of the organization is 404.
+         * @description Requires runbooks:read; the ETag names the current revision. revision=n reads that prior revision (edits never rewrite history); GET /v1/memory/{mem}/revisions lists them with their writers. An agent's or service's token reads only the current revision of an active, unexpired entry (anything else is 404); execution credentials read only an active, unexpired entry of their own runbook or project, never a past revision. An entry in another project of the organization is 404.
          */
         get: operations["get_v1_memory__mem_"];
         put?: never;
@@ -715,7 +715,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a memory entry; people also accept, reject or archive
-         * @description Implemented on Postgres and Cloudflare (MEM3, MEM6). Requires runbooks:write. If-Match must repeat the entry's ETag. A person edits, accepts, rejects, archives, locks, unlocks or restores: accept activates a proposal if an active slot is free (409 memory.limit_reached); reject and archive set archived and keep history; edit applies to proposed or active entries; lock stops agents editing the entry until unlock; restore {revision} makes that revision's content current again as a new revision, unarchiving the entry and skipping the step check (404 memory.revision_not_found for a pruned or unknown revision; a drop marker is never restored, 409 memory.invalid_transition). An agent-kind or service token, and an execution access credential for its own runbook or project, only edit, and only an active, unexpired, unlocked entry. For them an entry they cannot see is 404 (403 for an execution credential) before any other answer; accept, reject, archive, lock, unlock and restore are 403 memory.person_required; a locked entry is 403 memory.locked; an expiry already set stays (they may set or shorten one, never clear or extend it), and an expiry less than a minute away is an archive (403 memory.person_required). Agents, services and runs together edit one entry at most 20 times per UTC day (409 memory.edit_limit). The lock and that limit hold inside the store's revision fence. An execution credential must hold a live claim (409 memory.step_not_claimed), its issuer must hold runbooks:write (403 auth.scope_missing), and the edit counts toward the run's 20 memory writes (409 memory.proposal_limit); the run records MemoryEdited, lists it on the step's memory_edited line and emits memory.edited. An agent's or service's edit outside a run emits memory.edited, identifiers only. Each revision records its writer (GET /v1/memory/{mem}/revisions); an entry keeps its first revision, its newest person-written revision and its newest 50. last_writer changes only with content (create, edit, restore, accept), never with lock or unlock. Writes pass log-equivalent secret redaction.
+         * @description Requires runbooks:write. If-Match must repeat the entry's ETag. A person edits, accepts, rejects, archives, locks, unlocks or restores: accept activates a proposal if an active slot is free (409 memory.limit_reached); reject and archive set archived and keep history; edit applies to proposed or active entries; lock stops agents editing the entry until unlock; restore {revision} makes that revision's content current again as a new revision, unarchiving the entry and skipping the step check (404 memory.revision_not_found for a pruned or unknown revision; a drop marker is never restored, 409 memory.invalid_transition). An agent-kind or service token, and an execution access credential for its own runbook or project, only edit, and only an active, unexpired, unlocked entry. For them an entry they cannot see is 404 (403 for an execution credential) before any other answer; accept, reject, archive, lock, unlock and restore are 403 memory.person_required; a locked entry is 403 memory.locked; an expiry already set stays (they may set or shorten one, never clear or extend it), and an expiry less than a minute away is an archive (403 memory.person_required). Agents, services and runs together edit one entry at most 20 times per UTC day (409 memory.edit_limit). The lock and that limit hold inside the store's revision fence. An execution credential must hold a live claim (409 memory.step_not_claimed), its issuer must hold runbooks:write (403 auth.scope_missing), and the edit counts toward the run's 20 memory writes (409 memory.proposal_limit); the run records MemoryEdited, lists it on the step's memory_edited line and emits memory.edited. An agent's or service's edit outside a run emits memory.edited, identifiers only. Each revision records its writer (GET /v1/memory/{mem}/revisions); an entry keeps its first revision, its newest person-written revision and its newest 50. last_writer changes only with content (create, edit, restore, accept), never with lock or unlock. Writes pass log-equivalent secret redaction.
          */
         patch: operations["patch_v1_memory__mem_"];
         trace?: never;
@@ -1174,7 +1174,7 @@ export interface paths {
         put?: never;
         /**
          * Start an execution
-         * @description Current PAT/service authorization intersects project role, scope and project allow-list. Start requires operator or above and Idempotency-Key. Same principal/key/payload replays the original start response; changed payload is 409, missing key 428. Version is pinned before queueing. Admission is separate from engine status: status=queued with admission.state=admitted is awaiting durable activation. Admission time anchors the deadline. A full concurrency pool follows the version's on_conflict (LANG3): queue waits; reject is 409 execution.concurrency_conflict with nothing written (the key stays unspent); cancel_previous, in the same transaction, cancels every waiter and the holder (with limit 1; the oldest holder otherwise), records superseded_by on them, and queues this run first in line, admitted as soon as a cancelled holder closes (at once when it has no cleanup left). Its other 409s write nothing: execution.concurrency_too_many_holders (over 50 runs to cancel), execution.concurrency_holder_unavailable (errors name the run), execution.concurrency_contended (the pool kept changing). GET reads current state; POST replay does not change as the execution advances. Inputs or fields that do not satisfy the pinned version's schemas return 422 execution.inputs_invalid with one field error per problem (`path` under `inputs.`/`fields.`, `code` such as data.required, data.type_error, data.enum, data.range or data.unknown_field, and `message`), create nothing and leave the Idempotency-Key unspent, so a corrected retry of the same action may reuse it. Other start failures (an unusable snapshot, concurrency key or vars initialization) return 422 start.invalid. CF13: on the Cloudflare edition each of the new run's first rows is measured; one past what a storage row holds (2,000,000 bytes) is refused with 422 execution.row_too_large and nothing is written (the start record's own bound, request.value_too_large, usually refuses such a start first).
+         * @description Current PAT/service authorization intersects project role, scope and project allow-list. Start requires operator or above and Idempotency-Key. Same principal/key/payload replays the original start response; changed payload is 409, missing key 428. Version is pinned before queueing. Admission is separate from engine status: status=queued with admission.state=admitted is awaiting durable activation. Admission time anchors the deadline. A full concurrency pool follows the version's on_conflict (LANG3): queue waits; reject is 409 execution.concurrency_conflict with nothing written (the key stays unspent); cancel_previous, in the same transaction, cancels every waiter and the holder (with limit 1; the oldest holder otherwise), records superseded_by on them, and queues this run first in line, admitted as soon as a cancelled holder closes (at once when it has no cleanup left). Its other 409s write nothing: execution.concurrency_too_many_holders (over 50 runs to cancel), execution.concurrency_holder_unavailable (errors name the run), execution.concurrency_contended (the pool kept changing). GET reads current state; POST replay does not change as the execution advances. Inputs or fields that do not satisfy the pinned version's schemas return 422 execution.inputs_invalid with one field error per problem (`path` under `inputs.`/`fields.`, `code` such as data.required, data.type_error, data.enum, data.range or data.unknown_field, and `message`), create nothing and leave the Idempotency-Key unspent, so a corrected retry of the same action may reuse it. Other start failures (an unusable snapshot, concurrency key or vars initialization) return 422 start.invalid.
          */
         post: operations["post_v1_projects__p__executions"];
         delete?: never;
@@ -1270,9 +1270,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__function-policy"];
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         put: operations["put_v1_projects__p__function-policy"];
         post?: never;
         delete?: never;
@@ -1290,7 +1290,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_projects__p__function-policy_reconcile-receipts"];
         delete?: never;
         options?: never;
@@ -1305,7 +1305,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__function-receipts"];
         put?: never;
         post?: never;
@@ -1324,7 +1324,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_projects__p__function-receipts__receipt__resolve"];
         delete?: never;
         options?: never;
@@ -1341,7 +1341,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_projects__p__function-tests"];
         delete?: never;
         options?: never;
@@ -1356,7 +1356,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__function-tests__test_"];
         put?: never;
         post?: never;
@@ -1373,10 +1373,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__functions"];
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_projects__p__functions"];
         delete?: never;
         options?: never;
@@ -1391,7 +1391,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__functions__name_"];
         put?: never;
         post?: never;
@@ -1408,7 +1408,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__functions__name__usage"];
         put?: never;
         post?: never;
@@ -1425,7 +1425,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__functions__name__versions"];
         put?: never;
         post?: never;
@@ -1442,7 +1442,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_projects__p__functions__name__versions__number_"];
         put?: never;
         post?: never;
@@ -1639,7 +1639,7 @@ export interface paths {
         put?: never;
         /**
          * Save a live memory entry, or propose one for review
-         * @description Implemented on Postgres and Cloudflare (MEM3, MEM6). Agents write live memory directly (MEM6, user decision 2026-11-13): runbooks:write on any principal credential creates status: active, with a source naming the writer: person {user_id} for a person's own credential (session or personal token), agent {token_id, sponsor_user_id} for an agent-kind personal token, service {token_id} for a service token; last_writer names whoever made the current revision. propose: true saves status: proposed instead, a proposal a person accepts or rejects. An agent's or service's save outside a run emits memory.saved (or memory.proposed), identifiers only. A retry with the same Idempotency-Key answers the entry as first created (revision 1), or 404 to an agent or service once the entry is archived or expired. An execution access credential saves from the step run it currently claims (D40), and only if the credential that issued it holds runbooks:write (else 403 auth.scope_missing): the server derives execution ID, step run ID and actor from the claim and records MemorySaved (active; emits memory.saved) or, with propose: true, MemoryProposed (emits memory.proposed) in the execution, listed on the step's memory_saved or memory_proposed line of the execution document. Runbook scope must be its own runbook; project scope must be its own project. step_id is a relevance filter, not source identity or authorization: a step path (step IDs joined by '.', with #n loop and [key] foreach iterations) naming a step of the runbook's draft or latest published version (422 memory.invalid_step_id); an execution credential's must be the step it claims or its step key (409 memory.step_mismatch). Titles, tags and step IDs are printable text without control characters (422 memory.invalid_title, memory.invalid_tag, memory.invalid_step_id). Titles, bodies, tags and step IDs pass log-equivalent secret redaction before storage. Limits: 500 active entries and 100 pending proposals per runbook (or per project for project entries), counted separately, of which agents, services and runs may fill 450 active entries (the last 50 are people's); 20 memory writes (saves, proposals and edits) per execution; a 4 KB body. On Cloudflare a run's write that races a full quota after its run committed is kept as an archived marker (dropped: memory.limit_reached), listed on the step's memory_saved or memory_proposed line of the execution document; archives leave markers out.
+         * @description Agents write live memory directly (MEM6, user decision 2026-11-13): runbooks:write on any principal credential creates status: active, with a source naming the writer: person {user_id} for a person's own credential (session or personal token), agent {token_id, sponsor_user_id} for an agent-kind personal token, service {token_id} for a service token; last_writer names whoever made the current revision. propose: true saves status: proposed instead, a proposal a person accepts or rejects. An agent's or service's save outside a run emits memory.saved (or memory.proposed), identifiers only. A retry with the same Idempotency-Key answers the entry as first created (revision 1), or 404 to an agent or service once the entry is archived or expired. An execution access credential saves from the step run it currently claims (D40), and only if the credential that issued it holds runbooks:write (else 403 auth.scope_missing): the server derives execution ID, step run ID and actor from the claim and records MemorySaved (active; emits memory.saved) or, with propose: true, MemoryProposed (emits memory.proposed) in the execution, listed on the step's memory_saved or memory_proposed line of the execution document. Runbook scope must be its own runbook; project scope must be its own project. step_id is a relevance filter, not source identity or authorization: a step path (step IDs joined by '.', with #n loop and [key] foreach iterations) naming a step of the runbook's draft or latest published version (422 memory.invalid_step_id); an execution credential's must be the step it claims or its step key (409 memory.step_mismatch). Titles, tags and step IDs are printable text without control characters (422 memory.invalid_title, memory.invalid_tag, memory.invalid_step_id). Titles, bodies, tags and step IDs pass log-equivalent secret redaction before storage. Limits: 500 active entries and 100 pending proposals per runbook (or per project for project entries), counted separately, of which agents, services and runs may fill 450 active entries (the last 50 are people's); 20 memory writes (saves, proposals and edits) per execution; a 4 KB body.
          */
         post: operations["post_v1_projects__p__memory"];
         delete?: never;
@@ -1671,6 +1671,109 @@ export interface paths {
          * @description Implemented. A PNG or JPEG of at most 512x512 pixels and 1 MiB, sent base64-encoded and kept in the database. Reading a project's image needs only membership of its organization; setting or removing it needs project admin. A larger or other image is 422 picture.too_large or picture.unsupported_format.
          */
         delete: operations["delete_v1_projects__p__picture"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/publish-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Function operation. */
+        get: operations["get_v1_projects__p__publish-policy"];
+        /** @description Requires a current project admin in a browser with fresh MFA and the policy ETag. */
+        put: operations["put_v1_projects__p__publish-policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/publish-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Function operation. */
+        get: operations["get_v1_projects__p__publish-proposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/publish-proposals/{proposal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Function operation. */
+        get: operations["get_v1_projects__p__publish-proposals__proposal_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/publish-proposals/{proposal}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires a current project admin in a browser with fresh MFA and an idempotency key. */
+        post: operations["post_v1_projects__p__publish-proposals__proposal__approve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/publish-proposals/{proposal}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires a current project admin in a browser with fresh MFA and an idempotency key. */
+        post: operations["post_v1_projects__p__publish-proposals__proposal__reject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/publish-proposals/{proposal}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Withdraws an open proposal owned by the submitting credential or grant, or by decision of a browser project admin. */
+        post: operations["post_v1_projects__p__publish-proposals__proposal__withdraw"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2325,7 +2428,7 @@ export interface paths {
         put?: never;
         /**
          * Save a live memory entry, or propose one for review
-         * @description Implemented on Postgres and Cloudflare (MEM3, MEM6). Agents write live memory directly (MEM6, user decision 2026-11-13): runbooks:write on any principal credential creates status: active, with a source naming the writer: person {user_id} for a person's own credential (session or personal token), agent {token_id, sponsor_user_id} for an agent-kind personal token, service {token_id} for a service token; last_writer names whoever made the current revision. propose: true saves status: proposed instead, a proposal a person accepts or rejects. An agent's or service's save outside a run emits memory.saved (or memory.proposed), identifiers only. A retry with the same Idempotency-Key answers the entry as first created (revision 1), or 404 to an agent or service once the entry is archived or expired. An execution access credential saves from the step run it currently claims (D40), and only if the credential that issued it holds runbooks:write (else 403 auth.scope_missing): the server derives execution ID, step run ID and actor from the claim and records MemorySaved (active; emits memory.saved) or, with propose: true, MemoryProposed (emits memory.proposed) in the execution, listed on the step's memory_saved or memory_proposed line of the execution document. Runbook scope must be its own runbook; project scope must be its own project. step_id is a relevance filter, not source identity or authorization: a step path (step IDs joined by '.', with #n loop and [key] foreach iterations) naming a step of the runbook's draft or latest published version (422 memory.invalid_step_id); an execution credential's must be the step it claims or its step key (409 memory.step_mismatch). Titles, tags and step IDs are printable text without control characters (422 memory.invalid_title, memory.invalid_tag, memory.invalid_step_id). Titles, bodies, tags and step IDs pass log-equivalent secret redaction before storage. Limits: 500 active entries and 100 pending proposals per runbook (or per project for project entries), counted separately, of which agents, services and runs may fill 450 active entries (the last 50 are people's); 20 memory writes (saves, proposals and edits) per execution; a 4 KB body. On Cloudflare a run's write that races a full quota after its run committed is kept as an archived marker (dropped: memory.limit_reached), listed on the step's memory_saved or memory_proposed line of the execution document; archives leave markers out.
+         * @description Agents write live memory directly (MEM6, user decision 2026-11-13): runbooks:write on any principal credential creates status: active, with a source naming the writer: person {user_id} for a person's own credential (session or personal token), agent {token_id, sponsor_user_id} for an agent-kind personal token, service {token_id} for a service token; last_writer names whoever made the current revision. propose: true saves status: proposed instead, a proposal a person accepts or rejects. An agent's or service's save outside a run emits memory.saved (or memory.proposed), identifiers only. A retry with the same Idempotency-Key answers the entry as first created (revision 1), or 404 to an agent or service once the entry is archived or expired. An execution access credential saves from the step run it currently claims (D40), and only if the credential that issued it holds runbooks:write (else 403 auth.scope_missing): the server derives execution ID, step run ID and actor from the claim and records MemorySaved (active; emits memory.saved) or, with propose: true, MemoryProposed (emits memory.proposed) in the execution, listed on the step's memory_saved or memory_proposed line of the execution document. Runbook scope must be its own runbook; project scope must be its own project. step_id is a relevance filter, not source identity or authorization: a step path (step IDs joined by '.', with #n loop and [key] foreach iterations) naming a step of the runbook's draft or latest published version (422 memory.invalid_step_id); an execution credential's must be the step it claims or its step key (409 memory.step_mismatch). Titles, tags and step IDs are printable text without control characters (422 memory.invalid_title, memory.invalid_tag, memory.invalid_step_id). Titles, bodies, tags and step IDs pass log-equivalent secret redaction before storage. Limits: 500 active entries and 100 pending proposals per runbook (or per project for project entries), counted separately, of which agents, services and runs may fill 450 active entries (the last 50 are people's); 20 memory writes (saves, proposals and edits) per execution; a 4 KB body.
          */
         post: operations["post_v1_runbooks__rb__memory"];
         delete?: never;
@@ -2343,7 +2446,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_runbooks__rb__publish-review"];
         delete?: never;
         options?: never;
@@ -2360,7 +2463,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Revalidates the sealed review. A browser checks sensitive MFA. Authorized headless callers publish or open a proposal according to the project policy. */
         post: operations["post_v1_runbooks__rb__publish-review_confirm"];
         delete?: never;
         options?: never;
@@ -2523,7 +2626,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_runner-installs__ri__function-invocations"];
         put?: never;
         post?: never;
@@ -2817,7 +2920,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__checklist"];
         delete?: never;
@@ -2837,7 +2940,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__claim"];
         delete?: never;
@@ -2961,7 +3064,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__decisions"];
         delete?: never;
@@ -3017,7 +3120,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         get: operations["get_v1_step-runs__sr__function-artifact"];
         put?: never;
         post?: never;
@@ -3036,7 +3139,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_step-runs__sr__function-receipt_confirm"];
         delete?: never;
         options?: never;
@@ -3053,7 +3156,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description PostgreSQL-only function operation. */
+        /** @description Function operation. */
         post: operations["post_v1_step-runs__sr__function-receipt_send"];
         delete?: never;
         options?: never;
@@ -3112,7 +3215,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__heartbeat"];
         delete?: never;
@@ -3136,7 +3239,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__logs"];
         delete?: never;
@@ -3156,7 +3259,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__overrides"];
         delete?: never;
@@ -3176,7 +3279,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__release"];
         delete?: never;
@@ -3196,7 +3299,7 @@ export interface paths {
         put?: never;
         /**
          * Planned pilot operation
-         * @description Native actor transactions. Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. CF13: a change whose run would keep a value past what one storage row holds (2,000,000 bytes on the Cloudflare edition; the native edition has no such limit) is refused with 422 execution.row_too_large and nothing is written; retrying cannot succeed, unlike 503 storage.unavailable. CF13 review round 1: a run's event log is held to a budget on both editions (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
          */
         post: operations["post_v1_step-runs__sr__report"];
         delete?: never;
@@ -3423,6 +3526,8 @@ export interface components {
         };
         /** @enum {string} */
         AgentEvidenceSource: "runner_reported";
+        /** @enum {string} */
+        AgentPublish: "auto" | "non_widening" | "propose";
         /** @enum {string} */
         AgentStatus: "active" | "paused" | "archived";
         Amendment: {
@@ -4108,7 +4213,6 @@ export interface components {
              */
             auth: components["schemas"]["AuthDiscovery"];
             auth_base_url: string;
-            edition: string;
             /**
              * @description R0-1: where the server publishes its Ed25519 signing keys (runner
              *     grants and user assertions); defaulted so older documents decode.
@@ -4431,6 +4535,43 @@ export interface components {
             id: string;
             status: string;
             version: components["schemas"]["FunctionVersionPin"];
+        };
+        FunctionPublishReview: {
+            artifacts: {
+                [key: string]: string;
+            };
+            base_version_id: string | null;
+            blockers: ({
+                code: string;
+                message?: string | null;
+                path?: string;
+            } & {
+                [key: string]: unknown;
+            })[];
+            classification: components["schemas"]["PublishClassification"] | null;
+            diagnostics: ({
+                code: string;
+                message?: string | null;
+                path?: string;
+            } & {
+                [key: string]: unknown;
+            })[];
+            /** @enum {string} */
+            disposition: "direct" | "proposal" | "blocked";
+            draft_revision: number;
+            functions: {
+                after: components["schemas"]["PublishReviewStep"] | null;
+                before: components["schemas"]["PublishReviewStep"] | null;
+            }[];
+            reasons: components["schemas"]["PublishReachReason"][];
+            review_token: string | null;
+            warnings: ({
+                code: string;
+                message?: string | null;
+                path?: string;
+            } & {
+                [key: string]: unknown;
+            })[];
         };
         /** @description Exact images registered by a trusted native runner for function claims. */
         FunctionRunnerCapability: {
@@ -4999,8 +5140,7 @@ export interface components {
         /**
          * @description One proposal (or, on `memory_saved`, one live save) a step made.
          *     `dropped` is the reason code when the catalog could not store it (for
-         *     example `memory.limit_reached`: on Cloudflare a write that raced a full
-         *     quota is kept only as a marker).
+         *     example `memory.limit_reached` on an imported record).
          */
         MemoryProposedRef: {
             dropped?: string | null;
@@ -5084,6 +5224,10 @@ export interface components {
             capabilities: {
                 [key: string]: boolean;
             };
+            /**
+             * @deprecated
+             * @description Compatibility field for older clients. Always `self_hosted`.
+             */
             edition: string;
             limits: components["schemas"]["ApiLimits"];
             /**
@@ -5092,9 +5236,7 @@ export interface components {
              */
             runner_contract_version?: number | null;
             /**
-             * @description UPD1: the storage schema it runs on, by store: on the native server
-             *     `postgres` (the applied migration number), on Workers the heads of
-             *     `d1`, `execution_do`, `org_do` and `webhook_do` its code applies.
+             * @description UPD1: the PostgreSQL schema version, keyed by `postgres`.
              * @default {}
              */
             schema: {
@@ -5180,6 +5322,12 @@ export interface components {
             role: components["schemas"]["ProjectRole"];
             user_id: components["schemas"]["UserId"];
         };
+        ProjectPublishPolicy: {
+            agent_publish: components["schemas"]["AgentPublish"];
+            changed_at_ms: number | null;
+            changed_by: string | null;
+            revision: number;
+        };
         ProjectRole: ("viewer" | "operator" | "admin") | "editor";
         /**
          * @description Either a Slack incoming-webhook URL (stage 1: plain messages), or a
@@ -5233,6 +5381,96 @@ export interface components {
             org_id: components["schemas"]["OrganizationId"];
             slug: string;
             title: string;
+        };
+        /** @enum {string} */
+        PublishClassification: "non_widening" | "widening" | "destructive" | "unknown";
+        PublishProposal: {
+            approver: string | null;
+            base_version_id: string | null;
+            classification: components["schemas"]["PublishClassification"];
+            created_at: number;
+            decided_at: number | null;
+            draft_revision: number;
+            expires_at: number;
+            proposal_id: string;
+            proposer: {
+                [key: string]: unknown;
+            };
+            result_version_id: string | null;
+            review_url: string;
+            runbook_id: string;
+            runbook_slug: string;
+            slack_notification_failed: boolean;
+            status: components["schemas"]["PublishProposalStatus"];
+        };
+        PublishProposalAccepted: {
+            classification: components["schemas"]["PublishClassification"];
+            draft_revision: number;
+            expires_at: number;
+            proposal_id: string;
+            review_url: string;
+            /** @constant */
+            status: "open";
+        };
+        PublishProposalApproved: {
+            /** @constant */
+            status: "approved";
+            version: components["schemas"]["PublishedVersionView"];
+        };
+        PublishProposalDetail: {
+            approver: string | null;
+            base_version_id: string | null;
+            classification: components["schemas"]["PublishClassification"];
+            created_at: number;
+            decided_at: number | null;
+            draft_revision: number;
+            expires_at: number;
+            proposal_id: string;
+            proposer: {
+                [key: string]: unknown;
+            };
+            reasons: components["schemas"]["PublishReachReason"][];
+            result_version_id: string | null;
+            review: components["schemas"]["StoredPublishReview"];
+            review_digest: string;
+            review_url: string;
+            runbook_id: string;
+            runbook_slug: string;
+            slack_notification_failed: boolean;
+            snapshot_digest: string;
+            status: components["schemas"]["PublishProposalStatus"];
+        };
+        PublishProposalPage: {
+            items: components["schemas"]["PublishProposal"][];
+            next_cursor: string | null;
+        };
+        PublishProposalRejected: {
+            /** @constant */
+            status: "rejected";
+        };
+        /** @enum {string} */
+        PublishProposalStatus: "open" | "approved" | "rejected" | "withdrawn" | "stale" | "expired";
+        PublishProposalWithdrawn: {
+            /** @constant */
+            status: "withdrawn";
+        };
+        PublishReachReason: {
+            after: string | null;
+            before: string | null;
+            code: string;
+            path: string;
+        };
+        PublishReviewStep: {
+            connections: {
+                [key: string]: unknown;
+            };
+            environment: components["schemas"]["FunctionEnvironmentRelease"] | null;
+            execution: components["schemas"]["FunctionExecutionPin"] | null;
+            inputs: unknown;
+            node: string;
+            outputs: unknown;
+            source_digest: string | null;
+            version: components["schemas"]["FunctionVersionPin"] | null;
         };
         /** @description Only published versions have a number. Field names match ExecutionView identity. */
         PublishedVersionView: {
@@ -6209,6 +6447,44 @@ export interface components {
             /** @description Only false is allowed. Enabling a function target requires review. */
             enabled?: boolean | null;
             name?: string | null;
+        };
+        StoredPublishReview: {
+            after_source: string | null;
+            artifacts: {
+                [key: string]: string;
+            };
+            base_version_id: string | null;
+            before_source: string | null;
+            blockers: ({
+                code: string;
+                message?: string | null;
+                path?: string;
+            } & {
+                [key: string]: unknown;
+            })[];
+            classification: components["schemas"]["PublishClassification"] | null;
+            diagnostics: ({
+                code: string;
+                message?: string | null;
+                path?: string;
+            } & {
+                [key: string]: unknown;
+            })[];
+            /** @enum {string} */
+            disposition: "direct" | "proposal" | "blocked";
+            draft_revision: number;
+            functions: {
+                after: components["schemas"]["PublishReviewStep"] | null;
+                before: components["schemas"]["PublishReviewStep"] | null;
+            }[];
+            reasons: components["schemas"]["PublishReachReason"][];
+            warnings: ({
+                code: string;
+                message?: string | null;
+                path?: string;
+            } & {
+                [key: string]: unknown;
+            })[];
         };
         /** @description LANG3: a run cancelled because a newer run took its concurrency key. */
         SupersededBy: {
@@ -8760,15 +9036,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -8883,15 +9150,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9020,15 +9278,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -9143,15 +9392,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9280,15 +9520,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -9403,15 +9634,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9540,15 +9762,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -9670,15 +9883,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -9793,15 +9997,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13771,15 +13966,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Stable problem details. */
             503: {
                 headers: {
@@ -13848,15 +14034,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Stable problem details. */
             503: {
                 headers: {
@@ -13918,15 +14095,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             405: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14030,15 +14198,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             428: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14160,15 +14319,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14305,15 +14455,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -14434,15 +14575,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14578,15 +14710,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -14711,15 +14834,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14873,15 +14987,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -15004,15 +15109,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -15127,15 +15223,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15275,15 +15362,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -15406,15 +15484,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -15530,15 +15599,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15671,15 +15731,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -15796,15 +15847,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17010,13 +17052,895 @@ export interface operations {
             };
         };
     };
+    "get_v1_projects__p__publish-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current project publication policy. */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPublishPolicy"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "put_v1_projects__p__publish-policy": {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    agent_publish: components["schemas"]["AgentPublish"];
+                };
+            };
+        };
+        responses: {
+            /** @description Current project publication policy. */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPublishPolicy"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get_v1_projects__p__publish-proposals": {
+        parameters: {
+            query?: {
+                cursor?: string;
+                status?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible publication proposals. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishProposalPage"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get_v1_projects__p__publish-proposals__proposal_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                proposal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible publication proposals. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishProposalDetail"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "post_v1_projects__p__publish-proposals__proposal__approve": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                p: string;
+                proposal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    review_digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded proposal decision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishProposalApproved"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "post_v1_projects__p__publish-proposals__proposal__reject": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                p: string;
+                proposal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason?: string;
+                    review_digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded proposal decision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishProposalRejected"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "post_v1_projects__p__publish-proposals__proposal__withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                proposal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Proposal withdrawn. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishProposalWithdrawn"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_projects__p__runbooks: {
         parameters: {
             query?: {
                 limit?: number;
                 /** @description Opaque scope/filter-bound cursor; mismatches return 400 request.invalid_cursor. */
                 cursor?: string;
-                /** @description UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set (the Workers edition bounds the work per request): follow next_cursor until it is null; a short page is not the end of the list. */
+                /** @description UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set: follow next_cursor until it is null; a short page is not the end of the list. */
                 q?: string;
                 /** @description UI-1: comma-separated tags the runbook must all carry (exact match after trimming). Write a comma inside a tag as \, and a backslash as \\. Empty means absent. Bound into the cursor. */
                 tag?: string;
@@ -19202,15 +20126,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Stable problem details. */
             503: {
                 headers: {
@@ -19305,15 +20220,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             428: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19441,15 +20347,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Stable problem details. */
             503: {
                 headers: {
@@ -19511,15 +20408,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             405: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19595,15 +20483,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Stable problem details. */
             503: {
                 headers: {
@@ -19666,15 +20545,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             405: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19766,15 +20636,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Stable problem details. */
             503: {
                 headers: {
@@ -19849,15 +20710,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             405: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19948,15 +20800,6 @@ export interface operations {
             };
             /** @description Stable problem details. */
             428: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available on the PostgreSQL edition. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21892,7 +22735,9 @@ export interface operations {
     "post_v1_runbooks__rb__publish-review": {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "If-Match": string;
+            };
             path: {
                 rb: string;
             };
@@ -21904,13 +22749,14 @@ export interface operations {
             };
         };
         responses: {
-            /** @description PostgreSQL function response */
+            /** @description Reviewed draft, or blocked with diagnostics. */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": components["schemas"]["FunctionPublishReview"];
                 };
             };
             /** @description Function request rejected. */
@@ -21997,15 +22843,7 @@ export interface operations {
             /** @description Function request rejected. */
             429: {
                 headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -22026,7 +22864,10 @@ export interface operations {
     "post_v1_runbooks__rb__publish-review_confirm": {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
             path: {
                 rb: string;
             };
@@ -22040,13 +22881,22 @@ export interface operations {
             };
         };
         responses: {
-            /** @description PostgreSQL function response */
+            /** @description Published version. */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": components["schemas"]["PublishedVersionView"];
+                };
+            };
+            /** @description Approval requested. No version has been published. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishProposalAccepted"];
                 };
             };
             /** @description Function request rejected. */
@@ -22133,15 +22983,7 @@ export interface operations {
             /** @description Function request rejected. */
             429: {
                 headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -23277,15 +24119,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -24790,7 +25623,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Stable problem code; no mutation on rejection. */
+            /** @description Stable problem code. The runner claim records a failed step attempt when model evaluation fails or selects a disallowed profile. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -25831,15 +26664,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             /** @description Function request rejected. */
             503: {
                 headers: {
@@ -25962,15 +26786,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26101,15 +26916,6 @@ export interface operations {
             };
             /** @description Function request rejected. */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Available only on self-hosted PostgreSQL. */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };

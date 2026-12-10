@@ -81,7 +81,7 @@ jobs:
         shell: bash
         run: |
           export RUNBOOK_INSTALL_DIR="$RUNNER_TEMP/runbook-bin"
-          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v0.2.6/install.sh" | sh
+          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v0.3.0/install.sh" | sh
           mkdir -p "$RUNNER_TEMP/mirror"
           "$RUNBOOK_INSTALL_DIR/runbook" sync pull "$RUNNER_TEMP/mirror" --each-project
           rsync -a --delete "$RUNNER_TEMP/mirror/" runbooks/

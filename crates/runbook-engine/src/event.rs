@@ -271,6 +271,12 @@ pub enum Event {
         step_run_id: StepRunId,
         target: crate::AgentTargetRef,
     },
+    /// A task expression selected a profile checked against the agent's live ceiling.
+    AgentModelSelected {
+        step_run_id: StepRunId,
+        profile: String,
+        reads: Vec<runbook_expr::ReadRef>,
+    },
     /// R0-4: why a ready runner step is not being worked.
     StepWaiting {
         step_run_id: StepRunId,
@@ -454,6 +460,7 @@ impl Event {
             Self::StepReady { .. } => "StepReady",
             Self::StepSkipped { .. } => "StepSkipped",
             Self::AgentTargetResolved { .. } => "AgentTargetResolved",
+            Self::AgentModelSelected { .. } => "AgentModelSelected",
             Self::StepWaiting { .. } => "StepWaiting",
             Self::CredentialReleased { .. } => "CredentialReleased",
             Self::CredentialRevoked { .. } => "CredentialRevoked",

@@ -240,8 +240,6 @@ where
     );
     // Review M6: every entry counts at least one byte toward the step's
     // 5 MiB, so blank lines cannot grow the log without bound.
-    // Filled with lines under 1 MB each: a Durable Object row holds at most
-    // 2 MB, so one 5 MiB line is not something any store can keep.
     let mut left = runbook_core::claims::MAX_STEP_LOG_BYTES as usize - 4;
     let mut lines = 4;
     while left > 0 {

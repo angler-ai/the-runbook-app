@@ -97,7 +97,7 @@ pub fn prepare_compiled(
     version_id: VersionId,
 ) -> Result<PreparedPublication, Vec<Diagnostic>> {
     let mut policy = runbook_spec::validate_policy(&compiled);
-    let (approval_errors, approval_warnings) =
+    let (approval_errors, mut warnings) =
         runbook_spec::publication_approval_diagnostics(compiled.ir());
     policy.extend(approval_errors);
     if !policy.is_empty() {
@@ -112,13 +112,14 @@ pub fn prepare_compiled(
             column: None,
         }]);
     }
+    warnings.extend_from_slice(compiled.warnings());
     let snapshot = compiled.snapshot_bytes().to_vec();
     Ok(PreparedPublication {
         version_id,
         function_policy_revision: None,
         function_review: None,
         semantic_hash: *compiled.hash(),
-        warnings: wire_all(approval_warnings),
+        warnings: wire_all(warnings),
         snapshot_digest: Sha256::digest(&snapshot).into(),
         snapshot_size: snapshot.len() as u64,
         source: source.to_owned(),

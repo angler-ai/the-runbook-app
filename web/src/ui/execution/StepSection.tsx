@@ -10,7 +10,9 @@ import { StatusPill } from '../status/StatusPill';
 import { FollowupTags, type TeamNameOf } from '../status/FollowupTags';
 import { VerdictTag } from '../status/VerdictTag';
 import { Check, ChevronDown, ChevronRight, Square } from 'lucide-react';
-import { isUserId, shortId, type NameOf } from './names';
+import { shortId, type NameOf } from './names';
+import { RunMarkdown } from './RunMarkdown';
+import { StepOutputs } from './StepOutputs';
 
 export type StepSectionType = components['schemas']['StepSection'];
 export type ChecklistTick = components['schemas']['ChecklistTick'];
@@ -97,7 +99,6 @@ export function StepSection({
     }
   };
 
-  const outputEntries = section.outputs ? Object.entries(section.outputs) : [];
   const memoryReads = section.memory_read ?? [];
   const evidenceList = section.evidence ?? [];
   const amendments = section.amendments ?? [];
@@ -161,14 +162,12 @@ export function StepSection({
         )}
       </div>
 
-      {/* Summary with whitespace-pre-wrap for literal line breaks */}
       {section.summary && (
-        <div
-          data-slot="step-summary"
-          className="text-xs text-fg leading-relaxed whitespace-pre-wrap"
-        >
-          {section.summary}
-        </div>
+        <RunMarkdown
+          text={section.summary}
+          slot="step-summary"
+          className="text-xs text-fg leading-relaxed"
+        />
       )}
 
       {/* Checklist (read-only) */}
@@ -187,39 +186,12 @@ export function StepSection({
         </div>
       )}
 
-      {/* Outputs table */}
-      {outputEntries.length > 0 && (
-        <div
-          data-slot="step-outputs"
-          className="border border-border rounded-md bg-surface-raised overflow-hidden text-xs"
-        >
-          <div className="px-3 py-1.5 bg-surface border-b border-border text-2xs font-semibold text-fg-muted uppercase tracking-wider">
-            Outputs
-          </div>
-          <div className="divide-y divide-border">
-            {outputEntries.map(([key, val]) => {
-              const isObj = typeof val === 'object' && val !== null;
-              return (
-                <div key={key} className="px-3 py-2 flex flex-col sm:flex-row sm:items-start gap-2">
-                  <span className="font-mono text-2xs text-fg-muted shrink-0 min-w-28">{key}</span>
-                  <div className="flex-1 min-w-0 font-mono text-xs text-fg">
-                    {isObj ? (
-                      <pre className="p-2 rounded bg-surface border border-border text-2xs whitespace-pre-wrap overflow-x-auto">
-                        {JSON.stringify(val, null, 2)}
-                      </pre>
-                    ) : (
-                      // A user id (an approval's decided_by, say) reads as a name.
-                      <span title={isUserId(val) ? val : undefined}>
-                        {isUserId(val) ? nameOf(val) : String(val)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <StepOutputs
+        stepId={section.step_run_id}
+        outputs={section.outputs}
+        summary={section.summary}
+        nameOf={nameOf}
+      />
 
       {/* Evidence links (HTTPS only) */}
       {evidenceList.length > 0 && (
@@ -286,20 +258,20 @@ export function StepSection({
               </div>
               <p className="text-xs text-fg italic">"{amendment.reason}"</p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-1 text-2xs">
-                <div className="p-2 rounded bg-surface border border-border">
+                <div className="min-w-0 p-2 rounded bg-surface border border-border">
                   <span className="font-semibold text-fg-muted block mb-1">Original:</span>
                   <div>Status: {amendment.from.status}</div>
                   {amendment.from.verdict && <div>Verdict: {amendment.from.verdict}</div>}
                   {amendment.from.summary && (
-                    <div className="italic mt-1">"{amendment.from.summary}"</div>
+                    <RunMarkdown text={amendment.from.summary} className="italic mt-1" />
                   )}
                 </div>
-                <div className="p-2 rounded bg-surface border border-border">
+                <div className="min-w-0 p-2 rounded bg-surface border border-border">
                   <span className="font-semibold text-fg block mb-1">Amended to:</span>
                   <div>Status: {amendment.to.status}</div>
                   {amendment.to.verdict && <div>Verdict: {amendment.to.verdict}</div>}
                   {amendment.to.summary && (
-                    <div className="italic mt-1">"{amendment.to.summary}"</div>
+                    <RunMarkdown text={amendment.to.summary} className="italic mt-1" />
                   )}
                 </div>
               </div>

@@ -675,13 +675,7 @@ where
     Ok(())
 }
 
-/// Two runs racing for the last proposal slot of a runbook. Where the
-/// catalog applies proposals inside the execution commit (memory,
-/// Postgres), the second commit fails with `memory.limit_reached`. Where it
-/// applies them after the run's own commit (Cloudflare: the ExecutionDO
-/// checks the quota first, D1 applies later), both commits can pass the
-/// check, and the loser is kept as an archived drop marker with the reason
-/// code, never silently lost (the composed harness takes this branch).
+/// Two runs compete for the last proposal slot. The second commit is refused.
 pub async fn proposals_racing_a_full_quota_are_never_lost<F>(f: &F) -> Result<(), StoreError>
 where
     F: crate::CatalogFactory<Store: MemoryStore>,
@@ -721,61 +715,11 @@ where
         .await?
         .expect("the first is stored");
     assert_eq!((won.status, won.dropped), (MemoryStatus::Proposed, None));
-    // A host that applies each commit's row before the next request (the
-    // memory and Postgres adapters, a settling Cloudflare host) refuses the
-    // second commit outright.
-    if second.is_err() || f.derived_row_delay().is_zero() {
-        assert_eq!(
-            second,
-            Err(StoreError::InvalidBatch("memory.limit_reached"))
-        );
-        assert_eq!(s.get_memory(&sc, &mem(2)).await?, None);
-        return Ok(());
-    }
-    f.await_derived(&s, &id(2), 1, f.derived_row_delay())
-        .await?;
-    let lost = s.get_memory(&sc, &mem(2)).await?.expect("a drop marker");
-    assert_eq!(lost.status, MemoryStatus::Archived);
-    assert_eq!(lost.dropped.as_deref(), Some("memory.limit_reached"));
-    let history = s.memory_revisions(&sc, &mem(2)).await?;
     assert_eq!(
-        history.iter().map(|r| r.action).collect::<Vec<_>>(),
-        [MemoryAction::Drop]
+        second,
+        Err(StoreError::InvalidBatch("memory.limit_reached"))
     );
-    // The run's document says so on the step's memory line.
-    let mut sections: Vec<runbook_model::StepSection> =
-        serde_json::from_value(serde_json::json!([{
-            "step_run_id": sr, "path": "check", "title": "Check", "status": "claimed",
-            "verdict": null, "actor": null, "summary": null, "outputs": {}, "evidence": [],
-            "approval": null, "memory_read": [], "amended": false, "amendments": [],
-            "stale": false, "logs": {"href": "/logs", "next_cursor": null},
-            "memory_proposed": [{"memory_id": mem(1)}, {"memory_id": mem(2)}],
-        }]))
-        .unwrap();
-    runbook_core::execution_document::mark_dropped_proposals(&s, &sc, &mut sections).await?;
-    assert_eq!(
-        sections[0]
-            .memory_proposed
-            .iter()
-            .map(|p| p.dropped.as_deref())
-            .collect::<Vec<_>>(),
-        [None, Some("memory.limit_reached")]
-    );
-    // A redelivery writes nothing more, and the quota is unchanged.
-    f.redeliver_derived(&s, &id(2), 1).await?;
-    assert_eq!(s.memory_revisions(&sc, &mem(2)).await?.len(), 1);
-    let pending = s
-        .search_memory(
-            &sc,
-            &MemoryQuery {
-                status: Some(MemoryStatus::Proposed),
-                ..Default::default()
-            },
-            None,
-            100,
-        )
-        .await?;
-    assert_eq!(pending.items.len(), MEMORY_PROPOSALS_PER_RUNBOOK);
+    assert_eq!(s.get_memory(&sc, &mem(2)).await?, None);
     Ok(())
 }
 

@@ -11,6 +11,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, expect, test, vi } from 'vitest';
 import { App } from '../../App';
 import { endSession } from '../../api/session-end';
+import { registerStepUpHandler } from '../../api/step-up';
 import { sessionStore } from '../../api/token-store';
 import { createAppRouter } from '../../routes/router';
 import { server } from '../../test/msw/server';
@@ -157,11 +158,9 @@ test('shows the empty state and offers both templates to writers', async () => {
   expect(screen.getByRole('link', { name: 'TypeScript template' })).toBeVisible();
 });
 
-test('gates the direct route and navigation when the edition omits the flag', async () => {
+test('gates the direct route and navigation when the server omits the capability', async () => {
   open(root, { available: false });
-  expect(
-    await screen.findByText('Functions are available only on self-hosted PostgreSQL.'),
-  ).toBeVisible();
+  expect(await screen.findByText('This server does not advertise Functions.')).toBeVisible();
   expect(screen.queryByRole('link', { name: 'Functions' })).toBeNull();
 });
 
@@ -464,10 +463,7 @@ test('links the builder step to the published pin and the draft step to the head
   const pinLink = await screen.findByRole('link', {
     name: 'greet · Version 1 (published pin)',
   });
-  expect(pinLink).toHaveAttribute(
-    'href',
-    `/p/${fixture.project.id}/functions/greet?version=1`,
-  );
+  expect(pinLink).toHaveAttribute('href', `/p/${fixture.project.id}/functions/greet?version=1`);
 });
 
 test('links a draft builder step to the function head without a version', async () => {
@@ -511,7 +507,7 @@ test('shows no function link for an inline builder step', async () => {
     '  steps:',
     '    - id: greet',
     '      title: Greet a visitor',
-    "      run: { runtime: python@3.12, script: \"print('hi')\" }",
+    '      run: { runtime: python@3.12, script: "print(\'hi\')" }',
   ].join('\n');
   open('/p/operations/runbooks/' + runbook + '/editor');
   server.use(
@@ -565,11 +561,7 @@ test('run details display exact snapshot pins even when the configured selector 
   expect(screen.getByText(digest)).toBeVisible();
 });
 
-function renderRunFunctionDetails({
-  listStatus = 200,
-  policyEnabled = true,
-  inline = false,
-} = {}) {
+function renderRunFunctionDetails({ listStatus = 200, policyEnabled = true, inline = false } = {}) {
   sessionStore.setCookieSession();
   const digest = 'sha256:' + 'b'.repeat(64);
   const { step, section } = stepRun('reply', {
@@ -584,9 +576,7 @@ function renderRunFunctionDetails({
           image_digest: digest,
         },
         environment_name: 'Incident tools',
-        version: inline
-          ? null
-          : { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
+        version: inline ? null : { function_id: 'fn_reply', version: 3, digest: 'a'.repeat(64) },
         source_digest: 'a'.repeat(64),
       },
     },
@@ -708,9 +698,7 @@ test('receipt status distinguishes confirmed operations from completed receipts'
   expect(status.getByRole('option', { name: 'Operation recorded, outputs pending' })).toHaveValue(
     'confirmed',
   );
-  expect(status.getByRole('option', { name: /^Operation recorded$/ })).toHaveValue(
-    'completed',
-  );
+  expect(status.getByRole('option', { name: /^Operation recorded$/ })).toHaveValue('completed');
 });
 
 test('looks up a linked receipt on the server and uses the latest revision after conflict', async () => {
@@ -763,4 +751,72 @@ test('looks up a linked receipt on the server and uses the latest revision after
   expect(await screen.findByText(/Review before submitting again/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Record resolution' }));
   await waitFor(() => expect(resolveEtags).toEqual(['"receipt-3"', '"receipt-4"']));
+});
+
+test('lists the publication inbox and resumes approval on the same proposal after step-up', async () => {
+  const id = 'pp_example';
+  const inbox = `*/v1/projects/${fixture.project.id}/publish-proposals`;
+  const inboxPath = '/p/operations/publish-proposals';
+  const seen: { key: string | null; body: unknown }[] = [];
+  const proposal = {
+    proposal_id: id,
+    runbook_slug: 'alert-investigator',
+    draft_revision: 4,
+    created_at: 1_700_000_000_000,
+    expires_at: 1_700_086_400_000,
+    proposer: { User: { user_id: fixture.fixtureUser.id, actor: 'agent' } },
+    classification: 'widening',
+    review_digest: 'reviewed-digest',
+    review: {
+      classification: 'widening',
+      reasons: [{ code: 'function.binding_changed', path: '/spec/steps/0/connections/bigquery' }],
+      functions: [],
+      before_source: 'old',
+      after_source: 'new',
+    },
+  };
+  let approved = false;
+  server.use(
+    http.get(inbox, () =>
+      HttpResponse.json({ items: [{ ...proposal, status: 'open' }], next_cursor: null }),
+    ),
+    http.get(`${inbox}/${id}`, () =>
+      HttpResponse.json({ ...proposal, status: approved ? 'approved' : 'open' }),
+    ),
+    http.post(`${inbox}/${id}/approve`, async ({ request }) => {
+      seen.push({ key: request.headers.get('idempotency-key'), body: await request.json() });
+      if (seen.length === 1) {
+        return HttpResponse.json(
+          { code: 'auth.mfa_step_up', status: 403, fresh_minutes: 15 },
+          {
+            status: 403,
+            headers: { 'content-type': 'application/problem+json' },
+          },
+        );
+      }
+      approved = true;
+      return HttpResponse.json({ status: 'approved', version: { runbook_version: 2 } });
+    }),
+  );
+  const router = open(inboxPath);
+  fireEvent.click(
+    await screen.findByRole('link', { name: 'alert-investigator · Draft revision 4' }),
+  );
+  expect(await screen.findByText('Function reach · Widening')).toBeVisible();
+  expect(screen.getByText(/Connection policy or effects changed/)).toBeVisible();
+  const completeStepUp = vi.fn(async () => true);
+  const unregister = registerStepUpHandler(completeStepUp);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(completeStepUp).toHaveBeenCalledOnce();
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[1]!.body).toEqual({ review_digest: 'reviewed-digest' });
+    expect(router.state.location.pathname).toContain(`/publish-proposals/${id}`);
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Approve and publish' })).toBeNull(),
+    );
+  } finally {
+    unregister();
+  }
 });

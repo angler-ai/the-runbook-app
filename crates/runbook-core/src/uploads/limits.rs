@@ -32,30 +32,6 @@ pub const CLIENT_RESIZE_LONG_EDGE: u32 = 2_048;
 /// Accepted image MIME types. SVG is never accepted; HEIC is refused for now (D51).
 pub const ACCEPTED_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
-/// Deployment / plan edition for upload limit defaults.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Edition {
-    Free,
-    Paid,
-    SelfHosted,
-}
-
-impl Edition {
-    pub fn limits(&self) -> UploadLimits {
-        for_edition(*self)
-    }
-}
-
-/// Construct [`UploadLimits`] for the given edition.
-pub fn for_edition(edition: Edition) -> UploadLimits {
-    match edition {
-        Edition::Free => free(),
-        Edition::Paid => paid(),
-        Edition::SelfHosted => self_hosted(),
-    }
-}
-
 /// Free edition upload limits (PRD §14, §17).
 pub fn free() -> UploadLimits {
     UploadLimits {
@@ -85,19 +61,6 @@ pub fn paid() -> UploadLimits {
         files_per_execution: Some(FILES_PER_EXECUTION),
         storage_bytes: None,
         client_resize_long_edge: CLIENT_RESIZE_LONG_EDGE,
-    }
-}
-
-/// CF12-5: a self-hosted Cloudflare deployment (the operator's own
-/// account) drops the Free edition's per-run counts and 5 GB quota by
-/// default, like any self-hosted install. File sizes stay: the signed
-/// PUT is read whole into the isolate, whose 128 MB is the real bound.
-pub fn cloudflare() -> UploadLimits {
-    UploadLimits {
-        images_per_step_run: None,
-        files_per_execution: None,
-        storage_bytes: None,
-        ..free()
     }
 }
 
@@ -189,21 +152,4 @@ pub fn check_counts(
         return Err(UploadRefusal::TooMany);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cloudflare_drops_counts_and_quota_but_keeps_file_sizes() {
-        let limits = cloudflare();
-        assert_eq!(limits.images_per_step_run, None);
-        assert_eq!(limits.files_per_execution, None);
-        assert_eq!(limits.storage_bytes, None);
-        assert_eq!(limits.file_bytes, Some(FREE_FILE_BYTES));
-        assert_eq!(limits.image_bytes, Some(FREE_IMAGE_BYTES));
-        // Counts no longer refuse; a file over the memory-bound size does.
-        assert!(check_counts(&limits, true, 10_000, 10_000).is_ok());
-    }
 }

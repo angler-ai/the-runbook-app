@@ -1,0 +1,105 @@
+name: Helm Kubernetes smoke
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/helm/**'
+      - 'runner/**'
+      - 'auth/**'
+      - 'crates/runbook-core/src/enrollment.rs'
+      - 'crates/runbook-cli/src/enrollment.rs'
+      - 'crates/runbook-cli/src/runner/**'
+      - 'crates/runbook-server/**'
+      - 'scripts/dev/helm-*'
+      - 'scripts/tests/helm-*'
+      - 'scripts/tests/fixtures/helm-*'
+      - '.github/workflows/helm.yml'
+  workflow_dispatch:
+    inputs:
+      core_image:
+        description: Candidate core image by digest
+        type: string
+      runner_image:
+        description: Candidate runner image by digest
+        type: string
+      sandbox_image:
+        description: Candidate sandbox image by digest
+        type: string
+      function_image:
+        description: Candidate Python 3.12 built-in function image by digest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KIND_CLUSTER_NAME: runbook-helm
+      CORE_IMAGE: ${{ inputs.core_image || 'ghcr.io/angler-ai/runbook@sha256:8bb57adce2bab8fe11119a80f9f579b3352f19f7d54befe9889b216e7833be12' }}
+      RUNNER_IMAGE: ${{ inputs.runner_image || 'ghcr.io/angler-ai/runbook-runner@sha256:f6a219713b590af154180602f2660a999fa334b75ba3b8d31b16aa18e988594d' }}
+      SANDBOX_IMAGE: ${{ inputs.sandbox_image || 'ghcr.io/angler-ai/runbook-sandbox@sha256:1f52fa18f9a79ffdd4a0e1ec24cb8e2379068c87de597b49c6465b80bdc6b028' }}
+      FUNCTION_IMAGE: ${{ inputs.function_image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.8.1'
+          cache: npm
+          cache-dependency-path: runner/package-lock.json
+      - name: Install render and cluster tools
+        run: |
+          scripts/dev/helm-ci-tools.sh
+          echo "KUBECONFIG=$RUNNER_TEMP/runbook-helm.kubeconfig" >> "$GITHUB_ENV"
+      - name: Render and check GKE drift
+        run: |
+          npm ci --prefix runner
+          node --test scripts/tests/helm-runbook.test.mjs
+      - name: Provision kind, Calico and gVisor
+        run: scripts/dev/helm-kind-cluster.sh
+      - name: Preload images by digest
+        run: |
+          for image in "$CORE_IMAGE" "$RUNNER_IMAGE" "$SANDBOX_IMAGE" "$FUNCTION_IMAGE"; do
+            [[ -n "$image" ]] || continue
+            [[ "$image" =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$ ]]
+            for node in $(kind get nodes --name "$KIND_CLUSTER_NAME"); do
+              docker exec "$node" crictl pull "$image"
+            done
+          done
+      - name: Core install and failed upgrade
+        run: scripts/dev/helm-core-smoke.sh
+      - name: Sandbox admission, gVisor and network policy
+        run: scripts/dev/helm-sandbox-smoke.sh
+      - name: Check vault KEK projection and rotation
+        run: node --conditions=development scripts/dev/helm-vault-smoke.mjs
+      - name: Enrolled install with candidate images
+        if: ${{ inputs.core_image && inputs.runner_image && inputs.sandbox_image && inputs.function_image }}
+        run: scripts/dev/helm-enrolled-smoke.sh
+      - name: Collect sanitized diagnostics
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/helm-diagnostics"
+          kubectl get pods,deployments,jobs -A -o wide > "$RUNNER_TEMP/helm-diagnostics/workloads.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp \
+            -o 'custom-columns=NAMESPACE:.metadata.namespace,TYPE:.type,OBJECT:.involvedObject.name,REASON:.reason' \
+            > "$RUNNER_TEMP/helm-diagnostics/events.txt" 2>&1 || true
+          kubectl get validatingadmissionpolicy \
+            -o 'custom-columns=NAME:.metadata.name,GENERATION:.status.observedGeneration' \
+            > "$RUNNER_TEMP/helm-diagnostics/admission.txt" 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: helm-diagnostics
+          path: ${{ runner.temp }}/helm-diagnostics
+          retention-days: 7
+      - name: Delete kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER_NAME"

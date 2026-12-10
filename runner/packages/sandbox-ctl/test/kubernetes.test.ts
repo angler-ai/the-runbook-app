@@ -17,13 +17,20 @@ describe('Kubernetes sandbox template', () => {
       runtimeClassName: 'gvisor',
       automountServiceAccountToken: false,
       activeDeadlineSeconds: 5,
-      securityContext: { runAsUser: 10001, fsGroup: 10001 },
+      securityContext: { runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } },
       containers: [{ image, resources: { requests: { cpu: '500m', memory: '2Gi', 'ephemeral-storage': '1Gi' } } }],
     });
     expect(pod.spec.volumes).toContainEqual({ name: 'secrets', emptyDir: { medium: 'Memory', sizeLimit: '2Mi' } });
     expect(pod.spec.containers[0]!.volumeMounts).toContainEqual({ name: 'secrets', mountPath: '/run/secrets' });
     expect(pod.spec.containers[0]!.resources.requests).toEqual(pod.spec.containers[0]!.resources.limits);
     expect(pod.metadata.annotations['runbook.dev/claim-id']).toBe('claim');
+  });
+  it('uses an explicitly configured RuntimeClass', () => {
+    expect(podTemplate('probe', id, claims, image, 'small', 4300,
+      { runtimeClassName: 'runsc-isolated' }).spec.runtimeClassName).toBe('runsc-isolated');
+  });
+  it.each(['', ' gvisor ', 'GVisor', 'gvisor-', 'gvisor..test', 'gvisor/test'])('rejects invalid RuntimeClass %j', (runtimeClassName) => {
+    expect(() => podTemplate('probe', id, claims, image, 'small', 4300, { runtimeClassName })).toThrow('RUNNER_SANDBOX_RUNTIME_CLASS');
   });
   it('keeps credential files on a memory volume under /run/secrets and out of the pod spec', () => {
     const image = 'registry.example/sandbox@sha256:' + 'a'.repeat(64);
@@ -99,10 +106,14 @@ describe('Kubernetes sandbox against the API', () => {
   let secretExit: number;
   let workspace: Record<string, string>;
   let backend: KubernetesSandboxBackend;
+  let client: KubernetesApi;
+  let policyDenial: string | undefined;
+  let admittedClass: string | undefined;
   let close: () => Promise<void>;
 
   beforeEach(async () => {
     pod = admitted = undefined;
+    policyDenial = admittedClass = undefined;
     initialization = undefined;
     upgradeCount = deleteCount = 0;
     execCommands = [];
@@ -117,6 +128,11 @@ describe('Kubernetes sandbox against the API', () => {
       let answer;
       if (req.method === 'POST') {
         admitted = await body(req);
+        if (path.searchParams.get('dryRun') === 'All') {
+          res.statusCode = policyDenial ? 422 : 201;
+          res.end(JSON.stringify({ kind: 'Status', message: policyDenial }));
+          return;
+        }
         pod = { ...admitted!, metadata: { ...admitted!.metadata, uid: 'owned-uid' } };
         pod.spec.containers[0]!.resources = {
           requests: { cpu: '750m', memory: '2Gi', 'ephemeral-storage': '1Gi' },
@@ -131,7 +147,7 @@ describe('Kubernetes sandbox against the API', () => {
       } else if (path.searchParams.get('labelSelector') === 'runbook.dev/sandbox=true') {
         answer = { items: pod ? [pod] : [] };
       } else if (pod && path.pathname.endsWith('/' + pod.metadata.name)) {
-        answer = { ...pod, status: phase };
+        answer = { ...pod, spec: { ...pod.spec, runtimeClassName: admittedClass ?? pod.spec.runtimeClassName }, status: phase };
       } else {
         res.statusCode = 404;
         answer = {};
@@ -190,7 +206,8 @@ describe('Kubernetes sandbox against the API', () => {
     await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
     const address = api.address();
     if (!address || typeof address === 'string') throw new Error('expected fake API address');
-    backend = new KubernetesSandboxBackend(new KubernetesApi(`http://127.0.0.1:${address.port}`, 'sandbox'), image, 500, {
+    client = new KubernetesApi(`http://127.0.0.1:${address.port}`, 'sandbox');
+    backend = new KubernetesSandboxBackend(client, image, 500, {
       namePrefix: 'runbook-test2-', serviceAccountName: 'runbook-test2-sandbox',
       labels: { 'runbook-test': 'true', 'runbook.dev/sandbox': 'false' },
     });
@@ -226,6 +243,27 @@ describe('Kubernetes sandbox against the API', () => {
     expect(admitted?.metadata.name).toMatch(/^runbook-test2-rb-[0-9a-f-]{36}$/);
     expect(admitted?.metadata.labels).toEqual({ 'runbook-test': 'true', 'runbook.dev/sandbox': 'true' });
     expect(admitted?.spec.serviceAccountName).toBe('runbook-test2-sandbox');
+  });
+
+  it('does not attest or provision when the admitted class differs from the configured class', async () => {
+    backend = new KubernetesSandboxBackend(client, image, undefined, { runtimeClassName: 'runsc-isolated' });
+    admittedClass = 'gvisor';
+    const network = await backend.allocateNetwork(id);
+    await expect(backend.start(id, network, 'small', async () => { throw new Error('unexpected listener'); },
+      90_000, grant)).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+    expect(admitted?.spec.runtimeClassName).toBe('runsc-isolated');
+    expect(execCommands).toEqual([]);
+    expect(deleteCount).toBe(1);
+  });
+
+  it('requires a negative dry run denied by the configured policy and binding', async () => {
+    await expect(backend.requireAdmission('expected')).rejects.toThrow('admission probe');
+    policyDenial = "ValidatingAdmissionPolicy 'other' with binding 'expected' denied request: Sandbox image is outside the approved digest set.";
+    await expect(backend.requireAdmission('expected')).rejects.toThrow('admission probe');
+    policyDenial = "ValidatingAdmissionPolicy 'expected' with binding 'expected' denied request: Sandbox image is outside the approved digest set.";
+    await expect(backend.requireAdmission('expected')).resolves.toBeUndefined();
+    expect(admitted?.spec.containers[0]?.image).not.toBe(image);
+    expect(admitted?.spec.runtimeClassName).toBe('gvisor');
   });
 
   it('attests gVisor before provisioning the listener or sending its credentials', async () => {

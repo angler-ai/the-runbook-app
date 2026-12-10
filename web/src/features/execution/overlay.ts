@@ -253,7 +253,9 @@ export function stepActor(record: RunRecord | undefined): Section['actor'] {
   const runner = record?.step?.runner;
   // The runner target also appears on the view before a runner works the step.
   if (actor?.kind !== 'agent' || !actor.principal_id.startsWith('runner:') || !runner) return actor;
-  return { ...actor, name: runner.agent_name, model: actor.model ?? runner.model ?? null };
+  const model =
+    record?.section.kind === 'approval' ? (actor.model ?? runner.model) : (runner.model ?? actor.model);
+  return { ...actor, name: runner.agent_name, model: model ?? null };
 }
 
 export function actorOf(actor: Section['actor'], nameOf: NameOf): NodeOverlay['actor'] | undefined {

@@ -12,7 +12,7 @@ import { useRunnerStatus } from '../runner/api';
 import { Rows } from '../runner/presentation';
 import { textLink } from '../runner/runnerForms';
 import {
-  editionMessage,
+  functionsUnavailableMessage,
   functionApi,
   functionError,
   useFunctionAccess,
@@ -64,7 +64,7 @@ export function FunctionRoute() {
       />
     );
   if (!meta.data?.capabilities?.functions)
-    return <PageHeader title="Functions" description={editionMessage} />;
+    return <PageHeader title="Functions" description={functionsUnavailableMessage} />;
   if (!project) return <ErrorState title="Project not found" />;
   if (
     params.language !== undefined &&

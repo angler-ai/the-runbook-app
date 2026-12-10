@@ -152,3 +152,16 @@ fn typed_conversion_depth_cannot_be_bypassed_by_caller_limits() {
     let bytes = wire::encode(&value, permissive).unwrap();
     assert!(matches!(decode(&bytes, permissive), Err(Error::Limit)));
 }
+
+#[test]
+fn a_legacy_snapshot_can_supply_reach_facts_without_admitting_execution() {
+    let ir = normalized(json!({
+        "steps":[{"id":"query","run":{"runtime":"node@26","script":"console.log(42)"}}]
+    }));
+    let (bytes, _) = roundtrip(&ir, &empty_project());
+    let baseline = crate::publication_baseline(&bytes, &[7; 32]).unwrap();
+    let (_, task) = baseline.function_feature_tasks().next().unwrap();
+    assert!(task.function.as_ref().unwrap().execution.is_none());
+    assert!(crate::publication_baseline(&bytes, &[8; 32]).is_err());
+    assert!(crate::restore(&bytes).is_err());
+}

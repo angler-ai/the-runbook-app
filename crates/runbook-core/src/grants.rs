@@ -34,6 +34,8 @@ struct WorkPolicy<'a> {
     target: Option<&'a runbook_spec::ir::AgentTarget>,
     limits: Option<&'a runbook_spec::ir::AgentLimits>,
     connections: Option<&'a Vec<String>>,
+    model_profile: Option<&'a str>,
+    model_expression: bool,
     timeout_ms: Option<u64>,
     destructive: bool,
     decision: bool,
@@ -54,6 +56,16 @@ fn policy_of<'a, S: SessionStore>(
             target: task.agent_target.as_ref(),
             limits: task.agent_limits.as_ref(),
             connections: task.connections.as_ref(),
+            model_profile: step.runner.model_profile.as_deref().or_else(|| {
+                task.agent_limits
+                    .as_ref()
+                    .and_then(runbook_spec::ir::AgentLimits::literal_model)
+            }),
+            model_expression: task
+                .agent_limits
+                .as_ref()
+                .and_then(runbook_spec::ir::AgentLimits::model_expression)
+                .is_some(),
             timeout_ms: node.timeout.map(|duration| duration.millis),
             destructive: task.destructive,
             decision: false,
@@ -62,6 +74,11 @@ fn policy_of<'a, S: SessionStore>(
             target: approval.agent_target.as_ref(),
             limits: approval.agent_limits.as_ref(),
             connections: None,
+            model_profile: approval
+                .agent_limits
+                .as_ref()
+                .and_then(|limits| limits.model.as_deref()),
+            model_expression: false,
             timeout_ms: None,
             destructive: false,
             decision: true,
@@ -132,6 +149,11 @@ pub fn fits_ceiling(task: &Task, entry: &AgentDirectoryEntry) -> bool {
             target: task.agent_target.as_ref(),
             limits: task.agent_limits.as_ref(),
             connections: task.connections.as_ref(),
+            model_profile: task
+                .agent_limits
+                .as_ref()
+                .and_then(runbook_spec::ir::AgentLimits::literal_model),
+            model_expression: false,
             timeout_ms: None,
             destructive: task.destructive,
             decision: false,
@@ -144,10 +166,9 @@ fn fits_policy(policy: &WorkPolicy<'_>, entry: &AgentDirectoryEntry) -> bool {
     let ceiling = &entry.ceiling;
     let empty = runbook_spec::ir::AgentLimits::default();
     let limits = policy.limits.unwrap_or(&empty);
-    let model = limits
-        .model
-        .as_ref()
-        .is_none_or(|m| ceiling.profiles.contains(m));
+    let model = policy
+        .model_profile
+        .is_none_or(|model| ceiling.profiles.iter().any(|p| p == model));
     let cost = limits
         .max_cost_usd
         .is_none_or(|c| c <= ceiling.max_cost_usd);
@@ -232,7 +253,7 @@ fn decision_profile<'a>(
     policy: &WorkPolicy<'_>,
     entry: &'a AgentDirectoryEntry,
 ) -> Option<(&'a String, &'a String)> {
-    let profile = match policy.limits.and_then(|limits| limits.model.as_ref()) {
+    let profile = match policy.model_profile {
         Some(name) => entry.ceiling.profile_models.get_key_value(name)?,
         None => entry
             .ceiling
@@ -260,7 +281,11 @@ pub async fn runner_claim<S: SessionStore>(
     trace_id: Option<String>,
 ) -> Result<ClaimRef, ActorError> {
     let agent = target_agent(&work, step_run_id)?;
-    let policy = policy_of(&work, step_run_id)?;
+    let mut policy = policy_of(&work, step_run_id)?;
+    if policy.model_expression {
+        // The claim path checks the expression after validating the claimant.
+        policy.model_profile = None;
+    }
     let entry = match (agent, entry) {
         (Some(agent), Some(entry))
             if entry.agent_id == agent
@@ -322,6 +347,9 @@ pub async fn runner_claim<S: SessionStore>(
         )
         .await;
     }
+    work.runner_profiles = policy
+        .model_expression
+        .then(|| entry.ceiling.profiles.clone());
     work.runner_pin = Some(entry.version_id.clone());
     work.runner_trace = trace_id;
     crate::claims::claim_step(work, principal, step_run_id, request, claim_id, replay).await
@@ -364,7 +392,9 @@ pub async fn issue<S: SessionStore>(
     let index = work.step_index(step_run_id)?;
     let policy = policy_of(&work, step_run_id)?;
     let step = &work.runtime.state.steps[index];
-    if policy.decision && !context.decision_supported {
+    if (policy.decision && !context.decision_supported)
+        || (policy.model_expression && policy.model_profile.is_none())
+    {
         return Err(not_allowed());
     }
     if claim.released
@@ -459,7 +489,7 @@ pub async fn issue<S: SessionStore>(
         model_profile: decision_model
             .as_ref()
             .map(|(profile, _)| profile.clone())
-            .or_else(|| policy.limits.and_then(|limits| limits.model.clone())),
+            .or_else(|| policy.model_profile.map(str::to_owned)),
         model_id: decision_model.map(|(_, model)| model),
         max_tokens: policy.limits.and_then(|limits| limits.max_tokens),
         timeout_ms: policy.timeout_ms,

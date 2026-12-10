@@ -1,11 +1,4 @@
-//! The tool-argument check (CF7): JSON Schema for exactly the keywords the
-//! tool catalog uses, so the server needs no general validator (and the
-//! Cloudflare Worker stays under its size limit). `tests/schema_subset.rs`
-//! fails if a tool schema uses anything else, and checks this against
-//! `jsonschema` on a corpus of arguments.
-//!
-//! A problem reads `"/claim/id: \"x\" does not match \"^clm_…$\""`: the
-//! instance path (a JSON pointer, empty at the root) and the message.
+//! Validation for the JSON Schema subset used by MCP tool arguments.
 use serde_json::{Map, Value};
 
 /// The validation keywords implemented here.

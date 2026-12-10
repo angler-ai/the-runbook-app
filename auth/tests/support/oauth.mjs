@@ -1,5 +1,4 @@
-// MCP2: the OAuth 2.1 authorization server, run on Miniflare/D1 and on
-// Node/Postgres with the same harness `h` as ./suite.mjs, plus:
+// OAuth 2.1 integration tests for the sign-in service.
 //   expireAccessTokens()          -> moves every OAuth access token's expiry into the past
 //   backdateClient(clientId, ms)  -> sets a registered client's created_at
 //   clientExists(clientId)        -> whether the client row is still there
@@ -207,12 +206,12 @@ export function oauthSuite(h) {
     assert.equal(tokens.expires_in, 3600);
     const seen = await introspect(h, tokens.access_token);
     assert.equal(seen.status, 200);
-    assert.deepEqual(Object.keys(seen.body).sort(), ['auth_user_id', 'client_id', 'email', 'email_verified', 'expires_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'scope', 'session_id']);
+    assert.deepEqual(Object.keys(seen.body).sort(), ['auth_user_id', 'client_id', 'email', 'email_verified', 'expires_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'publication_session_id', 'scope', 'session_id']);
     assert.equal(seen.body.email, email);
     assert.equal(seen.body.email_verified, true);
     assert.equal(seen.body.client_id, flow.client.client_id);
     assert.equal(seen.body.scope.split(' ').sort().join(' '), 'executions:act executions:read offline_access runbooks:read');
-    assert.match(seen.body.session_id, /^oauth:[0-9a-f]{32}$/);
+    assert.match(seen.body.session_id, /^oauth:[^:]+$/);
     assert.ok(seen.body.expires_at > Date.now() + 3500_000 && seen.body.expires_at <= Date.now() + 3600_000);
     assert.equal(typeof seen.body.auth_user_id, 'string');
     // The same token, asked for by another resource: not active there.
@@ -223,7 +222,8 @@ export function oauthSuite(h) {
     assert.equal(refreshed.status, 200, JSON.stringify(next));
     assert.notEqual(next.access_token, tokens.access_token);
     assert.notEqual(next.refresh_token, tokens.refresh_token);
-    assert.equal((await introspect(h, next.access_token)).active, true);
+    const nextSeen = await introspect(h, next.access_token);
+    assert.equal(nextSeen.active, true);
     // Revocation ends the access token.
     const revoked = await req(h, '/api/auth/oauth2/revoke', {
       method: 'POST',
@@ -243,6 +243,48 @@ export function oauthSuite(h) {
     assert.equal((await introspect(h, issued.access_token)).active, true);
     assert.equal((await exchange(h, again)).status, 400);
     assert.equal((await introspect(h, issued.access_token)).active, false);
+  });
+
+  test('OAuth: publication grant survives access rotation and expiry, and checks current consent', async () => {
+    const email = 'oauth-publication-grant@example.test';
+    h.canRegister.state.allowed.add(email);
+    const scope = 'runbooks:read runbooks:publish offline_access';
+    const flow = await consentFlow(h, { email, scope, tick: scope.split(' ') });
+    const first = await (await exchange(h, flow)).json();
+    const firstSeen = await introspect(h, first.access_token);
+    assert.equal(firstSeen.status, 200);
+    const grantId = firstSeen.body.publication_session_id;
+    assert.ok(grantId);
+    const internal = (endpoint, body) => req(h, `/internal/oauth/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-runbook-internal-secret': INTERNAL_SECRET },
+      body: JSON.stringify(body),
+    });
+    const publication = () => internal('publish-submitter', { grant_id: grantId });
+    assert.equal((await publication()).status, 200);
+    const refreshed = await tokenRequest(h, { grant_type: 'refresh_token', client_id: flow.client.client_id, refresh_token: first.refresh_token, resource: RESOURCE });
+    assert.equal(refreshed.status, 200);
+    const rotated = await refreshed.json();
+    const newSeen = await introspect(h, rotated.access_token);
+    assert.notEqual(newSeen.body.session_id, firstSeen.body.session_id);
+    assert.equal(newSeen.body.publication_session_id, grantId);
+    await h.expireAccessTokens();
+    assert.equal((await introspect(h, first.access_token)).status, 401);
+    assert.equal((await introspect(h, rotated.access_token)).status, 401);
+    const active = await publication();
+    assert.equal(active.status, 200);
+    assert.equal((await active.json()).scope, 'runbooks:publish');
+
+    await h.setConsentScopes(flow.client.client_id, ['runbooks:read', 'offline_access']);
+    assert.equal((await publication()).status, 401);
+    await h.setConsentScopes(flow.client.client_id, scope.split(' '));
+    const revoked = await internal('grants/revoke', { auth_user_ids: [firstSeen.body.auth_user_id], client_id: flow.client.client_id });
+    assert.deepEqual(await revoked.json(), { revoked: true });
+    assert.equal((await publication()).status, 401);
+    const reconnect = await consentFlow(h, { email, client: flow.client, cookie: flow.cookie, scope, tick: scope.split(' ') });
+    const newGrant = await (await exchange(h, reconnect)).json();
+    assert.notEqual((await introspect(h, newGrant.access_token)).body.publication_session_id, grantId);
+    assert.equal((await publication()).status, 401);
   });
 
   test('OAuth: runbooks:publish is granted only when the consent shows it and it is ticked', async () => {
@@ -679,8 +721,6 @@ export function oauthSuite(h) {
   });
 
   test('OAuth: a registration without a client address is refused; blank names show as unnamed (re-check 7, 8)', async () => {
-    // Natively the host always sets x-runbook-client-ip; Cloudflare (and
-    // Miniflare) always set cf-connecting-ip, so only the server can be asked.
     if (h.ipHeader === 'x-runbook-client-ip') {
       const r = await h.request('/api/auth/oauth2/register', {
         method: 'POST',

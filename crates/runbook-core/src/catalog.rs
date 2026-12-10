@@ -192,7 +192,9 @@ pub trait CatalogStore {
         _runbook: &runbook_spec::CompiledRunbook,
         _preview: bool,
     ) -> impl Future<Output = Result<(), StoreError>> {
-        std::future::ready(Err(StoreError::InvalidBatch("edition.unsupported")))
+        std::future::ready(Err(StoreError::InvalidBatch(
+            "git_sync.dependencies_unavailable",
+        )))
     }
 
     fn read_draft(

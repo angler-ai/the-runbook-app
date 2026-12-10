@@ -631,17 +631,8 @@ pub fn evaluate_concurrency_key(state: &ExecutionState) -> Result<Option<String>
         .map(|key| Some(key.to_owned()))
         .ok_or(EngineError::new("expression.type_error"))
 }
-/// The most a run's outputs may hold together (engine version 5, CF13
-/// review round 1), as [`outputs_bytes`] measures them: the values and
-/// their reads in the stored form `ExecutionCompleted` keeps (each value
-/// tagged by type, never shorter than plain JSON). The rows that carry a
-/// run's outputs stay within one Durable Object row by construction: the
-/// head keeps the values and `result` (a copy of one of them) in the same
-/// stored form, so at most twice this; `ExecutionCompleted`, a parent's
-/// `CallCompleted` and its call step keep them once. Two of these and
-/// 64 KiB for everything else stay under the 2,000,000-byte row
-/// (`runbook-store-do` asserts it when it compiles). 900 KiB is the
-/// largest round budget that does.
+/// The engine version 5 limit on all run outputs, measured by [`outputs_bytes`]
+/// in the tagged form that `ExecutionCompleted` stores.
 pub const MAX_OUTPUTS_BYTES: usize = 900 * 1024;
 /// The reason a version 5 run that would succeed with outputs past
 /// [`MAX_OUTPUTS_BYTES`] fails with instead.

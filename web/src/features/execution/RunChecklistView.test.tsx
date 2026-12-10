@@ -239,7 +239,6 @@ function renderRun(path: string, doc: () => Doc, options: RenderOptions = {}) {
     http.get('*/v1/me', () => HttpResponse.json(me)),
     http.get('*/v1/meta', () =>
       HttpResponse.json({
-        edition: 'self_hosted',
         version: '0.0.0',
         auth: { method: 'local' },
         features: { signup: true },

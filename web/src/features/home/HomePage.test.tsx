@@ -197,7 +197,13 @@ const DOCUMENTS: Record<string, ReturnType<typeof documentOf>> = {
     FAILED_RUN,
     [stepView('sr_f', 'region_health', 'failed', 'task')],
     { sr_f: 'Error rate in eu-west' },
-    { sr_f: '5xx rate at 4.2%, above the 1% threshold' },
+    {
+      sr_f:
+        '5xx rate at 4.2%, above the 1% threshold\n' +
+        'Details ' +
+        'x'.repeat(310) +
+        ' Past character limit\nPast line limit',
+    },
   ),
 };
 
@@ -348,6 +354,9 @@ describe('Home', () => {
     const failed = await section(/recently failed/i);
     expect(await within(failed).findByText('Failed at Error rate in eu-west')).toBeInTheDocument();
     expect(within(failed).getByText(/5xx rate at 4.2%/)).toBeInTheDocument();
+
+    expect(failed).not.toHaveTextContent('Past character limit');
+    expect(failed).not.toHaveTextContent('Past line limit');
 
     // Health: honest counts from the catalog and today's runs.
     const health = await section(/health at a glance/i);

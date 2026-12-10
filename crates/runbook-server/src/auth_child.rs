@@ -174,6 +174,7 @@ impl AuthChild {
                 ),
             ),
             ("RUNBOOK_ORIGIN", origin.to_owned()),
+            ("RUNBOOK_AUTH_CLI_LINKS", config.cli_links.to_string()),
         ];
         let thread = std::thread::Builder::new()
             .name("runbook-auth-supervisor".into())

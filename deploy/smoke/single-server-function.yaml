@@ -1,0 +1,21 @@
+apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: { id: install-smoke, title: Installation check }
+spec:
+  steps:
+    - id: check
+      title: Check the function sandbox
+      run:
+        runtime: python@3.12
+        script: |
+          import json
+          import socket
+
+          try:
+              socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+          except PermissionError:
+              print(json.dumps({"outputs": {"result": "function sandbox ready"}}))
+          else:
+              raise RuntimeError("a connectionless function can open an IP socket")
+      outputs:
+        result: { type: string }

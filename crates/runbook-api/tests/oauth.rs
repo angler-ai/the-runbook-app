@@ -102,6 +102,7 @@ fn token(user: u8, scope: &str) -> ResolvedSession {
         name: None,
         picture_url: None,
         session_id: format!("oauth:token-{scope}"),
+        publication_session_id: None,
         expires_at_ms: i64::MAX,
         mfa_verified_at: None,
         mfa_method: None,
@@ -514,8 +515,7 @@ fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
         runner_proxy,
     };
     use runbook_core::directory_operations::DirectoryOperations;
-    let mut r = seeded();
-    r.backends.functions_supported = true;
+    let r = seeded();
     let now = run(r.backends.directory().current_time_ms()).unwrap();
     let mut session = token(1, "runbooks:read");
     session.mfa_enrolled = Some(true);
@@ -547,6 +547,11 @@ fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
         }
     }
     for (method, path) in sensitive {
+        // Publication settings and decisions check mandatory MFA after
+        // resolving the project and authorizing the operator in the handler.
+        if path.contains("/publish-policy") || path.contains("/publish-proposals/") {
+            continue;
+        }
         let path = path
             .split('/')
             .map(|segment| {

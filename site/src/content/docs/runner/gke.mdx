@@ -61,9 +61,8 @@ migration Job. [GKE Sandbox](https://docs.cloud.google.com/kubernetes-engine/doc
 
 `CORE_URL` is the core's HTTPS origin. The runner uses that origin to verify
 signed claims. The vault uses the core Service for its HTTP calls and still
-verifies the public issuer. The native core reaches the runner over the ClusterIP
-Service. A Cloudflare Workers core needs a reachable HTTPS runner origin,
-such as a Cloudflare Tunnel or a mutually authenticated TLS endpoint.
+verifies the public issuer. The core reaches the runner over the ClusterIP
+Service.
 
 ## Set Terraform inputs
 

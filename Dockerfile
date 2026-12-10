@@ -33,6 +33,8 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
+COPY deploy/postgres-init ./deploy/postgres-init
+COPY install.sh ./install.sh
 COPY vendor ./vendor
 COPY skills ./skills
 # UPD1: runbook-server's build.rs computes the rollback floor from these too.
@@ -48,6 +50,7 @@ COPY --from=docs-node /usr/local/bin/node /usr/local/bin/node
 COPY site/scripts/agent-docs.mjs ./site/scripts/agent-docs.mjs
 COPY site/src/content/docs ./site/src/content/docs
 ARG RUNBOOK_CACHE_ID=default
+ARG RUNBOOK_RELEASE_IMAGES
 # Cache mounts keep the registry and target dir between builds (local only;
 # nothing from them lands in the image except the two copied binaries).
 RUN --mount=type=cache,id=runbook-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \

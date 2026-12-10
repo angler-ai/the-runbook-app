@@ -116,7 +116,7 @@ pub fn report_logs_fit(lines: &[String]) -> bool {
 /// appended through the logs route (one that is not empty or whitespace,
 /// as the engine judges a report's own lines). Every store answers through
 /// its [`ClaimStore::read_logs`] and this one predicate, so all count
-/// alike, Cloudflare's lines moved to R2 included. Pages grow from 64 lines
+/// alike. Pages grow from 64 lines
 /// (the usual case reads one) to 65,536, so a step of blank lines costs a
 /// few reads; its 5 MiB bounds the whole scan.
 pub async fn logs_appended(
@@ -252,7 +252,36 @@ pub async fn claim_step<S: SessionStore>(
         return Ok(saved);
     }
     let (write, response) =
-        prepare_claim_step(&mut work, principal, step_run_id, request, claim_id)?;
+        match prepare_claim_step(&mut work, principal, step_run_id, request, claim_id) {
+            Ok(claim) => claim,
+            Err(ActorError::Rejected {
+                code: code @ ("agent.model_not_allowed" | "agent.model_evaluation_failed"),
+                errors,
+            }) => {
+                work.append(
+                    Event::StepReported {
+                        step_run_id: step_run_id.clone(),
+                        report: runbook_engine::WorkReport {
+                            status: runbook_model::ReportStatus::Failed,
+                            verdict: None,
+                            outputs: Default::default(),
+                            summary: Some(format!("{code}: {}", errors[0].message)),
+                            evidence: vec![],
+                            logs: vec![],
+                            files: vec![],
+                            appended_logs: false,
+                        },
+                    },
+                    ActorRef::System,
+                )?;
+                work.settle()?;
+                return match work.commit(vec![]).await? {
+                    crate::CommitResult::Committed(_) => Err(ActorError::Rejected { code, errors }),
+                    crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+                };
+            }
+            Err(error) => return Err(error),
+        };
     match work
         .commit_replay(vec![write], replay, &operation, &response)
         .await?
@@ -415,6 +444,51 @@ pub(crate) fn prepare_claim_step<S: SessionStore>(
     }
     if work.runtime.state.steps[index].status != StepStatus::Ready {
         return Err(ActorError::rejected("step.not_claimable"));
+    }
+    if let Some(allowed) = work.runner_profiles.take() {
+        let mut reads = vec![];
+        let pinned = step.runner.model_profile.as_deref();
+        let error = |code: &'static str, message: String| ActorError::Rejected {
+            code,
+            errors: vec![runbook_model::FieldError {
+                path: format!("{}/agent/model", node.source_path),
+                code: code.into(),
+                message,
+            }],
+        };
+        let profile = match pinned {
+            Some(profile) => profile.to_owned(),
+            None => runbook_engine::evaluate_model_profile(&work.runtime.state, step, &mut reads)
+                .map_err(|err| {
+                error(
+                    "agent.model_evaluation_failed",
+                    format!("Could not evaluate model profile ({}).", err.code()),
+                )
+            })?,
+        };
+        if profile.is_empty() || !allowed.contains(&profile) {
+            let safe = crate::memory_entries::redact(&profile);
+            let mut chars = safe.chars();
+            let prefix: String = chars.by_ref().take(256).collect();
+            let suffix = if chars.next().is_some() { "…" } else { "" };
+            return Err(error(
+                "agent.model_not_allowed",
+                format!(
+                    "Model profile {prefix:?}{suffix} is not allowed (allowed: {}).",
+                    allowed.join(", "),
+                ),
+            ));
+        }
+        if pinned.is_none() {
+            work.append(
+                Event::AgentModelSelected {
+                    step_run_id: step_run_id.clone(),
+                    profile,
+                    reads,
+                },
+                ActorRef::System,
+            )?;
+        }
     }
     let expected = work
         .snapshot

@@ -288,22 +288,102 @@ pub async fn save_over<B: AsyncBackend + ?Sized>(
     Ok(b.call(call).await?.body)
 }
 
-/// Publish the current draft (or exactly revision `expected`).
+/// Review and publish the current draft, or the caller's selected revision.
 pub async fn publish<B: AsyncBackend + ?Sized>(
     b: &mut B,
     runbook_id: &str,
     expected: Option<u64>,
     key: &str,
+    review_only: bool,
 ) -> Result<(u64, Value), BackendError> {
     let draft = get_draft(b, runbook_id).await?;
     expect_revision(&draft, expected)?;
-    let call = HttpCall::post(
-        format!("/v1/runbooks/{runbook_id}/versions"),
-        json!({}),
-        key,
-    )
-    .if_match(draft.etag);
-    Ok((draft.revision, b.call(call).await?.body))
+    let path = format!("/v1/runbooks/{runbook_id}/publish-review");
+    let prepare = HttpCall {
+        method: "POST",
+        body: Some(json!({})),
+        ..HttpCall::get(&path)
+    }
+    .if_match(&draft.etag);
+    let (review, call) = match b.call(prepare).await {
+        Ok(reply) => {
+            let view = reply.body;
+            let mut summary = json!({
+                "base_version_id": view["base_version_id"],
+                "classification": view["classification"],
+                "reasons": view["reasons"],
+                "disposition": view["disposition"],
+                "diagnostics": view["diagnostics"],
+                "blockers": view["blockers"],
+                "warnings": view["warnings"],
+            });
+            if view["disposition"] == "blocked" || !view["review_token"].is_string() {
+                return Ok((
+                    draft.revision,
+                    json!({
+                        "status":"blocked", "runbook_id":runbook_id, "draft_revision":draft.revision, "review":summary,
+                    }),
+                ));
+            }
+            if review_only {
+                summary["functions"] = view["functions"].clone();
+                return Ok((
+                    draft.revision,
+                    json!({
+                        "status":"reviewed", "runbook_id":runbook_id, "draft_revision":draft.revision, "review":summary,
+                    }),
+                ));
+            }
+            (
+                summary,
+                HttpCall::post(
+                    format!("{path}/confirm"),
+                    json!({"review_token":view["review_token"]}),
+                    key,
+                )
+                .if_match(&draft.etag),
+            )
+        }
+        Err(BackendError::Problem {
+            status: 422, code, ..
+        }) if code == "function.review_not_required" => {
+            let summary = json!({"disposition":"direct"});
+            if review_only {
+                return Ok((
+                    draft.revision,
+                    json!({
+                        "status":"reviewed", "runbook_id":runbook_id, "draft_revision":draft.revision, "review":summary,
+                    }),
+                ));
+            }
+            (
+                summary,
+                HttpCall::post(
+                    format!("/v1/runbooks/{runbook_id}/versions"),
+                    json!({}),
+                    key,
+                )
+                .if_match(&draft.etag),
+            )
+        }
+        Err(e) => return Err(e),
+    };
+    // A lost confirm response is replayable only with the exact seal, ETag and key.
+    let mut result = match b.call(call.clone()).await {
+        Err(BackendError::Transport(_)) => b.call(call).await?,
+        answer => answer?,
+    }
+    .body;
+    let queued = result["status"] == "open" && result["proposal_id"].is_string();
+    result["status"] = json!(if queued {
+        "approval_requested"
+    } else {
+        "published"
+    });
+    result["runbook_id"] = json!(runbook_id);
+    result["draft_revision"] = json!(draft.revision);
+    result["review"] = review;
+    Ok((draft.revision, result))
 }
 
 /// Confirm the credential may publish in the runbook's project without
@@ -460,8 +540,15 @@ pub mod blocking {
         runbook_id: &str,
         expected: Option<u64>,
         key: &str,
+        review_only: bool,
     ) -> Result<(u64, Value), BackendError> {
-        block_on(super::publish(&mut Blocking(b), runbook_id, expected, key))
+        block_on(super::publish(
+            &mut Blocking(b),
+            runbook_id,
+            expected,
+            key,
+            review_only,
+        ))
     }
     pub fn probe_publish(b: &mut dyn Backend, runbook_id: &str) -> Result<(), BackendError> {
         block_on(super::probe_publish(&mut Blocking(b), runbook_id))

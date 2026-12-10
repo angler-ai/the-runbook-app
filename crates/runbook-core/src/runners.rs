@@ -359,7 +359,7 @@ impl GroupProjects {
     }
 }
 
-/// A host without a runner registry yet (the Cloudflare edition until R0b):
+/// A test backend without a runner registry:
 /// every call is `runner.unsupported`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Unsupported;

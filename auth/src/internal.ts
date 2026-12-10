@@ -58,17 +58,11 @@ export async function proofFor(secret: string, nonce: string | null | undefined)
   return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export interface InternalMail {
-  transport: import('./email').MailTransport;
-  from: string;
-}
-
 export function mountInternal(
   app: Hono,
   config: AuthConfig,
   auth: Auth | null,
   deps: AppDeps,
-  mail: InternalMail | null = null,
 ): void {
   app.use('/internal/*', async (c, next) => {
     if (!(await secretMatches(c.req.header(INTERNAL_SECRET_HEADER), config.internalSecret))) {
@@ -117,13 +111,27 @@ export function mountInternal(
     }
   });
 
-  //   POST /internal/email/send            {to, subject, text, html} -> 204 (NOTIFY1)
+  app.post('/internal/oauth/publish-submitter', async (c) => {
+    const { grant_id, proof } = (await body(c)) ?? {};
+    if (!oauth || typeof grant_id !== 'string' || grant_id.length === 0 || grant_id.length > 256) {
+      return unauthorized('auth.no_session', 'No active publish grant.');
+    }
+    try {
+      const verifiedAt = proof && typeof proof === 'object' && 'verified_at' in proof ? proof.verified_at : null;
+      const method = proof && typeof proof === 'object' && 'method' in proof ? proof.method : null;
+      const found = await oauth.api.runbookPublishSubmitter({ body: {
+        grant_id,
+        proof: typeof verifiedAt === 'number' && typeof method === 'string' ? { verified_at: verifiedAt, method } : null,
+      } });
+      return found ? c.json(found) : unauthorized('auth.no_session', 'No active publish grant.');
+    } catch {
+      return unavailable();
+    }
+  });
+
   //   POST /internal/oauth/grants          {"auth_user_ids": [...]}  -> {grants: [...]}
   //   POST /internal/oauth/grants/revoke   {"auth_user_ids": [...], "client_id"} -> {revoked}
   // Re-check 1: a person's connected apps, for Rust's /v1/me/apps.
-  // NOTIFY1: the Worker's mail sender. The body is a rendered message
-  // from a Rust outbox row; the transport is this service's own (SMTP,
-  // the Email binding, or capture in tests). No content is logged.
   app.post('/internal/mfa/enrollment', async (c) => {
     const { auth_user_ids } = (await body(c)) ?? {};
     if (!auth) return unavailable();
@@ -168,25 +176,6 @@ export function mountInternal(
       const found = await deps.store.resetMfa(null, [...new Set(auth_user_ids)], actor);
       for (const user of found) await deliverMfaNotifications(deps, user.id);
       return c.json({ reset: found.length > 0 });
-    } catch {
-      return unavailable();
-    }
-  });
-  app.post('/internal/email/send', async (c) => {
-    const found = await body(c);
-    if (!mail) return unavailable();
-    const { to, subject, text, html } = found ?? {};
-    if (
-      typeof to !== 'string' || !to.includes('@') || to.length > 254 ||
-      typeof subject !== 'string' || subject.length === 0 || subject.length > 300 ||
-      typeof text !== 'string' || text.length > 64 * 1024 ||
-      typeof html !== 'string' || html.length > 128 * 1024
-    ) {
-      return c.json({ error: 'invalid_message' }, 400);
-    }
-    try {
-      await mail.transport.send({ from: mail.from, to, subject, text, html }, '', 'notification');
-      return c.body(null, 204);
     } catch {
       return unavailable();
     }

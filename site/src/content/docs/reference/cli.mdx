@@ -19,6 +19,7 @@ These work with every command.
 
 ## Commands
 
+- [`server`](#runbook-server): Manage a local single-server installation
 - [`context`](#runbook-context): Manage CLI contexts
 - [`spec`](#runbook-spec): Manage and validate runbook specs
 - [`run`](#runbook-run): Manage and inspect executions
@@ -44,8 +45,8 @@ These work with every command.
 - [`list`](#runbook-list): List a project's runbooks
 - [`get`](#runbook-get): Show a runbook, its latest published version, input schema and step outline
 - [`pull`](#runbook-pull): Write a runbook's draft source to a file or stdout
-- [`push`](#runbook-push): Create or update a runbook from a file and publish it (--draft saves only)
-- [`publish`](#runbook-publish): Publish a runbook's current draft
+- [`push`](#runbook-push): Save a runbook and publish or request approval (--draft saves only)
+- [`publish`](#runbook-publish): Review a draft and publish or request approval (requires runbooks:publish)
 - [`diff`](#runbook-diff): Compare a local spec file with the published runbook, or two published versions
 - [`versions`](#runbook-versions): List a runbook's published versions or read one
 - [`mcp`](#runbook-mcp): Model Context Protocol server
@@ -53,6 +54,121 @@ These work with every command.
 - [`function`](#runbook-function): Manage project functions
 - [`sync`](#runbook-sync): Sync a repository folder of runbooks with a project (push from CI, pull to start)
 - [`version`](#runbook-version): Show this CLI's release and the server's release and schema
+
+## `runbook server`
+
+Manage a local single-server installation
+
+```text
+runbook server <COMMAND>
+```
+
+**Commands**
+
+- [`up`](#runbook-server-up): Install the app and both runners on a single Linux Docker host
+- [`doctor`](#runbook-server-doctor): Check whether the host can run a single-server installation
+- [`status`](#runbook-server-status): Inspect the recorded release and service health
+- [`update`](#runbook-server-update): Back up both databases and install a newer release
+- [`restore`](#runbook-server-restore): Restore the databases, credentials and release from a verified local backup
+- [`uninstall`](#runbook-server-uninstall): Remove containers and networks while keeping data by default
+- [`signin-link`](#runbook-server-signin-link): Issue a new one-time link for the first owner
+
+### `runbook server up`
+
+Install the app and both runners on a single Linux Docker host
+
+```text
+runbook server up [OPTIONS]
+```
+
+**Options**
+
+- `--domain <DOMAIN>`: Use HTTPS on this public hostname. Defaults to loopback HTTP
+- `--port <PORT>`: Publish loopback HTTP on this port. Defaults to 8080 for a new install
+- `--data-dir <DATA_DIR>`: Store the installation here instead of the default data directory
+- `--owner-email <OWNER_EMAIL>`: Email of the first owner
+- `--non-interactive`: Run without prompting for the owner's email
+
+### `runbook server doctor`
+
+Check whether the host can run a single-server installation
+
+```text
+runbook server doctor [OPTIONS]
+```
+
+**Options**
+
+- `--domain <DOMAIN>`: Use HTTPS on this public hostname. Defaults to loopback HTTP
+- `--port <PORT>`: Publish loopback HTTP on this port. Defaults to 8080 for a new install
+- `--data-dir <DATA_DIR>`: Store the installation here instead of the default data directory
+- `--json`: Print a JSON result
+
+### `runbook server status`
+
+Inspect the recorded release and service health
+
+```text
+runbook server status [OPTIONS]
+```
+
+**Options**
+
+- `--data-dir <DATA_DIR>`: Locate an installation in this data directory
+- `--json`: Print a JSON result
+
+### `runbook server update`
+
+Back up both databases and install a newer release
+
+```text
+runbook server update [OPTIONS]
+```
+
+**Options**
+
+- `--to <TO>`: Required.
+- `--data-dir <DATA_DIR>`
+
+### `runbook server restore`
+
+Restore the databases, credentials and release from a verified local backup
+
+```text
+runbook server restore [OPTIONS]
+```
+
+**Options**
+
+- `--backup <BACKUP>`: Required.
+- `--data-dir <DATA_DIR>`
+- `--confirm-install <CONFIRM_INSTALL>`: Supply the installation ID when restoring without a pending recovery
+
+### `runbook server uninstall`
+
+Remove containers and networks while keeping data by default
+
+```text
+runbook server uninstall [OPTIONS]
+```
+
+**Options**
+
+- `--data-dir <DATA_DIR>`
+- `--purge`: Also remove installation volumes and local credentials
+- `--confirm-install <CONFIRM_INSTALL>`: Supply the installation ID to confirm removal of data
+
+### `runbook server signin-link`
+
+Issue a new one-time link for the first owner
+
+```text
+runbook server signin-link [OPTIONS]
+```
+
+**Options**
+
+- `--data-dir <DATA_DIR>`: Locate an installation in this data directory
 
 ## `runbook context`
 
@@ -191,7 +307,8 @@ runbook run start <RUNBOOK> [OPTIONS]
 **Options**
 
 - `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
-- `--input <INPUTS>`: Input parameter (key=val) Repeatable.
+- `--input <INPUTS>`: Input parameter (key=value, interpreted using the published schema) Repeatable.
+- `--input-json <INPUTS_JSON>`: Input parameter with explicit JSON (key=&#60;json&#62;) Repeatable.
 - `--field <FIELDS>`: Field parameter (key=val) Repeatable.
 - `--tag <TAGS>`: Execution tag Repeatable.
 - `--title <TITLE>`: Execution title
@@ -1080,6 +1197,8 @@ runbook project <COMMAND>
 - [`update`](#runbook-project-update): Rename, archive or restore a project, or set its default runner agent
 - [`member`](#runbook-project-member): Grant or revoke project roles
 - [`var`](#runbook-project-var): Read and change project variables
+- [`publish-policy`](#runbook-project-publish-policy): Read the project's headless publishing policy
+- [`publish-proposals`](#runbook-project-publish-proposals): List or withdraw publication proposals
 - [`slack`](#runbook-project-slack): Show or change the project's Slack notifications
 
 ### `runbook project create`
@@ -1307,6 +1426,77 @@ runbook project var replace <PROJECT> [OPTIONS]
 
 - `--file <FILE>`: JSON file with `declarations` and `values` objects (as `project var list --json` prints) Required.
 - `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook project publish-policy`
+
+Read the project's headless publishing policy
+
+```text
+runbook project publish-policy <COMMAND>
+```
+
+**Commands**
+
+- [`get`](#runbook-project-publish-policy-get): Show how headless function publications are handled
+
+#### `runbook project publish-policy get`
+
+Show how headless function publications are handled
+
+```text
+runbook project publish-policy get <PROJECT> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROJECT`: Project ID or slug Required.
+
+**Options**
+
+- `--json`: Output response as JSON
+
+### `runbook project publish-proposals`
+
+List or withdraw publication proposals
+
+```text
+runbook project publish-proposals <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-project-publish-proposals-list): List visible publication proposals
+- [`withdraw`](#runbook-project-publish-proposals-withdraw): Withdraw an open publication proposal
+
+#### `runbook project publish-proposals list`
+
+List visible publication proposals
+
+```text
+runbook project publish-proposals list [OPTIONS]
+```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--json`: Output response as JSON
+
+#### `runbook project publish-proposals withdraw`
+
+Withdraw an open publication proposal
+
+```text
+runbook project publish-proposals withdraw <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Publication proposal ID Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
 - `--json`: Output response as JSON
 
 ### `runbook project slack`
@@ -1902,7 +2092,7 @@ runbook runner secrets plan [OPTIONS]
 
 Generate process secret JSON files for a new installation
 
-Generate process secret JSON files for a new installation. Files are created with mode 0600 on Unix. Replace marked placeholders before deployment. To add Anthropic to an existing installation, merge the new keys by hand or with your secret manager.
+Generate process secret JSON files for a new installation. Files are created with mode 0600 on Unix. Replace marked placeholders before deployment. To add Anthropic to an existing installation, merge the new keys by hand or with your secret manager. Use --target kubernetes to stage a local enrollment plan, Secret inputs and Helm values instead of the process-file placeholders.
 
 ```text
 runbook runner secrets generate [OPTIONS]
@@ -1911,6 +2101,14 @@ runbook runner secrets generate [OPTIONS]
 **Options**
 
 - `--out-dir <OUT_DIR>`: Required.
+- `--target <TARGET>`: Generate a local enrollment bundle for Kubernetes One of `kubernetes`.
+- `--release <RELEASE>`: Helm release name used to compute the private Service URLs
+- `--namespace <NAMESPACE>`: Namespace that will host the Helm release
+- `--owner-email <OWNER_EMAIL>`: First owner's email
+- `--cluster-domain <CLUSTER_DOMAIN>`: DNS suffix for Kubernetes Services
+- `--runner-version <RUNNER_VERSION>`: Version of the matching runner image
+- `--uploads`: Also generate an evidence upload signing key
+- `--secret-format <SECRET_FORMAT>`: Stage Kubernetes Secrets or raw key files for an external secret store One of `manifests`, `files`.
 - `--anthropic`: Include Anthropic process secrets
 - `--runner-id <RUNNER_ID>`: Native runner ID. Repeat for multiple workers (one worker file per ID) Repeatable.
 - `--worker-url <ID=URL>`: Private native worker wake URL as ID=URL. Repeat for multiple workers Repeatable.
@@ -3329,7 +3527,7 @@ runbook pull <RUNBOOK> [OPTIONS]
 
 ## `runbook push`
 
-Create or update a runbook from a file and publish it (--draft saves only)
+Save a runbook and publish or request approval (--draft saves only)
 
 ```text
 runbook push <FILE> [OPTIONS]
@@ -3349,7 +3547,7 @@ runbook push <FILE> [OPTIONS]
 
 ## `runbook publish`
 
-Publish a runbook's current draft
+Review a draft and publish or request approval (requires runbooks:publish)
 
 ```text
 runbook publish <RUNBOOK> [OPTIONS]
@@ -3364,6 +3562,7 @@ runbook publish <RUNBOOK> [OPTIONS]
 - `--project <PROJECT>`: Project ID or slug (to resolve a slug) Environment: `RUNBOOK_PROJECT`.
 - `--revision <REVISION>`: Draft revision to publish (fail if the draft moved)
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--review-only`: Review the draft without publishing or requesting approval
 - `--json`: Output response as JSON
 
 ## `runbook diff`

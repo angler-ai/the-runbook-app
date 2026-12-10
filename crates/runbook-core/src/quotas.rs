@@ -19,9 +19,7 @@
 //!   reported, not enforced.
 //!
 //! Adapters reserve inside their start transaction and refund inside the
-//! one that releases a waiter. On Cloudflare the counters are one OrgDO per
-//! organization, so the reservation is idempotent per execution and
-//! compensated (see the CF6 decisions).
+//! one that releases a waiter.
 use crate::StoreError;
 use runbook_model::OrganizationId;
 use serde::{Deserialize, Serialize};

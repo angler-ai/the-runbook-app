@@ -5,7 +5,7 @@
 //! a retried pass start each tick once, without a leader.
 //!
 //! [`due_schedules`] finds the ticks to start; the host starts them
-//! ([`start_due`] natively; on Cloudflare each in its run's own object).
+//! with [`start_due`].
 use crate::backends::Backends;
 use crate::executions::{ExecutionBackend, StartIdentity, StartInvocation};
 use runbook_core::{StoreError, catalog::TenantScope, directory_operations::DirectoryOperations};
@@ -69,14 +69,6 @@ impl DueStart {
             project_vars,
         }
     }
-}
-
-/// What a host sends to the place a due start runs (on Cloudflare, the new
-/// run's own object).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ScheduledStart {
-    pub start: DueStart,
-    pub origin: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

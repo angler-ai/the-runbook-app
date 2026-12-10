@@ -51,11 +51,14 @@ export function formDestination(
   manifest: CredentialTypeManifest,
   baseline?: Row,
 ) {
-  const config: Row = { ...baseline };
+  const discovered = manifest.type === 'mcp-oauth' && baseline?.issuer;
+  const config: Row = discovered ? { ...baseline } : {};
   for (const field of manifest.configFields) {
     if (field.name === 'test') {
+      if (baseline?.auth_placement !== undefined) continue;
       const path = readText(fields, 'test-path');
       const method = readText(fields, 'test-method');
+      if (manifest.type === 'google-identity' && !path) continue;
       if (
         path &&
         (path.length > 512 ||
@@ -86,12 +89,17 @@ export function formDestination(
       );
       continue;
     }
+    if (field.kind === 'object') {
+      // Policy and JSON authentication placement are read-only on this form.
+      if (baseline?.[field.name] !== undefined) config[field.name] = baseline[field.name];
+      continue;
+    }
     const value = readText(fields, field.name);
     if (!value) {
       if (field.required && config[field.name] == null)
         throw new FieldError(field.name, `${field.label} is required.`);
       if (manifest.type === 'secret' && field.name === 'hosts') config.hosts = [];
-      if (baseline && field.name === 'scopes') config.scopes = [];
+      if (discovered && field.name === 'scopes') config.scopes = [];
       continue;
     }
     if (field.options && !field.options.includes(value))

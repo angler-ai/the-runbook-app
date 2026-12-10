@@ -9,6 +9,7 @@ pub(super) enum SourceValue<'a> {
 pub(super) enum Expected {
     Any,
     String,
+    Model,
     Bool,
     List,
     Timestamp,
@@ -29,6 +30,17 @@ pub(super) fn node_sites<'a>(
     }
     match &node.kind {
         NodeKind::Task(t) => {
+            if let Some(model) = t
+                .agent_limits
+                .as_ref()
+                .and_then(AgentLimits::model_expression)
+            {
+                visit(
+                    pointer(&pointer(p, "agent"), "model"),
+                    SourceValue::Text(model),
+                    Expected::Model,
+                )?;
+            }
             if let Some(key) = &t.idempotency_key {
                 visit(
                     pointer(p, "idempotency_key"),

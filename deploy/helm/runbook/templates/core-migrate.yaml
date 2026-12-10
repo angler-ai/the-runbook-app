@@ -1,0 +1,39 @@
+{{- if .Values.core.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "runbook.fullname" . }}-core-migrate
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    {{- include "runbook.migrationAnnotations" "-20" | nindent 4 }}
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 180
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "runbook.selector" (dict "root" . "role" "core-migrate") | nindent 8 }}
+    spec:
+      {{- include "runbook.podDefaults" . | nindent 6 }}
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: {{ .Values.global.images.core | quote }}
+          args: ["migrate"]
+          securityContext:
+            {{- include "runbook.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "runbook.coreDbEnv" (dict "root" . "migrate" true) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.core.resources | nindent 12 }}
+          {{- if .Values.core.database.ca }}
+          volumeMounts:
+            {{- include "runbook.dbCaMount" . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.core.database.ca }}
+      volumes:
+        {{- include "runbook.dbCaVolume" . | nindent 8 }}
+      {{- end }}
+{{- end }}

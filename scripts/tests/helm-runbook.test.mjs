@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+
+const chart = new URL('../../deploy/helm/runbook', import.meta.url).pathname;
+import { core, image, native } from './fixtures/helm-values.mjs';
+
+const available = (command) => !spawnSync(command, ['--version']).error;
+const skip = available('helm') && available('yq') ? false : 'requires Helm and Mike Farah yq';
+
+function helm(values, command = 'template') {
+  return execFileSync('helm', [command, ...(command === 'template' ? ['pilot'] : []), chart,
+    '--namespace', 'trusted', '--values', '-'], { input: JSON.stringify(values), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+}
+function render(values) {
+  helm(values, 'lint');
+  const yaml = helm(values);
+  return execFileSync('yq', ['-o=json', '-I=0', '.', '-'], { input: yaml, encoding: 'utf8' })
+    .trim().split('\n').map(JSON.parse).filter(Boolean);
+}
+function resource(docs, kind, name) {
+  const result = docs.find((doc) => doc.kind === kind && doc.metadata.name === name);
+  assert.ok(result, `missing ${kind} ${name}`);
+  return result;
+}
+
+test('core references operator secrets and migrates before rolling', { skip }, () => {
+  const docs = render(core);
+  const deployment = resource(docs, 'Deployment', 'pilot-runbook-core');
+  const pod = deployment.spec.template.spec;
+  assert.equal(pod.automountServiceAccountToken, false);
+  assert.equal(pod.containers[0].readinessProbe.httpGet.path, '/health/ready');
+  const env = Object.fromEntries(pod.containers[0].env.map((e) => [e.name, e.value ?? e.valueFrom]));
+  assert.equal(env.RUNBOOK_MIGRATE_ON_START, 'false');
+  assert.deepEqual(env.DATABASE_URL.secretKeyRef, { name: 'pg-core', key: 'url' });
+  const job = resource(docs, 'Job', 'pilot-runbook-core-migrate');
+  assert.equal(job.metadata.annotations['helm.sh/hook'], 'pre-install,pre-upgrade');
+  assert.deepEqual(job.spec.template.spec.containers[0].args, ['migrate']);
+  assert.equal(job.spec.template.spec.automountServiceAccountToken, false);
+  assert.ok(docs.every((d) => d.kind !== 'Secret' && d.kind !== 'Ingress' && d.kind !== 'HTTPRoute'));
+  assert.ok(docs.filter((d) => d.kind === 'Deployment').length === 1);
+});
+
+test('core Job uses the direct database URL when a transaction pooler is configured', { skip }, () => {
+  const values = structuredClone(core);
+  values.core.database.directUrl = { name: 'pg-core-direct', key: 'url' };
+  values.core.database.ca = { name: 'pg-ca', key: 'ca.pem' };
+  const docs = render(values);
+  const job = resource(docs, 'Job', 'pilot-runbook-core-migrate').spec.template.spec;
+  assert.deepEqual(job.containers[0].env.find((e) => e.name === 'DATABASE_URL').valueFrom.secretKeyRef,
+    values.core.database.directUrl);
+  assert.ok(job.containers[0].env.every((e) => e.name !== 'RUNBOOK_AUTH_SECRET'));
+  assert.ok(job.containers[0].volumeMounts.some((m) => m.name === 'db-ca' && m.readOnly));
+});
+
+test('edge routes the distinct evidence origin to the evidence listener', { skip }, () => {
+  const values = structuredClone(core);
+  values.core.replicas = 2;
+  values.core.userContentOrigin = 'https://evidence.example.test';
+  values.network.edge = [{ ipBlock: { cidr: '192.0.2.2/32' } }];
+  values.exposure = { mode: 'ingress', ingress: { className: 'nginx', tlsSecret: 'site-tls', userContentTlsSecret: 'evidence-tls' } };
+  const docs = render(values);
+  const ingress = resource(docs, 'Ingress', 'pilot-runbook-core');
+  assert.deepEqual(ingress.spec.rules.map((r) => [r.host, r.http.paths[0].backend.service.port.number]),
+    [['runbook.example.test', 8080], ['evidence.example.test', 8081]]);
+  resource(docs, 'PodDisruptionBudget', 'pilot-runbook-core');
+  values.exposure = { mode: 'gateway', gateway: { name: 'shared', namespace: 'edge', sectionName: 'https' } };
+  const gateway = render(values);
+  assert.equal(resource(gateway, 'HTTPRoute', 'pilot-runbook-content').spec.rules[0].backendRefs[0].port, 8081);
+  assert.equal(resource(gateway, 'HTTPRoute', 'pilot-runbook-core').spec.parentRefs[0].sectionName, 'https');
+});
+
+test('invalid values fail rendering', { skip }, () => {
+  for (const [override, error] of [
+    [{ origin: 'http://runbook.example.test' }, /https|pattern/],
+    [{ origin: 'https://runbook.example.test/path' }, /pattern/],
+    [{ userContentOrigin: core.core.origin }, /distinct/],
+    [{ database: {} }, /url/],
+  ]) {
+    assert.throws(() => helm({ ...core, core: { ...core.core, ...override } }), (e) => error.test(e.stderr));
+  }
+  assert.throws(() => helm({ ...core, global: { images: { core: 'runbook:latest' } } }), /pattern/);
+});
+
+test('runner isolates secrets and database roles, with one API token and vault KEK copy', { skip }, () => {
+  const docs = render(native);
+  for (const role of ['api', 'worker', 'sandbox-ctl', 'vault', 'gateway']) {
+    const deployment = resource(docs, 'Deployment', `pilot-runbook-${role}`);
+    const pod = deployment.spec.template.spec;
+    assert.equal(deployment.spec.strategy.type, 'Recreate');
+    assert.equal(pod.automountServiceAccountToken, role === 'sandbox-ctl');
+    assert.equal(pod.volumes.find((v) => v.name === 'process-secrets').secret.secretName, `process-${role}`);
+    assert.equal(pod.containers[0].env.some((e) => e.name === 'RUNNER_DATABASE_URL'), ['api', 'vault'].includes(role));
+    assert.equal(pod.containers[0].volumeMounts.some((v) => v.name === 'kek-projection'), false);
+    resource(docs, 'Service', `pilot-runbook-${role}`);
+  }
+  const vault = resource(docs, 'Deployment', 'pilot-runbook-vault').spec.template.spec;
+  assert.equal(vault.volumes.find((v) => v.name === 'kek').emptyDir.medium, 'Memory');
+  assert.equal(vault.initContainers[0].volumeMounts.find((m) => m.name === 'kek-projection').readOnly, true);
+  assert.match(vault.initContainers[0].args.join(' '), /LocalKek.open/);
+  assert.equal(vault.containers[0].volumeMounts.find((m) => m.name === 'kek').readOnly, true);
+  assert.equal(resource(docs, 'Job', 'pilot-runbook-runner-migrate').metadata.annotations['helm.sh/hook-weight'], '-10');
+});
+
+test('sandbox namespace admission and listener network both fail closed', { skip }, () => {
+  const docs = render(native);
+  const policy = resource(docs, 'ValidatingAdmissionPolicy', 'trusted-pilot-runbook-sandbox');
+  const binding = resource(docs, 'ValidatingAdmissionPolicyBinding', policy.metadata.name);
+  assert.equal(policy.spec.failurePolicy, 'Fail');
+  assert.deepEqual(binding.spec.validationActions, ['Deny']);
+  assert.equal(binding.spec.paramRef, undefined);
+  assert.equal(policy.spec.paramKind, undefined);
+  assert.ok(policy.spec.validations.some(({ expression }) => expression.includes(native.global.images.sandbox)));
+  const role = resource(docs, 'Role', 'pilot-runbook-sandbox-ctl');
+  assert.deepEqual(role.rules.flatMap(({ resources }) => resources), ['pods', 'pods/exec', 'pods/log']);
+  assert.deepEqual(binding.spec.matchResources.namespaceSelector.matchLabels, { 'kubernetes.io/metadata.name': 'isolated' });
+  assert.ok(policy.spec.validations.some(({ expression }) => expression.includes("== 'runsc-isolated'")));
+  const deny = resource(docs, 'NetworkPolicy', 'pilot-runbook-sandbox-deny');
+  assert.deepEqual(deny.spec, { podSelector: {}, policyTypes: ['Ingress', 'Egress'] });
+  const sandbox = resource(docs, 'NetworkPolicy', 'pilot-runbook-sandbox');
+  assert.deepEqual(sandbox.spec.egress[0].ports, [{ protocol: 'TCP', port: 20000, endPort: 29999 }]);
+  assert.equal(sandbox.spec.egress.length, 1);
+  const gateway = resource(docs, 'NetworkPolicy', 'pilot-runbook-gateway');
+  assert.deepEqual(gateway.spec.ingress.at(-1).ports, sandbox.spec.egress[0].ports);
+  assert.equal(gateway.spec.ingress.at(-1).from[0].namespaceSelector.matchLabels['kubernetes.io/metadata.name'], 'isolated');
+});
+
+test('runner-only and optional Anthropic, Google, retention and telemetry render', { skip }, () => {
+  const values = structuredClone(native);
+  values.core = { enabled: false };
+  values.runner.coreOrigin = core.core.origin;
+  values.runner.vaultCoreUrl = core.core.origin;
+  values.network.coreIngress = values.network.coreOrigin;
+  values.network.anthropic = [{ to: values.network.coreOrigin, ports: [{ port: 443 }] }];
+  values.network.google = values.network.anthropic;
+  values.runner.anthropic = { enabled: true, sandboxWorker: true, platform: 'google-cloud', googleProject: 'pilot-project' };
+  values.runner.retention = { enabled: true, archivePVC: 'archive', liveDays: 7, archiveDays: 90, anthropicDays: 30 };
+  values.integrations = { google: { enabled: true, vaultServiceAccountAnnotations: { 'example.test/identity': 'vault' },
+    anthropicServiceAccountAnnotations: { 'example.test/identity': 'anthropic' } } };
+  values.observability = { otlp: { endpoint: 'http://collector:4318', port: 4318, peers: values.network.coreOrigin },
+    metrics: { peers: values.network.coreOrigin, token: { name: 'metrics', key: 'token' } } };
+  const docs = render(values);
+  assert.ok(!docs.some((d) => d.metadata.name === 'pilot-runbook-core'));
+  const api = resource(docs, 'Deployment', 'pilot-runbook-api').spec.template.spec;
+  const registry = JSON.parse(api.containers[0].env.find((e) => e.name === 'RUNNER_RUNNERS').value);
+  assert.deepEqual(registry.map(({ kind }) => kind), ['native', 'anthropic']);
+  assert.equal(api.volumes.find((v) => v.name === 'archives').persistentVolumeClaim.claimName, 'archive');
+  assert.equal(resource(docs, 'CronJob', 'pilot-runbook-anthropic-retention').spec.concurrencyPolicy, 'Forbid');
+  resource(docs, 'ServiceMonitor', 'pilot-runbook-api');
+  const migrationEnv = resource(docs, 'Job', 'pilot-runbook-runner-migrate').spec.template.spec.containers[0].env;
+  assert.deepEqual(JSON.parse(migrationEnv.find((e) => e.name === 'RUNNER_DB_PLACEMENTS').value).map((p) => p.kind),
+    ['native', 'anthropic']);
+  resource(docs, 'Deployment', 'pilot-runbook-anthropic-sandbox');
+  assert.ok(!docs.some((d) => d.kind === 'Service' && d.metadata.name === 'pilot-runbook-anthropic-sandbox'));
+  values.runner.enrollment.anthropic.groupId = native.runner.enrollment.native.groupId;
+  assert.throws(() => helm(values), /distinct/);
+});
+
+test('runner requires typed IDs, separate sandbox namespace, a runtime class, and pinned images', { skip }, () => {
+  for (const edit of [
+    (v) => { v.runner.enrollment.native.runnerId = 'fixture'; },
+    (v) => { v.runner.sandbox.namespace = 'trusted'; },
+    (v) => { v.runner.sandbox.runtimeClass = ''; },
+    (v) => { v.global.images.sandbox = 'example.test/sandbox:latest'; },
+  ]) {
+    const values = structuredClone(native);
+    edit(values);
+    assert.throws(() => helm(values));
+  }
+});
+
+const gke = (file) => readFileSync(new URL(`../../deploy/terraform/gcp-gke/${file}.tf`, import.meta.url), 'utf8');
+const assignments = (source) => [...source.matchAll(/(?:^\s+|\{ )([A-Z][A-Z_]+)\s*=/gm)].map(([, name]) => name);
+const sorted = (names) => [...new Set(names)].sort();
+const roles = ['api', 'worker', 'sandbox-ctl', 'vault', 'gateway', 'anthropic', 'anthropic-sandbox'];
+const registryRoles = ['api', 'vault', 'gateway', 'sandbox-ctl'];
+
+function gkePeers(anthropic) {
+  const workloads = gke('runner-workloads');
+  const block = workloads.split('  runner_callers = {\n')[1].split('\n  }')[0];
+  const ports = Object.fromEntries([...workloads.matchAll(/^    ([\w-]+)\s*= \{ [^\n]*peer = (\d+) \}/gm)]
+    .map(([, role, port]) => [role, Number(port)]));
+  const peers = new Map();
+  for (const line of block.trim().split('\n')) {
+    const [, target, expression] = line.trim().match(/^([\w-]+)\s*= (.+)$/);
+    let callers = [...expression.matchAll(/\[([^\]]*)\]/g)].flatMap(([, array]) =>
+      [...array.matchAll(/"([\w-]+)"/g)].map(([, name]) => name));
+    if (expression.includes('sort(tolist(local.runner_anthropic_roles))')) callers.push(...roles.slice(5));
+    if (!anthropic) {
+      if (roles.slice(5).includes(target)) continue;
+      callers = callers.filter((role) => !roles.slice(5).includes(role));
+    }
+    peers.set(target, callers);
+  }
+  return { peers, ports };
+}
+
+test('Helm and GKE retain the same directed peer graph and per-role env-name sets', { skip }, () => {
+  const workloads = gke('runner-workloads');
+  const common = assignments(workloads.split('  runner_common_env = {')[1].split('\n  }')[0]);
+  const roleEnv = workloads.split('  runner_role_env = {\n')[1].split('\n  }\n  runner_env')[0];
+  const roleBlocks = Object.fromEntries([...roleEnv.matchAll(/^    ([\w-]+)\s*=([^]*?)(?=^    [\w-]+\s*=|(?![^]))/gm)]
+    .map(([, role, block]) => [role, assignments(block)]));
+  const trace = assignments(gke('observability').split('  trace_sampling_environment = {')[1].split('\n  }')[0]);
+  const urls = Object.fromEntries([...workloads.split('  runner_url_names = {')[1].split('\n  }')[0]
+    .matchAll(/([\w-]+)\s*=\s*"([A-Z_]+)"/g)].map(([, role, env]) => [role, env]));
+  const gkeOnlyOptions = {
+    api: ['RUNNER_CONNECTION_PRESETS', 'RUNNER_RETENTION_ARCHIVE_STORE'],
+    'sandbox-ctl': ['RUNNER_SANDBOX_NAME_PREFIX'],
+    vault: ['RUNNER_GOOGLE_IDENTITY_TARGETS', 'RUNNER_VERTEX_TARGETS'],
+  };
+
+  for (const anthropic of [false, true]) {
+    const values = structuredClone(native);
+    if (anthropic) {
+      values.runner.anthropic = { enabled: true, sandboxWorker: true };
+      values.network.anthropic = [{ to: values.network.coreOrigin, ports: [{ port: 443 }] }];
+    }
+    const docs = render(values);
+    const { peers, ports } = gkePeers(anthropic);
+    const decisionEdge = /gateway\s*=\s*concat\(local\.runner_callers\.gateway, \["api"\]\)/.test(gke('runner-network'));
+    assert.ok(decisionEdge, 'GKE has the API decision probe edge');
+    const podPeers = (rules, field) => sorted((rules ?? []).flatMap((rule) => rule[field].flatMap((peer) => {
+      const role = peer.podSelector?.matchLabels['runbook.dev/process'];
+      return role && role !== 'core' ? rule.ports.map(({ port }) => `${role}:${port}`) : [];
+    })));
+    for (const role of peers.keys()) {
+      const policy = resource(docs, 'NetworkPolicy', `pilot-runbook-${role}`).spec;
+      const callees = [...peers].filter(([, callers]) => callers.includes(role)).map(([target]) => target);
+      const ingress = [...peers.get(role), ...(role === 'gateway' ? ['api'] : [])];
+      const egress = [...callees, ...(role === 'api' ? ['gateway'] : [])];
+      assert.deepEqual(podPeers(policy.ingress, 'from'), sorted(ingress.map((caller) => `${caller}:${ports[role]}`)), role);
+      assert.deepEqual(podPeers(policy.egress, 'to'), sorted(egress.map((target) => `${target}:${ports[target]}`)), role);
+      const chartNames = resource(docs, 'Deployment', `pilot-runbook-${role}`).spec.template.spec.containers[0].env.map(({ name }) => name);
+      const expected = new Set([...common, ...roleBlocks[role], ...trace, 'RUNNER_ROLE', 'RUNNER_SECRET_ENV_FILE',
+        'RUNNER_CORE_PUBLIC_URL', ...callees.map((target) => urls[target])]);
+      for (const name of gkeOnlyOptions[role] ?? []) assert.ok(expected.delete(name), name);
+      // Explicit differences: GKE has a sampling knob, Helm uses the SDK default.
+      assert.ok(expected.delete('RUNBOOK_TRACE_SAMPLE_RATIO'));
+      // Helm uses the typed registry for native installs as well.
+      if (registryRoles.includes(role)) {
+        assert.ok(expected.delete('RUNNER_ALLOWED_RUNNER_IDS'));
+        expected.add('RUNNER_RUNNERS');
+      }
+      if (role === 'api') {
+        assert.ok(expected.delete('RUNNER_GKE_WORKER_URL'));
+        assert.ok(expected.delete('RUNNER_INSTALL_WORKER_CAPACITY'));
+      }
+      if (role === 'vault') {
+        assert.ok(expected.delete('RUNNER_KEK_GCP_KEY'));
+        expected.add('RUNNER_KEK_LOCAL_FILE');
+      }
+      if (role === 'sandbox-ctl') {
+        for (const name of ['RUNNER_SANDBOX_RUNTIME_CLASS', 'RUNNER_SANDBOX_ADMISSION_POLICY']) expected.add(name);
+      }
+      if (role === 'gateway') expected.add('GATEWAY_SANDBOX_HOST');
+      if (role.startsWith('anthropic')) expected.add('RUNNER_ANTHROPIC_PLATFORM');
+      if (role === 'anthropic') {
+        expected.add('RUNNER_ANTHROPIC_POD_IP');
+        expected.add('RUNNER_ANTHROPIC_OWNER');
+      }
+      assert.deepEqual(sorted(chartNames), sorted(expected), role);
+    }
+  }
+});
+
+test('Helm admission and GKE agree on shared sandbox resources and the template shape', { skip }, (t) => {
+  if (!existsSync(new URL('../../runner/node_modules/@runbook/runner-shared', import.meta.url))) {
+    return t.skip('requires runner npm dependencies');
+  }
+  const docs = render(native);
+  const policy = resource(docs, 'ValidatingAdmissionPolicy', 'trusted-pilot-runbook-sandbox');
+  const helmChecks = policy.spec.validations.map((v) => v.expression).join('\n');
+  const gkeChecks = gke('runner-sandboxes');
+  const sandboxImage = native.global.images.sandbox;
+  const makePod = (mode) => JSON.parse(execFileSync(process.execPath, ['--conditions=development',
+    new URL('../dev/helm-sandbox-pod.mjs', import.meta.url).pathname, mode], {
+    env: { ...process.env, SANDBOX_IMAGE: sandboxImage, CUSTOM_IMAGE: image('custom'), FUNCTION_IMAGE: image('function') },
+    encoding: 'utf8',
+  }));
+  const pod = makePod('standard');
+  const gkeMounts = Object.fromEntries([...gkeChecks.matchAll(/(workspace|tmp|results) = \["([^"]+)", "([^"]+)"\]/g)]
+    .map(([, name, path, size]) => [name, { path, size }]));
+  const container = pod.spec.containers[0];
+  assert.deepEqual(container.command, ['/usr/bin/sleep', 'infinity']);
+  assert.deepEqual(pod.spec.volumes.map((v) => v.name).sort(), [...Object.keys(gkeMounts), 'secrets'].sort());
+  for (const [name, { path, size }] of Object.entries(gkeMounts)) {
+    assert.ok(container.volumeMounts.some((mount) => mount.name === name && mount.mountPath === path));
+    assert.equal(pod.spec.volumes.find((v) => v.name === name).emptyDir.sizeLimit, size);
+    assert.ok(helmChecks.includes(`'${name}':'${size}'`) && helmChecks.includes(`'${path}'`), name);
+  }
+  // The live backend uses this tmpfs for credential files. GKE's legacy policy
+  // still describes the three-volume template from before this scratch mount.
+  assert.deepEqual(pod.spec.volumes.find((v) => v.name === 'secrets').emptyDir, { medium: 'Memory', sizeLimit: '2Mi' });
+  assert.match(helmChecks, /'secrets':'2Mi'/);
+  assert.doesNotMatch(gkeChecks, /\/run\/secrets/);
+  for (const field of ['runAsUser', 'runAsGroup', 'fsGroup', 'activeDeadlineSeconds', 'capabilities.drop',
+    'ephemeralContainers', 'automountServiceAccountToken', 'readOnlyRootFilesystem']) {
+    assert.ok(gkeChecks.includes(field), field);
+    assert.ok(helmChecks.includes(field), field);
+  }
+  for (const size of ['500m', '512Mi', '2Gi', '4Gi', '1Gi', '10Gi']) {
+    assert.ok(gkeChecks.includes(size), size);
+    assert.ok(helmChecks.includes(size), size);
+  }
+  assert.equal(pod.spec.securityContext.seccompProfile.type, 'RuntimeDefault');
+  assert.match(gkeChecks, /runtimeClassName == 'gvisor'/);
+  assert.match(helmChecks, /runtimeClassName == 'runsc-isolated'/);
+  const custom = makePod('custom').spec;
+  const fn = makePod('function').spec;
+  assert.deepEqual(custom.initContainers[0].command, ['/bin/cp', '/runbook-trusted/helper', '/copy/helper']);
+  assert.deepEqual(fn.initContainers[0].args.slice(0, 3), ['function-stage', 'kube', 'python']);
+  for (const spec of [custom, fn]) {
+    const init = spec.initContainers[0];
+    assert.equal(init.image, sandboxImage);
+    assert.ok(helmChecks.includes(`c.name == '${init.name}'`) && gkeChecks.includes(`c.name == '${init.name}'`));
+    assert.ok(spec.containers[0].volumeMounts.some(({ name, readOnly }) => name === 'trusted' && readOnly));
+  }
+  assert.deepEqual(fn.volumes.map(({ name, emptyDir }) => [name, emptyDir.medium ?? '', emptyDir.sizeLimit]),
+    [['trusted', '', '32Mi'], ['source', 'Memory', '1Mi'], ['scratch', 'Memory', '32Mi']]);
+  for (const { name, emptyDir } of fn.volumes) {
+    assert.ok(helmChecks.includes(`'${name}':'${emptyDir.sizeLimit}'`));
+    assert.match(gkeChecks, new RegExp(`v.name == '${name}'[^\"\n]+quantity\\('${emptyDir.sizeLimit}'\\)`));
+  }
+});
+
+test('bootstrap waits behind both migrations and projects the enrollment plan only into its tokenless Job', { skip }, () => {
+  const values = structuredClone(native);
+  values.core.bootstrap = { ownerEmail: 'owner@example.test', planSecret: { name: 'enrollment', key: 'plan' } };
+  values.core.auth = { cliLinks: true };
+  const docs = render(values);
+  const job = resource(docs, 'Job', 'pilot-runbook-core-bootstrap');
+  assert.equal(job.metadata.annotations['helm.sh/hook'], 'pre-install');
+  assert.equal(job.metadata.annotations['helm.sh/hook-weight'], '0');
+  const pod = job.spec.template.spec;
+  assert.equal(pod.automountServiceAccountToken, false);
+  const [bootstrap] = pod.containers;
+  assert.match(bootstrap.args[0], /--enrollment-plan-stdin < \/runbook\/enrollment\/enrollment\.json/);
+  assert.deepEqual(pod.volumes[0].secret.items, [{ key: 'plan', path: 'enrollment.json' }]);
+  assert.equal(pod.volumes[0].secret.secretName, 'enrollment');
+  assert.deepEqual(bootstrap.volumeMounts[0], { name: 'enrollment', mountPath: '/runbook/enrollment', readOnly: true });
+  const [coreContainer] = resource(docs, 'Deployment', 'pilot-runbook-core').spec.template.spec.containers;
+  const env = (container, name) => container.env.find((entry) => entry.name === name);
+  for (const key of ['RUNBOOK_ORIGIN', 'RUNBOOK_RUNNER_PRIVATE_URL', 'RUNBOOK_AUTH_CLI_LINKS', 'DATABASE_URL']) {
+    assert.deepEqual(env(bootstrap, key), env(coreContainer, key));
+  }
+  assert.ok(!JSON.stringify(coreContainer).includes('enrollment.json'));
+  assert.throws(() => helm({ ...values, core: { ...values.core, bootstrap: { ownerEmail: 'owner@example.test' } } }), /planSecret/);
+
+  const coreOnly = structuredClone(core);
+  coreOnly.core.bootstrap = { ownerEmail: 'owner@example.test' };
+  const owner = resource(render(coreOnly), 'Job', 'pilot-runbook-core-bootstrap');
+  assert.doesNotMatch(owner.spec.template.spec.containers[0].args[0], /enrollment-plan-stdin/);
+});

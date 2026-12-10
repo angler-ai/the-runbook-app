@@ -13,8 +13,7 @@ Sampled parents stay sampled and unsampled parents stay unsampled. Set
 `RUNBOOK_TRACE_SAMPLE_RATIO` consistently across the deployment. The native core
 advertises its root ratio on `/v1/meta`. A sampled runner claim records its trace
 ID in the step details. The authenticated run document supplies the Cloud Trace
-link's project when the core has `GOOGLE_CLOUD_PROJECT` configured. The
-Cloudflare core runs without the native SDK.
+link's project when the core has `GOOGLE_CLOUD_PROJECT` configured.
 
 Trace headers propagate between Runbook services. Calls to external providers
 record local client spans. Each sandbox listener records up to 100 egress

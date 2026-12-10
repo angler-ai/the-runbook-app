@@ -1,0 +1,47 @@
+{{- if .Values.core.enabled }}
+{{- $name := include "runbook.fullname" . }}
+{{- $core := dict "root" . "role" "core" }}
+{{- $edge := .Values.network.edge }}
+{{- $ingress := or $edge .Values.runner.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-core
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "runbook.selector" $core | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if not $ingress }}
+    []
+    {{- end }}
+    {{- with $edge }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: 8080, protocol: TCP}
+        {{- if $.Values.core.userContentOrigin }}
+        - {port: 8081, protocol: TCP}
+        {{- end }}
+    {{- end }}
+    {{- if .Values.runner.enabled }}
+    - from:
+        - {{- include "runbook.peer" (dict "root" . "role" "vault") | nindent 10 }}
+      ports: [{port: 8080, protocol: TCP}]
+    {{- end }}
+  egress:
+    {{- include "runbook.dnsDbEgress" . | nindent 4 }}
+    {{- include "runbook.otlpEgress" . | nindent 4 }}
+    {{- with .Values.network.coreEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.runner.enabled }}
+    - to:
+        - {{- include "runbook.peer" (dict "root" . "role" "api") | nindent 10 }}
+      ports: [{port: 8090, protocol: TCP}]
+    {{- end }}
+---
+{{ include "runbook.migrationPolicy" (dict "root" . "role" "core-migrate") }}
+{{- end }}

@@ -23,10 +23,20 @@ async function main() {
   if (![limits.api, limits.vault, limits.bootstrap, coreConnections].every((n) => Number.isSafeInteger(n) && n >= 1)) {
     throw new Error('invalid runner database connection budget');
   }
-  const group = required('RUNNER_INSTALL_GROUP_ID');
-  const runner = required('RUNNER_INSTALL_RUNNER_ID');
-  const capacity = Number(required('RUNNER_INSTALL_WORKER_CAPACITY'));
-  if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('invalid RUNNER_INSTALL_WORKER_CAPACITY');
+  const legacy = process.env.RUNNER_DB_PLACEMENTS === undefined;
+  const placements = legacy ? [{
+    groupId: required('RUNNER_INSTALL_GROUP_ID'),
+    runnerId: required('RUNNER_INSTALL_RUNNER_ID'),
+    capacity: Number(required('RUNNER_INSTALL_WORKER_CAPACITY')),
+    kind: 'native',
+  }] : JSON.parse(process.env.RUNNER_DB_PLACEMENTS);
+  if (!Array.isArray(placements) || placements.length < 1 || placements.length > 2 ||
+      placements.some((p) => !p || ![p.groupId, p.runnerId].every((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)) ||
+        !['native', 'anthropic'].includes(p.kind) || !Number.isSafeInteger(p.capacity) || p.capacity < 1 || p.capacity > 10_000) ||
+      new Set(placements.map((p) => p.groupId)).size !== placements.length ||
+      new Set(placements.map((p) => p.runnerId)).size !== placements.length) {
+    throw new Error('invalid runner database placements');
+  }
   const db = new pg.Client({ connectionString: url, connectionTimeoutMillis: 10_000 });
   await db.connect();
   try {
@@ -54,10 +64,22 @@ async function main() {
     // PostgreSQL 16 role membership separates SET ROLE from inherited grants.
     await db.query(`GRANT ${sqlIdentifier(names.api)}, ${sqlIdentifier(names.scheduler)} TO ${sqlIdentifier(api)} WITH INHERIT FALSE, SET TRUE`);
     await db.query(`GRANT ${sqlIdentifier(names.vault)} TO ${sqlIdentifier(vault)} WITH INHERIT FALSE, SET TRUE`);
-    await db.query('INSERT INTO groups(group_id, name) VALUES ($1, $1) ON CONFLICT (group_id) DO NOTHING', [group]);
-    await db.query(`INSERT INTO runners(runner_id, group_id, name, capacity) VALUES ($1, $2, 'gke', $3)
-                     ON CONFLICT (runner_id) DO UPDATE SET capacity = EXCLUDED.capacity, group_id = EXCLUDED.group_id`,
-      [runner, group, capacity]);
+    for (const { groupId, runnerId, capacity, kind } of placements) {
+      if (legacy) {
+        await db.query('INSERT INTO groups(group_id, name) VALUES ($1, $1) ON CONFLICT (group_id) DO NOTHING', [groupId]);
+      } else {
+        const group = await db.query(`INSERT INTO groups(group_id, name, kind) VALUES ($1, $1, $2)
+                                      ON CONFLICT (group_id) DO UPDATE SET kind = EXCLUDED.kind
+                                      WHERE groups.kind = EXCLUDED.kind`, [groupId, kind]);
+        if (group.rowCount !== 1) throw new Error('runner placement conflicts with the existing group kind');
+      }
+      const conflict = legacy ? 'SET capacity = EXCLUDED.capacity, group_id = EXCLUDED.group_id'
+        : 'SET capacity = EXCLUDED.capacity WHERE runners.group_id = EXCLUDED.group_id';
+      const result = await db.query(`INSERT INTO runners(runner_id, group_id, name, capacity) VALUES ($1, $2, $3, $4)
+                                   ON CONFLICT (runner_id) DO UPDATE ${conflict}`,
+      [runnerId, groupId, legacy ? 'gke' : 'kubernetes', capacity]);
+      if (result.rowCount !== 1) throw new Error('runner placement conflicts with the existing group');
+    }
     await db.query('COMMIT');
     log.info('runner database migrated');
   } finally {

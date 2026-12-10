@@ -1,8 +1,5 @@
-//! CF13 review round 1, item 1: a run's outputs together are held to
-//! [`MAX_OUTPUTS_BYTES`] (engine version 5), so the rows that carry them
-//! (the run's head, its `ExecutionCompleted`, a parent's `CallCompleted`
-//! and call step) stay within one Durable Object row on Workers, and both
-//! editions end such a run alike:
+//! Engine version 5 limits the total stored size of a run's outputs.
+//!
 //! - a run that would succeed with more fails with
 //!   `execution.outputs_too_large`, its outputs past the budget null;
 //! - a failed or cancelled run closes with its outputs past the budget null;

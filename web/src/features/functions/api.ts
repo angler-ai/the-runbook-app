@@ -6,7 +6,7 @@ import { sessionStore } from '../../api/token-store';
 import type { Contract } from './contract';
 import type { CompileFunctionFacts } from '../../wasm/runbook';
 
-export const editionMessage = 'Functions are available only on self-hosted PostgreSQL.';
+export const functionsUnavailableMessage = 'This server does not advertise Functions.';
 export const useFunctionsAvailable = () => useMeta().data?.capabilities?.functions === true;
 export type Policy = {
   enabled: boolean;
@@ -66,16 +66,19 @@ export type Environment = {
 };
 export type ReviewStep = {
   node: string;
-  source_digest?: string;
-  version?: Pin;
+  source_digest?: string | null;
+  version?: Pin | null;
   inputs?: unknown;
   outputs?: unknown;
-  execution?: { environment: Environment['pin'] };
-  environment?: Environment;
+  execution?: { environment: Environment['pin'] } | null;
+  environment?: Environment | null;
   connections: Record<string, unknown>;
 };
 export type Review = {
-  review_token: string | null;
+  review_token?: string | null;
+  classification?: Schemas['PublishClassification'] | null;
+  disposition?: 'direct' | 'proposal' | 'blocked';
+  reasons?: Schemas['PublishReachReason'][];
   diagnostics: Issue[];
   blockers: Issue[];
   warnings?: Issue[];
@@ -84,7 +87,7 @@ export type Review = {
 };
 export type Issue = {
   code: string;
-  message?: string;
+  message?: string | null;
   path?: string;
   line?: number | null;
   column?: number | null;
@@ -143,7 +146,7 @@ export function useFunctionAccess(project: string, enabled: boolean) {
     userId: me.data?.user?.id,
     orgId: me.data?.org.id,
     canWrite: enabled && scopes.includes('runbooks:write') && (author || !me.data?.user?.id),
-    canPublish: enabled && browser && author && scopes.includes('runbooks:publish'),
+    canPublish: enabled && (author || !me.data?.user?.id) && scopes.includes('runbooks:publish'),
     canReadReceipts: enabled && scopes.includes('executions:read'),
     browser,
     policy,
@@ -223,17 +226,15 @@ export const functionApi = {
   async prepare(rb: string, etag: string) {
     return body<Review>(
       await api.POST('/v1/runbooks/{rb}/publish-review', {
-        params: { path: { rb } },
-        headers: actionHeaders(etag),
+        params: { path: { rb }, header: { 'If-Match': etag } },
         body: {},
       }),
     );
   },
   async confirm(rb: string, etag: string, review_token: string, key: string) {
-    return body<Schemas['VersionView']>(
+    return body<Schemas['PublishedVersionView'] | Schemas['PublishProposalAccepted']>(
       await api.POST('/v1/runbooks/{rb}/publish-review/confirm', {
-        params: { path: { rb } },
-        headers: actionHeaders(etag, key),
+        params: { path: { rb }, header: { 'If-Match': etag, 'Idempotency-Key': key } },
         body: { review_token },
       }),
     );
@@ -281,7 +282,6 @@ export function functionError(error: unknown): string {
       'function.publish_forbidden': 'Your project role does not allow publishing function steps.',
       'auth.forbidden': 'Your project role does not allow this action.',
       'receipt.revision_changed': 'This receipt changed. Reload it before resolving.',
-      'edition.unsupported': editionMessage,
     };
     return detail || messages[error.code] || error.message;
   }

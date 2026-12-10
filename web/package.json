@@ -1,6 +1,6 @@
 {
   "name": "@runbook/web",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -24,7 +24,6 @@
     "wasm:build": "node scripts/build-wasm.mjs",
     "e2e": "node e2e/harness/run.ts",
     "e2e:container": "node e2e/harness/run.ts --container",
-    "e2e:workers": "node e2e/harness/run.ts --workers e2e/flagship.spec.ts e2e/sign-in.spec.ts",
     "e2e:oauth": "node e2e/oauth/run.ts",
     "e2e:walkthrough": "E2E_WALKTHROUGH=1 node e2e/harness/run.ts --container"
   },
@@ -56,6 +55,9 @@
     "openapi-fetch": "0.17.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-breaks": "4.0.0",
+    "remark-gfm": "4.0.1",
     "sonner": "2.0.8",
     "tailwind-merge": "3.7.0",
     "yaml": "2.9.1"

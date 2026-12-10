@@ -17,7 +17,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
     RUNNER_TOKEN_WORKER_VAULT: bearer, RUNNER_TOKEN_WORKER_GATEWAY: bearer, RUNNER_TOKEN_WORKER_SANDBOXCTL: bearer,
   });
   const claims = { sub: 'step', runner_id: 'r', group_id: 'g', project_id: 'p', agent_id: 'a',
-    claim_id: 'claim', generation: 1, connections: null, step_deadline_ms: null } as GrantClaims;
+    claim_id: 'claim', generation: 1, connections: null, step_deadline_ms: null, model_profile: 'fast' } as GrantClaims;
   const sandbox = sandboxIdForClaim(claims);
   const hasSetup = resultKind.startsWith('setup-');
   const setupFail = hasSetup && resultKind !== 'setup-ok';
@@ -43,6 +43,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
         return Response.json({ items: [{ body_markdown: 'released-value fixture-runbook tok_live_example' }] });
       }
       case '/internal/worker/step':
+        expect(await request.json()).toMatchObject({ profile: claims.model_profile });
         return Response.json({ profile: 'fast', max_output_tokens: 100, credentials: [
           { credential_id: 'model-key', delivery: 'model' },
         ], instructions: '', limits: { max_tokens: 100, timeout_s: 60 }, size: 'small',

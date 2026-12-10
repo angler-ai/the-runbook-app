@@ -20,17 +20,10 @@ test('additive changes need no annotation', () => {
     'ALTER TABLE runbook.run ADD COLUMN IF NOT EXISTS a TEXT, ADD COLUMN b INT NOT NULL DEFAULT 1;',
     'CREATE INDEX IF NOT EXISTS run_note ON runbook.run (note);',
     "INSERT INTO settings (k, v) VALUES ('a', '-- not a comment; nor an end');",
-    // A SQLite table rebuild of a table this file created.
     'CREATE TABLE x_new (a TEXT);\nALTER TABLE x_new RENAME TO x2;',
   ]) {
     assert.deepEqual(rules(sql), [], sql);
   }
-  // A trigger on a table the file creates, dropped and created again
-  // (SQLite cannot alter a trigger; UPD1-31: the drop is exempt because the
-  // file created it).
-  const lite = 'CREATE TABLE t (x INT);\nCREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO u VALUES (1); END;\n' +
-    'DROP TRIGGER IF EXISTS t_ai;\nCREATE TRIGGER t_ai AFTER INSERT ON t BEGIN\n  INSERT INTO u VALUES (1);\n  INSERT INTO w VALUES (2);\nEND;';
-  assert.deepEqual(findings(lite, 'sqlite').map((f) => f.rule), []);
 });
 
 test('every contract change is found', () => {
@@ -114,29 +107,6 @@ test('a contract change needs an annotation naming an older release', () => {
   assert.deepEqual(run('CREATE TABLE runbook.ok (id TEXT);'), []);
 });
 
-test('D1 and Durable Object migrations are checked too; baseline files are not', () => {
-  const root = fixture({
-    'cloudflare/migrations/d1/1015_x.sql': 'ALTER TABLE run RENAME COLUMN a TO b;',
-    'cloudflare/migrations/do/0006_x.sql': 'DROP TABLE step_run;',
-    'cloudflare/migrations/orgdo/0002_x.sql': 'ALTER TABLE quota ADD COLUMN n INTEGER NOT NULL;',
-    'cloudflare/migrations/webhookdo/0003_x.sql': 'CREATE TABLE ok (id TEXT);',
-    'cloudflare/migrations/d1/0004_old.sql': 'DROP TABLE project_member;',
-  });
-  try {
-    const errors = check({
-      root,
-      version: '0.2.0',
-      baseline: { 'cloudflare/migrations/d1': ['0004_old.sql'] },
-    });
-    assert.equal(errors.length, 3, errors.join('\n'));
-    assert.match(errors.join(), /d1\/1015_x\.sql/);
-    assert.match(errors.join(), /do\/0006_x\.sql/);
-    assert.match(errors.join(), /orgdo\/0002_x\.sql/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test('the repository passes, and the rule would have caught the contract migrations it grandfathers', () => {
   const version = workspaceVersion(repo);
   assert.deepEqual(check({ root: repo, version }), []);
@@ -148,8 +118,6 @@ test('the repository passes, and the rule would have caught the contract migrati
   // ...and without it, the known pre-release contract changes are found.
   const errors = check({ root: repo, version, baseline: {} }).join('\n');
   assert.match(errors, /runbook-store-postgres\/migrations\/0015_draft_source_bytes\.sql:\d+: a column type change/);
-  assert.match(errors, /cloudflare\/migrations\/d1\/0004_directory_member_org\.sql:\d+: DROP TABLE/);
-  assert.match(errors, /cloudflare\/migrations\/d1\/1009_webhook_log_to_objects\.sql/);
 });
 
 // --- review findings (UPD1 data-safety review): each of these passed the
@@ -229,15 +197,7 @@ test('inline constraints on ADD COLUMN are constraints on an existing table', ()
   assert.deepEqual(flagged('ALTER TABLE runbook.t ADD COLUMN c TEXT DEFAULT \'unique\';'), []);
 });
 
-test('triggers: one statement each; one that deletes or updates rows of an existing table needs review', () => {
-  const sql = 'CREATE TRIGGER t_ai AFTER INSERT ON runbook.t BEGIN\n  INSERT INTO u VALUES (1);\n  DELETE FROM v WHERE x = new.x;\nEND;';
-  // SQLite trigger bodies (Postgres has none: UPD1-31).
-  const lite = (q) => findings(q, 'sqlite').map((f) => `${f.kind}: ${f.rule}`);
-  assert.equal(statements(sql, 'sqlite').length, 1);
-  assert.match(lite(sql).join(), /^unprovable: a trigger on an existing table/);
-  assert.deepEqual(lite('CREATE TABLE n (x INT);\nCREATE TRIGGER n_ai AFTER INSERT ON n BEGIN DELETE FROM n WHERE x < 0; END;'), []);
-  // Any trigger on an existing table needs review (re-check #3).
-  assert.match(lite('CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO u VALUES (new.x); END;').join(), /^unprovable: a trigger on an existing table/);
+test('foreign key referential actions are allowed on a new table', () => {
   assert.deepEqual(flagged('CREATE TABLE f (x INT REFERENCES g (id) ON DELETE CASCADE ON UPDATE CASCADE);'), []);
 });
 
@@ -270,31 +230,23 @@ test('the rollback floor is the newest unused-since release, or the workspace me
   const root = fixture({
     'crates/runbook-store-postgres/migrations/0031_a.sql': '-- contract(unused-since 0.2.0): a\nDROP TABLE runbook.a;\n',
     'crates/runbook-store-postgres/migrations/0032_b.sql': '-- contract(unused-since 0.3.1): b\nDROP TABLE runbook.b;\n',
-    'cloudflare/migrations/d1/1015_c.sql': '-- contract(unused-since 0.2.2): c\nDROP TABLE c;\n',
   });
   try {
     writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.4.0"\n');
-    assert.equal(rollbackFloor(root, 'postgres'), '0.3.1');
-    assert.equal(rollbackFloor(root, 'd1'), '0.2.2');
-    assert.equal(rollbackFloor(root, 'execution_do'), null);
+    assert.equal(rollbackFloor(root), '0.3.1');
     writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.4.0"\n\n[workspace.metadata.runbook]\nrollback-floor = "0.3.5"\n');
-    assert.equal(rollbackFloor(root, 'postgres'), '0.3.5');
-    assert.equal(rollbackFloor(root, 'd1'), '0.3.5');
-    assert.equal(rollbackFloor(root, 'webhook_do'), '0.3.5');
+    assert.equal(rollbackFloor(root), '0.3.5');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  assert.equal(rollbackFloor(repo, 'postgres'), '0.2.6', 'new webhook and credential semantics require 0.2.6');
+  assert.equal(rollbackFloor(repo), '0.3.0', 'persisted model selections require 0.3.0');
 });
 
 // --- re-check (UPD1 re-check #3, #5) ---------------------------------------------
 
-test('a trigger on a table not created in the file cannot be checked, in either dialect', () => {
-  const pg = findings('CREATE TRIGGER t_ai AFTER INSERT ON runbook.run FOR EACH ROW EXECUTE FUNCTION runbook.f();', 'postgres');
+test('a trigger on a table not created in the file cannot be checked', () => {
+  const pg = findings('CREATE TRIGGER t_ai AFTER INSERT ON runbook.run FOR EACH ROW EXECUTE FUNCTION runbook.f();');
   assert.match(pg.map((f) => `${f.kind}: ${f.rule}`).join(), /^unprovable: a trigger on an existing table/);
-  const lite = findings('CREATE TRIGGER t_ai AFTER INSERT ON run BEGIN INSERT INTO log VALUES (new.id); END;', 'sqlite');
-  assert.match(lite.map((f) => `${f.kind}: ${f.rule}`).join(), /^unprovable: a trigger on an existing table/);
-  assert.deepEqual(findings('CREATE TABLE n (x INT);\nCREATE TRIGGER n_ai AFTER INSERT ON n BEGIN INSERT INTO log VALUES (new.x); END;', 'sqlite'), []);
 });
 
 test('names are qualified, and TEMP tables are never new', () => {
@@ -304,36 +256,33 @@ test('names are qualified, and TEMP tables are never new', () => {
     'CREATE TEMP TABLE run (id TEXT);\nDROP TABLE run;',
     'CREATE TEMPORARY TABLE run (id TEXT);\nALTER TABLE run RENAME TO r2;',
   ]) {
-    assert.match(findings(sql, 'postgres').map((f) => f.kind).join(), /contract/, sql);
+    assert.match(findings(sql).map((f) => f.kind).join(), /contract/, sql);
   }
-  assert.deepEqual(findings('CREATE TABLE runbook.n (x INT);\nALTER TABLE runbook.n DROP COLUMN x;', 'postgres'), []);
+  assert.deepEqual(findings('CREATE TABLE runbook.n (x INT);\nALTER TABLE runbook.n DROP COLUMN x;'), []);
 });
 
-test('SQLite comments do not nest; Postgres ones do', () => {
+test('PostgreSQL block comments nest', () => {
   const sql = '/* /* */ DROP TABLE x; -- */';
-  assert.match(findings(sql, 'sqlite').map((f) => f.rule).join(), /DROP TABLE/);
-  assert.deepEqual(findings(sql, 'postgres'), [], 'in Postgres the whole line is one comment');
+  assert.deepEqual(findings(sql), [], 'in Postgres the whole line is one comment');
 });
 
-test('INSERT OR REPLACE, REPLACE INTO and upserts change existing rows', () => {
-  assert.match(findings('INSERT OR REPLACE INTO run (id) VALUES (1);', 'sqlite').map((f) => `${f.kind}: ${f.rule}`).join(), /^contract: .*replaces existing rows/);
-  assert.match(findings('REPLACE INTO run (id) VALUES (1);', 'sqlite').map((f) => f.kind).join(), /contract/);
-  assert.match(findings('INSERT INTO run (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = 2;', 'postgres').map((f) => f.kind).join(), /unprovable/);
-  assert.deepEqual(findings("INSERT INTO run (id, at) VALUES ('a', now());", 'postgres'), [], 'a plain function is fine');
+test('upserts change existing rows', () => {
+  assert.match(findings('INSERT INTO run (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = 2;').map((f) => f.kind).join(), /unprovable/);
+  assert.deepEqual(findings("INSERT INTO run (id, at) VALUES ('a', now());"), [], 'a plain function is fine');
 });
 
 test('a statement calling a function that is not known to be plain is a contract change', () => {
   for (const sql of ["SELECT query_to_xml('DR'||'OP TABLE runbook.t', true, false, '');", "SELECT runbook.cleanup();", "INSERT INTO n SELECT dblink_exec('x');"]) {
-    assert.match(findings(sql, 'postgres').map((f) => `${f.kind}: ${f.rule}`).join(), /^contract: a call to/, sql);
+    assert.match(findings(sql).map((f) => `${f.kind}: ${f.rule}`).join(), /^contract: a call to/, sql);
   }
-  assert.deepEqual(findings("SELECT setval('runbook.s', 1);", 'postgres').length, 1);
-  assert.deepEqual(findings('SELECT lower(x), coalesce(y, 0) FROM runbook.t;', 'postgres'), []);
+  assert.deepEqual(findings("SELECT setval('runbook.s', 1);").length, 1);
+  assert.deepEqual(findings('SELECT lower(x), coalesce(y, 0) FROM runbook.t;'), []);
 });
 
 test('dynamic SQL is a contract change; UPDATE ... = NULL is too', () => {
-  assert.match(findings("DO $$ BEGIN EXECUTE 'CREATE INDEX i ON t (x)'; END $$;", 'postgres').map((f) => f.kind).join(), /^contract$/);
-  assert.match(findings('UPDATE runbook.t SET note = NULL;', 'postgres').map((f) => `${f.kind}: ${f.rule}`).join(), /^contract: .*NULL/);
-  assert.match(findings("UPDATE runbook.t SET note = '' WHERE note IS NULL;", 'postgres').map((f) => f.kind).join(), /^unprovable$/);
+  assert.match(findings("DO $$ BEGIN EXECUTE 'CREATE INDEX i ON t (x)'; END $$;").map((f) => f.kind).join(), /^contract$/);
+  assert.match(findings('UPDATE runbook.t SET note = NULL;').map((f) => `${f.kind}: ${f.rule}`).join(), /^contract: .*NULL/);
+  assert.match(findings("UPDATE runbook.t SET note = '' WHERE note IS NULL;").map((f) => f.kind).join(), /^unprovable$/);
 });
 
 test('expand-only never covers a statement that names DROP, DELETE, TRUNCATE, ALTER or RENAME', () => {
@@ -405,9 +354,8 @@ test('one annotation grammar: every near miss is rejected, and all parsers agree
 });
 
 test('the sign-in service\'s migrations are checked and count toward the floor', () => {
-  assert.ok(DIRECTORIES.includes('auth/drizzle/pg') && DIRECTORIES.includes('auth/drizzle/sqlite'));
+  assert.ok(DIRECTORIES.includes('auth/drizzle/pg'));
   const root = fixture({
-    'auth/drizzle/sqlite/0001_x.sql': '-- contract(unused-since 0.2.0): x\nDROP TABLE `auth_account`;\n',
     'auth/drizzle/pg/0001_x.sql': 'ALTER TABLE "auth"."user" DROP COLUMN "name";\n',
   });
   try {
@@ -415,8 +363,9 @@ test('the sign-in service\'s migrations are checked and count toward the floor',
     const errors = check({ root, version: '0.4.0', baseline: {}, releases: [] });
     assert.equal(errors.length, 1, errors.join('\n'));
     assert.match(errors[0], /auth\/drizzle\/pg\/0001_x\.sql/);
-    assert.equal(rollbackFloor(root, 'd1'), '0.2.0');
-    assert.equal(rollbackFloor(root, 'postgres'), null);
+    writeFileSync(join(root, 'auth/drizzle/pg/0001_x.sql'),
+      '-- contract(unused-since 0.2.0): column removed\nALTER TABLE "auth"."user" DROP COLUMN "name";\n');
+    assert.equal(rollbackFloor(root), '0.2.0');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -425,15 +374,9 @@ test('the sign-in service\'s migrations are checked and count toward the floor',
 // --- follow-up (UPD1-31: the check guards against honest mistakes and cheap
 // tricks; exotic lexer tricks are best-effort) --------------------------------
 
-const kinds = (sql, dialect = 'postgres', history = '') => findings(sql, dialect, { history }).map((f) => `${f.kind}: ${f.rule}`);
+const kinds = (sql, history = '') => findings(sql, { history }).map((f) => `${f.kind}: ${f.rule}`);
 
-test('every trigger body is read, on a table this file created too', () => {
-  const lite = (body) => `CREATE TABLE n (x INT);\nCREATE TRIGGER n_ai AFTER INSERT ON n BEGIN ${body} END;`;
-  assert.match(kinds(lite('DELETE FROM run;'), 'sqlite').join(), /^unprovable: a trigger writes run/);
-  assert.match(kinds(lite('UPDATE run SET x = 1;'), 'sqlite').join(), /^unprovable: a trigger writes run/);
-  assert.match(kinds(lite('INSERT OR REPLACE INTO run VALUES (1);'), 'sqlite').join(), /^unprovable: a trigger writes run/);
-  assert.match(kinds(lite("SELECT purge_all();"), 'sqlite').join(), /^contract: a call to purge_all/);
-  assert.deepEqual(kinds(lite('INSERT INTO n_log VALUES (new.x); DELETE FROM n WHERE x < 0;'), 'sqlite'), []);
+test('trigger functions require review even on a new table', () => {
   const pg = 'CREATE TABLE runbook.n (x INT);\nCREATE TRIGGER n_ai AFTER INSERT ON runbook.n FOR EACH ROW EXECUTE FUNCTION runbook.purge();';
   assert.match(kinds(pg).join(), /^unprovable: a trigger runs runbook\.purge/);
 });
@@ -441,7 +384,7 @@ test('every trigger body is read, on a table this file created too', () => {
 test('a dropped index or trigger is only replaced by the same kind on the same table, with the same uniqueness and columns', () => {
   const history = 'CREATE UNIQUE INDEX run_key ON runbook.run (org_id, key);\nCREATE TRIGGER run_guard BEFORE UPDATE ON runbook.run FOR EACH ROW EXECUTE FUNCTION runbook.guard();';
   // Same definition: a replace.
-  assert.deepEqual(kinds('DROP INDEX runbook.run_key;\nCREATE UNIQUE INDEX run_key ON runbook.run (org_id, key);', 'postgres', history), []);
+  assert.deepEqual(kinds('DROP INDEX runbook.run_key;\nCREATE UNIQUE INDEX run_key ON runbook.run (org_id, key);', history), []);
   for (const sql of [
     'DROP INDEX runbook.run_key;\nCREATE INDEX run_key ON runbook.run (org_id, key);', // uniqueness lost
     'DROP INDEX runbook.run_key;\nCREATE UNIQUE INDEX run_key ON runbook.run (key);', // columns changed
@@ -449,13 +392,8 @@ test('a dropped index or trigger is only replaced by the same kind on the same t
     'DROP TRIGGER run_guard ON runbook.run;\nCREATE TRIGGER run_guard BEFORE UPDATE ON runbook.other FOR EACH ROW EXECUTE FUNCTION runbook.guard();',
     'DROP INDEX runbook.unknown;\nCREATE INDEX unknown ON runbook.run (x);', // no original to compare with
   ]) {
-    assert.match(kinds(sql, 'postgres', history).join(), /contract: DROP (INDEX|TRIGGER)/, sql);
+    assert.match(kinds(sql, history).join(), /contract: DROP (INDEX|TRIGGER)/, sql);
   }
-  const liteHistory = 'CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO u VALUES (1); END;';
-  assert.match(
-    kinds('DROP TRIGGER t_ai;\nCREATE TRIGGER t_ai AFTER INSERT ON t2 BEGIN INSERT INTO u VALUES (1); END;', 'sqlite', liteHistory).join(),
-    /contract: DROP TRIGGER/,
-  );
 });
 
 test('names keep their quoting and case, and end at a real terminator', () => {
@@ -491,14 +429,12 @@ test('COPY ... FROM PROGRAM and CREATE RULE are contract changes, never expand-o
 
 test('Postgres has no BEGIN ... END trigger bodies: a later statement is its own', () => {
   const sql = 'CREATE TABLE runbook.n (x INT);\nCREATE TRIGGER n_ai AFTER INSERT ON runbook.n FOR EACH ROW EXECUTE FUNCTION begin_log();\nDROP TABLE runbook.t;';
-  assert.equal(statements(sql, 'postgres').length, 3);
+  assert.equal(statements(sql).length, 3);
   assert.match(kinds(sql).join(), /contract: DROP TABLE/);
 });
 
-test('best-effort: SQLite [bracket] names and non-ASCII dollar tags', () => {
-  assert.match(kinds('CREATE TABLE [run] (x INT);\nDROP TABLE [other];', 'sqlite').join(), /contract: DROP TABLE/);
-  assert.deepEqual(kinds('CREATE TABLE [n] (x INT);\nDROP TABLE [n];', 'sqlite'), []);
-  assert.equal(statements('DO $é$ BEGIN PERFORM 1; END $é$;\nDROP TABLE runbook.t;', 'postgres').length, 2);
+test('non-ASCII dollar tags', () => {
+  assert.equal(statements('DO $é$ BEGIN PERFORM 1; END $é$;\nDROP TABLE runbook.t;').length, 2);
 });
 
 test('check() compares a replace with the definition in an earlier file of the same directory', () => {

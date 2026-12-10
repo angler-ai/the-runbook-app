@@ -103,6 +103,7 @@ export function oauthPlugins(origin: string) {
     return method === 'passkey' ? factors.passkey : (method === 'totp' || method === 'backup_code') && factors.totp;
   }
 
+  type Consent = { id: string; clientId: string; userId: string; scopes?: unknown; createdAt?: Date | string; updatedAt?: Date | string };
   const grantOf = async (adapter: Adapter, clientId: string, userId: string) =>
     (await adapter.findOne({
       model: 'oauthConsent',
@@ -110,13 +111,15 @@ export function oauthPlugins(origin: string) {
         { field: 'clientId', value: clientId },
         { field: 'userId', value: userId },
       ],
-    })) as { id: string; scopes?: unknown; createdAt?: Date | string; updatedAt?: Date | string } | null;
-  /** The grant behind a token: consented, not revoked through connected apps, within GRANT_MAX_MS. */
+    })) as Consent | null;
+  const grantExpiry = (consent: Consent) =>
+    new Date(consent.updatedAt ?? consent.createdAt ?? 0).getTime() + GRANT_MAX_MS;
   const grantAlive = async (adapter: Adapter, clientId: string, userId: string) => {
     const consent = await grantOf(adapter, clientId, userId);
-    const since = consent ? new Date(consent.updatedAt ?? consent.createdAt ?? 0).getTime() : 0;
-    return consent !== null && Date.now() - since < GRANT_MAX_MS;
+    return consent !== null && grantExpiry(consent) > Date.now();
   };
+  const scopesOf = (scopes: unknown): string[] =>
+    Array.isArray(scopes) ? scopes.filter((x): x is string => typeof x === 'string') : [];
   // Re-check 3: a person has a handful of auth identities; more than the cap
   // is refused rather than cut short, so a revoke is never silently partial.
   const MAX_IDS = 64;
@@ -139,20 +142,14 @@ export function oauthPlugins(origin: string) {
        */
       runbookIntrospect: createAuthEndpoint('/runbook/oauth/introspect', { method: 'POST', metadata: { SERVER_ONLY: true } }, async (ctx) => {
         const { token, resource } = (ctx.body ?? {}) as { token?: unknown; resource?: unknown };
-        if (typeof token !== 'string' || !token.startsWith(ACCESS_TOKEN_PREFIX) || token.length > 512 || typeof resource !== 'string') return null;
         const api = getOAuthProviderApi(ctx as never, opts);
-        // Review fix 4: the grant, not the browser session that consented to
-        // it, keeps a token alive. The plugin's own validation also requires
-        // that session, so a token minted by refresh after the person signed
-        // out of the web app (or after its session expired) would be
-        // inactive. Here: the token row (expiry, revocation), its client, its
-        // audience and its user. Revoking the token, reusing a spent refresh
-        // token (the family) or a disabled client still ends it.
-        const row = (await ctx.context.adapter.findOne({
+        if (typeof token !== 'string' || !token.startsWith(ACCESS_TOKEN_PREFIX) || token.length > 512 || typeof resource !== 'string') return null;
+        const adapter = ctx.context.adapter as unknown as Adapter;
+        const row = (await adapter.findOne({
           model: 'oauthAccessToken',
           where: [{ field: 'token', value: await api.hashToken(token.slice(ACCESS_TOKEN_PREFIX.length), 'access_token') }],
-        })) as { clientId?: string; userId?: string; resources?: unknown; scopes?: unknown; expiresAt?: Date | string; revoked?: unknown; mfaVerifiedAt?: Date; mfaMethod?: string } | null;
-        if (!row?.clientId || !row.userId || row.revoked || !row.expiresAt) return null;
+        })) as { id?: string; clientId?: string; userId?: string; resources?: unknown; scopes?: unknown; expiresAt?: Date | string; revoked?: unknown; mfaVerifiedAt?: Date; mfaMethod?: string } | null;
+        if (!row?.id || !row.clientId || !row.userId || row.revoked || !row.expiresAt) return null;
         const expiresAt = new Date(row.expiresAt).getTime();
         if (!(expiresAt > Date.now())) return null;
         if (!Array.isArray(row.resources) || !row.resources.includes(resource)) return null;
@@ -160,24 +157,49 @@ export function oauthPlugins(origin: string) {
         if (!client || client.disabled) return null;
         const user = await ctx.context.internalAdapter.findUserById(row.userId);
         if (!user) return null;
-        // Re-check 1: a grant revoked by the person, or past its absolute
-        // lifetime, ends its tokens at once.
-        if (!(await grantAlive(ctx.context.adapter as unknown as Adapter, row.clientId, row.userId))) return null;
-        const factors = await currentFactors(ctx.context.adapter as unknown as Adapter, user.id);
+        const grant = await grantOf(adapter, row.clientId, row.userId);
+        if (!grant || !(grantExpiry(grant) > Date.now())) return null;
+        const factors = await currentFactors(adapter, user.id);
         const proof = currentProof(row.mfaMethod, factors);
-        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+        const publish = scopesOf(grant.scopes).includes('runbooks:publish');
         return {
           auth_user_id: user.id,
           email: user.email,
           email_verified: user.emailVerified === true,
-          // Names this token (not a browser session); Rust derives the credential ID from it.
-          session_id: `oauth:${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('')}`,
+          session_id: `oauth:${row.id}`,
+          publication_session_id: grant.id,
           expires_at: expiresAt,
-          scope: Array.isArray(row.scopes) ? row.scopes.filter((x) => typeof x === 'string').join(' ') : '',
+          scope: scopesOf(row.scopes).filter((scope) => scope !== 'runbooks:publish' || publish).join(' '),
           client_id: row.clientId,
           mfa_enrolled: factors.passkey || factors.totp,
           mfa_verified_at: proof && row.mfaVerifiedAt ? new Date(row.mfaVerifiedAt).getTime() : null,
           mfa_method: proof ? row.mfaMethod : null,
+        };
+      }),
+      /** Revalidate the consent and the submitter's original MFA proof independently of token rotation. */
+      runbookPublishSubmitter: createAuthEndpoint('/runbook/oauth/publish-submitter', { method: 'POST', metadata: { SERVER_ONLY: true } }, async (ctx) => {
+        const { grant_id, proof } = (ctx.body ?? {}) as PublishSubmitterRequest;
+        const adapter = ctx.context.adapter as unknown as Adapter;
+        const grant = await adapter.findOne({ model: 'oauthConsent', where: [{ field: 'id', value: grant_id }] }) as Consent | null;
+        if (!grant || !(grantExpiry(grant) > Date.now()) || !scopesOf(grant.scopes).includes('runbooks:publish')) return null;
+        const client = (await getOAuthProviderApi(ctx as never, opts).getClient(grant.clientId)) as { disabled?: boolean } | null;
+        if (!client || client.disabled) return null;
+        const user = await ctx.context.internalAdapter.findUserById(grant.userId);
+        if (!user) return null;
+        const factors = await currentFactors(adapter, user.id);
+        const verified = typeof proof?.verified_at === 'number' && currentProof(proof.method, factors);
+        return {
+          auth_user_id: user.id,
+          email: user.email,
+          email_verified: user.emailVerified === true,
+          session_id: `oauth:grant:${grant.id}`,
+          publication_session_id: grant.id,
+          expires_at: grantExpiry(grant),
+          scope: 'runbooks:publish',
+          client_id: grant.clientId,
+          mfa_enrolled: factors.passkey || factors.totp,
+          mfa_verified_at: verified ? proof?.verified_at : null,
+          mfa_method: verified ? proof?.method : null,
         };
       }),
       /**
@@ -292,6 +314,11 @@ export function oauthPlugins(origin: string) {
 }
 
 /** `/internal/session`'s shape, plus the grant's `scope` and `client_id`. */
+export interface PublishSubmitterRequest {
+  grant_id: string;
+  proof?: { verified_at: number; method: string } | null;
+}
+
 export interface Introspection {
   auth_user_id: string;
   email: string;
@@ -316,6 +343,7 @@ export interface OAuthAuth {
     getSession(input: { headers: Headers }): Promise<{ user: { email: string } } | null>;
     getOAuthServerConfig: (...args: never[]) => unknown;
     runbookIntrospect(input: { body: { token: string; resource: string } }): Promise<Introspection | null>;
+    runbookPublishSubmitter(input: { body: PublishSubmitterRequest }): Promise<Introspection | null>;
     runbookConsentView(input: { body: { oauth_query: string } }): Promise<ConsentView | null>;
     runbookRefreshAllowed(input: { body: { refresh_token: string } }): Promise<{ allowed: boolean }>;
     runbookGrants(input: { body: { auth_user_ids: unknown } }): Promise<{ grants: unknown[] }>;
@@ -691,8 +719,7 @@ export function authServerMetadata(auth: OAuthAuth): (request: Request) => Promi
 export const METADATA_PATHS = ['/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/api/auth'];
 
 /**
- * RFC 9728 protected resource metadata for the Rust `/mcp` (the host proxies
- * these paths here, so the api Worker carries no copy).
+ * RFC 9728 protected resource metadata for the Rust `/mcp`.
  */
 export const RESOURCE_METADATA_PATHS = ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'];
 export function resourceMetadata(origin: string, method: string): Response {

@@ -1,0 +1,97 @@
+{{- if .Values.core.enabled }}
+{{- $core := .Values.core }}
+{{- $name := printf "%s-core" (include "runbook.fullname" .) }}
+{{- $selector := include "runbook.selector" (dict "root" . "role" "core") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: {{ $core.replicas }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $selector | nindent 8 }}
+      annotations:
+        runbook.dev/revision: {{ $core.revision | quote }}
+    spec:
+      {{- include "runbook.podDefaults" . | nindent 6 }}
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ add $core.shutdownTimeoutSeconds 5 }}
+      containers:
+        - name: core
+          image: {{ .Values.global.images.core | quote }}
+          securityContext:
+            {{- include "runbook.containerSecurity" . | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080}
+            {{- if $core.userContentOrigin }}
+            - {name: content, containerPort: 8081}
+            {{- end }}
+          env:
+            {{- include "runbook.coreEnv" . | nindent 12 }}
+          startupProbe:
+            httpGet: {path: /health/ready, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health/ready, port: http}
+          livenessProbe:
+            httpGet: {path: /health/live, port: http}
+          resources:
+            {{- toYaml $core.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: home, mountPath: /home/runbook}
+            {{- if $core.database.ca }}
+            {{- include "runbook.dbCaMount" . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: home
+          emptyDir: {sizeLimit: 16Mi}
+        {{- with $core.database.ca }}
+        {{- include "runbook.dbCaVolume" . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+    {{- if $core.userContentOrigin }}
+    - {name: content, port: 8081, targetPort: content}
+    {{- end }}
+{{- if gt (int $core.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+{{- end }}
+{{- end }}

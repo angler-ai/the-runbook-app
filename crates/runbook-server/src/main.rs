@@ -13,7 +13,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .skip(1)
         .map(|arg| {
             arg.into_string().map_err(|_| {
-                Error("usage: runbook-server <bootstrap|doctor|migrate|copy-blobs|serve|admin|assign-owner|export|import|--version>")
+                Error("usage: runbook-server <bootstrap|signin-link|doctor|migrate|copy-blobs|serve|admin|assign-owner|export|import|--version>")
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -107,6 +107,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             Ok(())
         }
+        Command::SigninLink { owner_email } => {
+            println!(
+                "{}",
+                runbook_server::cli_signin::issue(&config, &owner_email).await?
+            );
+            Ok(())
+        }
         Command::Bootstrap(args) => {
             let mut options = bootstrap::BootstrapOptions::default();
             if let Some(name) = args.owner_name {
@@ -116,9 +123,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             // only on request.
             options.with_token = args.owner_email.is_none() || args.with_token;
             options.owner_email = args.owner_email;
-            Ok(bootstrap::run(&config, &options)
-                .await?
-                .write_once(std::io::stdout().lock())?)
+            let output = if args.enrollment_plan_stdin {
+                let plan = bootstrap::read_enrollment(std::io::stdin().lock())?;
+                bootstrap::run_enrollment(&config, &options, &plan).await?
+            } else {
+                bootstrap::run(&config, &options).await?
+            };
+            Ok(output.write_once(std::io::stdout().lock())?)
         }
         // Answered above, before the configuration is read.
         Command::Version => Ok(()),
