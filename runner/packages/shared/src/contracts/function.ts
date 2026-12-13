@@ -23,7 +23,7 @@ export interface FunctionSandboxEnvironment {
 }
 export type FunctionFailure = 'transient' | 'invalid_output' | 'invalid_input' | 'artifact_digest_mismatch' |
   'capability_mismatch' | 'policy_denied' | 'process_exit' | 'output_limit' | 'timeout' | 'redaction_failed' | 'environment_unavailable' |
-  'environment_retired' | 'runtime_mismatch' | 'quota_exhausted' | 'sandbox_unavailable';
+  'environment_retired' | 'runtime_mismatch' | 'quota_exhausted' | 'execution_failed' | 'connection_unavailable' | 'sandbox_unavailable';
 export interface FunctionFinish {
   protocol_version: typeof FUNCTION_PROTOCOL;
   failure?: FunctionFailure;

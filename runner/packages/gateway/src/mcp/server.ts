@@ -96,7 +96,7 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
             throw new Error('MCP credential unavailable');
           }
         }
-        const secrets = new Set(store.forStep(claims).flatMap(({ material }) => materialValues(material)));
+        const secrets = new Set(store.redactionValues(claims));
         const observedSecrets: string[] = [...secrets];
         const upstream = await connectUpstream(entry.url, entry.transport, async () => {
           const current = await verifier.verifyCapability(token);
@@ -173,7 +173,7 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
           if (tool) span.setAttribute('mcp.tool.name', tool);
           setLabels({ project: claims.project_id, step_run: claims.sub });
           const args = call.arguments ?? {};
-          const liveSecrets = store.forStep(claims).flatMap(({ material }) => materialValues(material));
+          const liveSecrets = store.redactionValues(claims);
           const redacted = redactValue(args, (value) => redaction.redact(value, liveSecrets)) as Record<string, unknown>;
           record = {
             capability, server_id: match.entry.id, tool: match.name, result_bytes: 0, duration_ms: 0,

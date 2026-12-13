@@ -226,6 +226,20 @@ await record_receipt(exchange_id, provider_ref);
   check the upstream response. Pass a provider reference of at most 512
   bytes. Wait for confirmation before you return outputs.
 
+### Troubleshooting startup failures
+
+`connection_unavailable` means the vault refused to release a connection before
+the sandbox started. It is not retried. A vault outage or network error is
+reported as `transient` instead; webhook invocations retry it, while a run
+step fails and follows its `retry` policy like any other failure. Check the summary or redacted logs for the connection ID
+and vault code. For `secret.not_set`, set the credential. For `release.not_allowed`,
+check the vault's `credential.release_denied` audit event for the failed policy
+check. For Google identity, compare the service account, host and exact scope
+set with `RUNNER_GOOGLE_IDENTITY_TARGETS` for the project and runner group.
+
+`sandbox_unavailable` points to the sandbox controller. Check its logs for
+the step run ID.
+
 ## Worked example: a read-only query through a connection
 
 This Python function reads a deployed query and a bounded result through two

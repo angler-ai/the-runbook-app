@@ -17,7 +17,7 @@ import { isIPv4 } from 'node:net';
 import { computeClient, type ComputeHold } from './meter.ts';
 import { enforceProbe } from './probe.ts';
 import { SIZES } from './template.ts';
-import { refreshedGrant } from './reaper.ts';
+import { continuesOperation, refreshedGrant } from './reaper.ts';
 
 const unavailable = () => new HttpError(503, 'sandbox.unavailable', 'sandbox operation unavailable');
 const gone = () => new HttpError(410, 'sandbox.gone', 'sandbox container is gone');
@@ -269,7 +269,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       const entry = await forRoute(ctx, true);
       const { sandbox } = entry;
       const fresh = await verify(sandbox.id, ctx.request?.headers['x-runbook-capability']);
-      if (!isDeepStrictEqual(entry.claims.function, fresh.claims.function) || !isDeepStrictEqual(entry.claims.operation, fresh.claims.operation)) throw gone();
+      // A confirmed keyed write adds provider_ref to the operation; the sandbox lives on.
+      if (!isDeepStrictEqual(entry.claims.function, fresh.claims.function) || !continuesOperation(entry.claims.operation, fresh.claims.operation)) throw gone();
       if (entry.function && !sandbox.listener.proxy_url) {
         Object.assign(entry, fresh);
         return { status: 204 };

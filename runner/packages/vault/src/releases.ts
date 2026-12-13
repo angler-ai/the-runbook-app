@@ -40,7 +40,7 @@ import { AUDIT_UNAVAILABLE, audit } from './audit.ts';
 import type { CoreGrants } from './core.ts';
 import { VaultError } from './errors.ts';
 import type { GatewayClient } from './gateway.ts';
-import { checkRunnerPolicy, notAllowed, sharedWithNoProject } from './policy.ts';
+import { checkRunnerPolicy, notAllowed, ReleaseDenied, sharedWithNoProject } from './policy.ts';
 import { Renewer } from './renewer.ts';
 import type { OAuthAccess, OAuthAccessService } from './oauth/access.ts';
 import { getConnection, unavailable } from './oauth/state.ts';
@@ -365,20 +365,31 @@ export class ReleaseService {
     let field: string;
     let version: number;
     let credentialType: string | undefined;
+    let googleRequest: { host: string; service_account: string; scopes?: string } | undefined;
     try {
       if (attached) {
         await checkVertexPolicy(this.d.vertex, this.d.pool, cap, credentialId, delivery);
         field = ATTACHED_VERTEX_FIELD;
         version = 1;
       } else {
-        const credential = await this.d.secrets.credential(credentialId).catch(() => {
-          throw notAllowed();
+        const credential = await this.d.secrets.credential(credentialId).catch((error: unknown) => {
+          throw notAllowed(error instanceof VaultError && error.code === 'credential.not_found'
+            ? 'credential_missing' : 'credential_lookup_failed');
         });
         await checkRunnerPolicy(this.d.pool, cap, credential, delivery);
         credentialType = credential.type;
         if (credential.type === GOOGLE_IDENTITY) {
-          if (!this.d.google) throw notAllowed();
-          this.d.google.target(cap, this.d.secrets.binding(credential).binding, delivery);
+          const { binding } = this.d.secrets.binding(credential);
+          // Extract only validated target fields. Never log a full binding, MCP path or audience.
+          // A malformed binding must still be refused (403), never crash the release (500).
+          googleRequest = {
+            host: (typeof binding.url === 'string' && URL.canParse(binding.url) ? new URL(binding.url).hostname :
+              Array.isArray(binding.hosts) && typeof binding.hosts[0] === 'string' ? binding.hosts[0] : '') || 'unknown',
+            service_account: typeof binding.service_account === 'string' ? binding.service_account : 'unknown',
+            ...(Array.isArray(binding.scopes) && { scopes: binding.scopes.filter((s) => typeof s === 'string').join(' ') }),
+          };
+          if (!this.d.google) throw notAllowed('google_identity_unconfigured');
+          this.d.google.target(cap, binding, delivery);
           field = GOOGLE_FIELD;
           version = 1;
         } else {
@@ -395,8 +406,9 @@ export class ReleaseService {
       }
     } catch (e) {
       const code = e instanceof VaultError ? e.code : 'internal';
-      this.d.log.warn('release denied', { step_run_id: cap.sub, credential_id: credentialId, code });
-      await this.audit('credential.release_denied', credentialId, cap, { step_run_id: cap.sub, delivery, code });
+      const reason = e instanceof ReleaseDenied ? e.reason : code;
+      this.d.log.warn('release denied', { step_run_id: cap.sub, credential_id: credentialId, code, reason, ...googleRequest });
+      await this.audit('credential.release_denied', credentialId, cap, { step_run_id: cap.sub, delivery, code, reason });
       throw e;
     }
 

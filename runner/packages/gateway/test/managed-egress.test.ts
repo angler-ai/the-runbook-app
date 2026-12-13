@@ -109,7 +109,8 @@ async function fixture(options: { function?: 'published' | 'draft_test' | 'invoc
       secured.once('error', reject).once('end', () => resolve(result));
     });
   }
-  return { claims, sdk, query, proxy, send, mint, store, close: () => { listener.close(); store.clear(); } };
+  return { claims, sdk, query, proxy, send, mint, store, renew: (next: GrantClaims) => listener.renew(next),
+    close: () => { listener.close(); store.clear(); } };
 }
 
 function sdkRelay(attempt: () => Awaited<ReturnType<typeof fixture>>) {
@@ -213,6 +214,25 @@ test('only a response observed on this attempt can be confirmed', async () => {
     expect((await record('send-id', 'test-api-key-value')).status).toBe(403);
     expect((await record('send-id', 'job:1')).status).toBe(204);
     expect(confirm).toHaveBeenCalledExactlyOnceWith('send-id', 'job:1');
+  } finally { attempt.close(); }
+});
+
+test('a renewal that confirms the keyed write makes the listener read-only', async () => {
+  const attempt = await fixture({ function: 'published', effect: 'write', fence: { begin: async () => 'send-id', confirm: async () => {} } });
+  try {
+    const confirmed = { ...attempt.claims, operation: { reference: 'operation', provider_ref: 'job:1' } } as GrantClaims;
+    const fn = (attempt.claims as unknown as { function: { execution: { connections: Record<string, { privilege: string }> } } }).function;
+    const repinned = { ...confirmed, function: { ...fn, execution: { ...fn.execution, connections: Object.fromEntries(
+      Object.entries(fn.execution.connections).map(([k, pin]) => [k, { ...pin, privilege: 'destructive' }])) } } } as unknown as GrantClaims;
+    // Confirmation may not ride along with any other change.
+    expect(attempt.renew(repinned)).toBe(false);
+    expect(attempt.renew({ ...attempt.claims, operation: { reference: 'other', provider_ref: 'job:1' } } as GrantClaims)).toBe(false);
+    expect(attempt.renew(confirmed)).toBe(true);
+    expect((await attempt.query()).status).toBe(403);
+    expect(attempt.send).not.toHaveBeenCalled();
+    expect((await attempt.sdk('/v1/record_receipt', { exchange_id: 'send-id', provider_ref: 'job:2' })).status).toBe(403);
+    // And it cannot be undone.
+    expect(attempt.renew(attempt.claims)).toBe(false);
   } finally { attempt.close(); }
 });
 

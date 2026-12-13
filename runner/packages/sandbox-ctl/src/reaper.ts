@@ -16,8 +16,25 @@ export async function reapSandboxes(entries: Iterable<RunningSandbox>,
   if (results.some(({ status }) => status === 'rejected')) throw new Error('sandbox teardown incomplete');
 }
 
+/**
+ * Whether a refreshed grant's operation continues the sandbox's. Exact equality,
+ * or the one change the core makes mid-run: a confirmed keyed write adds its
+ * provider_ref to the same operation reference. Anything else is a new operation.
+ */
+export function continuesOperation(prev: RunningSandbox['claims']['operation'], next: RunningSandbox['claims']['operation']): boolean {
+  if (isDeepStrictEqual(prev, next)) return true;
+  if (!prev || !next || prev.provider_ref !== undefined || typeof next.provider_ref !== 'string') return false;
+  const { provider_ref: _added, ...rest } = next;
+  return isDeepStrictEqual(rest, prev);
+}
+
+/**
+ * A fresh grant for the same claim. Provisioning (the default) needs the exact
+ * operation sent on stdin; a liveness check (`confirmedWrite`) also accepts the
+ * operation after its keyed write was confirmed.
+ */
 export async function refreshedGrant(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>,
-  claims: RunningSandbox['claims']) {
+  claims: RunningSandbox['claims'], confirmedWrite = false) {
   const response = await fetchWithTrace(`${config.urls.vault}/internal/capability`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.outboundTokens.vault}` },
     body: JSON.stringify({ step_run_id: claims.sub, runner_id: claims.runner_id, claim_id: claims.claim_id,
@@ -31,7 +48,10 @@ export async function refreshedGrant(config: Config, verifier: Pick<CapabilityVe
   if (next && next.sub === claims.sub && next.runner_id === claims.runner_id && next.claim_id === claims.claim_id &&
     next.generation === claims.generation && next.group_id === claims.group_id &&
     next.project_id === claims.project_id && next.agent_version === claims.agent_version &&
-    isDeepStrictEqual(next.function, claims.function) && isDeepStrictEqual(next.operation, claims.operation)) return { capability, claims: next };
+    isDeepStrictEqual(next.function, claims.function) &&
+    (confirmedWrite ? continuesOperation(claims.operation, next.operation) : isDeepStrictEqual(next.operation, claims.operation))) {
+    return { capability, claims: next };
+  }
 }
 
 /** A missing listener on a reachable gateway fences the sandbox for good. */
@@ -48,7 +68,9 @@ export async function gatewayListenerAlive(config: Config, entry: RunningSandbox
 }
 
 export function liveGrant(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>) {
-  return async ({ claims }: RunningSandbox) => Boolean(await refreshedGrant(config, verifier, claims));
+  // Liveness only: the entry's claims advance on /renew, never here, so a renewal
+  // with a capability minted just before confirmation is still accepted.
+  return async ({ claims }: RunningSandbox) => Boolean(await refreshedGrant(config, verifier, claims, true));
 }
 
 export function startReaper(entries: ReadonlyMap<string, RunningSandbox>, verify: (entry: RunningSandbox) => Promise<boolean>,

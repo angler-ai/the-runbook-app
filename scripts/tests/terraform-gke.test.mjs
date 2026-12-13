@@ -9,6 +9,13 @@ import { fileURLToPath } from 'node:url';
 
 const tfDir = fileURLToPath(new URL('../../deploy/terraform/gcp-gke', import.meta.url));
 
+function assertNonRootPod(pod) {
+  const [security] = pod.security_context;
+  assert.equal(security.run_as_non_root, true);
+  assert.equal(security.run_as_user, '10001');
+  assert.equal(security.run_as_group, '10001');
+}
+
 function findTerraform() {
   if (existsSync('/opt/homebrew/bin/terraform')) return '/opt/homebrew/bin/terraform';
   const probe = spawnSync('which', ['terraform'], { encoding: 'utf8' });
@@ -365,7 +372,34 @@ run "runner" {
   const managedArguments = (plans) => plans.map((plan) => Object.fromEntries(plan.resource_changes
     .filter(({ mode }) => mode === 'managed')
     .map(({ address, change }) => [address, withoutAdded(change.after)])));
-  assert.deepEqual(managedArguments(after), managedArguments(before));
+  // Apply only the intentional pod identity changes to the release baseline.
+  // The runner migration gets a new name because Job templates are immutable.
+  const expected = managedArguments(before);
+  const actual = managedArguments(after);
+  for (const [index, resources] of expected.entries()) {
+    const core = resources['kubernetes_deployment.runbook'].spec[0].template[0].spec[0];
+    Object.assign(core.security_context[0], { run_as_non_root: true, run_as_user: '10001', run_as_group: '10001' });
+    const proxy = core.container.find(({ name }) => name === 'cloud-sql-proxy');
+    Object.assign(proxy.security_context[0], { run_as_user: '65532', run_as_group: '65532' });
+    for (const [address, { manifest }] of Object.entries(resources)) {
+      const migration = address === 'kubernetes_manifest.runner_database_migration[0]';
+      if (!migration && !address.startsWith('kubernetes_manifest.runner[')) continue;
+      if (migration) {
+        const name = actual[index][address].manifest.metadata.name;
+        assert.match(name, /^runner-migration-[a-f0-9]{16}$/);
+        assert.notEqual(name, manifest.metadata.name);
+        manifest.metadata.name = name;
+      }
+      const pod = manifest.spec.template.spec;
+      Object.assign(pod.securityContext, { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001 });
+      for (const container of [...(pod.initContainers ?? []), ...pod.containers]) {
+        if (container.name === 'cloud-sql-proxy') {
+          Object.assign(container.securityContext, { runAsUser: 65532, runAsGroup: 65532 });
+        }
+      }
+    }
+  }
+  assert.deepEqual(actual, expected);
 });
 
 test('a prefixed, labeled runner plans without public ingress', (t) => {
@@ -484,6 +518,16 @@ run "temporary" {
   assert.equal(sandboxEnv.RUNNER_SANDBOX_NAME_PREFIX, 'runbook-test-');
   assert.equal(sandboxEnv.RUNNER_SANDBOX_SERVICE_ACCOUNT, 'runbook-test-sandbox');
   assert.deepEqual(JSON.parse(sandboxEnv.RUNNER_SANDBOX_LABELS), { 'runbook-test': 'true' });
+  const corePod = resources['kubernetes_deployment.runbook'].spec[0].template[0].spec[0];
+  assertNonRootPod(corePod);
+  for (const { manifest } of Object.values(resources)) {
+    if (!['Deployment', 'Job'].includes(manifest?.kind)) continue;
+    const pod = manifest.spec.template.spec;
+    const uid = manifest.metadata.name.includes('runbook-migrate-') ? 65532 : 10001;
+    assert.equal(pod.securityContext.runAsNonRoot, true, manifest.metadata.name);
+    assert.equal(pod.securityContext.runAsUser, uid, manifest.metadata.name);
+    assert.equal(pod.securityContext.runAsGroup, uid, manifest.metadata.name);
+  }
   const migrationEnv = env('kubernetes_manifest.runner_database_migration[0]');
   assert.equal(migrationEnv.RUNNER_DB_CORE_NAME, 'runbook-test-runbook');
   assert.equal(migrationEnv.RUNNER_DB_NAME, 'runbook-test-runbook_runner');
@@ -819,6 +863,7 @@ run "anthropic_${selfHosted}_${platform.replace('-', '_')}_${dns}_${fqdnEnabled}
   const template = cron.job_template[0].spec[0].template[0];
   assert.equal(template.metadata[0].labels['runbook.dev/anthropic-component'], undefined);
   const job = template.spec[0];
+  assertNonRootPod(job);
   assert.equal(job.restart_policy, 'Never');
   assert.deepEqual(job.container[0].args, ['anthropic-retention']);
   assert.equal(env(job.container[0]).RUNNER_RETENTION_LIVE_DAYS, '30');

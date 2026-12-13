@@ -183,29 +183,9 @@ pub(crate) async fn draft_operation<B: Backends>(
             if logs > MAX_FUNCTION_STDERR_BYTES {
                 return Err((422, "step.logs_too_large"));
             }
-            let failure = r.body["function"]["failure"].as_str();
-            let failure = failure.filter(|f| {
-                matches!(
-                    *f,
-                    "transient"
-                        | "timeout"
-                        | "invalid_output"
-                        | "invalid_input"
-                        | "execution_failed"
-                        | "blocked"
-                        | "artifact_digest_mismatch"
-                        | "capability_mismatch"
-                        | "policy_denied"
-                        | "process_exit"
-                        | "output_limit"
-                        | "redaction_failed"
-                        | "environment_unavailable"
-                        | "environment_retired"
-                        | "runtime_mismatch"
-                        | "quota_exhausted"
-                        | "sandbox_unavailable"
-                )
-            });
+            let failure = r.body["function"]["failure"]
+                .as_str()
+                .filter(|code| function_admission::known_test_failure(code));
             if report.cost.as_ref().is_some_and(|cost| {
                 !cost.valid()
                     || cost.model_usd != 0.0

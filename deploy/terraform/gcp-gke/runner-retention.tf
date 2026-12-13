@@ -94,7 +94,10 @@ resource "kubernetes_cron_job_v1" "runner_anthropic_retention" {
               }
             }
             security_context {
-              fs_group = 10001
+              run_as_non_root = true
+              run_as_user     = 10001
+              run_as_group    = 10001
+              fs_group        = 10001
               seccomp_profile {
                 type = "RuntimeDefault"
               }

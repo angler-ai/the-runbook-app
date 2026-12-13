@@ -311,7 +311,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.3.0"
+image              = "ghcr.io/angler-ai/runbook:0.3.1"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -382,9 +382,17 @@ spec:
     spec:
       serviceAccountName: runbook-ksa
       restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: bootstrap
-          image: ghcr.io/angler-ai/runbook:0.3.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          image: ghcr.io/angler-ai/runbook:0.3.1
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -392,6 +400,11 @@ spec:
             - configMapRef:
                 name: runbook-config
         - name: cloud-sql-proxy
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
           image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.2
           args:
             - "--private-ip"
@@ -428,7 +441,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.3.0"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.3.1"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -501,7 +514,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.3.0`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.3.1`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:

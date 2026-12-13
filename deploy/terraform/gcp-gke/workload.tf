@@ -118,6 +118,9 @@ resource "kubernetes_deployment" "runbook" {
         automount_service_account_token  = false
 
         security_context {
+          run_as_non_root = true
+          run_as_user     = 10001
+          run_as_group    = 10001
           seccomp_profile {
             type = "RuntimeDefault"
           }
@@ -150,8 +153,11 @@ resource "kubernetes_deployment" "runbook" {
           }
 
           security_context {
-            read_only_root_filesystem  = true
-            run_as_non_root            = true
+            read_only_root_filesystem = true
+            run_as_non_root           = true
+            # Keep the proxy on its own UID, as in the migration Job.
+            run_as_user                = 65532
+            run_as_group               = 65532
             allow_privilege_escalation = false
 
             capabilities {

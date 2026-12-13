@@ -1,7 +1,8 @@
 import { sourceDigest } from '@runbook/runner-shared/contracts/function';
 import { claimExecutor } from '../src/execute.ts';
 import { describe, expect, it, vi } from 'vitest';
-import { functionResult } from '../src/function.ts';
+import { InternalError } from '../src/clients.ts';
+import { executeFunction, functionResult } from '../src/function.ts';
 
 describe('function process result', () => {
   const schema = { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'], additionalProperties: false };
@@ -59,4 +60,49 @@ it('dispatches a signed function before agent hydration and reports sanitized ou
   expect(step).not.toHaveBeenCalled();
   expect(functionArtifact).toHaveBeenCalledOnce();
   expect(result).toMatchObject({ status: 'succeeded', outputs: { value: '[REDACTED]' }, logs: ['[REDACTED]'] });
+});
+
+describe('function startup failures', () => {
+  const source = 'print(1)';
+  const execute = async (error: Error, failAt = 'vault') => {
+    const request = vi.fn(async (service: string) => {
+      if (service === failAt) throw error;
+      return {};
+    });
+    const result = await executeFunction({
+      kind: 'function', signal: new AbortController().signal, capability: () => 'signed', registerSandbox: vi.fn(),
+    } as never, {
+      sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner', group_id: 'group',
+      function: { purpose: { kind: 'published' }, code_digest: sourceDigest(source),
+        deadline_ms: Date.now() + 10_000, execution: { connections: { reader: { connection_id: 'cred_reader' } } } },
+    } as never, {
+      functionArtifact: async () => {
+        if (failAt === 'artifact') throw error;
+        return { source, inputs: {}, input_schema: { type: 'object' }, output_schema: { type: 'object' }, operation: null };
+      },
+      request,
+    } as never, {} as never);
+    expect(JSON.stringify(result)).not.toContain('sensitive');
+    return { result, request };
+  };
+
+  it.each([[403, 'release.not_allowed'], [409, 'secret.not_set']] as const)(
+    'identifies the connection and safe vault code on %i', async (status, code) => {
+      const { result, request } = await execute(new InternalError(status, undefined, code, undefined, 'sensitive'));
+      expect(request).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ status: 'failed', function: { failure: 'connection_unavailable' },
+        summary: expect.stringContaining(`cred_reader (${code})`), logs: [expect.stringContaining(`cred_reader (${code})`)] });
+    });
+
+  it('keeps vault outages and artifact errors retryable, apart from sandbox errors', async () => {
+    const error = new Error('sensitive');
+    const outage = await execute(error);
+    expect(outage.result).toMatchObject({ function: { failure: 'transient' }, summary: expect.stringContaining('cred_reader') });
+    expect((await execute(new InternalError(503, undefined, 'release.gateway_unavailable', undefined, 'sensitive'))).result.function?.failure)
+      .toBe('transient');
+    expect((await execute(error, 'artifact')).result.function?.failure).toBe('transient');
+    expect((await execute(new InternalError(409, undefined, 'function.source_mismatch'), 'artifact')).result.function?.failure)
+      .toBe('execution_failed');
+    expect((await execute(error, 'sandbox-ctl')).result.function?.failure).toBe('sandbox_unavailable');
+  });
 });

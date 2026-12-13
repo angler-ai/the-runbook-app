@@ -39,6 +39,9 @@ it('delete_removes_immediately', () => {
   store.put(release);
   expect(store.delete('release')).toBe(true);
   expect(store.size).toBe(0);
+  // Only the timer that expires the release's retained redaction values remains.
+  expect(vi.getTimerCount()).toBe(1);
+  store.clear();
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -167,4 +170,51 @@ it('accepts visible ASCII OAuth tokens and refuses placeholders as release mater
     store.clear();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+it('keeps an ended release redactable until its claim ends', () => {
+  const store = new MaterialStore(() => 0);
+  const grant = claims as unknown as GrantClaims;
+  store.put(release);
+  expect(store.redactionValues(grant)).toEqual(['fixture-secret']);
+  // The vault ends the release (e.g. a write release after its keyed write is confirmed).
+  store.delete('release');
+  expect(store.forStep(grant)).toEqual([]);
+  expect(store.redactionValues(grant)).toEqual(['fixture-secret']);
+  expect(store.retiredValues(grant)).toEqual(['fixture-secret']);
+  // Another claim of the same step does not see it.
+  expect(store.redactionValues({ ...grant, generation: 2 } as GrantClaims)).toEqual([]);
+  store.endClaim(grant);
+  expect(store.redactionValues(grant)).toEqual([]);
+  expect(store.retiredValues(grant)).toEqual([]);
+  store.clear();
+});
+
+it('retains retired values for as long as the claim is known to live, plus a grace period', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const store = new MaterialStore();
+  const at = (exp: number) => ({ ...claims, exp }) as unknown as GrantClaims;
+  store.put(release); // expires at 10 s
+  store.delete('release');
+  // A long claim keeps renewing its capability; each read extends retention.
+  for (let t = 300; t <= 1_800; t += 300) {
+    vi.setSystemTime(t * 1000);
+    vi.advanceTimersByTime(0);
+    expect(store.redactionValues(at(t + 300))).toEqual(['fixture-secret']);
+  }
+  // With no further reads, it is dropped after the latest known expiry plus the grace period.
+  vi.advanceTimersByTime((2_100 - 1_800) * 1000 + 630_000 - 1);
+  // Still retained just before the boundary; this read extends retention by one second.
+  const exp = Math.floor(Date.now() / 1000) + 1;
+  expect(store.retiredValues(at(exp))).toEqual(['fixture-secret']);
+  // An entry extended by a read is still dropped once its new boundary passes.
+  vi.advanceTimersByTime(exp * 1000 + 630_000 - Date.now() + 1);
+  expect(store.retiredValues(at(Math.floor(Date.now() / 1000) + 60))).toEqual([]);
+  store.clear();
+  store.put({ ...release, expires_at: new Date(Date.now() + 10_000).toISOString() });
+  store.delete('release');
+  vi.advanceTimersByTime(10_000 + 630_000 + 1);
+  expect(store.retiredValues(at(Math.floor(Date.now() / 1000) + 60))).toEqual([]);
+  store.clear();
 });

@@ -64,7 +64,7 @@ export class VertexIdentity {
     const binding = vertexBinding(type, project, region);
     const target = binding && this.options.targets?.find((entry) =>
       entry.project === binding.project_id && entry.locations.includes(binding.region));
-    if (!binding || !target) throw notAllowed();
+    if (!binding || !target) throw notAllowed('vertex_target_mismatch');
     return { binding, serviceAccount: target.service_account };
   }
 
@@ -114,7 +114,7 @@ export async function checkVertexPolicy(
   bindingId: string,
   delivery: Delivery,
 ) {
-  if (!identity || delivery !== 'model' || (claims.reach === 'read' && (!claims.model_id || !claims.connections?.includes(bindingId)))) throw notAllowed();
+  if (!identity || delivery !== 'model' || (claims.reach === 'read' && (!claims.model_id || !claims.connections?.includes(bindingId)))) throw notAllowed('vertex_policy_denied');
   const { rows: [row] } = await db.query<{ type: string; project_id: string; region: string; endpoint: string }>(
     `SELECT v.type, v.project_id, v.region, v.endpoint
      FROM agent_versions av JOIN agents a ON a.id = av.agent_id
@@ -129,7 +129,8 @@ export async function checkVertexPolicy(
     [claims.agent_version, claims.agent_id, claims.project_id, claims.group_id, bindingId, claims.model_profile,
       claims.reach === 'read' ? claims.model_id : null],
   );
-  const target = identity.assertTarget(row?.type, row?.project_id, row?.region);
-  if (target.binding.endpoint !== row?.endpoint) throw notAllowed();
+  if (!row) throw notAllowed('vertex_binding_not_allowed');
+  const target = identity.assertTarget(row.type, row.project_id, row.region);
+  if (target.binding.endpoint !== row.endpoint) throw notAllowed('vertex_endpoint_mismatch');
   return target;
 }
