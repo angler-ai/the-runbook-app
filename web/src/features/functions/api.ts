@@ -268,6 +268,15 @@ export const functionApi = {
   },
 };
 
+/** Guidance for the two startup failures; any other code is returned unchanged. */
+export function functionFailureMessage(code: string): string {
+  if (code === 'connection_unavailable') {
+    return 'Connection unavailable. Check the vault release policy and credential setup.';
+  }
+  if (code === 'sandbox_unavailable') return 'Sandbox unavailable. Check the sandbox controller.';
+  return code;
+}
+
 export function functionError(error: unknown): string {
   if (!(error instanceof Error)) return 'The request could not be completed.';
   if (error instanceof ApiError) {

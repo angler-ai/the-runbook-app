@@ -11,7 +11,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from '../../ui/primitives/sheet';
-import { functionApi, functionError, type Issue, type TestRequest, type TestResult } from './api';
+import {
+  functionApi,
+  functionError,
+  functionFailureMessage,
+  type Issue,
+  type TestRequest,
+  type TestResult,
+} from './api';
 import { mapping, type Declarations } from './contract';
 
 const samples = new Map<string, string>();
@@ -156,7 +163,7 @@ export function TestResultDetails({ result }: { result: TestResult }) {
         {result.cost && ` · Compute ${dollars(result.cost.compute_usd)}`}
       </p>
       {result.detail || result.failure ? (
-        <p>{result.detail ?? result.failure?.replaceAll('_', ' ')}</p>
+        <p>{result.detail ?? (result.failure && functionFailureMessage(result.failure).replaceAll('_', ' '))}</p>
       ) : null}
       {result.code_digest && (
         <p className="break-all text-xs text-fg-muted">

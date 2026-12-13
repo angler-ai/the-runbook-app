@@ -146,7 +146,12 @@ test('runner-only and optional Anthropic, Google, retention and telemetry render
   const registry = JSON.parse(api.containers[0].env.find((e) => e.name === 'RUNNER_RUNNERS').value);
   assert.deepEqual(registry.map(({ kind }) => kind), ['native', 'anthropic']);
   assert.equal(api.volumes.find((v) => v.name === 'archives').persistentVolumeClaim.claimName, 'archive');
-  assert.equal(resource(docs, 'CronJob', 'pilot-runbook-anthropic-retention').spec.concurrencyPolicy, 'Forbid');
+  const retention = resource(docs, 'CronJob', 'pilot-runbook-anthropic-retention').spec;
+  assert.equal(retention.concurrencyPolicy, 'Forbid');
+  const security = retention.jobTemplate.spec.template.spec.securityContext;
+  assert.equal(security.runAsNonRoot, true);
+  assert.equal(security.runAsUser, 10001);
+  assert.equal(security.runAsGroup, 10001);
   resource(docs, 'ServiceMonitor', 'pilot-runbook-api');
   const migrationEnv = resource(docs, 'Job', 'pilot-runbook-runner-migrate').spec.template.spec.containers[0].env;
   assert.deepEqual(JSON.parse(migrationEnv.find((e) => e.name === 'RUNNER_DB_PLACEMENTS').value).map((p) => p.kind),

@@ -1,6 +1,9 @@
 import { hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 import { GROUP, startHarness } from './helpers.ts';
-import { expect, test } from 'vitest';
+import { bindingHash } from '@runbook/runner-shared/binding';
+import { captureLogs, createLogger } from '@runbook/runner-shared/log';
+import { ReleaseService, type ReleaseDeps } from '../src/releases.ts';
+import { expect, test, vi } from 'vitest';
 import type { AuthClient } from 'google-auth-library';
 import { GoogleIdentity, googleTargets } from '../src/google-identity.ts';
 import { credentialBinding } from '../src/types/index.ts';
@@ -78,4 +81,45 @@ test.skipIf(!hasTestDatabase)('admin metadata creates an active secretless conne
     expect(updated.json).toMatchObject({ status: 'active', delivery: ['mcp'] });
     expect(updated.json.binding_hash).not.toBe(response.json.binding_hash);
   } finally { await h.close(); }
+});
+
+
+test.each(['google_scopes_mismatch', 'fingerprint_mismatch'])('logs and audits %s without exposing it to callers', async (reason) => {
+  const binding = credentialBinding('google-identity', config, 'all');
+  const credential = { id: 'cr_reader', label: 'read', type: 'google-identity', config, groups: 'all',
+    status: 'active', sharing: { projects: 'all' } };
+  const pin = { connection_id: credential.id, privilege: 'read', permits_mutation: false,
+    fingerprint: reason === 'fingerprint_mismatch' ? '0'.repeat(64) : bindingHash(credential.type, binding).toString('hex') };
+  const cap = { ...claims, sub: 'step', runner_id: 'runner', claim_id: 'claim', generation: 1, step_deadline_ms: 1000, exp: 1,
+    function: { protocol_version: 1, project_id: claims.project_id, claim_id: 'claim', generation: 1, deadline_ms: 1000,
+      purpose: { kind: 'published' }, execution: { group_id: claims.group_id, connections: { reader: pin } } } };
+  const google = new GoogleIdentity(googleTargets(JSON.stringify([{ ...claims, service_account: account, mode: config.mode,
+    host: config.hosts[0], scopes: ['https://www.googleapis.com/auth/bigquery'] }])));
+  const auditQuery = vi.fn();
+  const grant = vi.fn();
+  const service = new ReleaseService({
+    google, now: () => new Date(0), log: createLogger('vault'),
+    core: { verify: async () => cap, grant },
+    secrets: { credential: async () => credential, binding: () => ({ binding }) },
+    pool: {
+      query: async () => ({ rows: [{ group_id: claims.group_id, kind: 'native' }], rowCount: 0 }),
+      connect: async () => ({ query: auditQuery, release: vi.fn() }),
+    },
+  } as unknown as ReleaseDeps);
+  const logs = captureLogs();
+  try {
+    await expect(service.release({ capability: 'sensitive', credential_id: credential.id, delivery: 'proxy' }, 'runner'))
+      .rejects.toMatchObject({ status: 403, code: 'release.not_allowed',
+        message: 'the agent version may not use this credential this way' });
+    expect(grant).not.toHaveBeenCalled();
+    const entry = auditQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO audit_log'))?.[1];
+    expect(entry[2]).toBe('credential.release_denied');
+    expect(JSON.parse(entry[7])).toMatchObject({ reason, code: 'release.not_allowed' });
+    const log = JSON.parse(logs.lines[0]!);
+    expect(log).toMatchObject({ message: 'release denied', code: 'release.not_allowed', reason });
+    if (reason === 'google_scopes_mismatch') {
+      expect(log).toMatchObject({ host: config.hosts[0], service_account: account, scopes: scope });
+    }
+    expect(logs.text() + entry[7]).not.toMatch(/sensitive|request_policy|\/jobs/);
+  } finally { logs.restore(); }
 });

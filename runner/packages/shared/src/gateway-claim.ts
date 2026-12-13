@@ -52,3 +52,16 @@ export function gatewayClaim(claims: Pick<GrantClaims, 'project_id' | 'group_id'
 export function allowsLabel(label: unknown, destructive: boolean, readOnly: boolean): label is Label {
   return label === 'read' || (!readOnly && (label === 'write' || (label === 'destructive' && destructive)));
 }
+
+/**
+ * Whether `next` is `prev` after the core confirmed its keyed write: the same
+ * operation reference gains a provider_ref, which makes the claim read-only.
+ * Every other field must be unchanged. This is the only change a renewal may make.
+ */
+export function confirmsKeyedWrite(prev: ReturnType<typeof gatewayClaim>, next: ReturnType<typeof gatewayClaim>): boolean {
+  if (!prev.operation || prev.operation.provider_ref !== undefined || !next.operation ||
+      typeof next.operation.provider_ref !== 'string' || next.operation.reference !== prev.operation.reference ||
+      !next.readOnly) return false;
+  const { provider_ref: _added, ...operation } = next.operation;
+  return JSON.stringify({ ...next, operation, readOnly: prev.readOnly }) === JSON.stringify(prev);
+}

@@ -151,6 +151,12 @@ locals {
     # Both the gateway and sandbox-ctl keep in-memory ownership state.
     strategy = { type = "Recreate" }
   }
+  runner_pod_security = {
+    runAsNonRoot   = true
+    runAsUser      = 10001
+    runAsGroup     = 10001
+    seccompProfile = { type = "RuntimeDefault" }
+  }
   runner_security = {
     runAsNonRoot = true, allowPrivilegeEscalation = false, readOnlyRootFilesystem = true,
     capabilities = { drop = ["ALL"] }
@@ -163,7 +169,7 @@ locals {
     name            = "cloud-sql-proxy"
     image           = var.cloud_sql_proxy_image
     args            = concat(local.runner_proxy_flags, [google_sql_database_instance.postgres.connection_name])
-    securityContext = local.runner_security
+    securityContext = merge(local.runner_security, { runAsUser = 65532, runAsGroup = 65532 })
     startupProbe = {
       httpGet = { path = "/startup", port = 9090 }, periodSeconds = 2, failureThreshold = 40
     }
@@ -266,7 +272,7 @@ resource "kubernetes_manifest" "runner" {
           serviceAccountName           = kubernetes_service_account_v1.runner[each.key].metadata[0].name
           automountServiceAccountToken = each.key == "sandbox-ctl"
           enableServiceLinks           = false
-          securityContext              = { seccompProfile = { type = "RuntimeDefault" }, fsGroup = 10001 }
+          securityContext              = merge(local.runner_pod_security, { fsGroup = 10001 })
           containers = concat([merge({
             name  = each.key
             image = var.runner_image

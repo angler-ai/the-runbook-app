@@ -6,7 +6,7 @@ import { TLSSocket } from 'node:tls';
 import type { Socket } from 'node:net';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import { bindingHash, canonicalJson } from '@runbook/runner-shared/binding';
-import { allowsLabel, gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { allowsLabel, confirmsKeyedWrite, gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { isCredentialPlaceholder, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
 import { bodyAuthPlacement, jsonObject, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { HttpError } from '@runbook/runner-shared/http';
@@ -99,7 +99,8 @@ export async function sandboxListener(options: {
   let claims = options.claims;
   let expires = claims.exp * 1000;
   const secret = new ListenerSecret();
-  const context = gatewayClaim(claims);
+  // Reassigned only by a renewal that confirms a keyed write (read-only from then on).
+  let context = gatewayClaim(claims);
   const ca = await sandboxCA();
   const exchanges = new Exchanges(options.receiptFence);
   const policies = new RequestPolicies();
@@ -337,7 +338,8 @@ export async function sandboxListener(options: {
     if (managed) budget(bytes.length);
     checkLive();
     signal.throwIfAborted();
-    const values = [...releases, ...store.forStep(claims)].flatMap(({ material }) => Object.values(material.fields));
+    const values = [...[...releases, ...store.forStep(claims)].flatMap(({ material }) => Object.values(material.fields)),
+      ...store.retiredValues(claims)];
     const guard = responseGuard([...values, ...issued.keys(), ...(googleToken ? [googleToken] : [])]);
     if (placement) {
       const safe = bodyAuthResponse(bytes, placement, guard);
@@ -395,7 +397,7 @@ export async function sandboxListener(options: {
   async function recordReceipt(id: unknown, raw: unknown) {
     if (context.readOnly || typeof raw !== 'string' || isCredentialPlaceholder(raw)) deny();
     const bytes = Buffer.from(raw);
-    const secrets = store.forStep(claims).flatMap(({ material }) => Object.values(material.fields));
+    const secrets = [...store.forStep(claims).flatMap(({ material }) => Object.values(material.fields)), ...store.retiredValues(claims)];
     if (responseGuard([...secrets, ...issued.keys()])(bytes) !== bytes) deny();
     await policy();
     await exchanges.confirm(id, raw);
@@ -585,10 +587,12 @@ export async function sandboxListener(options: {
     recordReceipt,
     exchanges,
     renew(next: GrantClaims) {
+      const nextContext = gatewayClaim(next);
       if (closed || currentDeadline() <= Date.now() || next.exp < claims.exp ||
-          JSON.stringify(gatewayClaim(next)) !== JSON.stringify(context) ||
+          (JSON.stringify(nextContext) !== JSON.stringify(context) && !confirmsKeyedWrite(context, nextContext)) ||
           next.step_deadline_ms !== claims.step_deadline_ms) return false;
       claims = next;
+      context = nextContext;
       expires = next.exp * 1000;
       scheduleExpiry();
       return true;

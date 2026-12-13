@@ -279,6 +279,15 @@ test('renders validated outputs or an unavailable outcome for a blocked write', 
   expect(screen.queryByText('Outputs')).toBeNull();
 });
 
+test('distinguishes a vault refusal from a sandbox failure', () => {
+  const { rerender } = render(
+    <TestResultDetails result={{ status: 'failed', failure: 'connection_unavailable' }} />,
+  );
+  expect(screen.getByText(/Connection unavailable.*vault/)).toBeVisible();
+  rerender(<TestResultDetails result={{ status: 'failed', failure: 'sandbox_unavailable' }} />);
+  expect(screen.getByText(/Sandbox unavailable.*controller/)).toBeVisible();
+});
+
 test('distinguishes a missing native group, offline worker and incompatible runner', () => {
   const status = fixture.fixtureStatus as unknown as RunnerStatus;
   expect(functionAvailability({ ...status, groups: [] }, fixture.project.id).reason).toMatch(

@@ -234,6 +234,7 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
       await policy(capability);
       if (!entry.listener.renew(claims)) return { status: 409 };
       entry.capability = capability;
+      store.retiredValues(claims); // a renewed claim keeps its retired values redactable
       return { body: details(entry.listener) };
     },
   }, {

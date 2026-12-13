@@ -8,6 +8,31 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.3.1
+
+Released 2026-12-13.
+
+- **Function sandboxes survive a confirmed write.** When a function's keyed
+  write was confirmed, the runner could tear down the function's sandbox
+  before the step's output was redacted. The step then failed with
+  `redaction_failed` after its side effect had happened. The sandbox now stays
+  available, read-only, until the step ends. Output redaction also covers
+  credential values whose release ended while the step was still running.
+- **Clearer function failures.** A connection the vault refuses to release now
+  fails with `connection_unavailable`, naming the connection and the vault's
+  error code, instead of `sandbox_unavailable`. A vault outage or network
+  error reports `transient`. The vault's `credential.release_denied` audit
+  event and log now say which check failed. For Google identity, the log also
+  includes the requested host, service account and scopes.
+- **Model expressions.** The static model check narrows an `enum` input under
+  `==` and `!=` guards, so
+  `inputs.model != 'auto' ? inputs.model : 'Haiku'` passes when `auto` is not
+  an allowed model.
+- **GKE PodSecurity.** Runner and core pods set `runAsNonRoot`, `runAsUser` and
+  `runAsGroup` at pod level. The Anthropic retention CronJob no longer fails
+  the `restricted` PodSecurity standard. Applying the module rolls the core and
+  runner Deployments and replaces the runner migration Job.
+
 ## 0.3.0
 
 Released 2026-12-10.

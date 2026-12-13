@@ -56,8 +56,10 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
   if (remaining <= 0) return functionFailure('timeout');
   const wall = AbortSignal.timeout(remaining);
   const signal = AbortSignal.any([ctx.signal, wall]);
+  let stage: 'artifact' | 'preparation' | 'sandbox' | { connection: string } = 'artifact';
   try {
     const artifact = await clients.functionArtifact(ctx.stepRunId, ctx.claim, signal);
+    stage = 'preparation';
     if (typeof artifact?.source !== 'string' || !wellFormedUtf8(artifact.source) ||
         Buffer.byteLength(artifact.source) > FUNCTION_LIMITS.source || sourceDigest(artifact.source) !== target.code_digest) {
       return functionFailure('artifact_digest_mismatch');
@@ -71,9 +73,11 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
     compileOutputSchema(artifact.output_schema);
     const connections = Object.values(target.execution.connections);
     for (const binding of connections) {
+      stage = { connection: binding.connection_id };
       await clients.request('vault', '/internal/release', { signal, timeoutMs: 25_000,
         body: { capability: ctx.capability(), credential_id: binding.connection_id, delivery: 'proxy' } });
     }
+    stage = 'sandbox';
     const id = sandboxIdForClaim(claims);
     ctx.registerSandbox(id);
     const sandbox = await clients.request<CreateSandboxResponse>('sandbox-ctl', '/internal/functions', {
@@ -103,6 +107,22 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
   } catch (error) {
     ctx.signal.throwIfAborted();
     if (wall.aborted) return functionFailure('timeout');
+    if (typeof stage === 'object') {
+      // InternalError.code is validated by the client. Never forward response text or exception messages.
+      const code = error instanceof InternalError && error.code ? ` (${error.code})` : '';
+      const detail = `Vault could not release connection ${stage.connection}${code}.`;
+      // A refusal (4xx) is final. A vault outage or network error stays retryable.
+      const refused = error instanceof InternalError && error.status >= 400 && error.status < 500;
+      const failure = refused ? 'connection_unavailable' : 'transient';
+      return functionFailure(failure, [detail], undefined, `${failure}: ${detail}`);
+    }
+    // A network error or 5xx fetching the artifact is retryable, as before. A refusal
+    // (4xx) or a local failure (e.g. an uncompilable schema) will not change on retry.
+    if (stage === 'artifact') {
+      const retryable = !(error instanceof InternalError) || error.status >= 500 || error.status === 429;
+      return functionFailure(retryable ? 'transient' : 'execution_failed');
+    }
+    if (stage === 'preparation') return functionFailure('execution_failed');
     if (error instanceof InternalError) {
       if (error.status === 402) return functionFailure('quota_exhausted');
       if (error.code === 'sandbox.exec_timeout') return functionFailure('timeout');

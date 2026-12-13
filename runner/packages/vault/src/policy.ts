@@ -18,8 +18,16 @@ import { VaultError } from './errors.ts';
 import type { CredentialRow } from './secrets.ts';
 import { canonicalGroups, groupAllowed, typeImpl } from './types/index.ts';
 
-export const notAllowed = () =>
-  new VaultError(403, 'release.not_allowed', 'the agent version may not use this credential this way');
+// Only fixed, non-secret reasons belong in logs and audit. The HTTP message stays generic.
+export class ReleaseDenied extends VaultError {
+  readonly reason: string;
+  constructor(reason: string, message = 'the agent version may not use this credential this way') {
+    super(403, 'release.not_allowed', message);
+    this.reason = reason;
+  }
+}
+
+export const notAllowed = (reason = 'policy_denied') => new ReleaseDenied(reason);
 
 /** Sharing defaults to none: a project sees only what is shared with it. */
 export function sharedWith(sharing: unknown, projectId: string): boolean {
@@ -56,9 +64,9 @@ export async function checkRunnerPolicy(
     throw new VaultError(403, 'release.anthropic_vault', 'the credential is stored in an Anthropic vault');
   }
   const context = gatewayClaim(capability);
-  if (!allowsLabel(credential.label, capability.destructive, context.readOnly) ||
-      (capability.reach === 'read' && !capability.connections?.includes(credential.id)) ||
-      (!context.function && delivery !== 'model' && capability.connections !== null && !capability.connections.includes(credential.id))) throw notAllowed();
+  if (!allowsLabel(credential.label, capability.destructive, context.readOnly)) throw notAllowed('label_not_allowed');
+  if ((capability.reach === 'read' && !capability.connections?.includes(credential.id)) ||
+      (!context.function && delivery !== 'model' && capability.connections !== null && !capability.connections.includes(credential.id))) throw notAllowed('connection_not_listed');
   if (delivery === 'token') {
     throw new VaultError(403, 'release.token_delivery_disabled', 'token delivery is unavailable until the vault supports it');
   }
@@ -66,30 +74,38 @@ export async function checkRunnerPolicy(
     const { rows: [group] } = await pool.query<{ kind: string }>(
       `SELECT kind FROM groups WHERE group_id = $1 AND (all_projects OR projects ? $2)`,
       [capability.group_id, capability.project_id]);
-    if (group?.kind !== 'native' || credential.status !== 'active') throw notAllowed();
+    if (group?.kind !== 'native') throw notAllowed('native_group_unavailable');
+    if (credential.status !== 'active') throw notAllowed('credential_inactive');
     const binding = credentialBinding(credential.type, credential.config, canonicalGroups(credential.groups));
-    if (credential.type === GOOGLE_IDENTITY && delivery !== (binding.url ? 'mcp' : 'proxy')) throw notAllowed();
+    if (credential.type === GOOGLE_IDENTITY && delivery !== (binding.url ? 'mcp' : 'proxy')) throw notAllowed('google_delivery_mismatch');
     if (context.function) {
+      if (delivery !== 'proxy') throw notAllowed('function_delivery_mismatch');
+      if (!binding.request_policy) throw notAllowed('request_policy_missing');
+      const pins = Object.values(context.function.execution.connections);
+      if (!pins.length) throw notAllowed('pin_missing');
+      const matching = pins.filter((pin) => pin.connection_id === credential.id);
+      if (!matching.length) throw notAllowed('connection_id_mismatch');
+      const permitted = matching.filter((pin) => pin.privilege === credential.label);
+      if (!permitted.length) throw notAllowed('privilege_mismatch');
       const fingerprint = bindingHash(credential.type, binding).toString('hex');
-      if (delivery !== 'proxy' || !binding.request_policy ||
-          !Object.values(context.function.execution.connections).some((pin) =>
-            pin.connection_id === credential.id && pin.privilege === credential.label && pin.fingerprint === fingerprint)) throw notAllowed();
+      if (!permitted.some((pin) => pin.fingerprint === fingerprint)) throw notAllowed('fingerprint_mismatch');
     }
   }
   if (!context.function) await checkAgentPolicy(pool, capability, credential, delivery);
-  if (credential.status === 'revoked') throw new VaultError(403, 'release.not_allowed', 'the credential is revoked');
+  if (credential.status === 'revoked') throw new ReleaseDenied('credential_revoked', 'the credential is revoked');
   const { rowCount: anthropicKey } = await pool.query(
     `SELECT 1 FROM environment_versions WHERE config->>'environment_key_credential_id' = $1
      UNION ALL SELECT 1 FROM providers WHERE type = 'anthropic-api' AND credential_id = $1 LIMIT 1`, [credential.id]);
-  if (anthropicKey || !sharedWith(credential.sharing, capability.project_id) ||
-      !typeImpl(credential.type).deliveries.includes(delivery)) throw notAllowed();
+  if (anthropicKey) throw notAllowed('reserved_anthropic_key');
+  if (!sharedWith(credential.sharing, capability.project_id)) throw notAllowed('project_not_shared');
+  if (!typeImpl(credential.type).deliveries.includes(delivery)) throw notAllowed('delivery_unsupported');
   let groups;
-  try { groups = canonicalGroups(credential.groups); } catch { throw notAllowed(); }
-  if (!groupAllowed(groups, capability.group_id)) throw notAllowed();
+  try { groups = canonicalGroups(credential.groups); } catch { throw notAllowed('invalid_groups'); }
+  if (!groupAllowed(groups, capability.group_id)) throw notAllowed('group_not_allowed');
   if (groups === 'all' && !context.function && credential.type !== GOOGLE_IDENTITY) {
     const { rows: [group] } = await pool.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1',
       [capability.group_id]);
-    if (group?.kind === 'anthropic') throw notAllowed();
+    if (group?.kind === 'anthropic') throw notAllowed('anthropic_group_requires_pin');
   }
 }
 
@@ -101,10 +117,10 @@ async function checkAgentPolicy(pool: pg.Pool | pg.PoolClient, capability: Polic
     [capability.agent_version, capability.agent_id],
   );
   const version = rows[0];
-  if (!version) throw notAllowed();
-  if (version.project_id !== capability.project_id || version.group_id !== capability.group_id) throw notAllowed();
+  if (!version) throw notAllowed('agent_version_missing');
+  if (version.project_id !== capability.project_id || version.group_id !== capability.group_id) throw notAllowed('agent_project_or_group_mismatch');
   // Only an active agent gets credentials: draft, paused and archived are refused.
-  if (version.status !== 'active') throw notAllowed();
+  if (version.status !== 'active') throw notAllowed('agent_inactive');
   if (delivery === 'model') {
     const { rowCount } = await pool.query(
       `SELECT 1 FROM profiles p JOIN providers v ON v.id = p.provider_id
@@ -114,8 +130,8 @@ async function checkAgentPolicy(pool: pg.Pool | pg.PoolClient, capability: Polic
          AND (v.sharing->>'projects' = 'all' OR v.sharing->'projects' ? $4)`,
       [credential.id, version.config.profiles ?? [], capability.model_profile, capability.project_id],
     );
-    if (!rowCount) throw notAllowed();
+    if (!rowCount) throw notAllowed('model_profile_not_allowed');
   } else if (!(version.config.credentials ?? []).some(
     (c) => c.credential_id === credential.id && c.delivery === delivery,
-  )) throw notAllowed();
+  )) throw notAllowed('agent_credential_not_listed');
 }

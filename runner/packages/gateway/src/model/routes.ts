@@ -131,7 +131,7 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
             matchesModelMaterial(profile, { ...candidate.material, binding: candidate.binding }));
           signal.throwIfAborted();
           if (!release) throw new Error('model release unavailable');
-          const secrets = store.forStep(claims).flatMap(({ material }) => Object.values(material.fields));
+          const secrets = [...store.forStep(claims).flatMap(({ material }) => Object.values(material.fields)), ...store.retiredValues(claims)];
           return invokeModel(profile, request, release.material.fields, signal, dispatched, respond).then((result) => ({
             ...result,
             text: redaction.redact(result.text, secrets),

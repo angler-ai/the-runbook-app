@@ -429,7 +429,8 @@ fn function_invocation_list_get_and_capability_fallback() {
             json!({"capabilities":{"function_webhook_targets":true}}),
         )
     };
-    let invocation = json!({"id":INV,"function_name":"notify","status":"failed"});
+    let invocation = json!({"id":INV,"function_name":"notify","status":"failed",
+        "delivery":{"failure":"connection_unavailable"}});
     let (host, server) = serve(vec![
         meta(),
         Reply::json(200, json!({"items":[invocation]})),
@@ -470,7 +471,7 @@ fn function_invocation_list_get_and_capability_fallback() {
         None,
     );
     assert_eq!(get.status.code(), Some(0), "{}", err(&get));
-    assert!(out(&get).contains("failed  notify"));
+    assert!(out(&get).contains("failed  notify  connection_unavailable (vault release failed)"));
     let old = cli(
         &host,
         home.path(),

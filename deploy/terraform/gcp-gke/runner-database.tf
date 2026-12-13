@@ -91,7 +91,8 @@ resource "kubernetes_manifest" "runner_database_migration" {
     apiVersion = "batch/v1"
     kind       = "Job"
     metadata = merge({
-      name      = "${var.name_prefix}runner-migration-${substr(sha256(jsonencode(concat([var.runner_image, var.runner_install.role_prefix, local.runner_proxy.image, local.core_database_name, local.runner_database_name, var.runner_install.group_id, var.runner_install.runner_id, var.runner_worker_capacity, local.runner_db_limits, local.runner_sql_max_connections, local.runner_core_connections, local.runner_proxy_flags], length(var.labels) == 0 ? [] : [var.labels], length(local.runner_google_api_host_aliases) == 0 ? [] : [local.runner_google_api_host_aliases]))), 0, 16)}"
+      # A Job's pod template is immutable. Include its security settings in the name.
+      name      = "${var.name_prefix}runner-migration-${substr(sha256(jsonencode(concat([var.runner_image, var.runner_install.role_prefix, local.runner_proxy.image, local.core_database_name, local.runner_database_name, var.runner_install.group_id, var.runner_install.runner_id, var.runner_worker_capacity, local.runner_db_limits, local.runner_sql_max_connections, local.runner_core_connections, local.runner_proxy_flags, local.runner_pod_security, local.runner_proxy.securityContext], length(var.labels) == 0 ? [] : [var.labels], length(local.runner_google_api_host_aliases) == 0 ? [] : [local.runner_google_api_host_aliases]))), 0, 16)}"
       namespace = local.runner_namespace
     }, length(var.labels) == 0 ? {} : { labels = var.labels })
     spec = {
@@ -104,7 +105,7 @@ resource "kubernetes_manifest" "runner_database_migration" {
           automountServiceAccountToken = false
           restartPolicy                = "Never"
           enableServiceLinks           = false
-          securityContext              = { seccompProfile = { type = "RuntimeDefault" } }
+          securityContext              = local.runner_pod_security
           initContainers               = [merge(local.runner_proxy, { restartPolicy = "Always" })]
           containers = [{
             name            = "migrate"

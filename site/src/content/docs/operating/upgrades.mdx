@@ -9,7 +9,7 @@ sidebar:
 
 ```sh
 runbook server status
-runbook server update --to 0.3.0
+runbook server update --to 0.3.1
 ```
 
 The update verifies the target CLI and pulls its images while the current
@@ -109,7 +109,7 @@ deploy/update.sh --to 0.3     # the newest 0.3.x
 
 </Steps>
 
-Pin a line in `deploy/.env` with `RUNBOOK_UPDATE_PIN=0.3` (or `0.3.0`), so a
+Pin a line in `deploy/.env` with `RUNBOOK_UPDATE_PIN=0.3` (or `0.3.1`), so a
 plain `deploy/update.sh` only takes patch releases. With an external
 database, back up with your provider's tools and pass `--skip-backup`.
 

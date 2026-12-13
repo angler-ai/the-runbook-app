@@ -59,13 +59,21 @@ export class GoogleIdentity {
   }
 
   target(claims: Scope, binding: Record<string, unknown>, delivery: Delivery): Target {
-    const target = binding.type === GOOGLE_IDENTITY && this.targets.find((entry) =>
-      entry.project_id === claims.project_id && entry.group_id === claims.group_id &&
-      entry.service_account === binding.service_account && entry.mode === binding.mode &&
-      (delivery === 'proxy' ? entry.host !== undefined && isDeepStrictEqual(binding.hosts, [entry.host]) :
-        delivery === 'mcp' && entry.url !== undefined && binding.url === entry.url) &&
-      (entry.mode === 'access_token' ? isDeepStrictEqual(entry.scopes, binding.scopes) : entry.audience === binding.audience));
-    if (!target) throw notAllowed();
+    if (binding.type !== GOOGLE_IDENTITY) throw notAllowed('google_binding_type_mismatch');
+    // Narrow the same candidates throughout. Separate entries cannot jointly authorize a request.
+    const scoped = this.targets.filter((entry) => entry.project_id === claims.project_id && entry.group_id === claims.group_id);
+    if (!scoped.length) throw notAllowed('google_project_or_group_mismatch');
+    const accounts = scoped.filter((entry) => entry.service_account === binding.service_account);
+    if (!accounts.length) throw notAllowed('google_service_account_mismatch');
+    const modes = accounts.filter((entry) => entry.mode === binding.mode);
+    if (!modes.length) throw notAllowed('google_mode_mismatch');
+    const destinations = modes.filter((entry) => delivery === 'proxy'
+      ? entry.host !== undefined && isDeepStrictEqual(binding.hosts, [entry.host])
+      : delivery === 'mcp' && entry.url !== undefined && binding.url === entry.url);
+    if (!destinations.length) throw notAllowed(delivery === 'proxy' ? 'google_host_mismatch' : 'google_mcp_url_mismatch');
+    const target = destinations.find((entry) => entry.mode === 'access_token'
+      ? isDeepStrictEqual(entry.scopes, binding.scopes) : entry.audience === binding.audience);
+    if (!target) throw notAllowed(binding.mode === 'access_token' ? 'google_scopes_mismatch' : 'google_audience_mismatch');
     return target;
   }
 

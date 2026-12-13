@@ -65,34 +65,15 @@ impl TypedExpression {
         &'a self,
         enum_field: impl Fn(&str, &str) -> Option<&'a [String]>,
     ) -> Option<BTreeSet<&'a str>> {
-        fn collect<'a>(
-            expr: &'a Expr,
-            enum_field: &impl Fn(&str, &str) -> Option<&'a [String]>,
-            values: &mut BTreeSet<&'a str>,
-        ) -> Option<()> {
-            let field = |root: &Expr, key: &str| match root {
-                Expr::Ident(name) => enum_field(name, key),
-                _ => None,
-            };
-            match expr {
-                Expr::String(value) => {
-                    values.insert(value);
-                }
-                Expr::Ternary {
-                    then_expr,
-                    else_expr,
-                    ..
-                } => {
-                    collect(&then_expr.node, enum_field, values)?;
-                    collect(&else_expr.node, enum_field, values)?;
-                }
+        use cel_core::types::BinaryOp;
+
+        fn field(expr: &Expr) -> Option<(&str, &str)> {
+            let (root, key) = match expr {
                 Expr::Member {
                     expr,
-                    field: key,
+                    field,
                     optional: false,
-                } => {
-                    values.extend(field(&expr.node, key)?.iter().map(String::as_str));
-                }
+                } => (expr, field),
                 Expr::Index {
                     expr,
                     index,
@@ -101,14 +82,90 @@ impl TypedExpression {
                     let Expr::String(key) = &index.node else {
                         return None;
                     };
-                    values.extend(field(&expr.node, key)?.iter().map(String::as_str));
+                    (expr, key)
                 }
                 _ => return None,
+            };
+            let Expr::Ident(name) = &root.node else {
+                return None;
+            };
+            Some((name, key))
+        }
+
+        struct Guard<'a> {
+            field: (&'a str, &'a str),
+            literal: &'a str,
+            equal: bool,
+        }
+
+        fn assume<'a>(expr: &'a Expr, truth: bool, guards: &mut Vec<Guard<'a>>) {
+            let Expr::Binary { op, left, right } = expr else {
+                return;
+            };
+            match (op, truth) {
+                // Only these cases determine the truth of both operands.
+                (BinaryOp::And, true) | (BinaryOp::Or, false) => {
+                    assume(&left.node, truth, guards);
+                    assume(&right.node, truth, guards);
+                }
+                (BinaryOp::Eq | BinaryOp::Ne, _) => {
+                    for (candidate, value) in [(left, right), (right, left)] {
+                        if let Some(field) = field(&candidate.node)
+                            && let Expr::String(literal) = &value.node
+                        {
+                            guards.push(Guard {
+                                field,
+                                literal,
+                                equal: (*op == BinaryOp::Eq) == truth,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn collect<'a>(
+            expr: &'a Expr,
+            enum_field: &impl Fn(&str, &str) -> Option<&'a [String]>,
+            guards: &mut Vec<Guard<'a>>,
+            values: &mut BTreeSet<&'a str>,
+        ) -> Option<()> {
+            match expr {
+                Expr::String(value) => {
+                    values.insert(value);
+                }
+                Expr::Ternary {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => {
+                    let depth = guards.len();
+                    for (truth, branch) in [(true, then_expr), (false, else_expr)] {
+                        assume(&cond.node, truth, guards);
+                        collect(&branch.node, enum_field, guards, values)?;
+                        guards.truncate(depth);
+                    }
+                }
+                _ => {
+                    let key = field(expr)?;
+                    let options = enum_field(key.0, key.1)?;
+                    values.extend(options.iter().map(String::as_str).filter(|value| {
+                        guards.iter().all(|guard| {
+                            guard.field != key || (*value == guard.literal) == guard.equal
+                        })
+                    }));
+                }
             }
             Some(())
         }
         let mut values = BTreeSet::new();
-        collect(&self.program.ast().expr().node, &enum_field, &mut values)?;
+        collect(
+            &self.program.ast().expr().node,
+            &enum_field,
+            &mut Vec::new(),
+            &mut values,
+        )?;
         Some(values)
     }
 

@@ -6,7 +6,7 @@ import { useMe, useMeta } from '../../api/hooks';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
-import { functionApi, useFunctionAccess } from '../functions/api';
+import { functionApi, functionFailureMessage, useFunctionAccess } from '../functions/api';
 import { useRunnerStatus } from '../runner/api';
 import { DiffView } from '../../ui/lists/DiffView';
 import { friendlyWebhookError } from './hooks';
@@ -616,7 +616,7 @@ function InvocationPanel({
               Source run
             </Link>
           ) : null}
-          {item.delivery.failure ? <p>{item.delivery.failure}</p> : null}
+          {item.delivery.failure ? <p>{functionFailureMessage(item.delivery.failure)}</p> : null}
           {item.compute.length ? (
             <p>
               Compute: $
@@ -957,7 +957,7 @@ export function FunctionWebhooks({
                 <span>
                   {delivery.event_type} · {delivery.state}
                 </span>
-                {delivery.failure ? <span>{delivery.failure}</span> : null}
+                {delivery.failure ? <span>{functionFailureMessage(delivery.failure)}</span> : null}
                 {delivery.invocation_id ? (
                   <Link
                     to="/p/$project/webhooks"

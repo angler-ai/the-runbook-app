@@ -8,6 +8,9 @@ export function materialValues(material: MaterialPush['material'] | undefined): 
   return material.mcp_oauth ? [material.mcp_oauth.access_token] : Object.values(material.fields);
 }
 
+/** How long retired values outlive the latest known expiry of their claim. */
+const RETIRED_GRACE_MS = 630_000;
+
 export class MaterialStore {
   private readonly entries = new Map<string, { release: MaterialPush; timer: NodeJS.Timeout; abort: AbortController }>();
   private readonly oauthGenerations = new Map<string, { generation: number; timer: NodeJS.Timeout }>();
@@ -15,6 +18,14 @@ export class MaterialStore {
   private readonly revocations = new Map<string, NodeJS.Timeout>();
   private readonly ended = new Map<string, NodeJS.Timeout>();
   private readonly steps = new Map<string, Set<string>>();
+  /**
+   * Values of releases removed while their claim lives on (e.g. the vault ended a
+   * write release once its keyed write was confirmed). Kept per claim for output
+   * redaction and response guards only, never for egress, so redaction cannot fail
+   * open. Dropped when the claim ends, or RETIRED_GRACE_MS after the latest known
+   * expiry of the claim (its capabilities seen here) or of its retired releases.
+   */
+  private readonly retired = new Map<string, { values: Set<string>; until: number; timer?: NodeJS.Timeout }>();
 
   private readonly now: () => number;
 
@@ -82,6 +93,34 @@ export class MaterialStore {
     }
     clearTimeout(this.ended.get(id));
     this.ended.set(id, setTimeout(() => this.ended.delete(id), 630_000).unref());
+    clearTimeout(this.retired.get(id)?.timer);
+    this.retired.delete(id);
+  }
+
+  /** Every value output from this claim must be redacted against: live and retired releases. */
+  redactionValues(claims: GrantClaims): string[] {
+    if (!this.active(claims)) return [];
+    const live = this.forStep(claims).flatMap(({ material }) => materialValues(material));
+    return [...live, ...this.retiredValues(claims)];
+  }
+
+  /** Values of this claim's retired releases (see `retired`). A read with a later capability extends retention. */
+  retiredValues(claims: GrantClaims): string[] {
+    if (!this.active(claims)) return [];
+    const id = sandboxIdForClaim(claims);
+    const entry = this.retired.get(id);
+    if (!entry) return [];
+    this.retain(id, entry, claims.exp * 1000);
+    return [...entry.values];
+  }
+
+  private retain(id: string, entry: { values: Set<string>; until: number; timer?: NodeJS.Timeout }, until: number): void {
+    if (entry.timer && until <= entry.until) return;
+    entry.until = Math.max(entry.until, until);
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      if (this.retired.get(id) === entry) this.retired.delete(id);
+    }, Math.max(0, entry.until + RETIRED_GRACE_MS - this.now())).unref();
   }
 
   forStep(claims: GrantClaims): MaterialPush[] {
@@ -105,7 +144,22 @@ export class MaterialStore {
     if (ids?.size === 0) this.steps.delete(step);
     this.entries.delete(id);
     entry.abort.abort();
+    this.retire(entry.release);
     return true;
+  }
+
+  private retire(release: MaterialPush): void {
+    if (release.claim_id === undefined || release.generation === undefined || release.runner_id === undefined) return;
+    const claim = sandboxIdForClaim({ sub: release.step_run_id, claim_id: release.claim_id,
+      generation: release.generation, runner_id: release.runner_id });
+    if (this.ended.has(claim)) return;
+    const values = materialValues(release.material);
+    if (!values.length) return;
+    let entry = this.retired.get(claim);
+    if (!entry) this.retired.set(claim, entry = { values: new Set(), until: 0 });
+    for (const value of values) entry.values.add(value);
+    const expiry = Date.parse(release.expires_at);
+    this.retain(claim, entry, Math.max(this.now(), Number.isFinite(expiry) ? expiry : 0));
   }
 
   noteOAuthUse(release: MaterialPush): void {
@@ -164,5 +218,7 @@ export class MaterialStore {
     for (const timer of this.ended.values()) clearTimeout(timer);
     this.ended.clear();
     for (const id of this.entries.keys()) this.delete(id);
+    for (const { timer } of this.retired.values()) clearTimeout(timer);
+    this.retired.clear();
   }
 }

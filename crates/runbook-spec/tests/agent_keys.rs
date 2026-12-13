@@ -570,3 +570,45 @@ fn unknown_model_results_warn_without_blocking_publication() {
             .is_some()
     );
 }
+
+#[test]
+fn model_guards_narrow_only_the_compared_enum_in_the_proven_branch() {
+    let mut agent = entry("deploy-checker", "agt_1", RunnerLabel::Read);
+    agent.ceiling.profiles = vec!["Sonnet Medium".into(), "Haiku".into()];
+    let ctx = context(&[agent]);
+    let spec = |expression: &str| {
+        let model =
+            json!({"type":"enum","options":["auto","Sonnet Medium","Haiku"],"required":true});
+        document(json!({
+            "inputs":{"model":model, "other":model, "force":{"type":"boolean","required":true}},
+            "steps":[{"id":"check","actor":"agent","agent":{"name":"deploy-checker","model":expression}}]
+        }))
+    };
+    for expression in [
+        "${{ inputs.model != 'auto' ? inputs.model : (inputs.force ? 'Sonnet Medium' : 'Haiku') }}",
+        "${{ inputs.model == 'auto' ? 'Haiku' : inputs.model }}",
+        "${{ 'Haiku' == inputs.model ? inputs.model : 'Sonnet Medium' }}",
+        "${{ inputs.force && inputs.model != 'auto' ? inputs.model : 'Haiku' }}",
+        "${{ inputs.model == 'auto' || inputs.force ? 'Haiku' : inputs.model }}",
+        "${{ inputs.model != 'auto' ? (inputs.force ? inputs.model : 'Haiku') : 'Haiku' }}",
+    ] {
+        let compiled =
+            compile(&spec(expression), &ctx).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+        assert!(compiled.warnings().is_empty(), "{expression}");
+    }
+    for expression in [
+        "${{ inputs.model != 'auto' ? 'Haiku' : inputs.model }}",
+        "${{ inputs.model == 'auto' ? inputs.model : 'Haiku' }}",
+        "${{ inputs.model != 'auto' || inputs.force ? inputs.model : 'Haiku' }}",
+        "${{ inputs.model == 'auto' && inputs.force ? 'Haiku' : inputs.model }}",
+        "${{ inputs.other != 'auto' ? inputs.model : 'Haiku' }}",
+        "${{ inputs.model != 'auto' ? inputs.model : 'auto' }}",
+    ] {
+        let found = errors(&spec(expression), &ctx);
+        assert_eq!(
+            codes(&found),
+            ["spec.agent_outside_ceiling"],
+            "{expression}"
+        );
+    }
+}

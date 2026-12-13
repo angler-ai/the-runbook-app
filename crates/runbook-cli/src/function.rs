@@ -268,10 +268,17 @@ fn read_invocation(
     } else {
         let print = |row: &serde_json::Value| {
             println!(
-                "{}  {}  {}",
+                "{}  {}  {}{}",
                 row["id"].as_str().unwrap_or(""),
                 row["status"].as_str().unwrap_or(""),
-                row["function_name"].as_str().unwrap_or("")
+                row["function_name"].as_str().unwrap_or(""),
+                match row["delivery"]["failure"].as_str() {
+                    Some("connection_unavailable") =>
+                        "  connection_unavailable (vault release failed)",
+                    Some("sandbox_unavailable") =>
+                        "  sandbox_unavailable (sandbox controller failed)",
+                    _ => "",
+                }
             )
         };
         match command {

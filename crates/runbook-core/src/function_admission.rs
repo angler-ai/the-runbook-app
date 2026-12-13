@@ -326,10 +326,45 @@ pub enum DraftTestUpdate {
     Finish(DraftTestClaim, serde_json::Value),
 }
 
+/// Runner failure codes safe to retain in a draft result. These include startup
+/// errors that cannot be emitted by the function's process protocol.
+pub fn known_test_failure(code: &str) -> bool {
+    matches!(
+        code,
+        "transient"
+            | "timeout"
+            | "invalid_output"
+            | "invalid_input"
+            | "execution_failed"
+            | "blocked"
+            | "artifact_digest_mismatch"
+            | "capability_mismatch"
+            | "policy_denied"
+            | "process_exit"
+            | "output_limit"
+            | "redaction_failed"
+            | "environment_unavailable"
+            | "environment_retired"
+            | "runtime_mismatch"
+            | "quota_exhausted"
+            | "connection_unavailable"
+            | "sandbox_unavailable"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use runbook_model::{RunnerGroupView, RunnerInstallStatus, function::FunctionRunnerCapability};
+
+    #[test]
+    fn draft_failures_distinguish_connection_and_sandbox_errors() {
+        assert!(known_test_failure("connection_unavailable"));
+        assert!(known_test_failure("sandbox_unavailable"));
+        assert!(!known_test_failure(
+            "connection_unavailable: arbitrary response"
+        ));
+    }
 
     fn fixture() -> (RunnerStatusView, ProjectId, FunctionEnvironmentRelease) {
         let project: ProjectId = format!("prj_{:026}", 1).parse().unwrap();
