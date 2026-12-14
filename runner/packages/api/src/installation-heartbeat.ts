@@ -1,6 +1,8 @@
 import { FUNCTION_PROTOCOL, record, validEnvironmentPin, type FunctionRunnerCapability } from '@runbook/runner-shared/contracts/function';
 import type pg from 'pg';
-import { functionBindingsForProject } from './resources/gateway.ts';
+import { functionCatalog } from './resources/function-environments.ts';
+import type { components } from '@runbook/runner-shared/core-client';
+import { FunctionBindingLimit, functionBindingsForProject } from './resources/gateway.ts';
 import type { RunnerEntry } from '@runbook/runner-shared/config';
 import { DECISION_CONTRACT, DECISION_CONTRACT_HEADER } from '@runbook/runner-shared/contracts/core';
 import { RUNNER_VERSION } from '@runbook/runner-shared/version';
@@ -16,8 +18,9 @@ export interface RunnerState {
 /** A reported state counts for this long; after that the runner is offline. */
 export const RUNNER_STATE_TTL_MS = 90_000;
 
-/** The latest state each self-reporting runner posted to this runner-api. */
+/** Worker observations and self-reports local to this runner-api. */
 export class RunnerStates {
+  readonly jsonBodyAuth = new Map<string, boolean>();
   private readonly states = new Map<string, RunnerState & { at: number }>();
 
   report(runnerId: string, state: RunnerState, now = Date.now()): void {
@@ -45,6 +48,8 @@ interface HeartbeatOptions {
   vaultUrl?: string;
   fetch?: typeof fetch;
   now?: () => number;
+  onLimit?: (runner: string, code: components['schemas']['FunctionProbeError']) => void;
+  onDegraded?: (runner: string) => void;
 }
 
 async function runnerFunctionBindings(
@@ -54,18 +59,61 @@ async function runnerFunctionBindings(
     `SELECT g.group_id, g.projects FROM groups g JOIN runners r ON r.group_id=g.group_id
      WHERE r.runner_id=$1 AND g.kind='native'`, [runnerId]);
   const bindings: NonNullable<FunctionRunnerCapability['bindings']> = Object.create(null);
-  if (!group) return bindings;
-  for (let offset = 0; offset < group.projects.length && Object.keys(bindings).length < 100; offset += 8) {
-    const batch = await Promise.allSettled(group.projects.slice(offset, offset + 8).map(async (project) =>
-      [project, await functionBindingsForProject(pool, orgId, group.group_id, project, bodyAuth)] as const));
-    for (const result of batch) {
-      if (result.status !== 'fulfilled') continue;
-      const [project, entries] = result.value;
+  if (!group) throw new Error('runner directory unavailable');
+  for (let offset = 0; offset < group.projects.length; offset += 8) {
+    const batch = await Promise.all(group.projects.slice(offset, offset + 8).map(async (project) =>
+      [project, await functionBindingsForProject(pool, orgId, group.group_id, project, bodyAuth, true)] as const));
+    for (const [project, entries] of batch) {
       const count = Object.keys(entries).length;
-      if (count > 0 && count <= 100 && Object.keys(bindings).length < 100) bindings[project] = entries;
+      if (!count) continue;
+      if (count > 100) throw new FunctionBindingLimit('bindings_100');
+      if (Object.keys(bindings).length >= 100) throw new FunctionBindingLimit('projects_100');
+      bindings[project] = entries;
     }
   }
   return bindings;
+}
+
+async function functionObservation(options: HeartbeatOptions, id: string, probe: FunctionRunnerCapability | undefined, invocationsDisabled = false) {
+  const limits: Partial<components['schemas']['FunctionRestrictions']> = {};
+  if (invocationsDisabled) limits.withdraw_invocations = true;
+  const directory = options.functionDirectory;
+  if (probe) {
+    if (invocationsDisabled) delete probe.invocation_protocol_version;
+    limits.environments = probe.environments;
+    limits.withdraw_invocations = probe.invocation_protocol_version !== 1;
+  } else if (directory) {
+    // The local registry is independent of sandbox, gateway and vault health.
+    // A failed registry read conveys no information about removals.
+    const catalog = await functionCatalog(directory.pool, directory.orgId).catch(() => undefined);
+    if (catalog) limits.environments = catalog.slice(0, 128).filter((item) => item.status !== 'retired').map((item) => item.pin);
+  }
+  try {
+    // Including body-auth credentials can make a previously unique name
+    // ambiguous. Until this worker has been probed, omit the binding filter.
+    if (probe) options.states.jsonBodyAuth.set(id, probe.json_body_auth === true);
+    const bodyAuth = options.states.jsonBodyAuth.get(id);
+    const bindings = directory && bodyAuth !== undefined && (!probe || probe.environments.length)
+      ? await runnerFunctionBindings(directory, id, bodyAuth) : undefined;
+    if (probe) {
+      delete probe.json_body_auth;
+      delete probe.bindings;
+      if (bindings) probe.bindings = bindings;
+      if (Buffer.byteLength(JSON.stringify(probe)) > 256 * 1024) throw new FunctionBindingLimit('capability_256_kib');
+      return { functions: probe };
+    }
+    if (bindings) limits.bindings = Object.fromEntries(Object.entries(bindings).map(([project, entries]) =>
+      [project, Object.fromEntries(Object.entries(entries).map(([name, binding]) => [name, binding.pin]))]));
+    if (Buffer.byteLength(JSON.stringify(limits)) > 256 * 1024) throw new FunctionBindingLimit('capability_256_kib');
+  } catch (error) {
+    if (error instanceof FunctionBindingLimit) {
+      options.onLimit?.(id, error.code);
+      return { function_error: error.code, function_restrictions: { withdrawn: true } };
+    }
+    // A failed binding read leaves the previous bindings to age out.
+  }
+  options.onDegraded?.(id);
+  return Object.keys(limits).length ? { function_restrictions: limits } : {};
 }
 
 /**
@@ -100,9 +148,19 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
     // A response from the worker's private HTTP server establishes that it
     // is listening without invoking the privileged wake route.
     const workerHealth = await fetcher(runner.worker_url!, { signal: AbortSignal.timeout(5000), redirect: 'error' })
-      .then(async (response) => { await response.body?.cancel(); return response.headers; }, () => undefined);
-    const ready = Boolean(workerHealth);
-    const supportsDecisions = ready && options.gatewayUrl && options.vaultUrl &&
+      .then(async (response) => {
+        await response.body?.cancel();
+        // Legacy workers return 404 here. An intermediary timeout or rate
+        // limit is inconclusive about the worker's protocol support.
+        return response.ok || response.status === 404 ? response.headers : undefined;
+      }).catch(() => undefined);
+    if (!workerHealth) {
+      // Core knows when any replica last reached this worker. Report the
+      // miss and independent withdrawals without refreshing that timestamp.
+      const observation = await functionObservation(options, runner.id, undefined);
+      return { id: runner.id, status: 'unobserved', capacity: runner.capacity, running, version, ...observation };
+    }
+    const supportsDecisions = options.gatewayUrl && options.vaultUrl &&
       (await Promise.all([runner.worker_url!, options.gatewayUrl, options.vaultUrl].map(async (url) => {
         try {
           const response = await fetcher(`${url}/health/decision`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
@@ -112,7 +170,8 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
           return false;
         }
       }))).every(Boolean);
-    const functions = workerHealth?.get('runbook-function-protocol') === String(FUNCTION_PROTOCOL) && await fetcher(`${runner.worker_url!}/health/function`, {
+    const supported = workerHealth.get('runbook-function-protocol') === String(FUNCTION_PROTOCOL);
+    const functions = supported ? await fetcher(`${runner.worker_url!}/health/function`, {
       signal: AbortSignal.timeout(5000), redirect: 'error',
     }).then(async (response) => {
       if (!response.ok) { await response.body?.cancel(); return undefined; }
@@ -120,21 +179,11 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
       if (!record(payload) || payload.protocol_version !== FUNCTION_PROTOCOL || !Array.isArray(payload.environments) ||
           !payload.environments.every(validEnvironmentPin) || !Array.isArray(payload.catalog)) return undefined;
       return payload as unknown as FunctionRunnerCapability;
-    }).catch(() => undefined);
-    const bodyAuth = Boolean(functions && functions.json_body_auth === true);
-    if (functions) {
-      delete functions.bindings;
-      // Only the worker-to-vault capability probe is trusted for selecting
-      // binding projections. Core receives the bindings, not this local flag.
-      delete functions.json_body_auth;
-    }
-    if (functions && functions.environments.length && options.functionDirectory) {
-      functions.bindings = await runnerFunctionBindings(options.functionDirectory, runner.id, bodyAuth).catch(() => ({}));
-      // Keep the complete advertisement inside the core's capability limit.
-      if (Buffer.byteLength(JSON.stringify(functions)) > 256 * 1024) delete functions.bindings;
-    }
-    return { id: runner.id, status: ready ? 'ready' : 'offline', capacity: runner.capacity, running, version,
-      ...(functions && { functions }),
+    }).catch(() => undefined) : undefined;
+    const observation = supported ? await functionObservation(options, runner.id, functions,
+      workerHealth.get('runbook-function-invocations') === 'disabled')
+      : { function_restrictions: { withdrawn: true } };
+    return { id: runner.id, status: 'ready', capacity: runner.capacity, running, version, ...observation,
       ...(supportsDecisions && { decision_contract: DECISION_CONTRACT }) };
   }));
   const response = await fetcher(`${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}/heartbeat`, {

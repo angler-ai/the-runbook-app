@@ -122,7 +122,7 @@ variable "sql_maintenance_window_update_track" {
 
 variable "image" {
   type        = string
-  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.3.1)."
+  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.3.2)."
 
   validation {
     condition     = can(regex("(:(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$", var.image))
@@ -721,8 +721,23 @@ variable "runner_function_images" {
   default     = "[]"
 
   validation {
-    condition     = can(tolist(jsondecode(var.runner_function_images)))
-    error_message = "Supply the function runtime catalog as JSON."
+    # Decoded arrays are tuples. Converting to a list forces all entries
+    # to have the same type, including optional deprecation metadata.
+    condition = try(
+      startswith(trimspace(var.runner_function_images), "[") &&
+      length(jsondecode(var.runner_function_images)) <= 64 &&
+      alltrue([for entry in jsondecode(var.runner_function_images) :
+        can(regex("^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$", entry.image)) &&
+        endswith(entry.image, "@${entry.pin.image_digest}") &&
+        startswith(entry.pin.environment_id, "builtin:") &&
+        entry.pin.environment_version >= 1 && entry.pin.environment_version == floor(entry.pin.environment_version) &&
+        entry.pin.profile == entry.name && entry.runtime.profile == entry.pin.profile &&
+        entry.runtime.release == entry.pin.release && startswith(entry.runtime.interpreter_path, "/") &&
+        contains(["available", "deprecated", "retired"], entry.status)
+      ]),
+      false
+    )
+    error_message = "Supply the function runtime catalog as a JSON array of at most 64 entries with a digest-pinned image, matching Environment pin and runtime, name and status."
   }
 }
 
@@ -822,4 +837,34 @@ variable "log_exclusions_enabled" {
   description = "Exclude Runbook container debug and health-check logs from the project's default log bucket."
   type        = bool
   default     = false
+}
+
+variable "sandbox_priority_class" {
+  type        = string
+  default     = null
+  description = "Existing PriorityClass to pin for sandboxes, even with control_plane_priority set to zero."
+  validation {
+    condition     = var.sandbox_priority_class == null ? true : length(var.sandbox_priority_class) <= 253 && can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.sandbox_priority_class))
+    error_message = "Use a valid Kubernetes PriorityClass name."
+  }
+}
+
+variable "control_plane_preemption_policy" {
+  type        = string
+  default     = "Never"
+  description = "Allow core and runner pods to evict lower-priority pods only on dedicated clusters."
+  validation {
+    condition     = contains(["Never", "PreemptLowerPriority"], var.control_plane_preemption_policy)
+    error_message = "Use Never or PreemptLowerPriority."
+  }
+}
+
+variable "control_plane_priority" {
+  type        = number
+  default     = 10000
+  description = "Priority of core and runner Deployments above default-priority sandboxes. Zero disables creation and assignment of the cluster-scoped class."
+  validation {
+    condition     = var.control_plane_priority >= 0 && var.control_plane_priority <= 1000000000 && floor(var.control_plane_priority) == var.control_plane_priority
+    error_message = "Choose a whole priority from 0 through 1000000000."
+  }
 }

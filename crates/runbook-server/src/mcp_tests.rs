@@ -1,7 +1,6 @@
 //! MCP1 review: the worker-only step lookup, which no outside request can
 //! reach, so it is tested here against an owned PostgreSQL database.
-#[path = "../../runbook-store-postgres/tests/support/database.rs"]
-mod database;
+use crate::test_database as database;
 
 use crate::http::{Worker, router};
 use axum::{

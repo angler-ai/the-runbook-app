@@ -472,6 +472,7 @@ pub(crate) async fn verify_function_worker(
     scope: &TenantScope,
     pin: &runbook_model::function::FunctionExecutionPin,
     worker: &runbook_model::RunnerId,
+    claim_heartbeat: Option<i64>,
 ) -> Result<(), StoreError> {
     lock_project_catalog(c, scope).await?;
     let live = policy(c, scope).await?;
@@ -487,9 +488,12 @@ pub(crate) async fn verify_function_worker(
     }
     lock_function_runner(c, scope).await?;
     let now_ms = now(c).await?;
-    let registry = crate::runners::registry_status(c, &scope.org_id, now_ms)
+    let mut registry = crate::runners::registry_status(c, &scope.org_id, now_ms)
         .await
         .map_err(|_| StoreError::Backend("runner.unavailable"))?;
+    if let Some(at) = claim_heartbeat {
+        runbook_core::function_admission::count_claim_heartbeat(&mut registry, worker, at, now_ms);
+    }
     runbook_core::function_admission::check_worker(
         &registry,
         &scope.project_id,

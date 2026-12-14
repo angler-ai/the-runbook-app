@@ -31,6 +31,7 @@ export async function main(): Promise<void> {
   const { backend, localDigest } = mode === 'kubernetes'
     ? { localDigest: undefined, backend: new KubernetesSandboxBackend(KubernetesApi.inCluster(process.env.RUNNER_SANDBOX_NAMESPACE ?? 'runbook-sandboxes'),
       image, undefined, {
+        priorityClassName: process.env.RUNNER_SANDBOX_PRIORITY_CLASS,
         runtimeClassName: process.env.RUNNER_SANDBOX_RUNTIME_CLASS,
         namePrefix: process.env.RUNNER_SANDBOX_NAME_PREFIX,
         serviceAccountName: process.env.RUNNER_SANDBOX_SERVICE_ACCOUNT,

@@ -11,6 +11,26 @@ Terraform module to provision and run [The Runbook](https://github.com/angler-ai
 
 ---
 
+## Pod scheduling
+
+Core and runner Deployments use priority 10000 (`control_plane_priority`).
+The default policy `Never` lets pods wait for capacity without evicting other
+workloads. On dedicated clusters, set `control_plane_preemption_policy` to
+`PreemptLowerPriority` to allow eviction. Higher priority reduces the risk
+of system-critical preemption but cannot prevent it. Check `kubectl get
+priorityclass` for a global default at or above the configured value, which
+eliminates the advantage over default-priority workloads.
+
+Sandbox pods use a priority-0 class with `PreemptLowerPriority` so they can
+evict negative-priority spare-capacity pods. To use an existing class instead,
+set `sandbox_priority_class` to its name. Choose a class below
+the control plane priority. Setting control plane priority to 0 skips creation
+of both classes. If the cluster has a global default, specify an existing
+sandbox class even with this opt-out. Admission requires the exact class
+selected by sandbox-ctl and otherwise rejects any stamped class. Upgrade
+sandbox-ctl and the admission policy together.
+Changing priority or policy rolls Deployments. Allow downtime for singletons.
+
 ## Upgrading the GKE module
 
 ### Upgrade from 0.2.3 or earlier
@@ -311,7 +331,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.3.1"
+image              = "ghcr.io/angler-ai/runbook:0.3.2"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -392,7 +412,7 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}
-          image: ghcr.io/angler-ai/runbook:0.3.1
+          image: ghcr.io/angler-ai/runbook:0.3.2
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -441,7 +461,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.3.1"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.3.2"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -514,7 +534,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.3.1`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.3.2`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:

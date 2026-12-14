@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { createJsonServer } from '@runbook/runner-shared/http';
+import { createLogger } from '@runbook/runner-shared/log';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
 
 import { expect, it, vi } from 'vitest';
@@ -9,14 +12,14 @@ import { RunnerStates, sendInstallationHeartbeat } from '../src/installation-hea
 const NATIVE: RunnerEntry = { id: 'runner_test', group_id: 'rg_native', kind: 'native', worker_url: 'http://worker', capacity: 2 };
 const ANTHROPIC: RunnerEntry = { id: 'rn_anthropic', group_id: 'rg_anthropic', kind: 'anthropic', capacity: 20 };
 
-it('reports installed runner capacity and leases, marking an unreachable worker offline', async () => {
+it('reports installed runner capacity and leases, tolerating one failed worker probe', async () => {
   const query = vi.fn().mockResolvedValue({ rows: [{ runner_id: 'runner_test', running: 1 }] });
   const fetcher = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockRejectedValueOnce(new Error('worker unreachable'))
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
-  for (const status of ['ready', 'offline']) {
+  for (const status of ['ready', 'unobserved']) {
     await sendInstallationHeartbeat({
       coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', runners: [NATIVE], states: new RunnerStates(),
       pool: { query } as unknown as pg.Pool, fetch: fetcher,
@@ -26,7 +29,8 @@ it('reports installed runner capacity and leases, marking an unreachable worker 
         method: 'POST',
         headers: expect.objectContaining({ authorization: 'Bearer test-token' }),
         body: JSON.stringify({ version: RUNNER_VERSION,
-          runners: [{ id: 'runner_test', status, capacity: 2, running: 1, version: RUNNER_VERSION }] }),
+          runners: [{ id: 'runner_test', status, capacity: 2, running: 1, version: RUNNER_VERSION,
+            ...(status === 'ready' && { function_restrictions: { withdrawn: true } }) }] }),
       }));
   }
   expect(query).toHaveBeenCalledWith(expect.objectContaining({ values: [['runner_test']] }));
@@ -48,12 +52,12 @@ it('heartbeats_every_configured_runner', async () => {
   const version = RUNNER_VERSION;
   // Before the coordinator reports, its runner is offline at its configured capacity.
   expect((await beat(1_000)).runners).toEqual([
-    { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version },
+    { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version, function_restrictions: { withdrawn: true } },
     { id: 'rn_anthropic', status: 'offline', capacity: 20, running: 3, version },
   ]);
   states.report('rn_anthropic', { status: 'ready', running: 4, capacity: 16, decision_contract: 1 }, 2_000);
   expect((await beat(3_000)).runners).toEqual([
-    { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version },
+    { id: 'runner_test', status: 'ready', capacity: 2, running: 1, version, function_restrictions: { withdrawn: true } },
     { id: 'rn_anthropic', status: 'ready', running: 4, capacity: 16, decision_contract: 1, version },
   ]);
   // A state the coordinator stopped refreshing expires.
@@ -91,7 +95,7 @@ it.each([undefined, 'worker', 'gateway', 'vault'])('advertises native decisions 
   });
   const { runners } = JSON.parse(fetcher.mock.lastCall?.[1]?.body as string);
   expect(runners).toEqual([
-    { id: NATIVE.id, status: 'ready', capacity: 2, running: 0, version: RUNNER_VERSION,
+    { id: NATIVE.id, status: 'ready', capacity: 2, running: 0, version: RUNNER_VERSION, function_restrictions: { withdrawn: true },
       ...(unavailable === undefined && { decision_contract: 1 }) },
     { id: ANTHROPIC.id, status: 'ready', capacity: 20, running: 0, version: RUNNER_VERSION, decision_contract: 1 },
   ]);
@@ -120,28 +124,149 @@ it.skipIf(!hasTestDatabase)('advertises live function bindings for each allowed 
     await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,binding,binding_hash,label,sharing,delivery,status)
       VALUES ('credential','org','lookup','secret',$1,decode(repeat('a',64),'hex'),'read',
         '{"projects":["p"]}','["proxy"]','active')`, [binding]);
+    // Without JSON body auth the second lookup credential is ineligible.
+    const body = { ...binding, auth_placement: { type: 'json_body' } };
+    await db.admin().query(`INSERT INTO credentials(id,org_id,scope,project_id,name,type,binding,binding_hash,label,sharing,delivery,status)
+      VALUES ('body','org','project','p','lookup','secret',$1,decode(repeat('b',64),'hex'),'read',
+        '{"projects":["p"]}','["proxy"]','active')`, [body]);
+    let probing = true;
+    let reachable = true;
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
+      if (url.hostname === 'worker' && !reachable) throw new Error('timeout');
       if (url.pathname === '/health/function') {
+        if (!probing) return new Response(null, { status: 503 });
         return Response.json({ protocol_version: 1, environments: [environment], catalog: [] });
       }
       return new Response(null, { status: 204, headers: { 'runbook-function-protocol': '1' } });
     });
-    const beat = async () => {
+    const states = new RunnerStates();
+    const beat = async (observations = states) => {
       await sendInstallationHeartbeat({
         coreUrl: 'http://core', installId: 'ri_test', token: 'test-token',
-        runners: [NATIVE], states: new RunnerStates(), pool, fetch: fetcher,
+        runners: [NATIVE], states: observations, pool, fetch: fetcher,
         functionDirectory: { pool, orgId: 'org' },
       });
-      return JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0].functions.bindings;
+      return JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0];
     };
-    expect(await beat()).toEqual({ p: { lookup: {
+    expect((await beat()).functions.bindings).toEqual({ p: { lookup: {
       pin: { connection_id: 'credential', fingerprint: 'a'.repeat(64), privilege: 'read', permits_mutation: false },
       rules: binding,
     } } });
+    probing = false;
+    expect((await beat()).function_restrictions.bindings.p.lookup.connection_id).toBe('credential');
+    await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,binding,binding_hash,label,sharing,delivery,status)
+      SELECT 'body-' || n,'org','extra-' || n,'secret',$1,decode(repeat('c',64),'hex'),'read',
+        '{"projects":["p"]}','["proxy"]','active' FROM generate_series(1,101) n`, [body]);
+    expect((await beat()).function_restrictions.bindings.p.lookup.connection_id).toBe('credential');
+    const cold = await beat(new RunnerStates());
+    expect(cold.function_error).toBeUndefined();
+    expect(cold.function_restrictions?.bindings).toBeUndefined();
     await db.admin().query("UPDATE credentials SET status='revoked' WHERE id='credential'");
-    expect(await beat()).toEqual({});
+    expect((await beat()).function_restrictions.bindings).toEqual({});
+    reachable = false;
+    expect(await beat()).toMatchObject({ status: 'unobserved', function_restrictions: { bindings: {} } });
+    expect(await beat()).toMatchObject({ status: 'unobserved' });
+    reachable = true;
+    probing = true;
+    expect((await beat()).functions.bindings).toEqual({});
   } finally {
     await db.drop();
+  }
+});
+
+it('omits unprobed functions on restart and after one failed worker or binding probe', async () => {
+  const query = vi.fn().mockResolvedValue({ rows: [] });
+  const onDegraded = vi.fn();
+  const environment = { environment_id: 'builtin:node@26', environment_version: 1, profile: 'node@26',
+    release: '26.8.1', image_digest: 'sha256:' + 'b'.repeat(64) };
+  const functions = { protocol_version: 1, environments: [environment], catalog: [] };
+  const states = new RunnerStates();
+  for (const failure of ['restart', 'none', 'probe', 'bindings', 'none']) {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/health/function') return failure === 'none' || failure === 'bindings'
+        ? Response.json(functions) : new Response(null, { status: 503 });
+      return new Response(null, { status: 204, headers: { 'runbook-function-protocol': '1' } });
+    });
+    const directory = vi.fn().mockResolvedValueOnce({ rows: [{ group_id: 'rg_native', projects: ['p'] }] });
+    if (failure === 'bindings') directory.mockRejectedValueOnce(new Error('failed lookup'));
+    else directory.mockResolvedValue({ rows: [] });
+    const options = { coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', states, runners: [NATIVE],
+      pool: { query } as unknown as pg.Pool, fetch: fetcher, onDegraded,
+      functionDirectory: { pool: { query: directory } as unknown as pg.Pool, orgId: 'org' } };
+    await sendInstallationHeartbeat(options);
+    const entry = JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0];
+    if (failure === 'none') expect(entry.functions).toEqual({ ...functions, bindings: {} });
+    else expect(entry.functions).toBeUndefined();
+  }
+  expect(onDegraded).toHaveBeenCalledTimes(3);
+});
+
+it('defers repeated worker failures to the core, and withdraws an unsupported protocol immediately', async () => {
+  const states = new RunnerStates();
+  const query = vi.fn().mockResolvedValue({ rows: [] });
+  const beat = async (reachable: boolean, status = 204) => {
+    const fetcher = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).startsWith('http://worker')) {
+        if (!reachable) throw new Error('timeout');
+        return new Response(null, { status });
+      }
+      return new Response(null, { status: 204 });
+    });
+    await sendInstallationHeartbeat({ coreUrl: 'http://core', installId: 'ri_test', token: 'token',
+      runners: [NATIVE], states, pool: { query } as unknown as pg.Pool, fetch: fetcher });
+    return JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0];
+  };
+  expect(await beat(false)).toMatchObject({ status: 'unobserved' });
+  expect(await beat(false)).toMatchObject({ status: 'unobserved' });
+  expect(await beat(true)).toMatchObject({ status: 'ready', function_restrictions: { withdrawn: true } });
+  expect(await beat(true, 429)).toMatchObject({ status: 'unobserved' });
+});
+
+it.each([
+  [101, 1, 0, 'projects_100'],
+  [1, 101, 0, 'bindings_100'],
+  [1, 1, 256 * 1024, 'capability_256_kib'],
+] as const)('identifies a function limit (%i projects, %i bindings, %i extra bytes)', async (projects, count, bytes, code) => {
+  const onLimit = vi.fn();
+  const rows = Array.from({ length: count }, (_, i) => ({
+    id: 'id' + i, name: 'binding' + i, label: 'read', fingerprint: 'a'.repeat(64),
+    binding: { hosts: ['example.test'], request_policy: { version: 1, max_requests: 1,
+      routes: [{ id: 'lookup', method: 'GET', path: '/lookup', effect: 'read' }] } },
+  }));
+  const directory = vi.fn().mockResolvedValueOnce({ rows: [{ group_id: 'rg_native',
+    projects: Array.from({ length: projects }, (_, i) => 'p' + i) }] }).mockResolvedValue({ rows });
+  const fetcher = vi.fn<typeof fetch>(async (input) => new URL(String(input)).pathname === '/health/function'
+    ? Response.json({ protocol_version: 1, environments: [{ environment_id: 'builtin:node@26', environment_version: 1,
+      profile: 'node@26', release: '26.8.1', image_digest: 'sha256:' + 'b'.repeat(64) }], catalog: [], padding: 'x'.repeat(bytes) })
+    : new Response(null, { status: 204, headers: { 'runbook-function-protocol': '1' } }));
+  await sendInstallationHeartbeat({ coreUrl: 'http://core', installId: 'ri_test', token: 'token', states: new RunnerStates(),
+    runners: [NATIVE], pool: { query: vi.fn().mockResolvedValue({ rows: [] }) } as unknown as pg.Pool,
+    functionDirectory: { pool: { query: directory } as unknown as pg.Pool, orgId: 'org' }, fetch: fetcher, onLimit });
+  expect(onLimit).toHaveBeenCalledWith('runner_test', code);
+  const entry = JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0];
+  expect(entry.function_error).toBe(code);
+  expect(entry.functions).toBeUndefined();
+});
+
+it('withdraws disabled invocation support even while the sandbox probe fails', async () => {
+  const worker = createJsonServer({ log: createLogger('worker'), routes: [], inboundTokens: {},
+    invocationSupport: false, functionCapabilities: async () => { throw new Error('sandbox unavailable'); } });
+  worker.listen(0, '127.0.0.1');
+  await once(worker, 'listening');
+  try {
+    const address = worker.address();
+    if (!address || typeof address === 'string') throw new Error('missing worker address');
+    const worker_url = 'http://127.0.0.1:' + address.port;
+    const fetcher = vi.fn<typeof fetch>((url, options) => String(url).startsWith(worker_url)
+      ? fetch(url, options) : Promise.resolve(new Response(null, { status: 204 })));
+    await sendInstallationHeartbeat({ coreUrl: 'http://core', installId: 'ri_test', token: 'token',
+      runners: [{ ...NATIVE, worker_url }], states: new RunnerStates(),
+      pool: { query: async () => ({ rows: [] }) } as unknown as pg.Pool, fetch: fetcher });
+    expect(JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0])
+      .toMatchObject({ status: 'ready', function_restrictions: { withdraw_invocations: true } });
+  } finally {
+    worker.close();
   }
 });

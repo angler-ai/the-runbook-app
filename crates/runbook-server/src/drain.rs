@@ -666,6 +666,14 @@ impl Drainer {
                     Err(_) => stats.delivery_errors += 1,
                 }
             }
+            let quarantined = self.webhooks.take_quarantined();
+            if quarantined > 0 {
+                stats.delivery_failures += quarantined;
+                crate::log::error(
+                    "runbook-webhooks",
+                    "delivery failed after five expired leases",
+                );
+            }
             // Delivery-log retention, one bounded batch per tenant per round.
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 registries.entry(scope.org_id.clone())
@@ -736,10 +744,126 @@ pub const DELIVERY_ROUND: DeliverySettings = DeliverySettings {
     lease_ms: 60_000,
 };
 
+// Restart with a fresh thread, executor and store handles. Durable work
+// leases survive a panic and can be reclaimed after expiration.
+fn supervise(
+    name: &'static str,
+    degraded: &AtomicBool,
+    mut run: impl FnMut() + Send,
+    mut backoff: impl FnMut(Duration) -> bool,
+) {
+    use std::time::Instant;
+    let mut delay = 1;
+    loop {
+        let started = Instant::now();
+        let finished = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn_scoped(scope, &mut run)
+                .is_ok_and(|worker| worker.join().is_ok())
+        });
+        if finished {
+            return;
+        }
+        degraded.store(true, Ordering::Release);
+        if started.elapsed() >= Duration::from_secs(300) {
+            delay = 1;
+        }
+        crate::log::error(name, "background worker failed, restarting after backoff");
+        if !backoff(Duration::from_secs(delay)) {
+            return;
+        }
+        delay = (delay * 2).min(60);
+    }
+}
+
+#[test]
+fn worker_recovers_on_a_new_thread_after_backoff() {
+    let degraded = AtomicBool::new(false);
+    let mut attempts = vec![];
+    let mut delays = vec![];
+    supervise(
+        "test-drain",
+        &degraded,
+        || {
+            attempts.push(std::thread::current().id());
+            if attempts.len() <= 2 {
+                panic!("test panic");
+            }
+            assert!(degraded.load(Ordering::Acquire));
+            degraded.store(false, Ordering::Release);
+        },
+        |delay| {
+            assert!(degraded.load(Ordering::Acquire));
+            delays.push(delay.as_secs());
+            true
+        },
+    );
+    assert_eq!(attempts.len(), 3);
+    assert_ne!(attempts[0], attempts[1]);
+    assert_eq!(delays, [1, 2]);
+    assert!(!degraded.load(Ordering::Acquire));
+}
+
+#[test]
+fn persistent_panics_keep_restarting_at_capped_backoff() {
+    let mut delays = Vec::new();
+    supervise(
+        "test-drain",
+        &AtomicBool::new(false),
+        || panic!("test panic"),
+        |delay| {
+            delays.push(delay.as_secs());
+            delays.len() < 9
+        },
+    );
+    assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+}
+
+#[cfg(test)]
+use crate::test_database as database;
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn drain_worker_clears_failure_after_restart_and_successful_pass() {
+    use futures_util::FutureExt;
+    let mut db = database::TestDatabase::create_from_env().await.unwrap();
+    let result = std::panic::AssertUnwindSafe(async {
+        crate::bootstrap::migrate(db.config()).await.unwrap();
+        let config =
+            ServerConfig::new(db.config().clone(), "http://127.0.0.1:8080", "127.0.0.1:0").unwrap();
+        let worker = DrainWorker::spawn(
+            "test-drain",
+            config,
+            DrainSettings::default(),
+            Pass::PanicOnce,
+        )
+        .unwrap();
+        for expected in [true, false] {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while worker.degraded.load(Ordering::Acquire) != expected {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("worker did not reach degraded={expected}"));
+        }
+        assert!(
+            worker
+                .finish(std::time::Instant::now() + Duration::from_secs(3))
+                .await
+        );
+    })
+    .catch_unwind()
+    .await;
+    db.finish(result).await;
+}
+
 /// A drain loop on its own thread with a local executor (stores are not Send).
 pub struct DrainWorker {
     stop: Option<oneshot::Sender<()>>,
     stopping: Arc<AtomicBool>,
+    pub(crate) degraded: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl DrainWorker {
@@ -749,7 +873,7 @@ impl DrainWorker {
         Self::spawn("runbook-drain", config, settings, Pass::Drain)
     }
     fn spawn(
-        name: &str,
+        name: &'static str,
         config: ServerConfig,
         settings: DrainSettings,
         pass: Pass,
@@ -757,52 +881,96 @@ impl DrainWorker {
         let (stop, mut stopped) = oneshot::channel();
         let stopping = Arc::new(AtomicBool::new(false));
         let flag = stopping.clone();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| Error("drain.runtime"))?;
+        let degraded = Arc::new(AtomicBool::new(false));
+        let health = degraded.clone();
+        let build = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+        };
+        let mut initial = Some(build().map_err(|_| Error("drain.runtime"))?);
         let thread = std::thread::Builder::new()
-            .name(name.into())
+            .name(format!("{name}-supervisor"))
             .spawn(move || {
-                runtime.block_on(async move {
-                    let mut drainer = Drainer::new(config, settings).with_stop(flag);
-                    loop {
-                        let result = match pass {
-                            Pass::Drain => match drainer.drain_once().await {
-                                Ok(mut stats) => {
-                                    if let Ok(Some(archive)) = drainer.archive_if_due().await {
-                                        stats.archive = archive.archive;
-                                    }
-                                    if let Ok(Some(swept)) = drainer.sweep_if_due().await {
-                                        stats.blobs_swept = swept.blobs_swept;
-                                    }
-                                    if let Err(error) = drainer.schedule_if_due().await {
-                                        crate::log::warning("triggers", error.0);
-                                    }
-                                    Ok(stats)
+                supervise(
+                    name,
+                    &health,
+                    || {
+                        let runtime = initial
+                            .take()
+                            .unwrap_or_else(|| build().expect("restart drain runtime"));
+                        runtime.block_on(async {
+                            let mut drainer =
+                                Drainer::new(config.clone(), settings).with_stop(flag.clone());
+                            #[cfg(test)]
+                            let pass = if matches!(pass, Pass::PanicOnce)
+                                && health.load(Ordering::Acquire)
+                            {
+                                Pass::Drain
+                            } else {
+                                pass
+                            };
+                            loop {
+                                let result = match pass {
+                                    Pass::Drain => match drainer.drain_once().await {
+                                        Ok(mut stats) => {
+                                            if let Ok(Some(archive)) =
+                                                drainer.archive_if_due().await
+                                            {
+                                                stats.archive = archive.archive;
+                                            }
+                                            if let Ok(Some(swept)) = drainer.sweep_if_due().await {
+                                                stats.blobs_swept = swept.blobs_swept;
+                                            }
+                                            if let Err(error) = drainer.schedule_if_due().await {
+                                                crate::log::warning("triggers", error.0);
+                                            }
+                                            Ok(stats)
+                                        }
+                                        other => other,
+                                    },
+                                    Pass::Deliver => drainer.deliver_once().await,
+                                    #[cfg(test)]
+                                    Pass::PanicOnce => panic!("injected worker panic"),
+                                };
+                                if result.is_ok() {
+                                    health.store(false, Ordering::Release);
                                 }
-                                other => other,
-                            },
-                            Pass::Deliver => drainer.deliver_once().await,
-                        };
-                        let busy = matches!(result, Ok(stats) if stats.busy());
-                        if busy {
-                            if stopped.try_recv().is_ok() {
-                                return;
+                                let busy = matches!(result, Ok(stats) if stats.busy());
+                                if busy {
+                                    if stopped.try_recv().is_ok() {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                                tokio::select! {
+                                    _ = &mut stopped => return,
+                                    _ = tokio::time::sleep(settings.idle) => {}
+                                }
                             }
-                            continue;
+                        });
+                    },
+                    |delay| {
+                        // Joining the scoped worker can leave an unpark token.
+                        // Only shutdown should shorten the restart delay.
+                        let until = std::time::Instant::now() + delay;
+                        while !flag.load(Ordering::SeqCst) {
+                            let remaining =
+                                until.saturating_duration_since(std::time::Instant::now());
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            std::thread::park_timeout(remaining);
                         }
-                        tokio::select! {
-                            _ = &mut stopped => return,
-                            _ = tokio::time::sleep(settings.idle) => {}
-                        }
-                    }
-                });
+                        !flag.load(Ordering::SeqCst)
+                    },
+                )
             })
             .map_err(|_| Error("drain.worker"))?;
         Ok(Self {
             stop: Some(stop),
             stopping,
+            degraded,
             thread: Some(thread),
         })
     }
@@ -810,6 +978,9 @@ impl DrainWorker {
     /// not processed and the loop ends. Returns at once.
     pub fn begin_stop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -836,9 +1007,7 @@ impl DrainWorker {
 }
 impl Drop for DrainWorker {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.begin_stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -847,6 +1016,8 @@ impl Drop for DrainWorker {
 
 #[derive(Clone, Copy)]
 enum Pass {
+    #[cfg(test)]
+    PanicOnce,
     Drain,
     Deliver,
 }
@@ -854,6 +1025,9 @@ enum Pass {
 /// Webhook delivery on its own thread, separate from timers (C1, I2).
 pub struct DeliveryWorker(DrainWorker);
 impl DeliveryWorker {
+    pub(crate) fn degraded(&self) -> Arc<AtomicBool> {
+        self.0.degraded.clone()
+    }
     pub fn start(config: ServerConfig, settings: DrainSettings) -> Result<Self, Error> {
         DrainWorker::spawn("runbook-webhooks", config, settings, Pass::Deliver).map(Self)
     }

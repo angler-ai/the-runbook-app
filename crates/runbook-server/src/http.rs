@@ -83,6 +83,8 @@ pub struct Client {
     /// async lock makes the ping single-flight: probes arriving while one
     /// runs wait for it and reuse its answer.
     readiness: Arc<tokio::sync::Mutex<Option<(std::time::Instant, bool)>>>,
+    /// A crashing worker stays degraded until a new pass succeeds.
+    pub(crate) background_failures: Vec<Arc<std::sync::atomic::AtomicBool>>,
     /// HOST1: true once shutdown began: readiness answers 503 and open
     /// event streams end (clients resume elsewhere with Last-Event-ID).
     shutdown: watch::Receiver<bool>,
@@ -414,6 +416,7 @@ impl Worker {
                 image_slot,
                 upload_key,
                 pings,
+                background_failures: Vec::new(),
                 readiness: Arc::default(),
                 shutdown: shutdown_rx,
             },
@@ -475,7 +478,7 @@ async fn no_sniff(mut response: Response<Body>) -> Response<Body> {
 }
 /// HOST1: liveness, answered without the database.
 pub const LIVE_PATH: &str = "/health/live";
-/// HOST1: readiness: not shutting down, and the database answers.
+/// Ready while serving with a healthy database.
 pub const READY_PATH: &str = "/health/ready";
 
 /// A probe request: which one, and whether it is HEAD; `Err` for another
@@ -495,7 +498,7 @@ fn probe(method: &http::Method, path: &str) -> Option<Probe> {
 }
 
 /// HOST1 probes. Paths end in no `z` (Cloud Run reserves some that do), and
-/// the bodies name nothing but a status.
+/// the bodies expose only status and background worker health.
 async fn health(client: &Client, probe: Probe) -> Response<Body> {
     let Ok((ready, head)) = probe else {
         return encode(ApiResponse::error(
@@ -520,7 +523,16 @@ async fn health(client: &Client, probe: Probe) -> Response<Body> {
         .body(if head {
             Body::empty()
         } else {
-            Body::from(serde_json::json!({ "status": word }).to_string())
+            let mut detail = serde_json::json!({ "status": word });
+            if ready
+                && client
+                    .background_failures
+                    .iter()
+                    .any(|down| down.load(std::sync::atomic::Ordering::Acquire))
+            {
+                detail["background_workers"] = serde_json::json!("degraded");
+            }
+            Body::from(detail.to_string())
         })
         .expect("fixed health response")
 }
@@ -1476,6 +1488,41 @@ mod start_connect_tests {
     use super::connect_on_start;
     use runbook_store_postgres::DatabaseConfig;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn background_failure_is_visible_without_removing_ready_endpoints() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let database =
+            DatabaseConfig::from_values(Some("postgres://localhost/unused".into()), None).unwrap();
+        let config =
+            super::ServerConfig::new(database, "http://127.0.0.1:8080", "127.0.0.1:8080").unwrap();
+        let worker = super::Worker::start(config).unwrap();
+        let mut client = worker.client();
+        *client.readiness.lock().await = Some((Instant::now(), true));
+        let down = Arc::new(AtomicBool::new(true));
+        client.background_failures.push(down.clone());
+        assert_eq!(
+            super::health(&client, Ok((false, false))).await.status(),
+            200
+        );
+        let response = super::health(&client, Ok((true, false))).await;
+        assert_eq!(response.status(), 200);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["background_workers"],
+            "degraded"
+        );
+        down.store(false, Ordering::Release);
+        assert_eq!(
+            super::health(&client, Ok((true, false))).await.status(),
+            200
+        );
+    }
 
     fn free_port() -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

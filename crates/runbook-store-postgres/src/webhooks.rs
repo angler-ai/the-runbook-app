@@ -29,13 +29,19 @@ const NOW_MS: &str = "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)
 pub struct PostgresWebhooks {
     pool: Rc<Pool>,
     fail_completion: Rc<Cell<bool>>,
+    quarantined: Rc<Cell<usize>>,
 }
 impl PostgresWebhooks {
     pub fn new(config: DatabaseConfig) -> Self {
         Self {
             pool: Pool::new(config),
             fail_completion: Rc::default(),
+            quarantined: Rc::default(),
         }
+    }
+    /// Committed poison deliveries since the delivery worker last checked.
+    pub fn take_quarantined(&self) -> usize {
+        self.quarantined.take()
     }
     /// Test hook: the next completion fails before writing, as if the
     /// worker crashed after the receiver accepted.
@@ -218,6 +224,21 @@ async fn insert_delivery(
         }
     })
 }
+async fn insert_attempt(c: &Client, attempt: &AttemptRecord) -> Result<(), StoreError> {
+    c.execute(
+                "INSERT INTO runbook.webhook_attempt (delivery_id, number, at_ms, body) VALUES ($1, $2, $3, $4)",
+                &[
+                    &attempt.delivery_id.as_str(),
+                    &i32::try_from(attempt.number).map_err(|_| StoreError::InvalidBatch("webhooks.attempt_overflow"))?,
+                    &attempt.at_ms,
+                    &encode(attempt)?,
+                ],
+            )
+            .await
+            .map_err(db)?;
+    Ok(())
+}
+
 async fn attempts(c: &Client, id: &str) -> Result<Vec<AttemptRecord>, StoreError> {
     c.query(
         "SELECT body FROM runbook.webhook_attempt WHERE delivery_id = $1 ORDER BY number",
@@ -986,7 +1007,7 @@ impl WebhookStore for PostgresWebhooks {
         if lease_ms == 0 {
             return Err(StoreError::InvalidBatch("queue.invalid_lease"));
         }
-        self.transaction(async |c| {
+        let (leases, failed) = self.transaction(async |c| {
             let now = now_ms(c).await?;
             let deadline = now
                 .checked_add(i64::try_from(lease_ms).map_err(|_| StoreError::InvalidBatch("queue.lease_overflow"))?)
@@ -994,7 +1015,7 @@ impl WebhookStore for PostgresWebhooks {
             let (org, project) = tenant(scope);
             let rows = c
                 .query(
-                    "SELECT d.delivery_id, d.generation, d.body, e.body FROM runbook.webhook_delivery d \
+                    "SELECT d.delivery_id, d.generation, d.body, e.body, d.lease_deadline_at_ms FROM runbook.webhook_delivery d \
                      JOIN runbook.webhook_event e USING (org_id, project_id, event_id) \
                      WHERE d.org_id = $1 AND d.project_id = $2 AND d.state = 'pending' \
                      AND d.target_kind = 'url' AND d.next_attempt_at_ms <= $3 \
@@ -1006,27 +1027,55 @@ impl WebhookStore for PostgresWebhooks {
                 .await
                 .map_err(db)?;
             let mut out = vec![];
+            let mut failed = 0;
             for row in rows {
                 let id: &str = row.get(0);
                 let generation = uint(row.get(1))? + 1;
+                let mut delivery: DeliveryRecord = decode(row.get(2))?;
+                // A non-null deadline here means the previous owner never
+                // acknowledged the lease. Record it under the same row lock
+                // as the next claim, independently of normal HTTP retries.
+                if let Some(expired) = row.get::<_, Option<i64>>(4) {
+                    use runbook_model::AttemptOutcome;
+                    let history = attempts(c, id).await?;
+                    let poison = history.iter().rev().take_while(|a| a.error.as_deref() == Some("lease_expired")).count() >= 4;
+                    delivery.expired_leases += 1;
+                    delivery.attempts += 1;
+                    insert_attempt(c, &AttemptRecord {
+                        delivery_id: delivery.id.clone(), number: delivery.attempts, at_ms: expired,
+                        status: None, latency_ms: 0, snippet: None, error: Some("lease_expired".into()),
+                        outcome: if poison { AttemptOutcome::Failed } else { AttemptOutcome::Retry },
+                    }).await?;
+                    if poison {
+                        delivery.state = DeliveryState::Failed;
+                        delivery.next_attempt_at_ms = None;
+                        delivery.failure = Some("lease_expired".into());
+                        c.execute("UPDATE runbook.webhook_delivery SET state='failed', next_attempt_at_ms=NULL,
+                            lease_deadline_at_ms=NULL, body=$2 WHERE delivery_id=$1", &[&id,&encode(&delivery)?]).await.map_err(db)?;
+                        failed += 1;
+                        continue;
+                    }
+                }
                 c.execute(
-                    "UPDATE runbook.webhook_delivery SET generation = $2, lease_deadline_at_ms = $3 \
+                    "UPDATE runbook.webhook_delivery SET generation = $2, lease_deadline_at_ms = $3, body=$4 \
                      WHERE delivery_id = $1",
-                    &[&id, &int(generation)?, &deadline],
+                    &[&id, &int(generation)?, &deadline, &encode(&delivery)?],
                 )
                 .await
                 .map_err(db)?;
                 let event: EventRecord = decode(row.get(3))?;
                 out.push(DeliveryLease {
-                    delivery: decode(row.get(2))?,
+                    delivery,
                     generation,
                     claimed_at_ms: now,
                     body: event.body,
                 });
             }
-            Ok(out)
+            Ok((out, failed))
         })
-        .await
+        .await?;
+        self.quarantined.set(self.quarantined.get() + failed);
+        Ok(leases)
     }
     async fn complete_attempt(
         &self,
@@ -1082,21 +1131,16 @@ impl WebhookStore for PostgresWebhooks {
             c.execute(
                 "UPDATE runbook.webhook_delivery SET state = $2, next_attempt_at_ms = $3, \
                  lease_deadline_at_ms = NULL, body = $4 WHERE delivery_id = $1",
-                &[&id.as_str(), &label(&record.state)?, &record.next_attempt_at_ms, &encode(&record)?],
-            )
-            .await
-            .map_err(db)?;
-            c.execute(
-                "INSERT INTO runbook.webhook_attempt (delivery_id, number, at_ms, body) VALUES ($1, $2, $3, $4)",
                 &[
                     &id.as_str(),
-                    &i32::try_from(completion.attempt.number).map_err(|_| StoreError::InvalidBatch("webhooks.attempt_overflow"))?,
-                    &completion.attempt.at_ms,
-                    &encode(&completion.attempt)?,
+                    &label(&record.state)?,
+                    &record.next_attempt_at_ms,
+                    &encode(&record)?,
                 ],
             )
             .await
             .map_err(db)?;
+            insert_attempt(c, &completion.attempt).await?;
             if let Some(ok) = completion.health
                 && let Some(subscription) = subscription.as_mut()
             {

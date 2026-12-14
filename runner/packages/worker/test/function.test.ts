@@ -74,7 +74,8 @@ describe('function startup failures', () => {
     } as never, {
       sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner', group_id: 'group',
       function: { purpose: { kind: 'published' }, code_digest: sourceDigest(source),
-        deadline_ms: Date.now() + 10_000, execution: { connections: { reader: { connection_id: 'cred_reader' } } } },
+        deadline_ms: Date.now() + 10_000, execution: { environment: { environment_id: 'builtin:python', environment_version: 7 },
+          connections: { reader: { connection_id: 'cred_reader' } } } },
     } as never, {
       functionArtifact: async () => {
         if (failAt === 'artifact') throw error;
@@ -93,6 +94,13 @@ describe('function startup failures', () => {
       expect(result).toMatchObject({ status: 'failed', function: { failure: 'connection_unavailable' },
         summary: expect.stringContaining(`cred_reader (${code})`), logs: [expect.stringContaining(`cred_reader (${code})`)] });
     });
+
+  it('reports a removed built-in pin as a terminal failure before execution', async () => {
+    const { result, request } = await execute(new InternalError(403, undefined, 'sandbox.function_environment_retired'), 'sandbox-ctl');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ status: 'failed', function: { failure: 'environment_retired' },
+      summary: 'Function Environment builtin:python version 7 is no longer available.' });
+  });
 
   it('keeps vault outages and artifact errors retryable, apart from sandbox errors', async () => {
     const error = new Error('sensitive');

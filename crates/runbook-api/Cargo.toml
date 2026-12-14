@@ -22,8 +22,7 @@ yaml-rust2 = { version = "0.10", default-features = false }
 similar = { version = "3.2", default-features = false, features = ["text"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 
-[target.'cfg(unix)'.dependencies]
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 runbook-contract = { path = "../runbook-contract" }

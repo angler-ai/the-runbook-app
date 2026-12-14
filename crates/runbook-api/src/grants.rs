@@ -207,10 +207,32 @@ pub(crate) async fn step_operation<B: Backends>(
         return Ok((200, saved));
     }
     let target_function = runbook_core::grants::function_target(&work, &sr).is_some();
-    if target_function {
-        crate::function_runner::admission(backends, runner, &runner_id, &work, &sr).await?;
-    }
     let request = decode(op, sr.as_str(), r.body.clone(), &[]).map_err(api)?;
+    if target_function {
+        // An image disappearing after claim must not prevent the owner
+        // reporting that very failure. report() still fences the live
+        // claim, generation, worker, deadline and operation receipt.
+        let retired_report = matches!(&request, ActorRequest::Report(report)
+            if report.status == ReportStatus::Failed && r.body["function"]["failure"] == "environment_retired");
+        if let Err(problem) =
+            crate::function_runner::admission(backends, runner, &runner_id, &work, &sr).await
+        {
+            match problem {
+                (409, "spec.function_image_retired")
+                    if matches!(request, ActorRequest::Claim(_))
+                        && r.body["function_protocol_version"].as_u64() == Some(1) =>
+                {
+                    runbook_core::grants::fail_retired_function(work, &sr)
+                        .await
+                        .map_err(crate::function_runner::function_actor_error)?;
+                    return Err(problem);
+                }
+                (409, "spec.function_image_retired" | "spec.function_runner_unavailable")
+                    if retired_report && runner.kind == RunnerKind::Native => {}
+                _ => return Err(problem),
+            }
+        }
+    }
     match request {
         ActorRequest::Claim(claim) => {
             validate_declaration(
@@ -336,6 +358,72 @@ pub(crate) async fn issue<B: Backends>(
     runner: &RunnerPrincipal,
     params: &BTreeMap<String, String>,
 ) -> Result<(u16, Value), Error> {
+    // Reload the execution and revalidate the owner, policy and binding
+    // on every retry. Never return the token signed for a losing commit.
+    retry_release(
+        || issue_once(backends, r, runner, params),
+        || {
+            let mut byte = [0];
+            backends
+                .fill_random(&mut byte)
+                .map_err(|_| (503, "server.entropy"))?;
+            Ok(byte[0])
+        },
+    )
+    .await
+}
+
+async fn retry_release<T, F: Future<Output = Result<T, Error>>>(
+    mut attempt: impl FnMut() -> F,
+    mut jitter: impl FnMut() -> Result<u8, Error>,
+) -> Result<T, Error> {
+    // Spread competing releases across the next few revisions. Leave room
+    // within the vault HTTP timeout even when every attempt conflicts.
+    for retry in 0..11 {
+        match attempt().await {
+            Err((503, "grant.release_conflict")) => {
+                let base = 8_u64 << retry.min(4);
+                let millis = base + u64::from(jitter()?) * base / 256;
+                tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+            }
+            result => return result,
+        }
+    }
+    attempt().await
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn retry_parallel_release_but_preserve_claim_fences_and_bound_contention() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let conflict = Err((503, "grant.release_conflict"));
+    let moved = Err((409, "grant.claim_moved"));
+    for (results, expected, count) in [
+        (vec![conflict, conflict, conflict, Ok(2)], Ok(2), 4),
+        (vec![conflict, moved], moved, 2),
+        (vec![conflict; 12], conflict, 12),
+    ] {
+        let mut calls = 0;
+        let result = rt.block_on(retry_release(
+            || {
+                calls += 1;
+                std::future::ready(results[calls - 1])
+            },
+            || Ok(0),
+        ));
+        assert_eq!((result, calls), (expected, count));
+    }
+}
+
+async fn issue_once<B: Backends>(
+    backends: &B,
+    r: &Request,
+    runner: &RunnerPrincipal,
+    params: &BTreeMap<String, String>,
+) -> Result<(u16, Value), Error> {
     let request: GrantRequest = crate::runners::decode(r)?;
     if crate::function_runner::is_draft_step(&params["sr"]) {
         return crate::function_runner::draft_grant(backends, runner, &params["sr"], &request)
@@ -368,9 +456,8 @@ pub(crate) async fn issue<B: Backends>(
     if runbook_core::grants::function_target(&work, &sr).is_some() {
         return crate::function_runner::grant(
             backends,
-            r,
             runner,
-            &work,
+            work,
             &sr,
             &request,
             &keys,

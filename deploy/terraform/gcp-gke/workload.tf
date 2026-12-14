@@ -113,6 +113,7 @@ resource "kubernetes_deployment" "runbook" {
       }
 
       spec {
+        priority_class_name              = local.control_plane_class
         service_account_name             = kubernetes_service_account.runbook_ksa.metadata[0].name
         termination_grace_period_seconds = 45
         automount_service_account_token  = false

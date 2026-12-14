@@ -85,6 +85,7 @@ async fn eligible<B: Backends>(
     principal: &RunnerPrincipal,
     invocation: &FunctionInvocation,
     worker: &RunnerId,
+    live: Option<&InvocationClaim>,
 ) -> Result<(), Error> {
     if principal
         .runner_id
@@ -95,7 +96,7 @@ async fn eligible<B: Backends>(
     }
     let scope = &invocation.scope;
     let now = backends.wall_clock_ms();
-    let registry = backends
+    let mut registry = backends
         .runners()
         .status(&scope.org_id, now)
         .await
@@ -113,6 +114,13 @@ async fn eligible<B: Backends>(
                 == Some(1)
     }) {
         return Err((409, "function.invocation_worker_unsupported"));
+    }
+    if let Some(claim) = live.filter(|c| &c.worker == worker && c.lease_until_ms > now) {
+        // A lease capped by the attempt deadline gives a conservative lower bound.
+        let observed = claim
+            .lease_until_ms
+            .saturating_sub(runbook_core::webhooks::INVOCATION_LEASE_MS);
+        function_admission::count_claim_heartbeat(&mut registry, worker, observed, now);
     }
     let pin = &invocation.target.execution;
     function_admission::check_worker(&registry, &scope.project_id, worker, pin, now)
@@ -146,10 +154,8 @@ async fn eligible<B: Backends>(
         return Err((409, "function.policy_changed"));
     }
     if !pin.connections.is_empty() {
-        let live = backends
-            .function_bindings(scope, &pin.group_id)
-            .await
-            .map_err(storage)?;
+        let live =
+            function_admission::group_bindings(&registry, &scope.project_id, &pin.group_id, now);
         if !function_admission::check_bindings(pin, &live)
             || pin.connections.keys().any(|name| {
                 !live
@@ -244,7 +250,7 @@ pub(crate) async fn handle<B: Backends>(
         if r.body["invocation_protocol_version"].as_u64() != Some(INVOCATION_PROTOCOL) {
             return Err(FORBIDDEN);
         }
-        if let Err(error @ (_, reason)) = eligible(backends, principal, &job, &worker).await {
+        if let Err(error @ (_, reason)) = eligible(backends, principal, &job, &worker, None).await {
             if matches!(
                 reason,
                 "function.policy_changed"
@@ -269,7 +275,6 @@ pub(crate) async fn handle<B: Backends>(
             json!({"id":claim.claim_id,"generation":claim.generation,"lease_deadline_at":claim.lease_until_ms}),
         ));
     }
-    eligible(backends, principal, &job, &worker).await?;
     let binding = match action {
         "function-artifact" => claim_query(r)?,
         "grants" => {
@@ -295,12 +300,14 @@ pub(crate) async fn handle<B: Backends>(
             .await
             .map_err(invocation_error)?
     {
+        eligible(backends, principal, &job, &worker, None).await?;
         return Ok((200, json!({})));
     }
     let claim = backends
         .live_invocation(&job, &worker, &binding.id, binding.generation.get())
         .await
         .map_err(invocation_error)?;
+    eligible(backends, principal, &job, &worker, Some(&claim)).await?;
     let body = match action {
         "heartbeat" => {
             json!({"lease_deadline_at": backends.heartbeat_invocation(&claim).await.map_err(invocation_error)?})

@@ -375,7 +375,7 @@ pub struct GrantContext<'a> {
 
 /// Issue (or renew) a grant for the runner's live claim of a step.
 pub async fn issue<S: SessionStore>(
-    mut work: ActorWork<S>,
+    work: ActorWork<S>,
     context: GrantContext<'_>,
     step_run_id: &StepRunId,
     request: &GrantRequest,
@@ -537,49 +537,70 @@ pub async fn issue<S: SessionStore>(
             claims.credential_id = Some(credential.clone());
             claims.credential_version = Some(version);
             claims.delivery = Some(delivery);
-            // One release per claim, credential, version and delivery: a
-            // renewal of a live release records nothing new.
-            let renewal = work.runtime.state.steps[index]
-                .runner
-                .releases
-                .iter()
-                .any(|r| {
-                    r.revoked.is_none()
-                        && r.claim_id.as_ref() == Some(&claim.claim_id)
-                        && &r.credential_id == credential
-                        && r.credential_version == version
-                        && r.delivery == delivery.as_str()
-                });
-            if !renewal {
-                work.append(
-                    Event::CredentialReleased {
-                        step_run_id: step_run_id.clone(),
-                        credential_id: credential.clone(),
-                        credential_version: version,
-                        delivery: delivery.as_str().to_owned(),
-                        runner_id: request.runner_id.to_string(),
-                        claim_id: Some(claim.claim_id.clone()),
-                    },
-                    ActorRef::System,
-                )?;
-                work.settle()?;
-            }
         }
     }
     let grant = context
         .keys
         .sign(KeyPurpose::Grant, GRANT_TYP, &claims)
         .map_err(|_| ActorError::rejected("signing.unavailable"))?;
-    if work.has_pending() {
-        match work.commit(vec![]).await? {
-            crate::CommitResult::Committed(_) => {}
-            crate::CommitResult::Conflict => return Err(moved()),
-        }
-    }
+    record_release(work, step_run_id, request).await?;
     Ok(SignedGrant {
         grant,
         expires_at_ms: deadline,
     })
+}
+
+/// Commit a validated credential grant before handing the signed token to
+/// the vault. Both agent and function grants need this proof for revocation.
+pub async fn record_release<S: SessionStore>(
+    mut work: ActorWork<S>,
+    step_run_id: &StepRunId,
+    request: &GrantRequest,
+) -> Result<(), ActorError> {
+    if request.kind != GrantKind::Credential {
+        return Ok(());
+    }
+    let (Some(credential), Some(version), Some(delivery)) = (
+        request.credential_id.as_ref(),
+        request.credential_version,
+        request.delivery,
+    ) else {
+        return Err(ActorError::rejected("request.invalid"));
+    };
+    let index = work.step_index(step_run_id)?;
+    // One release per claim, credential, version and delivery: a
+    // renewal of a live release records nothing new.
+    let renewal = work.runtime.state.steps[index]
+        .runner
+        .releases
+        .iter()
+        .any(|r| {
+            r.revoked.is_none()
+                && r.claim_id.as_ref() == Some(&request.claim_id)
+                && &r.credential_id == credential
+                && r.credential_version == version
+                && r.delivery == delivery.as_str()
+        });
+    if renewal {
+        return Ok(());
+    }
+    work.append(
+        Event::CredentialReleased {
+            step_run_id: step_run_id.clone(),
+            credential_id: credential.clone(),
+            credential_version: version,
+            delivery: delivery.as_str().to_owned(),
+            runner_id: request.runner_id.to_string(),
+            claim_id: Some(request.claim_id.clone()),
+        },
+        ActorRef::System,
+    )?;
+    work.settle()?;
+
+    match work.commit(vec![]).await? {
+        crate::CommitResult::Committed(_) => Ok(()),
+        crate::CommitResult::Conflict => Err(ActorError::rejected("grant.release_conflict")),
+    }
 }
 
 /// Record a revocation of a credential released to the step.
@@ -682,6 +703,55 @@ pub fn function_allowed<S: SessionStore>(
         return Err(ActorError::rejected("step.deadline_exceeded"));
     }
     Ok(())
+}
+
+pub fn retired_summary<S: SessionStore>(
+    work: &ActorWork<S>,
+    sr: &StepRunId,
+) -> Result<String, ActorError> {
+    let pin = &function_target(work, sr)
+        .and_then(|(_, _, target)| target.execution.as_ref())
+        .ok_or_else(|| ActorError::rejected("claim.wrong_runner"))?
+        .environment;
+    Ok(format!(
+        "Function Environment {} version {} is no longer available.",
+        pin.environment_id, pin.environment_version
+    ))
+}
+
+/// Explicit retirement applies to both custom and built-in Environments.
+/// Only built-ins can also be retired by sustained absence from all catalogs.
+/// Fail before issuing a claim or releasing credentials. A competing
+/// claim or report must win over this observation of the ready step.
+pub async fn fail_retired_function<S: SessionStore>(
+    mut work: ActorWork<S>,
+    sr: &StepRunId,
+) -> Result<(), ActorError> {
+    if work.runtime.state.steps[work.step_index(sr)?].status != StepStatus::Ready {
+        return Err(ActorError::rejected("step.not_claimable"));
+    }
+    let summary = retired_summary(&work, sr)?;
+    work.append(
+        Event::StepReported {
+            step_run_id: sr.clone(),
+            report: runbook_engine::WorkReport {
+                status: runbook_model::ReportStatus::Failed,
+                verdict: None,
+                outputs: Default::default(),
+                summary: Some(summary),
+                evidence: vec![],
+                logs: vec![],
+                files: vec![],
+                appended_logs: false,
+            },
+        },
+        ActorRef::System,
+    )?;
+    work.settle()?;
+    match work.commit(vec![]).await? {
+        crate::CommitResult::Committed(_) => Ok(()),
+        crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+    }
 }
 
 pub enum FunctionClaimResult {

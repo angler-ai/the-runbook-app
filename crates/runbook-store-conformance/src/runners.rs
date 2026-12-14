@@ -206,6 +206,8 @@ pub async fn registration_and_rejoin(
                 groups: vec![],
                 version: None,
                 runners: vec![RunnerHeartbeatEntry {
+                    function_restrictions: None,
+                    function_error: None,
                     functions: None,
                     id: runner.id.clone(),
                     status: "ready".into(),
@@ -238,6 +240,8 @@ pub async fn registration_and_rejoin(
                 groups: vec![],
                 version: Some("1.1.0".into()),
                 runners: vec![RunnerHeartbeatEntry {
+                    function_restrictions: None,
+                    function_error: None,
                     functions: None,
                     id: runner.id.clone(),
                     status: "ready".into(),

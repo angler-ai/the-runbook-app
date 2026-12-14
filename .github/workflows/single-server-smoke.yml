@@ -5,11 +5,11 @@ on:
     inputs:
       install_version:
         description: Version to put in the initial local CLI release
-        default: '0.3.1'
+        default: '0.3.2'
         type: string
       update_version:
         description: Higher version to put in the local update release
-        default: '0.3.2'
+        default: '0.3.3'
         type: string
   pull_request:
     paths:
@@ -36,8 +36,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 65
     env:
-      INSTALL_VERSION: ${{ inputs.install_version || '0.3.1' }}
-      UPDATE_VERSION: ${{ inputs.update_version || '0.3.2' }}
+      INSTALL_VERSION: ${{ inputs.install_version || '0.3.2' }}
+      UPDATE_VERSION: ${{ inputs.update_version || '0.3.3' }}
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'

@@ -96,6 +96,9 @@
 {{- $_ := merge $env (dict "RUNNER_ID" $native.runnerId "RUNNER_GROUP_ID" $native.groupId
     "RUNNER_CAPACITY" $native.capacity "RUNNER_SANDBOX_IMAGE" $images.sandbox) -}}
 {{- else if eq $role "sandbox-ctl" -}}
+{{- with include "runbook.sandboxClass" $root -}}
+{{- $_ := set $env "RUNNER_SANDBOX_PRIORITY_CLASS" . -}}
+{{- end -}}
 {{- $_ := merge $env (dict "RUNNER_SANDBOX_IMAGE" $images.sandbox "RUNNER_SANDBOX_NAMESPACE" $runner.sandbox.namespace
     "RUNNER_SANDBOX_RUNTIME_CLASS" $runner.sandbox.runtimeClass "RUNNER_SANDBOX_ADMISSION_POLICY" (include "runbook.policyName" $root)
     "RUNNER_SANDBOX_SERVICE_ACCOUNT" (printf "%s-sandbox" (include "runbook.fullname" $root))

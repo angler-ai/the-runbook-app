@@ -1110,3 +1110,45 @@ fn admin_release_advances_generation_in_memory() {
         "claim.stale_generation"
     );
 }
+
+#[test]
+fn credential_release_can_reload_after_an_execution_conflict() {
+    use runbook_core::{claims::claim_step, grants::record_release};
+    use runbook_model::{ClaimRequest, Delivery, GrantKind, GrantRequest};
+    let (store, directory) = setup(
+        "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: gate-check, title: Tasks}\nspec:\n  steps: [{id: first, title: First, actor: any}]\n",
+    );
+    let load = || ready(begin_actor(&store, &directory, scope(), &exe())).unwrap();
+    let work = load();
+    let step = work.runtime.state.steps[0].id.clone().unwrap();
+    let claim = ready(claim_step(
+        work,
+        &human(1),
+        &step,
+        &ClaimRequest {
+            take_over: false,
+            session_id: "s1".into(),
+            actor: None,
+        },
+        "clm_00000000000000000000000001".parse().unwrap(),
+        None,
+    ))
+    .unwrap();
+    let request = |id: &str| GrantRequest {
+        kind: GrantKind::Credential,
+        claim_id: claim.id.clone(),
+        generation: claim.generation.get(),
+        runner_id: "rn_00000000000000000000000001".parse().unwrap(),
+        credential_id: Some(id.into()),
+        credential_version: Some(1),
+        delivery: Some(Delivery::Proxy),
+    };
+    // Two sessions read the same revision before either release commits.
+    let stale = load();
+    ready(record_release(load(), &step, &request("one"))).unwrap();
+    let conflict = ready(record_release(stale, &step, &request("two"))).unwrap_err();
+    assert_eq!(conflict.code(), "grant.release_conflict");
+    ready(record_release(load(), &step, &request("two"))).unwrap();
+    ready(record_release(load(), &step, &request("two"))).unwrap();
+    assert_eq!(load().runtime.state.steps[0].runner.releases.len(), 2);
+}

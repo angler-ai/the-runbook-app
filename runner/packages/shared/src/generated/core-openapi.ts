@@ -4536,6 +4536,8 @@ export interface components {
             status: string;
             version: components["schemas"]["FunctionVersionPin"];
         };
+        /** @enum {string} */
+        FunctionProbeError: "projects_100" | "bindings_100" | "capability_256_kib";
         FunctionPublishReview: {
             artifacts: {
                 [key: string]: string;
@@ -4572,6 +4574,19 @@ export interface components {
             } & {
                 [key: string]: unknown;
             })[];
+        };
+        /** @description An independently observed upper bound. Never refreshes the function probe. */
+        FunctionRestrictions: {
+            bindings?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["FunctionConnectionPin"];
+                };
+            } | null;
+            environments?: components["schemas"]["FunctionEnvironmentPin"][] | null;
+            /** @default false */
+            withdraw_invocations: boolean;
+            /** @default false */
+            withdrawn: boolean;
         };
         /** @description Exact images registered by a trusted native runner for function claims. */
         FunctionRunnerCapability: {
@@ -5767,6 +5782,8 @@ export interface components {
             capacity: number;
             /** Format: uint32 */
             decision_contract?: number | null;
+            function_error?: components["schemas"]["FunctionProbeError"] | null;
+            function_restrictions?: components["schemas"]["FunctionRestrictions"] | null;
             functions?: components["schemas"]["FunctionRunnerCapability"] | null;
             id: components["schemas"]["RunnerId"];
             /** Format: uint32 */
@@ -5902,6 +5919,7 @@ export interface components {
              * @description The supported decision contract advertised in the last heartbeat.
              */
             decision_contract?: number | null;
+            function_error?: components["schemas"]["FunctionProbeError"] | null;
             functions?: components["schemas"]["FunctionRunnerCapability"] | null;
             group_id: components["schemas"]["RunnerGroupId"];
             id: components["schemas"]["RunnerId"];

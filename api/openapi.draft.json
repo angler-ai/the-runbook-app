@@ -3331,6 +3331,14 @@
         ],
         "type": "object"
       },
+      "FunctionProbeError": {
+        "enum": [
+          "projects_100",
+          "bindings_100",
+          "capability_256_kib"
+        ],
+        "type": "string"
+      },
       "FunctionPublishReview": {
         "additionalProperties": false,
         "properties": {
@@ -3498,6 +3506,44 @@
           "review_token",
           "warnings"
         ],
+        "type": "object"
+      },
+      "FunctionRestrictions": {
+        "description": "An independently observed upper bound. Never refreshes the function probe.",
+        "properties": {
+          "bindings": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^prj_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/FunctionConnectionPin"
+                },
+                "type": "object"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "environments": {
+            "items": {
+              "$ref": "#/components/schemas/FunctionEnvironmentPin"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "withdraw_invocations": {
+            "default": false,
+            "type": "boolean"
+          },
+          "withdrawn": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "FunctionRunnerCapability": {
@@ -7486,6 +7532,26 @@
               "null"
             ]
           },
+          "function_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionProbeError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "function_restrictions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionRestrictions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "functions": {
             "anyOf": [
               {
@@ -7897,6 +7963,16 @@
             "type": [
               "integer",
               "null"
+            ]
+          },
+          "function_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FunctionProbeError"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "functions": {

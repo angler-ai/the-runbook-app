@@ -2,6 +2,68 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.3.2
+
+Released 2026-12-13.
+
+- **Webhook delivery works again.** The core's webhook and email delivery
+  thread panicked at startup when the server binary had more than one rustls
+  crypto provider, so outbound webhooks were never delivered. The server and
+  CLI now select `ring` at startup. If a drain or delivery worker panics, the
+  server restarts it with backoff (capped at 60 seconds). Readiness stays up
+  and reports `background_workers: degraded` until it recovers. A webhook
+  delivery whose lease expires unacknowledged five times in a row fails with
+  `lease_expired`; read its attempt log before redelivering.
+- **Function steps survive slow sandbox starts.** On GKE Autopilot a cold
+  sandbox node can take minutes, and a scale-up can preempt the runner's API
+  pod. A function step could then be refused its credentials (`policy_denied`)
+  even though its claim was live. Admission now counts the live claim's own
+  heartbeat for up to ten minutes. A failed probe keeps the runner's last good
+  capability and bindings for 90 seconds instead of erasing them, while a
+  removal the runner actually observed still applies at once. A worker is
+  marked offline only after 60 seconds without a successful probe across all
+  runner-api replicas. Standalone invocations, draft tests and keyed-write
+  receipts get the same handling.
+- **Scheduling priority on GKE and Helm.** The core and runner control plane
+  run at a new PriorityClass (default 10000) so ordinary workloads can't evict
+  them, and function sandboxes run at priority 0. The default
+  `preemptionPolicy` is `Never`: control-plane pods wait for capacity and
+  never evict other pods. On a dedicated cluster you can set
+  `control_plane_preemption_policy` (Helm
+  `global.controlPlanePreemptionPolicy`) to `PreemptLowerPriority`. System
+  pods can still preempt the control plane. Before upgrading, check
+  `kubectl get priorityclass` for a global default at or above 10000, which
+  removes the advantage. To opt out, set `control_plane_priority` (Helm
+  `global.controlPlanePriority`) to 0; on a cluster with a global default,
+  also set `sandbox_priority_class` (`global.sandboxPriorityClass`) to an
+  existing class. Upgrading rolls every core and runner Deployment.
+- **Retired function environments fail fast.** A step pinned to a built-in
+  Environment version no runner offers now fails at once, naming the
+  environment and version, instead of waiting for its timeout. Removal is
+  inferred only after a minute of consistent reports from the group's runners.
+  Keep earlier releases' function images installed (deprecated) so published
+  functions pinned to them keep running; see `runner_function_images`.
+- **Credential cleanup.** Credentials released to published function steps
+  are now recorded, so the vault can record their revocation when the step
+  ends. Concurrent function steps in one run retry the record with backoff
+  instead of failing.
+- **Diagnostics.** Worker errors name the failing service, status and code.
+  The vault logs why it denied a function request. Runner status and the
+  Instances page show when a group exceeds the function limits (100 projects
+  with bindings, 100 bindings per project, 256 KiB per capability).
+- **Terraform.** `runner_function_images` accepts entries with different keys
+  (for example retained, deprecated versions) and checks each entry's image,
+  pin and runtime at plan time.
+- **Upgrade and rollback.** Migrations 0066 and 0067 run before the 0.3.2
+  core starts on GKE, Helm and single-server installations. They only add
+  nullable columns. Upgrade the core and runner together. A 0.3.1 runner with
+  the 0.3.2 core still treats a failed binding lookup as a revocation until it
+  upgrades. A 0.3.2 runner with a 0.3.1 core fails closed: on a
+  restrictions-only heartbeat the older core stores a null capability and
+  `unobserved` status. Roll back the core and runner together. The 0.3.1 core
+  ignores the nullable columns these migrations add; set
+  `RUNBOOK_ALLOW_NEWER_SCHEMA=true` during rollback.
+
 ## 0.3.1
 
 Released 2026-12-13.

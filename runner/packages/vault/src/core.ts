@@ -86,18 +86,30 @@ export class CoreGrants {
   }
 
   /** Ask the core for a grant and verify it. Core refusals become VaultErrors with the core's code. */
-  async grant(stepRunId: string, request: GrantRequest, expect: GrantExpectation): Promise<{ token: string; claims: GrantClaims }> {
+  async grant(stepRunId: string, request: GrantRequest, expect: GrantExpectation, leaseEndMs?: number): Promise<{ token: string; claims: GrantClaims }> {
     let response: GrantResponse;
-    try {
-      response = await coreJson<GrantResponse>(
-        { baseUrl: this.o.baseUrl, token: this.o.releaseToken, ...(this.o.fetch ? { fetch: this.o.fetch } : {}) },
-        'POST',
-        `/v1/${stepRunId.startsWith('inv_') ? 'function-invocations' : 'step-runs'}/${encodeURIComponent(stepRunId)}/grants`,
-        request,
-      );
-    } catch (e) {
-      if (e instanceof CoreError && (e.status === 409 || e.status === 403)) throw new VaultError(e.status, e.code, 'the core refused the grant');
-      throw new VaultError(503, 'core.unavailable', 'the core server could not be reached');
+    // Only repeat a grant backed by a verified live lease. Core fences the
+    // same claim/generation on each attempt and deduplicates renewals.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await coreJson<GrantResponse>(
+          { baseUrl: this.o.baseUrl, token: this.o.releaseToken, ...(this.o.fetch && { fetch: this.o.fetch }) },
+          'POST',
+          `/v1/${stepRunId.startsWith('inv_') ? 'function-invocations' : 'step-runs'}/${encodeURIComponent(stepRunId)}/grants`,
+          request,
+        );
+        break;
+      } catch (e) {
+        if (e instanceof CoreError && (e.status === 409 || e.status === 403)) throw new VaultError(e.status, e.code, 'the core refused the grant');
+        if (e instanceof CoreError && e.status >= 500 && attempt < 3 && leaseEndMs !== undefined) {
+          const delay = (50 + Math.random() * 50) * 2 ** attempt;
+          if (this.now().getTime() + delay < leaseEndMs) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            if (this.now().getTime() < leaseEndMs) continue;
+          }
+        }
+        throw new VaultError(503, 'core.unavailable', 'the core server could not be reached');
+      }
     }
     try {
       const claims = await this.verify(response.grant, { ...expect, sub: stepRunId, kind: request.kind });

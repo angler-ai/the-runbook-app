@@ -250,6 +250,7 @@ export class Renewer {
           delivery: r.delivery,
         },
         { ...c, credential_id: r.credentialId, credential_version: r.credentialVersion, delivery: r.delivery },
+        r.expiresAt * 1000,
       );
       if (r.field === ATTACHED_VERTEX_FIELD) {
         if (!this.d.vertex) throw notAllowed();

@@ -39,8 +39,8 @@ pub(crate) async fn receipt<B: Backends>(
         .and_then(|text| text.parse().ok())
         .ok_or(FORBIDDEN)?;
     let live = live_claim::<B>(&work, &sr, &worker, &claim)?;
-    if send {
-        admission(backends, runner, &worker, &work, &sr).await?;
+    let bindings = if send {
+        admission(backends, runner, &worker, &work, &sr).await?
     } else {
         // A revocation after dispatch must still allow confirmation of a response
         // already observed on this exact claim, by its own install.
@@ -52,7 +52,8 @@ pub(crate) async fn receipt<B: Backends>(
         if install.is_none_or(|install| install.id != runner.install_id) {
             return Err(FORBIDDEN);
         }
-    }
+        Default::default()
+    };
     let receipt = current_receipt(backends, &work, &sr, live)
         .await?
         .ok_or(FORBIDDEN)?;
@@ -67,10 +68,6 @@ pub(crate) async fn receipt<B: Backends>(
             .get(&body.connection)
             .filter(|b| b.permits_mutation)
             .ok_or(FORBIDDEN)?;
-        let bindings = backends
-            .function_bindings(&scope, &pin.group_id)
-            .await
-            .map_err(storage)?;
         let approved_route = bindings
             .get(&body.connection)
             .filter(|live| &live.pin == binding)

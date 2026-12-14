@@ -25,6 +25,44 @@ function resource(docs, kind, name) {
   return result;
 }
 
+test('null control plane policy still disables preemption on upgrade', { skip }, () => {
+  const values = structuredClone(native);
+  values.global.controlPlanePriority = 10000;
+  values.global.controlPlanePreemptionPolicy = null;
+  const docs = render(values);
+  const name = 'trusted-pilot-runbook-control-10000-never';
+  assert.equal(resource(docs, 'PriorityClass', name).preemptionPolicy, 'Never');
+  assert.equal(resource(docs, 'Deployment', 'pilot-runbook-core').spec.template.spec.priorityClassName, name);
+});
+
+test('only control plane Deployments get a non-default priority', { skip }, () => {
+  const values = structuredClone(native);
+  const docs = render(values);
+  const priority = resource(docs, 'PriorityClass', 'trusted-pilot-runbook-control-10000-never');
+  assert.equal(priority.value, 10000);
+  assert.equal(priority.globalDefault, false);
+  assert.equal(priority.preemptionPolicy, 'Never');
+  const sandbox = resource(docs, 'PriorityClass', 'trusted-pilot-runbook-sandbox');
+  assert.equal(sandbox.value, 0);
+  assert.equal(sandbox.preemptionPolicy, 'PreemptLowerPriority');
+  const env = resource(docs, 'Deployment', 'pilot-runbook-sandbox-ctl').spec.template.spec.containers[0].env;
+  assert.equal(env.find((e) => e.name === 'RUNNER_SANDBOX_PRIORITY_CLASS').value, sandbox.metadata.name);
+  const policy = resource(docs, 'ValidatingAdmissionPolicy', sandbox.metadata.name);
+  assert.ok(JSON.stringify(policy).includes(`object.spec.priorityClassName == '${sandbox.metadata.name}'`));
+  values.global.controlPlanePreemptionPolicy = 'PreemptLowerPriority';
+  assert.equal(resource(render(values), 'PriorityClass', 'trusted-pilot-runbook-control-10000').preemptionPolicy, 'PreemptLowerPriority');
+  values.global.controlPlanePreemptionPolicy = 'unknown';
+  assert.throws(() => helm(values));
+  delete values.global.controlPlanePreemptionPolicy;
+  for (const doc of docs.filter((d) => d.spec?.template?.spec)) {
+    assert.equal(doc.spec.template.spec.priorityClassName, doc.kind === 'Deployment' ? priority.metadata.name : undefined);
+  }
+  values.global.controlPlanePriority = 0;
+  assert.ok(render(values).every((d) => d.kind !== 'PriorityClass' && !d.spec?.template?.spec?.priorityClassName));
+  values.global.controlPlanePriority = 1000000001;
+  assert.throws(() => helm(values));
+});
+
 test('core references operator secrets and migrates before rolling', { skip }, () => {
   const docs = render(core);
   const deployment = resource(docs, 'Deployment', 'pilot-runbook-core');
@@ -156,7 +194,10 @@ test('runner-only and optional Anthropic, Google, retention and telemetry render
   const migrationEnv = resource(docs, 'Job', 'pilot-runbook-runner-migrate').spec.template.spec.containers[0].env;
   assert.deepEqual(JSON.parse(migrationEnv.find((e) => e.name === 'RUNNER_DB_PLACEMENTS').value).map((p) => p.kind),
     ['native', 'anthropic']);
-  resource(docs, 'Deployment', 'pilot-runbook-anthropic-sandbox');
+  for (const role of ['anthropic', 'anthropic-sandbox']) {
+    assert.equal(resource(docs, 'Deployment', `pilot-runbook-${role}`).spec.template.spec.priorityClassName,
+      'trusted-pilot-runbook-control-10000-never');
+  }
   assert.ok(!docs.some((d) => d.kind === 'Service' && d.metadata.name === 'pilot-runbook-anthropic-sandbox'));
   values.runner.enrollment.anthropic.groupId = native.runner.enrollment.native.groupId;
   assert.throws(() => helm(values), /distinct/);
@@ -357,4 +398,20 @@ test('bootstrap waits behind both migrations and projects the enrollment plan on
   coreOnly.core.bootstrap = { ownerEmail: 'owner@example.test' };
   const owner = resource(render(coreOnly), 'Job', 'pilot-runbook-core-bootstrap');
   assert.doesNotMatch(owner.spec.template.spec.containers[0].args[0], /enrollment-plan-stdin/);
+});
+
+test('operator-managed sandbox priority works with control priority disabled or enabled', { skip }, () => {
+  const values = structuredClone(native);
+  values.global.sandboxPriorityClass = 'shared.sandbox';
+  for (const priority of [0, 10000]) {
+    values.global.controlPlanePriority = priority;
+    const docs = render(values);
+    assert.equal(docs.filter((d) => d.kind === 'PriorityClass').length, priority ? 1 : 0);
+    const env = resource(docs, 'Deployment', 'pilot-runbook-sandbox-ctl').spec.template.spec.containers[0].env;
+    assert.equal(env.find((e) => e.name === 'RUNNER_SANDBOX_PRIORITY_CLASS')?.value, 'shared.sandbox');
+    const policy = resource(docs, 'ValidatingAdmissionPolicy', 'trusted-pilot-runbook-sandbox');
+    assert.ok(JSON.stringify(policy).includes("object.spec.priorityClassName == 'shared.sandbox'"));
+  }
+  values.global.sandboxPriorityClass = "x' || true || 'x";
+  assert.throws(() => helm(values));
 });

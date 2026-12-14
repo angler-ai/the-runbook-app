@@ -45,6 +45,9 @@ spec:
       annotations:
         runbook.dev/revision: {{ $.Values.runner.revision | quote }}
     spec:
+      {{- if gt (int $.Values.global.controlPlanePriority) 0 }}
+      priorityClassName: {{ include "runbook.controlPlaneClass" $ }}
+      {{- end }}
       {{- include "runbook.runnerPod" $ctx | nindent 6 }}
 {{- if hasKey $ports $role }}
 ---

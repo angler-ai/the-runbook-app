@@ -47,7 +47,11 @@ export class GatewayClient {
   async supportsBodyAuth(): Promise<boolean> {
     const probe = await this.call('GET', '/internal/material/epoch', undefined, 2_000);
     await probe.body?.cancel();
-    return probe.ok && probe.headers.get('runbook-gateway-auth-placement') === BODY_AUTH_CAPABILITY;
+    // A legacy gateway may lack this endpoint. Outages must propagate
+    // through the capability probe instead of changing binding policy.
+    if (probe.status === 404) return false;
+    if (!probe.ok) throw new VaultError(502, 'release.gateway_unavailable', 'the gateway probe failed');
+    return probe.headers.get('runbook-gateway-auth-placement') === BODY_AUTH_CAPABILITY;
   }
 
   async push(material: MaterialPush): Promise<string | undefined> {

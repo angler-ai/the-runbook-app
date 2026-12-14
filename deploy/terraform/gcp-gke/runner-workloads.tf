@@ -103,11 +103,11 @@ locals {
       RUNNER_SANDBOX_IMAGE = var.runner_sandbox_image
     }
     sandbox-ctl = merge({
-      RUNNER_SANDBOX_IMAGE     = var.runner_sandbox_image
-      RUNNER_SANDBOX_NAMESPACE = local.sandbox_namespace
-      }, var.name_prefix == "" ? {} : {
-      RUNNER_SANDBOX_NAME_PREFIX     = var.name_prefix
-      RUNNER_SANDBOX_SERVICE_ACCOUNT = local.sandbox_account_name
+      RUNNER_SANDBOX_IMAGE                                             = var.runner_sandbox_image
+      RUNNER_SANDBOX_NAMESPACE                                         = local.sandbox_namespace
+      }, local.sandbox_class != null ? { RUNNER_SANDBOX_PRIORITY_CLASS = local.sandbox_class } : {}, var.name_prefix == "" ? {} : {
+      RUNNER_SANDBOX_NAME_PREFIX                                       = var.name_prefix
+      RUNNER_SANDBOX_SERVICE_ACCOUNT                                   = local.sandbox_account_name
     }, length(var.labels) == 0 ? {} : { RUNNER_SANDBOX_LABELS = jsonencode(var.labels) })
     vault = merge({
       RUNNER_VAULT_CORE_URL = local.runner_vault_core_url
@@ -268,7 +268,7 @@ resource "kubernetes_manifest" "runner" {
           labels      = merge(var.labels, local.runner_pod_selectors[each.key])
           annotations = { "runbook.dev/secret-version" = var.runner_secret_versions[each.key] }
         }
-        spec = merge({
+        spec = merge(var.control_plane_priority > 0 ? { priorityClassName = local.control_plane_class } : {}, {
           serviceAccountName           = kubernetes_service_account_v1.runner[each.key].metadata[0].name
           automountServiceAccountToken = each.key == "sandbox-ctl"
           enableServiceLinks           = false

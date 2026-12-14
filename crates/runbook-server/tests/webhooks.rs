@@ -1116,6 +1116,7 @@ async fn unresolved_targets_retry_and_forbidden_targets_fail() {
         window_ends_at_ms: 1_000 + 86_400_000,
         next_attempt_at_ms: Some(1_000),
         attempts: 0,
+        expired_leases: 0,
         failure: None,
     };
     let secret = runbook_core::webhooks::encode_webhook_secret([9; 32]);
@@ -1173,5 +1174,41 @@ async fn additive_webhook_target_routes_preserve_the_url_contract() {
         assert!(runbook_api::mfa::sensitive("POST", &confirm));
         let blocked = f.call("POST", &confirm, json!({"review_id":"missing"}), Some("confirm")).await;
         assert_eq!(blocked.status, 403, "{}", blocked.body);
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn poison_delivery_fails_after_five_expired_leases() {
+    with_fixture(self_hosted(), async |f| {
+        let receiver = Receiver::start();
+        let created = f.subscribe(&receiver.url(), json!(["execution.started"]), "poison").await;
+        let hook = created.body["webhook"]["id"].as_str().unwrap();
+        let base = format!("/v1/projects/{}/webhooks/{hook}", f.project);
+        assert_eq!(f.call("POST", &format!("{base}/test"), Value::Null, Some("poison")).await.status, 202);
+        let webhooks = PostgresWebhooks::new(f.config.database.clone());
+        let sql = runbook_store_postgres::PostgresStore::connect(&f.config.database).await.unwrap();
+        // One expiry, then an acknowledged retry, must start a fresh
+        // streak without advancing the first HTTP retry's backoff.
+        use runbook_core::webhooks::{TransportResult, complete};
+        let first = webhooks.claim_deliveries(&f.scope(), 1, 60000).await.unwrap().pop().unwrap();
+        let id = &first.delivery.id;
+        sql.client().execute("UPDATE runbook.webhook_delivery SET lease_deadline_at_ms=0 WHERE delivery_id=$1", &[&id.as_str()]).await.unwrap();
+        let next = webhooks.claim_deliveries(&f.scope(), 1, 60000).await.unwrap().pop().unwrap();
+        let retry = complete(&next.delivery, &TransportResult::Timeout { latency_ms: 0 }, next.claimed_at_ms);
+        assert_eq!(retry.next_attempt_at_ms, Some(next.claimed_at_ms + 30_000));
+        webhooks.complete_attempt(&f.scope(), id, next.generation, retry).await.unwrap();
+        sql.client().execute("UPDATE runbook.webhook_delivery SET next_attempt_at_ms=0 WHERE delivery_id=$1", &[&id.as_str()]).await.unwrap();
+        for n in 2..7 {
+            let lease = webhooks.claim_deliveries(&f.scope(), 1, 60000).await.unwrap().pop().unwrap();
+            assert_eq!(lease.delivery.attempts, n);
+            sql.client().execute("UPDATE runbook.webhook_delivery SET lease_deadline_at_ms=0 WHERE delivery_id=$1", &[&lease.delivery.id.as_str()]).await.unwrap();
+        }
+        assert!(webhooks.claim_deliveries(&f.scope(), 1, 60000).await.unwrap().is_empty());
+        let log = f.call("GET", &format!("{base}/deliveries"), Value::Null, None).await;
+        let item = &log.body["items"][0];
+        assert_eq!(item["state"], "failed", "{}", log.body);
+        assert_eq!(item["failure"], "lease_expired");
+        assert_eq!(item["attempts"].as_array().unwrap().len(), 7);
     }).await;
 }

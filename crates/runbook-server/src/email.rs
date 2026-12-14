@@ -230,9 +230,13 @@ async fn tls_wrap(
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "smtp_tls".to_owned())?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
         .map_err(|_| "smtp_bad_host".to_owned())?;
@@ -596,6 +600,18 @@ mod tests {
 mod smtp_tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn smtp_tls_builds_without_a_process_default() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        // Name validation happens after building the real connector.
+        assert!(
+            matches!(tls_wrap(stream, "invalid host").await, Err(code) if code == "smtp_bad_host")
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn sends_one_message_over_plain_smtp_with_auth() {

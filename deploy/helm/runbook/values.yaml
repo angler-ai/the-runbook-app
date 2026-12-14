@@ -1,4 +1,9 @@
 global:
+  # Zero disables creation and assignment of the cluster-scoped PriorityClass.
+  controlPlanePriority: 10000
+  controlPlanePreemptionPolicy: Never
+  # Existing class to pin even when controlPlanePriority is zero.
+  sandboxPriorityClass: ""
   clusterDomain: cluster.local
   imagePullSecrets: []
   # Supply the published digest set for the target release, or matching mirrors.

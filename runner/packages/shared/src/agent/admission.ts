@@ -3,7 +3,7 @@ import type { AdmissionResponse } from '../contracts/internal.ts';
 import type { Admission } from './claim.ts';
 
 export function admissionLoop(capacity: number, admit: (free: number) => Promise<AdmissionResponse>,
-  run: (item: Admission, shutdown: AbortSignal) => Promise<boolean>, failure: () => void) {
+  run: (item: Admission, shutdown: AbortSignal) => Promise<boolean>, failure: (error: unknown) => void) {
   const tasks = new Set<Promise<void>>();
   let pending: Promise<void> | undefined;
   let requested = false;
@@ -30,11 +30,11 @@ export function admissionLoop(capacity: number, admit: (free: number) => Promise
           const task = run(item, shutdown.signal).then((finished) => {
             tasks.delete(task);
             if (finished) wake();
-          }, () => { tasks.delete(task); failure(); });
+          }, (error) => { tasks.delete(task); failure(error); });
           tasks.add(task);
         }
-      } catch {
-        failure();
+      } catch (error) {
+        failure(error);
         if (!shutdown.signal.aborted) {
           retry = setTimeout(() => {
             retry = undefined;

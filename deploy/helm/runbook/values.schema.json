@@ -139,6 +139,9 @@
     "global": {
       "type": "object",
       "properties": {
+        "controlPlanePreemptionPolicy": {"type": "string", "enum": ["Never", "PreemptLowerPriority"]},
+        "sandboxPriorityClass": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"},
+        "controlPlanePriority": {"type": "integer", "minimum": 0, "maximum": 1000000000},
         "clusterDomain": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
         "imagePullSecrets": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"}},
         "images": {

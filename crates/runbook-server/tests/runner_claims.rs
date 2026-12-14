@@ -1077,7 +1077,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         let confirm = format!("{prepare}/confirm");
         let beat = async |version, variant: &str, status: &str| {
             let image = if variant == "b" { digest.clone() } else { format!("sha256:{}",variant.repeat(64)) };
-            let pin = json!({"environment_id":"tools-node","environment_version":version,
+            let pin = json!({"environment_id":"builtin:tools-node","environment_version":version,
                 "profile":"node@26","release":release,"image_digest":image});
             let environments = if status == "retired" { json!([]) } else { json!([pin]) };
             let catalog_status = if status == "narrowed" { "available" } else { status };
@@ -1459,12 +1459,68 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             }).await.expect("inbound webhook source stays queued");
             execution_id.to_owned()
         };
+        // The environment can vanish between admission and sandbox creation.
+        // The same claim may still report failure, but never success.
+        let retired_run = webhook("retired").await;
+        let retired_step = find_step(execution(f, &retired_run).await, "measure");
+        let claimed = native_claim(&retired_step, "retired").await;
+        assert_eq!(claimed.status, 200, "{}", claimed.body);
+        beat(2, "b", "retired").await;
+        let success = report_success(&retired_step, &claimed.body, true, json!({})).await;
+        assert_eq!(success.code(), "spec.function_image_retired");
+        let failed = f.call("POST", &format!("/v1/step-runs/{retired_step}/report"), &reg.claim,
+            json!({"step_run_id":retired_step,"claim":claimed.body,"status":"failed","outputs":{},
+                "logs":[],"evidence":[],"function":{"protocol_version":1,"failure":"environment_retired"}})).await;
+        assert_eq!(failed.status, 200, "{}", failed.body);
+        let retired = &execution(f, &retired_run).await["steps"][0];
+        assert_eq!(retired["status"], "failed");
+        assert_eq!(retired["summary"], "Function Environment builtin:tools-node version 2 is no longer available.");
+        beat(2, "b", "available").await;
+        // A version already absent at poll time must reach claim admission
+        // to fail terminally without a lease, grant or sandbox.
+        let removed_run = webhook("removed").await;
+        let removed_step = find_step(execution(f, &removed_run).await, "measure");
+        beat(2, "b", "retired").await;
+        let explicit = f.call("GET", &format!("/v1/runner-installs/{}/ready?group={}&function_protocol_version=1", reg.install,reg.group),
+            &reg.directory, Value::Null).await;
+        assert!(explicit.body["items"].as_array().unwrap().iter().any(|item| item["step_run_id"] == removed_step));
+        beat(3, "c", "available").await;
+        let transient = f.call("GET", &format!("/v1/runner-installs/{}/ready?group={}&function_protocol_version=1", reg.install,reg.group),
+            &reg.directory, Value::Null).await;
+        assert!(!transient.body["items"].as_array().unwrap().iter().any(|item| item["step_run_id"] == removed_step));
+        let deferred = f.call("POST", &format!("/v1/step-runs/{removed_step}/claim"), &reg.claim,
+            json!({"session_id":"transient","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
+        assert_eq!(deferred.code(), "spec.function_runner_unavailable");
+        assert_eq!(execution(f, &removed_run).await["steps"][0]["status"], "ready");
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_catalog_since_ms=function_seen_at_ms-61000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
+        beat(3, "c", "available").await;
+        f.sql().await.client().execute(
+            "INSERT INTO runbook.runner_runners
+             (id,install_id,group_id,org_id,name,version,claim_token_hash,status,created_at_ms,last_heartbeat_at_ms)
+             SELECT 'rn_00000000000000000000000009', install_id,group_id,org_id,'gone',version,'gone','offline',
+                    last_heartbeat_at_ms-700000,last_heartbeat_at_ms-601000 FROM runbook.runner_runners WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
+        let ready = f.call("GET", &format!("/v1/runner-installs/{}/ready?group={}&function_protocol_version=1", reg.install,reg.group),
+            &reg.directory, Value::Null).await;
+        assert!(ready.body["items"].as_array().unwrap().iter().any(|item| item["step_run_id"] == removed_step));
+        let refused = f.call("POST", &format!("/v1/step-runs/{removed_step}/claim"), &reg.claim,
+            json!({"session_id":"removed","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
+        assert_eq!(refused.code(), "spec.function_image_retired", "{}", refused.body);
+        let removed = &execution(f, &removed_run).await["steps"][0];
+        assert_eq!(removed["status"], "failed");
+        assert_eq!(removed["summary"], retired["summary"]);
+        assert_eq!(event_count(f, &removed_run, "StepClaimed").await, 0);
+        beat(2, "b", "available").await;
         let exe = webhook("normal").await;
         assert_eq!(webhook("normal").await, exe);
         let step = choose(&exe, "ship").await;
         let run_view = execution(f, &exe).await;
         assert_eq!(run_view["steps"][3]["function"]["environment"], json!({
-            "environment_id":"tools-node","environment_version":2,"profile":"node@26",
+            "environment_id":"builtin:tools-node","environment_version":2,"profile":"node@26",
             "release":release,"image_digest":digest
         }));
         let old_runner = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
@@ -1478,13 +1534,76 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         assert_eq!(artifact.status,200,"{}",artifact.body);
         assert_eq!(artifact.body["source"],reply_script);
         assert!(artifact.body["operation"]["reference"].is_string());
+        // A cold sandbox can outlast the installation advertisement while
+        // the worker continues heartbeating this exact claim.
+        let grant_path = format!("/v1/step-runs/{step}/grants");
+        let cap_request = json!({"kind":"capability","claim_id":new_runner.body["id"],
+            "generation":new_runner.body["generation"],"runner_id":reg.runner});
+        let mut credential = cap_request.clone();
+        credential["kind"] = json!("credential");
+        credential["credential_id"] = json!("credential-inspect");
+        credential["credential_version"] = json!(1);
+        credential["delivery"] = json!("proxy");
+        // A restarted installation can reach core before its first successful probe.
+        let partial_beat = async || {
+            let incomplete = f.call("POST", &format!("/v1/runner-installs/{}/heartbeat",reg.install), &reg.directory,
+                json!({"runners":[{"id":reg.runner,"status":"ready","capacity":1,"running":1}]})).await;
+            assert_eq!(incomplete.status,204);
+        };
+        partial_beat().await;
+        let initial = f.call("POST", &grant_path, &reg.release, credential.clone()).await;
+        assert_eq!(initial.status, 200, "{}", initial.body);
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET last_heartbeat_at_ms=last_heartbeat_at_ms-120000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
+        let dispatch = f.call("POST", &grant_path, &reg.release, cap_request.clone()).await;
+        assert_eq!(dispatch.status, 200, "{}", dispatch.body);
+        let heartbeat = f.call("POST", &format!("/v1/step-runs/{step}/heartbeat"), &reg.claim,
+            json!({"claim":new_runner.body})).await;
+        assert_eq!(heartbeat.status, 200, "{}", heartbeat.body);
+        // A partitioned runner-api can no longer probe this worker. Its
+        // independent lease is still live even after core marks it offline.
+        let missed = f.call("POST", &format!("/v1/runner-installs/{}/heartbeat", reg.install), &reg.directory,
+            json!({"runners":[{"id":reg.runner,"status":"offline","capacity":1,"running":1}]})).await;
+        assert_eq!(missed.status, 204);
+        let renewed = f.call("POST", &grant_path, &reg.release, credential).await;
+        let status = f.call("GET", &format!("/v1/orgs/{}/runner", f.org), &reg.admin, Value::Null).await;
+        assert_eq!(status.body["runners"][0]["status"], "offline");
+        assert_eq!(renewed.status, 200, "{}", renewed.body);
+        assert_eq!(event_count(f, &exe, "CredentialReleased").await, 1);
+        let mut stale = cap_request.clone();
+        stale["generation"] = json!(99);
+        assert_ne!(f.call("POST", &grant_path, &reg.release, stale).await.status, 200);
         let send_path = format!("/v1/step-runs/{step}/function-receipt/send");
         let send_body = json!({"claim":new_runner.body,"connection":"mutate","route":"destructive",
             "request_fingerprint":"a".repeat(64)});
+        // A successful directory read can withdraw the binding even while
+        // the worker's function probe fails and the claim is heartbeating.
+        let withdrawn = f.call("POST",&format!("/v1/runner-installs/{}/heartbeat",reg.install), &reg.directory,
+            json!({"runners":[{"id":reg.runner,"status":"ready","capacity":1,"running":1,
+                "function_restrictions":{"bindings":{}}}]})).await;
+        assert_eq!(withdrawn.status,204);
+        assert_eq!(f.call("POST", &grant_path, &reg.release, cap_request.clone()).await.code(),"function.binding_changed");
+        beat(2, "b", "available").await;
+        // Partial beats cannot refresh the function observation indefinitely,
+        // even while both the general heartbeat and the lease are current.
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_seen_at_ms=function_seen_at_ms-601000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
+        partial_beat().await;
+        let expired = f.call("POST", &grant_path, &reg.release, cap_request.clone()).await;
+        assert_eq!(expired.code(), "spec.function_runner_unavailable", "{}", expired.body);
         beat(2, "b", "narrowed").await;
+        assert_eq!(f.call("POST", &grant_path, &reg.release, cap_request).await.code(), "function.binding_changed");
         let narrowed = f.call("POST", &send_path, &reg.release, send_body.clone()).await;
         assert_eq!(narrowed.code(), "function.binding_changed", "{}", narrowed.body);
         beat(2, "b", "available").await;
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_seen_at_ms=function_seen_at_ms-120000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
         let sent = f.call("POST", &send_path, &reg.release, send_body).await;
         assert_eq!(sent.status, 200, "{}", sent.body);
         let confirm_path = format!("/v1/step-runs/{step}/function-receipt/confirm");
@@ -1501,9 +1620,14 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 "outputs":{},"summary":"","logs":[],"evidence":[],
                 "function":{"protocol_version":1,"exit_code":0}})).await;
         assert_eq!(report.status,200,"{}",report.body);
+        let revoked = f.call("POST", &format!("{grant_path}/revoked"), &reg.release,
+            json!({"credential_id":"credential-inspect","reason":"claim.ended"})).await;
+        assert_eq!(revoked.status, 204, "{}", revoked.body);
+        assert_eq!(event_count(f, &exe, "CredentialRevoked").await, 1);
         let receipts = f.call("GET",&format!("/v1/projects/{}/function-receipts",f.project), &f.token, Value::Null).await;
         assert_eq!(receipts.status,200,"{}",receipts.body);
         assert_eq!(receipts.body["items"][0]["state"],"completed");
+        beat(2, "b", "available").await;
         let second = f.start(&f.token,id).await;
         let step = choose(&second, "ship").await;
         let replayed = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
@@ -1722,7 +1846,19 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         let claimed = f.call("POST", &format!("/v1/step-runs/{test_step}/claim"), &reg.claim,
             json!({"session_id":"draft","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
         assert_eq!(claimed.status,200,"{}",claimed.body);
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_seen_at_ms=function_seen_at_ms-120000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
         let run = Run { reg, exe, check:step };
+        // A long fixed allocation does not establish recent liveness.
+        let set_allocation = async |ms: i64| {
+            auth.execute("UPDATE runbook.function_draft_test SET payload=jsonb_set(payload::jsonb,
+                '{allocation_ms}', to_jsonb($2::bigint))::text WHERE id=$1", &[&test_step,&ms]).await.unwrap();
+        };
+        set_allocation(180_000).await;
+        assert_eq!(grant(f, &run, test_step, &claimed.body, json!({})).await.code(), "spec.function_runner_unavailable");
+        set_allocation(30_000).await;
         let issued = grant(f, &run, test_step, &claimed.body, json!({})).await;
         assert_eq!(issued.status,200,"{}",issued.body);
         let jwt = issued.body["grant"].as_str().unwrap();
@@ -1999,11 +2135,25 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
         let claimed = f.call("POST", &format!("{path}/claim"), &reg.claim,
             json!({"invocation_protocol_version":1})).await;
         assert_eq!(claimed.status, 200, "{}", claimed.body);
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_seen_at_ms=function_seen_at_ms-120000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
         let artifact_query = |claim: &Value| format!(
             "claim_id={}&generation={}",
             claim["id"].as_str().unwrap(),
             claim["generation"].as_u64().unwrap(),
         );
+        // A future lease from clock skew is not a fresh heartbeat.
+        let shift_lease = async |delta: i64| {
+            f.sql().await.client().execute("UPDATE runbook.function_invocation SET lease_until_ms=lease_until_ms+$2
+                WHERE invocation_id=$1",&[&id,&delta]).await.unwrap();
+        };
+        shift_lease(120_000).await;
+        let skewed = f.call("GET", &format!("{path}/function-artifact?{}", artifact_query(&claimed.body)),
+            &reg.claim, Value::Null).await;
+        assert_eq!(skewed.code(), "spec.function_runner_unavailable");
+        shift_lease(-120_000).await;
         let artifact = f.call("GET", &format!("{path}/function-artifact?{}", artifact_query(&claimed.body)),
             &reg.claim, Value::Null).await;
         assert_eq!(artifact.status, 200, "{}", artifact.body);
@@ -2047,6 +2197,10 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
             }})).await;
         assert_eq!(unknown.code(), "function.invocation_origin_invalid");
 
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_seen_at_ms=function_seen_at_ms+120000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
         let report = f.call("POST", &format!("{path}/report"), &reg.claim,
             json!({"status":"succeeded","claim":payload["claim"],"outputs":{"action":"checked"},
                 "function":{"protocol_version":1}})).await;
@@ -2132,5 +2286,150 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
 
 
 
+    }).await;
+}
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn parallel_credential_grants_all_record_in_one_execution() {
+    runner_fixture::with_fixture_config(
+        |c| c.database = c.database.clone().with_pool_size(20),
+        async |f| {
+            let reg = f.register_runner(URL).await;
+            f.allow_project(&reg).await;
+            sync(f, &reg, agent(f, &reg, "v1", 1.0)).await;
+            let steps: Vec<_> = (0..8)
+                .map(|i| {
+                    json!({
+                        "id":format!("check{i}"),"title":"Check","actor":"agent",
+                        "connections":["datadog-readonly"],
+                        "agent":{"name":"deploy-checker","model":"deep","max_cost_usd":0.5}
+                    })
+                })
+                .collect();
+            let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"checks","title":"Checks"},
+            "spec":{"steps":[{"id":"all","parallel":steps}]}});
+            let published = f.publish(&f.token, &source.to_string()).await;
+            assert_eq!(published.status, 201, "{}", published.body);
+            let exe = f
+                .start(&f.token, published.body["__runbook_id"].as_str().unwrap())
+                .await;
+            let view = execution(f, &exe).await;
+            let run = Run {
+                reg,
+                exe,
+                check: String::new(),
+            };
+            let mut claims = Vec::new();
+            for step in view["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["status"] == "ready" && s["path"] != "all")
+            {
+                let id = step["id"].as_str().unwrap();
+                let claimed = claim(f, &run.reg.claim, id).await;
+                assert_eq!(claimed.status, 200, "{}", claimed.body);
+                claims.push((id, claimed.body));
+            }
+            assert_eq!(claims.len(), 8, "{view}");
+            // Each HTTP worker admits two simultaneous runner requests.
+            let replicas: Vec<_> = (0..4)
+                .map(|_| {
+                    use runbook_server::http::{Worker, router};
+                    let worker = Worker::start(f.config.clone()).unwrap();
+                    Fixture {
+                        app: router(worker.client()),
+                        worker,
+                        config: f.config.clone(),
+                        token: f.token.clone(),
+                        org: f.org.clone(),
+                        user: f.user.clone(),
+                        project: f.project.clone(),
+                    }
+                })
+                .collect();
+            let grants =
+                futures_util::future::join_all(claims.iter().enumerate().map(|(i, (id, body))| {
+                    grant(
+                        &replicas[i % replicas.len()],
+                        &run,
+                        id,
+                        body,
+                        json!({"kind":"credential","credential_id":"cred_dd",
+                "credential_version":1,"delivery":"proxy"}),
+                    )
+                }))
+                .await;
+            for reply in grants {
+                assert_eq!(reply.status, 200, "{}", reply.body);
+            }
+            assert_eq!(event_count(f, &run.exe, "CredentialReleased").await, 8);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn heartbeat_restrictions_only_remove_capability_and_surface_limits() {
+    with_fixture(async |f| {
+        let reg = f.register_runner(URL).await;
+        f.allow_project(&reg).await;
+        let beat = async |extra: Value| {
+            let mut entry = json!({"id":reg.runner,"status":"ready","capacity":1,"running":0});
+            entry.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let reply = f.call("POST",&format!("/v1/runner-installs/{}/heartbeat",reg.install), &reg.directory,
+                 json!({"runners":[entry]})).await;
+            assert_eq!(reply.status,204,"{}",reply.body);
+        };
+        let pin = json!({"environment_id":"builtin:node@26","environment_version":1,"profile":"node@26",
+              "release":"26.8.1","image_digest":format!("sha256:{}","a".repeat(64))});
+        let binding = json!({"connection_id":"reader","privilege":"read","permits_mutation":false,"fingerprint":"a".repeat(64)});
+        beat(json!({"decision_contract":1,"functions":{"protocol_version":1,"environments":[pin],
+            "bindings":{(f.project.as_str()):{"read":{"pin":binding,"rules":{}}}}}})).await;
+        let stored = async || {
+            let row = f.sql().await.client().query_one("SELECT function_capability,function_seen_at_ms FROM runbook.runner_runners WHERE id=$1", &[&reg.runner]).await.unwrap();
+            (row.get::<_, Option<String>>(0).map(|raw| serde_json::from_str::<Value>(&raw).unwrap()),row.get::<_,Option<i64>>(1))
+        };
+        let status = async || f.call("GET",&format!("/v1/orgs/{}/runner",f.org),&reg.admin,Value::Null).await.body;
+        let (_, seen) = stored().await;
+        let before = status().await;
+        beat(json!({"status":"unobserved","function_restrictions":{"bindings":{}}})).await;
+        let after = status().await;
+        assert_eq!(after["runners"][0]["status"],"ready");
+        assert_eq!(after["runners"][0]["last_heartbeat_at"],before["runners"][0]["last_heartbeat_at"]);
+        // Even repeated failures on one replica must yield to another
+        // replica's successful observation, without refreshing its timestamp.
+        for _ in 0..2 {
+            beat(json!({"status":"offline"})).await;
+            let current = status().await;
+            assert_eq!(current["runners"][0]["status"], "ready");
+            assert_eq!(current["runners"][0]["decision_contract"], 1);
+            assert_eq!(current["runners"][0]["last_heartbeat_at"], before["runners"][0]["last_heartbeat_at"]);
+        }
+        f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET last_heartbeat_at_ms=last_heartbeat_at_ms-61000 WHERE id=$1",
+            &[&reg.runner],
+        ).await.unwrap();
+        beat(json!({"status":"unobserved"})).await;
+        let offline = status().await;
+        assert_eq!(offline["runners"][0]["status"], "offline");
+        assert!(offline["runners"][0]["decision_contract"].is_null());
+        let (cap, at) = stored().await;
+        assert_eq!(at,seen);
+        let cap = cap.unwrap();
+        assert!(cap.get("bindings").is_none());
+        assert_eq!(cap["environments"][0],pin);
+        beat(json!({"function_restrictions":{"environments":[], "bindings":{(f.project.as_str()):{"read":binding}}}})).await;
+        let cap = stored().await.0.unwrap();
+        assert_eq!(cap["environments"],json!([]));
+        assert!(cap.get("bindings").is_none());
+        beat(json!({"function_restrictions":{"withdrawn":true}})).await;
+        assert_eq!(stored().await,(None,None));
+        beat(json!({"function_error":"bindings_100"})).await;
+        assert_eq!(status().await["runners"][0]["function_error"],"bindings_100");
+        beat(json!({})).await;
+        assert!(status().await["runners"][0].get("function_error").is_none());
     }).await;
 }

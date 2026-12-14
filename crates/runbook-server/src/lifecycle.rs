@@ -65,9 +65,11 @@ pub async fn serve_until(
     let limits = config.transport.clone();
     let worker = crate::http::Worker::start(config.clone())?;
     let (stop, stopping) = tokio::sync::watch::channel(false);
+    let mut client = worker.client();
+    client.background_failures = vec![drain.degraded.clone(), deliveries.degraded()];
     let main = crate::http::serve_until(
         listeners.main,
-        crate::http::main_router(worker.client(), &config),
+        crate::http::main_router(client, &config),
         &limits,
         stopping.clone(),
     );

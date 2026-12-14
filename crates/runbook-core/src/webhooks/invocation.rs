@@ -57,6 +57,8 @@ pub struct FunctionInvocation {
     pub event: Value,
     pub deadline_at_ms: i64,
 }
+pub const INVOCATION_LEASE_MS: i64 = 20_000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InvocationClaim {
     pub invocation: FunctionInvocation,

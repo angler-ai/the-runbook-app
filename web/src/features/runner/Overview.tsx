@@ -48,6 +48,20 @@ import {
 } from './roots';
 import { ConsoleLinks } from './ClaudeConsole';
 
+const functionLimits = {
+  projects_100: '100 projects',
+  bindings_100: '100 bindings per project',
+  capability_256_kib: '256 KiB per capability',
+};
+
+function instanceStatus(status: string, error?: keyof typeof functionLimits | null) {
+  const label = sentenceCase(status);
+  if (!error) return label;
+  return Object.hasOwn(functionLimits, error)
+    ? `${label} · Functions disabled, limit exceeded (${functionLimits[error]})`
+    : `${label} · Functions unavailable`;
+}
+
 export function Checklist({
   pending = false,
   online,
@@ -439,7 +453,7 @@ export function Overview({
             id: runner.id,
             cells: [
               runner.name,
-              sentenceCase(runner.status),
+              instanceStatus(runner.status, runner.function_error),
               runner.version || 'Unknown',
               `${runner.running} of ${runner.capacity}`,
               runner.last_heartbeat_at == null
