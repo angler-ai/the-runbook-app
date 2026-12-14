@@ -362,8 +362,9 @@ run "runner" {
   const after = planFixture(t, terraform, runs);
   assert.equal(before.length, 2);
   // 0.2.6 deliberately appends RUNNER_CORE_PUBLIC_URL to each runner
-  // process's env; the append-only workload test checks its position.
-  const addedSince = new Set(['RUNNER_CORE_PUBLIC_URL']);
+  // process's env, and 0.3.2 appends RUNNER_SANDBOX_PRIORITY_CLASS to
+  // sandbox-ctl's; the append-only workload test checks their positions.
+  const addedSince = new Set(['RUNNER_CORE_PUBLIC_URL', 'RUNNER_SANDBOX_PRIORITY_CLASS']);
   const withoutAdded = (value) => Array.isArray(value)
     ? value.filter((entry) => !addedSince.has(entry?.name)).map(withoutAdded)
     : value && typeof value === 'object'
@@ -376,8 +377,41 @@ run "runner" {
   // The runner migration gets a new name because Job templates are immutable.
   const expected = managedArguments(before);
   const actual = managedArguments(after);
+  // 0.3.2 gives control plane Deployments a non-preempting priority and
+  // sandboxes an explicit priority-0 class.
+  const control = 'runbook-control-10000-never';
+  const classes = {
+    'kubernetes_priority_class_v1.control_plane[0]': { name: control, value: 10000, preemption_policy: 'Never' },
+    'kubernetes_priority_class_v1.sandbox[0]': { name: 'runbook-sandbox', value: 0, preemption_policy: 'PreemptLowerPriority' },
+  };
+  const sandboxCheck = "(has(object.spec.priorityClassName) && object.spec.priorityClassName == 'runbook-sandbox') || " +
+    "(request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))";
   for (const [index, resources] of expected.entries()) {
+    for (const [address, { name, value, preemption_policy }] of Object.entries(classes)) {
+      const added = actual[index][address];
+      if (!added) {
+        assert.ok(address.includes('sandbox') && !resources['kubernetes_manifest.sandbox_policy[0]'], `${address} is missing`);
+        continue;
+      }
+      assert.equal(resources[address], undefined);
+      assert.equal(added.metadata[0].name, name);
+      assert.equal(added.value, value);
+      assert.equal(added.preemption_policy, preemption_policy);
+      assert.equal(added.global_default, false);
+      resources[address] = added;
+    }
+    const policy = resources['kubernetes_manifest.sandbox_policy[0]'];
+    if (policy) {
+      const validations = policy.manifest.spec.validations;
+      const position = validations.findIndex(({ expression }) => expression.endsWith(' && !has(object.spec.priorityClassName)'));
+      assert.notEqual(position, -1);
+      const { message } = validations[position];
+      validations.splice(position, 1,
+        { ...validations[position], expression: validations[position].expression.replace(/ && !has\(object\.spec\.priorityClassName\)$/, '') },
+        { expression: sandboxCheck, message });
+    }
     const core = resources['kubernetes_deployment.runbook'].spec[0].template[0].spec[0];
+    core.priority_class_name = control;
     Object.assign(core.security_context[0], { run_as_non_root: true, run_as_user: '10001', run_as_group: '10001' });
     const proxy = core.container.find(({ name }) => name === 'cloud-sql-proxy');
     Object.assign(proxy.security_context[0], { run_as_user: '65532', run_as_group: '65532' });
@@ -391,6 +425,7 @@ run "runner" {
         manifest.metadata.name = name;
       }
       const pod = manifest.spec.template.spec;
+      if (!migration) pod.priorityClassName = control;
       Object.assign(pod.securityContext, { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001 });
       for (const container of [...(pod.initContainers ?? []), ...pod.containers]) {
         if (container.name === 'cloud-sql-proxy') {

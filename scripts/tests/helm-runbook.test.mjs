@@ -280,7 +280,9 @@ test('Helm and GKE retain the same directed peer graph and per-role env-name set
       assert.deepEqual(podPeers(policy.egress, 'to'), sorted(egress.map((target) => `${target}:${ports[target]}`)), role);
       const chartNames = resource(docs, 'Deployment', `pilot-runbook-${role}`).spec.template.spec.containers[0].env.map(({ name }) => name);
       const expected = new Set([...common, ...roleBlocks[role], ...trace, 'RUNNER_ROLE', 'RUNNER_SECRET_ENV_FILE',
-        'RUNNER_CORE_PUBLIC_URL', ...callees.map((target) => urls[target])]);
+        'RUNNER_CORE_PUBLIC_URL', ...callees.map((target) => urls[target]),
+        // GKE appends this after the released env sequence (sandbox_ctl_appended_env).
+        ...(role === 'sandbox-ctl' ? ['RUNNER_SANDBOX_PRIORITY_CLASS'] : [])]);
       for (const name of gkeOnlyOptions[role] ?? []) assert.ok(expected.delete(name), name);
       // Explicit differences: GKE has a sampling knob, Helm uses the SDK default.
       assert.ok(expected.delete('RUNBOOK_TRACE_SAMPLE_RATIO'));

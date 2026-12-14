@@ -171,8 +171,9 @@ run "google_cloud_creates_gsa_with_claude_user" {
       kubernetes_priority_class_v1.control_plane[0].preemption_policy == "Never" &&
       kubernetes_priority_class_v1.sandbox[0].value == 0 &&
       kubernetes_priority_class_v1.sandbox[0].preemption_policy == "PreemptLowerPriority" &&
-      local.runner_role_env["sandbox-ctl"].RUNNER_SANDBOX_PRIORITY_CLASS == "runbook-sandbox" &&
-      contains(local.sandbox_admission_checks, "object.spec.priorityClassName == 'runbook-sandbox'") &&
+      [for e in kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env : e.value if e.name == "RUNNER_SANDBOX_PRIORITY_CLASS"] == ["runbook-sandbox"] &&
+      kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env[length(kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env) - 1].name == "RUNNER_SANDBOX_PRIORITY_CLASS" &&
+      contains(local.sandbox_admission_checks, "(has(object.spec.priorityClassName) && object.spec.priorityClassName == 'runbook-sandbox') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))") &&
       kubernetes_deployment.runbook.spec[0].template[0].spec[0].priority_class_name == "runbook-control-10000-never" &&
       alltrue([for pod in kubernetes_manifest.runner : pod.manifest.spec.template.spec.priorityClassName == "runbook-control-10000-never"]) &&
       toset(keys(kubernetes_pod_disruption_budget_v1.runner)) == toset(["anthropic", "anthropic-sandbox"])
@@ -351,7 +352,7 @@ run "priority_disabled" {
     condition = (
       length(kubernetes_priority_class_v1.control_plane) == 0 &&
       length(kubernetes_priority_class_v1.sandbox) == 0 &&
-      !can(local.runner_role_env["sandbox-ctl"].RUNNER_SANDBOX_PRIORITY_CLASS) &&
+      length(local.sandbox_ctl_appended_env) == 0 &&
       contains(local.sandbox_admission_checks, "!has(object.spec.priorityClassName)")
     )
     error_message = "Opting out must remove both classes and their references."
@@ -368,8 +369,8 @@ run "existing_sandbox_class" {
   assert {
     condition = (
       length(kubernetes_priority_class_v1.sandbox) == 0 &&
-      local.runner_role_env["sandbox-ctl"].RUNNER_SANDBOX_PRIORITY_CLASS == "shared.sandbox" &&
-      contains(local.sandbox_admission_checks, "object.spec.priorityClassName == 'shared.sandbox'")
+      local.sandbox_ctl_appended_env[0].value == "shared.sandbox" &&
+      contains(local.sandbox_admission_checks, "(has(object.spec.priorityClassName) && object.spec.priorityClassName == 'shared.sandbox') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))")
     )
     error_message = "The controller and admission must pin the same operator-managed class."
   }

@@ -154,7 +154,8 @@ locals {
     "!has(object.spec.nodeName) || (request.operation == 'UPDATE' && has(oldObject.spec.nodeName) && object.spec.nodeName == oldObject.spec.nodeName)",
     # Autopilot's optimize-utilization profile rewrites the default scheduler.
     "(!has(object.spec.schedulerName) || object.spec.schedulerName in ['default-scheduler', 'gke.io/optimize-utilization-scheduler'])",
-    local.sandbox_class != null ? "object.spec.priorityClassName == '${local.sandbox_class}'" : "!has(object.spec.priorityClassName)",
+    # priorityClassName is immutable; pods admitted before the class existed may still be updated.
+    local.sandbox_class != null ? "(has(object.spec.priorityClassName) && object.spec.priorityClassName == '${local.sandbox_class}') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))" : "!has(object.spec.priorityClassName)",
     # GKE Sandbox adds hard node affinity as well as the RuntimeClass toleration.
     "!has(object.spec.affinity) || (!has(object.spec.affinity.podAffinity) && !has(object.spec.affinity.podAntiAffinity) && has(object.spec.affinity.nodeAffinity) && !has(object.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution) && has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) && size(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms) == 1 && object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.all(t, !has(t.matchFields) && size(t.matchExpressions) == 1 && t.matchExpressions.all(e, e.key == 'sandbox.gke.io/runtime' && e.operator == 'In' && e.values == ['gvisor'])))",
     "(!has(object.spec.nodeSelector) || object.spec.nodeSelector.all(k, (k == 'sandbox.gke.io/runtime' && object.spec.nodeSelector[k] == 'gvisor') || (k == 'kubernetes.io/os' && object.spec.nodeSelector[k] == 'linux')))",

@@ -47,7 +47,9 @@ locals {
     role => "http://${var.name_prefix}runner-${role}.${local.runner_namespace_name}.svc.cluster.local:${ports.peer}"
     if contains(keys(ports), "peer")
   }
-  runner_core_env = var.ingress_enabled ? { RUNNER_CORE_PUBLIC_URL = local.core_origin } : { RUNNER_INSECURE_CORE_HTTP = "true" }
+  # Appended after the env entries released in 0.3.1; see the runner manifest.
+  sandbox_ctl_appended_env = local.sandbox_class != null ? [{ name = "RUNNER_SANDBOX_PRIORITY_CLASS", value = local.sandbox_class }] : []
+  runner_core_env          = var.ingress_enabled ? { RUNNER_CORE_PUBLIC_URL = local.core_origin } : { RUNNER_INSECURE_CORE_HTTP = "true" }
   runner_common_env = {
     CORE_URL                      = local.core_origin
     RUNNER_INSECURE_INTERNAL_HTTP = "true"
@@ -103,11 +105,11 @@ locals {
       RUNNER_SANDBOX_IMAGE = var.runner_sandbox_image
     }
     sandbox-ctl = merge({
-      RUNNER_SANDBOX_IMAGE                                             = var.runner_sandbox_image
-      RUNNER_SANDBOX_NAMESPACE                                         = local.sandbox_namespace
-      }, local.sandbox_class != null ? { RUNNER_SANDBOX_PRIORITY_CLASS = local.sandbox_class } : {}, var.name_prefix == "" ? {} : {
-      RUNNER_SANDBOX_NAME_PREFIX                                       = var.name_prefix
-      RUNNER_SANDBOX_SERVICE_ACCOUNT                                   = local.sandbox_account_name
+      RUNNER_SANDBOX_IMAGE     = var.runner_sandbox_image
+      RUNNER_SANDBOX_NAMESPACE = local.sandbox_namespace
+      }, var.name_prefix == "" ? {} : {
+      RUNNER_SANDBOX_NAME_PREFIX     = var.name_prefix
+      RUNNER_SANDBOX_SERVICE_ACCOUNT = local.sandbox_account_name
     }, length(var.labels) == 0 ? {} : { RUNNER_SANDBOX_LABELS = jsonencode(var.labels) })
     vault = merge({
       RUNNER_VAULT_CORE_URL = local.runner_vault_core_url
@@ -286,7 +288,9 @@ resource "kubernetes_manifest" "runner" {
                 { name = "RUNNER_ANTHROPIC_OWNER", value = "$(RUNNER_ANTHROPIC_POD_IP):${local.runner_services.anthropic.peer}" },
               ] : entry if each.key == "anthropic"],
               # Added in 0.2.6, after every entry released in 0.2.5.
-              [for name, value in local.runner_core_env : { name = name, value = value }]
+              [for name, value in local.runner_core_env : { name = name, value = value }],
+              # Added in 0.3.2, after every entry released in 0.3.1.
+              each.key == "sandbox-ctl" ? local.sandbox_ctl_appended_env : []
             )
             securityContext = merge(local.runner_security, { runAsUser = 10001, runAsGroup = 10001 })
             resources = {
