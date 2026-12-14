@@ -1,6 +1,6 @@
 //! Runtime and binding checks shared by review, draft testing and runner grants.
 use runbook_model::{
-    ProjectId, RunnerId, RunnerKind, RunnerStatusView, RunnerView,
+    FunctionProbeError, ProjectId, RunnerId, RunnerKind, RunnerStatusView, RunnerView,
     function::{
         FunctionConnectionPrivilege, FunctionEnvironmentPin, FunctionEnvironmentRelease,
         FunctionExecutionPin, FunctionImageStatus, RuntimeProfile,
@@ -18,6 +18,8 @@ pub enum Unavailable {
     AttachGroup,
     ReconnectGroup,
     UpgradeRunner,
+    ProbePending,
+    ProbeLimit(FunctionProbeError),
     InstallImage,
     RetiredImage,
 }
@@ -33,6 +35,8 @@ impl Unavailable {
             Self::AttachGroup => "attach_native_runner",
             Self::ReconnectGroup => "reconnect_native_runner",
             Self::UpgradeRunner => "upgrade_native_runner",
+            Self::ProbePending => "check_function_probe",
+            Self::ProbeLimit(_) => "reduce_function_bindings",
             Self::InstallImage => "install_or_approve_image",
             Self::RetiredImage => "choose_supported_image",
         }
@@ -42,6 +46,18 @@ impl Unavailable {
             Self::AttachGroup => "Attach a native runner group authorized for this project.",
             Self::ReconnectGroup => "Reconnect the native runner group.",
             Self::UpgradeRunner => "Upgrade the native runner group to function protocol v1.",
+            Self::ProbePending => {
+                "Waiting for a successful function probe. Check the native runner group’s health."
+            }
+            Self::ProbeLimit(FunctionProbeError::Projects) => {
+                "Reduce the native runner group to 100 projects with function bindings."
+            }
+            Self::ProbeLimit(FunctionProbeError::Bindings) => {
+                "Reduce function connections to 100 bindings per project."
+            }
+            Self::ProbeLimit(FunctionProbeError::CapabilitySize) => {
+                "Reduce the function catalog and bindings to 256 KiB per capability."
+            }
             Self::InstallImage => "Install and approve the selected runtime and Environment image.",
             Self::RetiredImage => "The selected runtime or Environment image has been retired.",
         }
@@ -56,6 +72,38 @@ pub fn group_allows(registry: &RunnerStatusView, project: &ProjectId, group: &st
     })
 }
 
+/// A partial installation heartbeat cannot extend the life of a cached probe.
+pub fn observed_at(worker: &RunnerView) -> Option<i64> {
+    if worker.functions.is_none() {
+        return worker.last_heartbeat_at;
+    }
+    worker
+        .last_heartbeat_at
+        .map(|at| at.min(worker.function_seen_at.unwrap_or(at)))
+}
+
+pub const MAX_PROBE_AGE_MS: i64 = 600_000;
+
+/// Count the owner's independent liveness only in this request's snapshot.
+/// A live lease can outlast directory connectivity, but cannot restore
+/// withdrawn capabilities or extend the absolute age of a cached probe.
+pub fn count_claim_heartbeat(registry: &mut RunnerStatusView, owner: &RunnerId, at: i64, now: i64) {
+    if let Some(worker) = registry.runners.iter_mut().find(|w| &w.id == owner)
+        && matches!(worker.status.as_str(), "ready" | "offline")
+        && worker.functions.is_some()
+        && let Some(observed) = observed_at(worker)
+        && observed > now.saturating_sub(MAX_PROBE_AGE_MS)
+        && at > now.saturating_sub(crate::runners::HEARTBEAT_STALE_MS)
+        && at <= now
+    {
+        worker.status = "ready".into();
+        if at > observed {
+            worker.last_heartbeat_at = Some(at);
+            worker.function_seen_at = Some(at);
+        }
+    }
+}
+
 fn native_workers<'a>(
     registry: &'a RunnerStatusView,
     group: &'a str,
@@ -64,8 +112,7 @@ fn native_workers<'a>(
     registry.runners.iter().filter(move |worker| {
         worker.group_id.as_str() == group
             && worker.kind == RunnerKind::Native
-            && worker
-                .last_heartbeat_at
+            && observed_at(worker)
                 .is_some_and(|at| at > now.saturating_sub(crate::runners::HEARTBEAT_STALE_MS))
     })
 }
@@ -128,6 +175,18 @@ pub fn resolve_environment(
         .filter(|capability| capability.protocol_version == 1)
         .collect();
     if capabilities.is_empty() {
+        if let Some(error) = workers.iter().find_map(|worker| worker.function_error) {
+            return Err(Unavailable::ProbeLimit(error));
+        }
+        // Function protocol v1 shipped in 0.2.4. Only recommend upgrading
+        // for known legacy versions or explicitly incompatible protocols.
+        if workers.iter().any(|worker| {
+            worker.functions.is_none()
+                && !semver::Version::parse(worker.version.trim_start_matches('v'))
+                    .is_ok_and(|version| version < semver::Version::new(0, 2, 4))
+        }) {
+            return Err(Unavailable::ProbePending);
+        }
         return Err(Unavailable::UpgradeRunner);
     }
     let name = name.unwrap_or(profile.as_str());
@@ -188,6 +247,46 @@ fn serves(worker: &RunnerView, pin: &FunctionEnvironmentPin) -> bool {
             .is_some_and(|cap| cap.protocol_version == 1 && cap.environments.contains(pin))
 }
 
+/// Two heartbeat intervals of unchanged, complete observations on every
+/// worker. Time alone (without another successful probe) proves nothing.
+pub const CATALOG_STABILITY_MS: i64 = 60_000;
+
+pub fn builtin_removed(registry: &RunnerStatusView, pin: &FunctionExecutionPin, now: i64) -> bool {
+    if !pin.environment.environment_id.starts_with("builtin:") {
+        return false;
+    }
+    let cutoff = now.saturating_sub(MAX_PROBE_AGE_MS);
+    let mut workers = registry
+        .runners
+        .iter()
+        .filter(|worker| {
+            worker.kind == RunnerKind::Native
+                && worker.group_id.as_str() == pin.group_id
+                && worker.last_heartbeat_at.is_some_and(|seen| seen >= cutoff)
+                && worker
+                    .function_inactive_since
+                    .is_none_or(|since| since >= cutoff)
+        })
+        .peekable();
+    workers.peek().is_some()
+        && workers.all(|worker| {
+            worker.status == "ready"
+                && worker.capacity > 0
+                && observed_at(worker).is_some_and(|at| {
+                    at > now.saturating_sub(crate::runners::HEARTBEAT_STALE_MS)
+                        && worker
+                            .function_catalog_since
+                            .is_some_and(|since| at.saturating_sub(since) >= CATALOG_STABILITY_MS)
+                })
+                && worker.functions.as_ref().is_some_and(|cap| {
+                    cap.protocol_version == 1
+                        && !cap.catalog.is_empty()
+                        && !cap.environments.contains(&pin.environment)
+                        && !cap.catalog.iter().any(|entry| entry.pin == pin.environment)
+                })
+        })
+}
+
 pub fn check_worker(
     registry: &RunnerStatusView,
     project: &ProjectId,
@@ -222,11 +321,11 @@ pub fn group_bindings(
     let mut facts = native_workers(registry, group, now)
         .filter_map(|worker| worker.functions.as_ref())
         .filter(|cap| cap.protocol_version == 1)
-        .filter_map(|cap| cap.bindings.get(project));
-    let Some(first) = facts.next() else {
+        .map(|cap| cap.bindings.get(project));
+    let Some(Some(first)) = facts.next() else {
         return BTreeMap::new();
     };
-    if facts.any(|other| other != first) {
+    if facts.any(|other| other != Some(first)) {
         return BTreeMap::new();
     }
     first
@@ -393,6 +492,7 @@ mod tests {
                 projects: vec![project.clone()],
             }],
             runners: vec![RunnerView {
+                function_error: None,
                 id: format!("rn_{:026}", 1).parse().unwrap(),
                 kind: RunnerKind::Native,
                 name: "native worker".into(),
@@ -403,6 +503,9 @@ mod tests {
                 capacity: 1,
                 decision_contract: None,
                 last_heartbeat_at: Some(100_000),
+                function_seen_at: Some(100_000),
+                function_inactive_since: None,
+                function_catalog_since: Some(30_000),
                 functions: Some(FunctionRunnerCapability {
                     invocation_protocol_version: None,
                     protocol_version: 1,
@@ -414,6 +517,77 @@ mod tests {
             ..crate::runners::no_install()
         };
         (registry, project, release)
+    }
+
+    #[test]
+    fn only_recent_claim_and_probe_can_restore_the_owner() {
+        let (registry, project, release) = fixture();
+        let pin = FunctionExecutionPin {
+            group_id: registry.groups[0].id.to_string(),
+            environment_name: None,
+            environment: release.pin,
+            connections: BTreeMap::new(),
+        };
+        let owner = registry.runners[0].id.clone();
+        let admitted = |mut view: RunnerStatusView, at, now| {
+            count_claim_heartbeat(&mut view, &owner, at, now);
+            check_worker(&view, &project, &owner, &pin, now).is_ok()
+        };
+        assert!(admitted(registry.clone(), 219_999, 220_000));
+        assert!(!admitted(registry.clone(), 120_000, 220_000));
+        assert!(!admitted(registry.clone(), 699_999, 700_000));
+        let mut offline = registry.clone();
+        offline.runners[0].status = "offline".into();
+        assert!(check_worker(&offline, &project, &owner, &pin, 100_001).is_err());
+        assert!(admitted(offline.clone(), 219_999, 220_000));
+        assert!(admitted(offline.clone(), 99_999, 110_000));
+        assert!(!admitted(offline.clone(), 120_000, 220_000));
+        assert!(!admitted(offline.clone(), 699_999, 700_000));
+        assert!(!admitted(offline, 220_001, 220_000));
+        let mut absent = registry;
+        absent.runners[0].functions = None;
+        assert!(!admitted(absent, 219_999, 220_000));
+    }
+
+    #[test]
+    fn removed_builtin_requires_a_live_catalog_without_the_pin() {
+        let (mut registry, _, mut release) = fixture();
+        release.pin.environment_id = "builtin:node".into();
+        let pin = FunctionExecutionPin {
+            group_id: registry.groups[0].id.to_string(),
+            environment_name: None,
+            environment: release.pin.clone(),
+            connections: BTreeMap::new(),
+        };
+        registry.runners[0].function_catalog_since = Some(99_000);
+        assert!(!builtin_removed(&registry, &pin, 160_000));
+        registry.runners[0].function_catalog_since = Some(30_000);
+        assert!(builtin_removed(&registry, &pin, 100_001));
+        assert!(!builtin_removed(&registry, &pin, 220_000));
+        let mut other = registry.runners[0].clone();
+        other.id = format!("rn_{:026}", 2).parse().unwrap();
+        release.status = FunctionImageStatus::Missing;
+        other.functions.as_mut().unwrap().catalog.push(release);
+        other.status = "offline".into();
+        registry.runners.push(other);
+        assert!(!builtin_removed(&registry, &pin, 100_001));
+        registry.runners[1].function_inactive_since = Some(-500_000);
+        assert!(builtin_removed(&registry, &pin, 100_001));
+        registry.runners[1].function_inactive_since = None;
+        registry.runners[1].last_heartbeat_at = Some(-500_000);
+        assert!(builtin_removed(&registry, &pin, 100_001));
+        registry.runners[1].status = "ready".into();
+        registry.runners[1].last_heartbeat_at = Some(0);
+        assert!(!builtin_removed(&registry, &pin, 100_001));
+        registry.runners[1].last_heartbeat_at = Some(100_000);
+        assert!(!builtin_removed(&registry, &pin, 100_001));
+        registry.runners[1]
+            .functions
+            .as_mut()
+            .unwrap()
+            .environments
+            .push(pin.environment.clone());
+        assert!(!builtin_removed(&registry, &pin, 100_001));
     }
 
     #[test]
@@ -432,6 +606,22 @@ mod tests {
             Err(Unavailable::ReconnectGroup)
         );
         assert_eq!(resolve(&registry, Some(&group), 100_001), Ok(release));
+        let mut legacy = registry.clone();
+        legacy.runners[0].version = "0.2.3".into();
+        legacy.runners[0].functions = None;
+        legacy.runners[0].last_heartbeat_at = Some(300_000);
+        assert_eq!(
+            resolve(&legacy, Some(&group), 300_001),
+            Err(Unavailable::UpgradeRunner)
+        );
+        legacy.runners[0].version = "0.3.2".into();
+        let reason = resolve(&legacy, Some(&group), 300_001).unwrap_err();
+        assert_eq!(reason.action(), "check_function_probe");
+        assert!(reason.message().contains("successful function probe"));
+        legacy.runners[0].function_error = Some(runbook_model::FunctionProbeError::Bindings);
+        let reason = resolve(&legacy, Some(&group), 300_001).unwrap_err();
+        assert_eq!(reason.action(), "reduce_function_bindings");
+        assert!(reason.message().contains("100 bindings per project"));
         registry.runners[0]
             .functions
             .as_mut()

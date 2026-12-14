@@ -1,13 +1,12 @@
 use super::*;
 use runbook_core::webhooks::{
-    FunctionInvocation, FunctionWebhookTarget, InvocationClaim, InvocationOutcome, TransportResult,
-    complete,
+    FunctionInvocation, FunctionWebhookTarget, INVOCATION_LEASE_MS, InvocationClaim,
+    InvocationOutcome, TransportResult, complete,
 };
 use runbook_model::{ClaimId, OrganizationId, RunnerId, RunnerStatusView};
 
 const STALE: StoreError = StoreError::InvalidBatch("function.invocation_stale");
 const ATTEMPT_MS: i64 = 30_000;
-const LEASE_MS: i64 = 20_000;
 
 pub(super) async fn insert(
     c: &Client,
@@ -174,7 +173,7 @@ impl PostgresWebhooks {
                 return Err(StoreError::InvalidBatch("function.invocation_capacity"));
             }
             let deadline = now.saturating_add(ATTEMPT_MS).min(invocation.deadline_at_ms);
-            let lease = now.saturating_add(LEASE_MS).min(deadline);
+            let lease = now.saturating_add(INVOCATION_LEASE_MS).min(deadline);
             let row = c.query_opt("UPDATE runbook.function_invocation i SET claim_generation=claim_generation+1,
                 runner_id=$4,claim_id=$5,started_at_ms=$6,lease_until_ms=$7,attempt_deadline_ms=$8
                 FROM runbook.webhook_delivery d WHERE i.invocation_id=$1 AND i.org_id=$2 AND i.project_id=$3
@@ -266,7 +265,7 @@ impl PostgresWebhooks {
                 WHERE invocation_id=$1 AND org_id=$2 AND project_id=$3 AND runner_id=$4 AND claim_id=$5
                 AND claim_generation=$6 AND lease_until_ms>$8 RETURNING lease_until_ms",
                 &[&claim.invocation.id,&org,&project,&claim.worker.as_str(),&claim.claim_id.as_str(),
-                  &int(claim.generation)?,&now.saturating_add(LEASE_MS),&now]).await.map_err(db)?.ok_or(STALE)?;
+                  &int(claim.generation)?,&now.saturating_add(INVOCATION_LEASE_MS),&now]).await.map_err(db)?.ok_or(STALE)?;
             Ok(row.get(0))
         }).await
     }

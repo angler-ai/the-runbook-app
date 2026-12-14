@@ -16,8 +16,9 @@ export class InternalError extends Error {
   readonly budgetDetail: string | undefined;
   /** runner-api's message for a refusal (4xx): printable, at most 500 characters. */
   readonly reason: string | undefined;
-  constructor(status: number, level?: string, code?: string, budgetDetail?: string, reason?: string) {
-    super('runner request failed');
+  constructor(status: number, level?: string, code?: string, budgetDetail?: string, reason?: string,
+    service?: Process) {
+    super(`${service ?? 'runner'} request failed with HTTP ${status}`);
     this.status = status;
     this.level = level;
     this.code = code;
@@ -64,7 +65,7 @@ export function workerClients(config: Config, fetcher = fetch, functionSupport =
         ? message : undefined;
       throw new InternalError(response.status,
         typeof level === 'string' && /^[a-z][a-z0-9_:.-]{0,30}$/.test(level) ? level : undefined,
-        typeof code === 'string' && /^[a-z][a-z0-9_.-]{0,63}$/.test(code) ? code : undefined, budgetDetail, reason);
+        typeof code === 'string' && /^[a-z][a-z0-9_.-]{0,63}$/.test(code) ? code : undefined, budgetDetail, reason, process);
     }
     return await response.json() as T;
   }

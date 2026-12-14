@@ -137,14 +137,14 @@ pub(crate) async fn write(
     Ok(())
 }
 
-async fn owner_active(
+async fn active_claim(
     c: &Client,
     scope: &TenantScope,
     owner: Option<&ReceiptOwner>,
     now_ms: i64,
-) -> Result<bool, StoreError> {
+) -> Result<Option<ClaimWrite>, StoreError> {
     let Some(owner) = owner else {
-        return Ok(false);
+        return Ok(None);
     };
     let row = c
         .query_opt(
@@ -163,7 +163,7 @@ async fn owner_active(
     Ok(row
         .map(|r| decode::<ClaimWrite>(r.get(0)))
         .transpose()?
-        .is_some_and(|claim| owner.active(&claim, now_ms)))
+        .filter(|claim| owner.active(claim, now_ms)))
 }
 
 /// The same execution-row lock used by claim release, heartbeat and commits.
@@ -173,18 +173,19 @@ async fn fence(
     c: &Client,
     id: &runbook_model::RunbookId,
     owner: &ReceiptOwner,
-) -> Result<(Head, i64), StoreError> {
+) -> Result<(Head, i64, ClaimWrite), StoreError> {
     let head = store
         .lock_head(c, &owner.execution_id)
         .await?
         .ok_or(StoreError::NotFound)?;
     let now_ms = now(c).await?;
-    if head.projection.runbook_id != *id
-        || !owner_active(c, &store.scope, Some(owner), now_ms).await?
-    {
+    if head.projection.runbook_id != *id {
         return Err(StoreError::InvalidBatch("receipt.stale_claim"));
     }
-    Ok((head, now_ms))
+    let claim = active_claim(c, &store.scope, Some(owner), now_ms)
+        .await?
+        .ok_or(StoreError::InvalidBatch("receipt.stale_claim"))?;
+    Ok((head, now_ms, claim))
 }
 
 async fn observe(
@@ -202,7 +203,7 @@ async fn observe(
     {
         let head = store.lock_head(c, &owner.execution_id).await?;
         now_ms = now(c).await?;
-        active = owner_active(c, scope, Some(owner), now_ms).await?;
+        active = active_claim(c, scope, Some(owner), now_ms).await?.is_some();
         if !active && let Some(head) = head {
             park(store, c, head, owner, now_ms).await?;
         }
@@ -228,7 +229,9 @@ async fn reserve(
     if let Some(mut receipt) = read(c, scope, &id).await? {
         observe(store, c, scope, &mut receipt, now_ms).await?;
         let revision = receipt.revision;
-        let active = owner_active(c, scope, receipt.owner.as_ref(), now_ms).await?;
+        let active = active_claim(c, scope, receipt.owner.as_ref(), now_ms)
+            .await?
+            .is_some();
         let result = receipt.reservation(request, active, now_ms)?;
         if revision != receipt.revision {
             write(c, scope, &receipt).await?;
@@ -281,7 +284,7 @@ impl OperationReceiptStore for PostgresExecutionStore {
             lock_project_catalog(c, scope).await?;
             policy(c, scope).await?.check_operation_admission()?;
             lock(c, scope).await?;
-            let (_, now_ms) = fence(self, c, &request.runbook_id, &request.owner).await?;
+            let (_, now_ms, _) = fence(self, c, &request.runbook_id, &request.owner).await?;
             reserve(self, c, scope, request, now_ms).await
         })
         .await
@@ -357,7 +360,7 @@ impl OperationReceiptStore for PostgresExecutionStore {
                 policy(c, scope).await?.check_operation_admission()?;
             }
             lock(c, scope).await?;
-            let (head, now_ms) = fence(self, c, &id.runbook_id, owner).await?;
+            let (head, now_ms, claim) = fence(self, c, &id.runbook_id, owner).await?;
             if matches!(action, ReceiptAction::Send { .. })
                 && let Some(pin) = head
                     .projection
@@ -373,7 +376,10 @@ impl OperationReceiptStore for PostgresExecutionStore {
                     .strip_prefix("runner:")
                     .and_then(|id| id.parse().ok())
                     .ok_or(StoreError::InvalidBatch("claim.wrong_runner"))?;
-                crate::functions::verify_function_worker(c, scope, pin, &worker).await?;
+                let heartbeat = claim
+                    .lease_deadline_at_ms
+                    .map(|deadline| deadline.saturating_sub(runbook_core::claims::AGENT_LEASE_MS));
+                crate::functions::verify_function_worker(c, scope, pin, &worker, heartbeat).await?;
             }
             let mut receipt = read(c, scope, id).await?.ok_or(StoreError::NotFound)?;
             let event = match &action {
@@ -420,7 +426,9 @@ impl OperationReceiptStore for PostgresExecutionStore {
                 None
             };
             let now_ms = now(c).await?;
-            let active = owner_active(c, scope, receipt.owner.as_ref(), now_ms).await?;
+            let active = active_claim(c, scope, receipt.owner.as_ref(), now_ms)
+                .await?
+                .is_some();
             let actor = ActorRef::Human {
                 user_id: resolution.actor.clone(),
             };
@@ -534,7 +542,7 @@ impl OperationReceiptStore for PostgresExecutionStore {
             {
                 return Ok(replay);
             }
-            let (head, now_ms) = fence(self, c, &id.runbook_id, owner).await?;
+            let (head, now_ms, _) = fence(self, c, &id.runbook_id, owner).await?;
             receipt.complete(owner, expected_revision, &batch, now_ms)?;
             let prepared_at = batch.events.first().map(|event| event.at_ms);
             let result = self.apply_commit(c, batch, Some(head), prepared_at).await?;
@@ -573,7 +581,7 @@ impl OperationReceiptStore for PostgresExecutionStore {
             {
                 return Ok(None);
             }
-            let (head, now_ms) = fence(self, c, &id.runbook_id, owner).await?;
+            let (head, now_ms, _) = fence(self, c, &id.runbook_id, owner).await?;
             if receipt.state == ReceiptState::Sending {
                 receipt.advance(owner, receipt.revision, ReceiptAction::MarkUnknown, now_ms)?;
                 park(self, c, head, owner, now_ms).await?;

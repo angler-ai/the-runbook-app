@@ -211,7 +211,7 @@ impl PostgresExecutionStore {
             let mut current = state(&row)?;
             match update {
                 DraftTestUpdate::Claim(claim) if current.claim.is_none() && claim.deadline_ms > now => {
-                    functions::verify_function_worker(c, &self.scope, &draft.execution, &claim.worker).await?;
+                    functions::verify_function_worker(c, &self.scope, &draft.execution, &claim.worker, None).await?;
                     current.claim = Some(claim);
                 }
                 DraftTestUpdate::Claim(claim) if current.claim.as_ref() == Some(&claim) => {

@@ -76,8 +76,16 @@ export function allowsCredential(labels: Record<string, Label>, id: string, dest
   return destructive || labels[id] === 'read' || labels[id] === 'write';
 }
 
+export class FunctionBindingLimit extends Error {
+  readonly code: 'projects_100' | 'bindings_100' | 'capability_256_kib';
+  constructor(code: FunctionBindingLimit['code']) {
+    super(code);
+    this.code = code;
+  }
+}
+
 /** Server-side publish/heartbeat projection. Runtime always rechecks live rows. */
-export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string, bodyAuth = false) {
+export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string, bodyAuth = false, heartbeat = false) {
   const { rows } = await pool.query<{ id: string; name: string; label: Label; fingerprint: string; binding: Record<string, unknown> }>(
     `SELECT c.id, c.name, c.label, encode(c.binding_hash, 'hex') AS fingerprint, c.binding
      FROM groups g
@@ -90,6 +98,7 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
        AND NOT EXISTS (SELECT 1 FROM environment_versions ev WHERE ev.config->>'environment_key_credential_id' = c.id)
        AND NOT EXISTS (SELECT 1 FROM providers ap WHERE ap.type = 'anthropic-api' AND ap.credential_id = c.id)
      ORDER BY c.name, c.id LIMIT 257`, [groupId, projectId, orgId, bodyAuth]);
+  if (heartbeat && rows.length > 256) throw new FunctionBindingLimit('bindings_100');
   if (rows.length > 256) denied();
   const bindings = new Map<string, { pin: ReviewedConnection; rules: Record<string, unknown> }>();
   const seen = new Set<string>();
@@ -106,7 +115,9 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
     });
   }
   const result = Object.fromEntries(bindings);
-  if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024) denied();
+  const size = Buffer.byteLength(JSON.stringify(result));
+  if (heartbeat && size > 256 * 1024) throw new FunctionBindingLimit('capability_256_kib');
+  if (size > 1024 * 1024) denied();
   return result;
 }
 

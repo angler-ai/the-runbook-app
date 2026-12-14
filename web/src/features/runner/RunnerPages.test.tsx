@@ -2310,3 +2310,27 @@ test('agent_on_disabled_runner_shows_warning_on_the_project_agents_page', async 
   expect(within(row).getByText('Runner off')).toBeVisible();
   await expectNoAxeViolations(document.body);
 });
+
+test('shows the exceeded function limit on the runner instance', async () => {
+  openPage('/runner/overview', undefined, undefined, {
+    ...fixture.fixtureStatus,
+    runners: fixture.fixtureStatus.runners.map((runner) => ({
+      ...runner,
+      function_error: 'bindings_100',
+    })),
+  });
+  expect((await screen.findAllByText(/100 bindings per project/))[0]).toBeVisible();
+});
+
+test('shows a safe status for an unknown runner function error', async () => {
+  openPage('/runner/overview', undefined, undefined, {
+    ...fixture.fixtureStatus,
+    runners: fixture.fixtureStatus.runners.map((runner) => ({
+      ...runner,
+      // Simulate an unrecognized code from a newer server.
+      function_error: 'constructor' as never,
+    })),
+  });
+  expect((await screen.findAllByText(/Functions unavailable/))[0]).toBeVisible();
+  expect(screen.queryByText(/limit exceeded/)).toBeNull();
+});

@@ -9,6 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export SANDBOX_IMAGE RUNNER_IMAGE
 export SANDBOX_RUNTIME_CLASS=runsc-isolated
+export SANDBOX_PRIORITY_CLASS=trusted-pilot-runbook-sandbox
 export CUSTOM_IMAGE="example.invalid/custom@${SANDBOX_IMAGE##*@}"
 candidate_function=${FUNCTION_IMAGE:-}
 export FUNCTION_IMAGE=${FUNCTION_IMAGE:-"example.invalid/function@${SANDBOX_IMAGE##*@}"}
@@ -50,7 +51,7 @@ JS
 helm lint deploy/helm/runbook --namespace trusted -f "$tmp/values.json"
 helm template pilot deploy/helm/runbook -n trusted -f "$tmp/values.json" > "$tmp/rendered.yaml"
 kubectl apply --dry-run=server --validate=strict -f "$tmp/rendered.yaml" >/dev/null
-yq 'select(.kind == "ServiceAccount" or .kind == "Role" or .kind == "RoleBinding" or
+yq 'select(.kind == "PriorityClass" or .kind == "ServiceAccount" or .kind == "Role" or .kind == "RoleBinding" or
           .kind == "LimitRange" or .kind == "ResourceQuota" or
           .kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding" or
           .kind == "NetworkPolicy")' "$tmp/rendered.yaml" | kubectl apply -f -
@@ -85,6 +86,8 @@ for ((attempt=1; attempt<=15; attempt++)); do
 done
 denied_by "$tmp/unapproved.json" 'Sandbox image is outside the approved digest set.'
 for shape in standard custom function; do dry_run "$tmp/$shape.json"; done
+yq -o=json 'del(.spec.priorityClassName)' "$tmp/standard.json" > "$tmp/no-priority.json"
+denied_by "$tmp/no-priority.json" 'Pod cannot override isolation or scheduling.'
 yq -o=json '.spec.runtimeClassName = "wrong-class"' "$tmp/standard.json" > "$tmp/wrong-class.json"
 denied_by "$tmp/wrong-class.json" 'Pod must use the configured runtime'
 yq -o=json '.spec.runtimeClassName = "missing-class"' "$tmp/standard.json" > "$tmp/missing-class.json"

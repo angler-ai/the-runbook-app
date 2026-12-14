@@ -1,8 +1,17 @@
 use runbook_server::{
     Command, Error, bootstrap, config::ServerConfig, parse_admin_command, parse_command,
 };
+// tokio-rustls and object_store enable AWS-LC alongside ureq's ring.
+// Select the same provider as runner_proxy before starting any workers.
+fn install_tls_provider() {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("TLS provider already installed before server startup");
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    install_tls_provider();
     if let Err(error) = run().await {
         eprintln!("{error}");
         std::process::exit(1);
@@ -166,4 +175,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
     }
+}
+
+#[test]
+fn delivery_tls_initializes_with_both_crypto_providers() {
+    install_tls_provider();
+    // Exercise a default-dependent client with both providers linked.
+    let _ = rustls::ClientConfig::builder()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
 }

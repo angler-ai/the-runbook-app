@@ -15,6 +15,10 @@ use runbook_core::{
 use runbook_model::*;
 use tokio_postgres::Client;
 
+// Two runner-api probe intervals. All replicas share the last successful
+// worker heartbeat under the installation row lock.
+const WORKER_OFFLINE_MS: i64 = 60_000;
+
 #[derive(Clone)]
 pub struct PostgresRunners {
     config: DatabaseConfig,
@@ -39,6 +43,52 @@ fn parse<T: std::str::FromStr>(text: &str) -> Result<T, RunnerError> {
         RunnerError::Store(runbook_core::StoreError::Backend("postgres.decode_failed"))
     })
 }
+// A partial observation can only remove previously proven facts. The install
+// row lock serializes this read with all other directory heartbeats.
+async fn restricted_capability(
+    c: &Client,
+    install: &RunnerInstallId,
+    id: &RunnerId,
+    limits: &FunctionRestrictions,
+) -> Result<Option<String>, tokio_postgres::Error> {
+    if limits.withdrawn {
+        return Ok(None);
+    }
+    let previous = c
+        .query_opt(
+            "SELECT function_capability FROM runbook.runner_runners
+        WHERE id=$1 AND install_id=$2 AND kind='native' FOR UPDATE",
+            &[&id.as_str(), &install.as_str()],
+        )
+        .await?;
+    let Some(mut cap) = previous
+        .and_then(|row| row.get::<_, Option<String>>(0))
+        .and_then(|raw| serde_json::from_str::<function::FunctionRunnerCapability>(&raw).ok())
+    else {
+        return Ok(None);
+    };
+    if let Some(pins) = &limits.environments {
+        cap.environments.retain(|pin| pins.contains(pin));
+        cap.catalog.retain(|entry| {
+            pins.contains(&entry.pin) || entry.status == function::FunctionImageStatus::Retired
+        });
+    }
+    if limits.withdraw_invocations {
+        cap.invocation_protocol_version = None;
+    }
+    if let Some(projects) = &limits.bindings {
+        cap.bindings.retain(|project, bindings| {
+            bindings.retain(|name, binding| {
+                projects.get(project).and_then(|p| p.get(name)) == Some(&binding.pin)
+            });
+            !bindings.is_empty()
+        });
+    }
+    Ok(Some(
+        serde_json::to_string(&cap).expect("serializable function capability"),
+    ))
+}
+
 fn u32_of(value: i32) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }
@@ -113,7 +163,7 @@ pub(crate) async fn registry_status(
     let mut runners = Vec::new();
     for row in c
             .query(
-                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1, function_capability \
+                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1, function_capability, function_seen_at_ms, function_catalog_since_ms, function_error, function_inactive_since_ms \
                  FROM runbook.runner_runners WHERE install_id = $1 ORDER BY id",
                 &[&install.id.as_str()],
             )
@@ -121,6 +171,11 @@ pub(crate) async fn registry_status(
             .map_err(store)?
         {
             runners.push(RunnerView {
+                function_error: row.get::<_, Option<&str>>(13).map(serde_json::from_str).transpose()
+                    .map_err(|_| RunnerError::Store(runbook_core::StoreError::Backend("postgres.decode_failed")))?,
+                function_inactive_since: row.get(14),
+                function_seen_at: row.get(11),
+                function_catalog_since: row.get(12),
                 functions: row.get::<_, Option<&str>>(10)
                     .map(serde_json::from_str).transpose()
                     .map_err(|_| RunnerError::Store(runbook_core::StoreError::Backend("postgres.decode_failed")))?,
@@ -500,10 +555,51 @@ impl RunnerStore for PostgresRunners {
                 let function_capability = runner.functions.as_ref().map(|capability| {
                     serde_json::to_string(capability).expect("serializable function capability")
                 });
+                let restricted = match &runner.function_restrictions {
+                    Some(limits) => restricted_capability(c, install, &runner.id, limits).await?,
+                    None => None,
+                };
+                let error = runner.function_error.map(|e| serde_json::to_string(&e).expect("enum"));
+                if matches!(runner.status.as_str(), "unobserved" | "offline") {
+                    // Also handle older replicas that decided "offline" locally.
+                    // A miss cannot refresh liveness or undo a peer's recent success.
+                    let updated = c.execute(
+                        "UPDATE runbook.runner_runners SET
+                            status = CASE WHEN last_heartbeat_at_ms > $3 THEN status ELSE 'offline' END,
+                            decision_v1 = CASE WHEN last_heartbeat_at_ms > $3 THEN decision_v1 ELSE false END,
+                            function_inactive_since_ms = CASE WHEN last_heartbeat_at_ms > $3
+                                THEN function_inactive_since_ms ELSE coalesce(function_inactive_since_ms, $4) END,
+                            function_capability = CASE WHEN $5 THEN $6 ELSE function_capability END,
+                            function_seen_at_ms = CASE WHEN $5 AND $6::text IS NULL THEN NULL ELSE function_seen_at_ms END,
+                            function_catalog_since_ms = NULL,
+                            function_error = coalesce($7, function_error)
+                         WHERE id=$1 AND install_id=$2 AND kind='native'",
+                        &[&runner.id.as_str(), &install.as_str(), &now_ms.saturating_sub(WORKER_OFFLINE_MS),
+                          &now_ms, &runner.function_restrictions.is_some(), &restricted, &error],
+                    ).await?;
+                    if updated > 0 || runner.status == "unobserved" {
+                        continue;
+                    }
+                    // Anthropic coordinators self-report, without a worker probe.
+                }
                 c.execute(
                     "UPDATE runbook.runner_runners SET status = $3, running = $4, capacity = $5, \
                      last_heartbeat_at_ms = $6, decision_v1 = $7, version = coalesce($8, version),
-                     function_capability = CASE WHEN kind = 'native' THEN $9 ELSE NULL END \
+                     function_error = $13,
+                     function_inactive_since_ms = CASE WHEN $3 <> 'ready' OR $5 = 0
+                        THEN coalesce(function_inactive_since_ms, $6) END,
+                     function_seen_at_ms = CASE WHEN kind <> 'native' OR ($11 AND $12::text IS NULL) THEN NULL
+                        WHEN $9::text IS NOT NULL THEN $6
+                        WHEN function_capability IS NULL THEN NULL
+                        ELSE coalesce(function_seen_at_ms, last_heartbeat_at_ms) END,
+                     function_catalog_since_ms = CASE
+                        WHEN kind <> 'native' OR $3 <> 'ready' OR $5 = 0 OR $9::text IS NULL THEN NULL
+                        WHEN function_seen_at_ms > $10
+                            AND function_capability::jsonb->'catalog' = $9::text::jsonb->'catalog'
+                            AND function_capability::jsonb->'environments' = $9::text::jsonb->'environments'
+                        THEN coalesce(function_catalog_since_ms, $6) ELSE $6 END,
+                     function_capability = CASE WHEN kind <> 'native' THEN NULL
+                        WHEN $11 THEN $12 ELSE coalesce($9, function_capability) END \
                      WHERE id = $1 AND install_id = $2",
                     &[
                         &runner.id.as_str(),
@@ -515,6 +611,8 @@ impl RunnerStore for PostgresRunners {
                         &(runner.decision_contract == Some(RUNNER_DECISION_CONTRACT)),
                         &runner.version,
                         &function_capability,
+                        &now_ms.saturating_sub(runbook_core::runners::HEARTBEAT_STALE_MS),
+                        &runner.function_restrictions.is_some(), &restricted, &error,
                     ],
                 )
                 .await?;

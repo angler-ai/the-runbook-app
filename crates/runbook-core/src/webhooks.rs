@@ -310,6 +310,9 @@ pub struct DeliveryRecord {
     pub window_ends_at_ms: i64,
     pub next_attempt_at_ms: Option<i64>,
     pub attempts: u32,
+    /// Logged lease expirations count toward audit numbering, not HTTP backoff.
+    #[serde(default)]
+    pub expired_leases: u32,
     pub failure: Option<String>,
 }
 impl DeliveryRecord {

@@ -2171,6 +2171,10 @@ fn agent_env_reporting(
 mod mcp_parity_tests;
 
 fn main() {
+    // Workspace builds can enable both rustls providers.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("TLS provider already installed before CLI startup");
     let exit_code = run();
     process::exit(exit_code);
 }

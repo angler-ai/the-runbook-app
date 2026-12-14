@@ -208,7 +208,7 @@ describe('Kubernetes sandbox against the API', () => {
     if (!address || typeof address === 'string') throw new Error('expected fake API address');
     client = new KubernetesApi(`http://127.0.0.1:${address.port}`, 'sandbox');
     backend = new KubernetesSandboxBackend(client, image, 500, {
-      namePrefix: 'runbook-test2-', serviceAccountName: 'runbook-test2-sandbox',
+      priorityClassName: 'test-sandbox', namePrefix: 'runbook-test2-', serviceAccountName: 'runbook-test2-sandbox',
       labels: { 'runbook-test': 'true', 'runbook.dev/sandbox': 'false' },
     });
     close = async () => {
@@ -242,6 +242,7 @@ describe('Kubernetes sandbox against the API', () => {
     await start();
     expect(admitted?.metadata.name).toMatch(/^runbook-test2-rb-[0-9a-f-]{36}$/);
     expect(admitted?.metadata.labels).toEqual({ 'runbook-test': 'true', 'runbook.dev/sandbox': 'true' });
+    expect(admitted?.spec.priorityClassName).toBe('test-sandbox');
     expect(admitted?.spec.serviceAccountName).toBe('runbook-test2-sandbox');
   });
 

@@ -127,8 +127,35 @@ pub struct RunnerGroupRef {
     pub id: RunnerGroupId,
     pub name: String,
 }
+/// An independently observed upper bound. Never refreshes the function probe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FunctionRestrictions {
+    #[serde(default)]
+    pub withdrawn: bool,
+    #[serde(default)]
+    pub withdraw_invocations: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments: Option<Vec<function::FunctionEnvironmentPin>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<BTreeMap<ProjectId, BTreeMap<String, function::FunctionConnectionPin>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FunctionProbeError {
+    #[serde(rename = "projects_100")]
+    Projects,
+    #[serde(rename = "bindings_100")]
+    Bindings,
+    #[serde(rename = "capability_256_kib")]
+    CapabilitySize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerHeartbeatEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_restrictions: Option<FunctionRestrictions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_error: Option<FunctionProbeError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functions: Option<crate::function::FunctionRunnerCapability>,
     pub id: RunnerId,
@@ -179,6 +206,15 @@ pub struct RunnerGroupView {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_error: Option<FunctionProbeError>,
+    /// Internal probe times, independent of agent and decision liveness.
+    #[serde(skip)]
+    pub function_seen_at: Option<i64>,
+    #[serde(skip)]
+    pub function_inactive_since: Option<i64>,
+    #[serde(skip)]
+    pub function_catalog_since: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functions: Option<crate::function::FunctionRunnerCapability>,
     pub kind: RunnerKind,

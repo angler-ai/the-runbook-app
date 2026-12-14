@@ -563,3 +563,7 @@ mod tests {
 mod run_search;
 
 mod event_stream;
+
+#[cfg(test)]
+#[path = "../../runbook-store-postgres/tests/support/database.rs"]
+mod test_database;

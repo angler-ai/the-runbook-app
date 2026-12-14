@@ -47,7 +47,9 @@ locals {
     role => "http://${var.name_prefix}runner-${role}.${local.runner_namespace_name}.svc.cluster.local:${ports.peer}"
     if contains(keys(ports), "peer")
   }
-  runner_core_env = var.ingress_enabled ? { RUNNER_CORE_PUBLIC_URL = local.core_origin } : { RUNNER_INSECURE_CORE_HTTP = "true" }
+  # Appended after the env entries released in 0.3.1; see the runner manifest.
+  sandbox_ctl_appended_env = local.sandbox_class != null ? [{ name = "RUNNER_SANDBOX_PRIORITY_CLASS", value = local.sandbox_class }] : []
+  runner_core_env          = var.ingress_enabled ? { RUNNER_CORE_PUBLIC_URL = local.core_origin } : { RUNNER_INSECURE_CORE_HTTP = "true" }
   runner_common_env = {
     CORE_URL                      = local.core_origin
     RUNNER_INSECURE_INTERNAL_HTTP = "true"
@@ -268,7 +270,7 @@ resource "kubernetes_manifest" "runner" {
           labels      = merge(var.labels, local.runner_pod_selectors[each.key])
           annotations = { "runbook.dev/secret-version" = var.runner_secret_versions[each.key] }
         }
-        spec = merge({
+        spec = merge(var.control_plane_priority > 0 ? { priorityClassName = local.control_plane_class } : {}, {
           serviceAccountName           = kubernetes_service_account_v1.runner[each.key].metadata[0].name
           automountServiceAccountToken = each.key == "sandbox-ctl"
           enableServiceLinks           = false
@@ -286,7 +288,9 @@ resource "kubernetes_manifest" "runner" {
                 { name = "RUNNER_ANTHROPIC_OWNER", value = "$(RUNNER_ANTHROPIC_POD_IP):${local.runner_services.anthropic.peer}" },
               ] : entry if each.key == "anthropic"],
               # Added in 0.2.6, after every entry released in 0.2.5.
-              [for name, value in local.runner_core_env : { name = name, value = value }]
+              [for name, value in local.runner_core_env : { name = name, value = value }],
+              # Added in 0.3.2, after every entry released in 0.3.1.
+              each.key == "sandbox-ctl" ? local.sandbox_ctl_appended_env : []
             )
             securityContext = merge(local.runner_security, { runAsUser = 10001, runAsGroup = 10001 })
             resources = {

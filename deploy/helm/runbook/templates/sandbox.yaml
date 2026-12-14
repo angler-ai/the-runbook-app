@@ -130,7 +130,7 @@ spec:
         (!has(object.spec.shareProcessNamespace) || !object.spec.shareProcessNamespace) &&
         (!has(object.spec.nodeName) || (request.operation == 'UPDATE' && has(oldObject.spec.nodeName) && object.spec.nodeName == oldObject.spec.nodeName)) &&
         (!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler') &&
-        !has(object.spec.priorityClassName) && !has(object.spec.affinity) &&
+        {{ with include "runbook.sandboxClass" . }}((has(object.spec.priorityClassName) && object.spec.priorityClassName == '{{ . }}') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))){{ else }}!has(object.spec.priorityClassName){{ end }} && !has(object.spec.affinity) &&
         !has(object.spec.dnsConfig) && (!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst') &&
         !has(object.spec.hostAliases) && !has(object.spec.hostname) && !has(object.spec.subdomain) &&
         !has(object.spec.topologySpreadConstraints) && !has(object.spec.imagePullSecrets) &&

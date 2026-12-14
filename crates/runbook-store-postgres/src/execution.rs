@@ -436,7 +436,8 @@ impl PostgresExecutionStore {
                     .strip_prefix("runner:")
                     .and_then(|id| id.parse().ok())
                     .ok_or(StoreError::InvalidBatch("claim.wrong_runner"))?;
-                crate::functions::verify_function_worker(c, &self.scope, pin, &worker).await?;
+                crate::functions::verify_function_worker(c, &self.scope, pin, &worker, None)
+                    .await?;
             }
             let generation = c
                 .query_opt(

@@ -26,6 +26,7 @@ export function runtimeClassName(value = 'gvisor'): string {
 }
 
 export interface KubernetesSandboxOptions {
+  priorityClassName?: string;
   runtimeClassName?: string;
   namePrefix?: string;
   serviceAccountName?: string;
@@ -69,6 +70,7 @@ export function podTemplate(name: string, id: string, claims: Parameters<typeof 
       name, labels: { ...options.labels, [SANDBOX_LABEL]: 'true', ...(fn && { 'runbook.dev/function': 'true' }) }, annotations: sandboxAnnotations(id, claims),
     },
     spec: {
+      ...(options.priorityClassName && { priorityClassName: options.priorityClassName }),
       runtimeClassName: runtimeClassName(options.runtimeClassName),
       serviceAccountName: options.serviceAccountName ?? 'sandbox',
       automountServiceAccountToken: false, enableServiceLinks: false,

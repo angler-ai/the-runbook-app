@@ -98,3 +98,16 @@ podSelector:
   matchLabels:
     {{- include "runbook.selector" . | nindent 4 }}
 {{- end -}}
+
+{{- define "runbook.controlPlaneClass" -}}
+{{- printf "%s-%s-control-%d" .Release.Namespace (include "runbook.fullname" .) (int .Values.global.controlPlanePriority) -}}
+{{- if eq (default "Never" .Values.global.controlPlanePreemptionPolicy) "Never" }}-never{{ end -}}
+{{- end -}}
+
+{{- define "runbook.sandboxClass" -}}
+{{- if .Values.global.sandboxPriorityClass -}}
+{{- .Values.global.sandboxPriorityClass -}}
+{{- else if gt (int .Values.global.controlPlanePriority) 0 -}}
+{{- include "runbook.policyName" . -}}
+{{- end -}}
+{{- end -}}

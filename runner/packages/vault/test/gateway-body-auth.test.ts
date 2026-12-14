@@ -1,6 +1,21 @@
 import { expect, test, vi } from 'vitest';
 import type { MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import { GatewayClient } from '../src/gateway.ts';
+import { ReleaseService } from '../src/releases.ts';
+
+test('a failed gateway probe cannot withdraw body-auth bindings', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockRejectedValueOnce(new Error('unreachable'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const gateway = new GatewayClient({ baseUrl: 'https://gateway.example', token: 'test-token', fetch: fetcher });
+  const service = new ReleaseService({ gateway } as ConstructorParameters<typeof ReleaseService>[0]);
+  await expect(service.bodyAuthAvailable()).rejects.toMatchObject({ code: 'release.gateway_unavailable' });
+  await expect(service.bodyAuthAvailable()).rejects.toMatchObject({ code: 'release.gateway_unavailable' });
+  await expect(service.bodyAuthAvailable()).resolves.toBe(false);
+  await expect(service.bodyAuthAvailable()).resolves.toBe(false);
+});
 
 const material = {
   release_id: 'release', step_run_id: 'inv_1', claim_id: 'claim', generation: 1, runner_id: 'runner',

@@ -93,11 +93,34 @@ impl PostgresRunners {
                     AND g.kind = 'native' AND r.function_target::jsonb->>'group_id' = g.id
                     AND EXISTS (SELECT 1 FROM runbook.runner_runners worker
                         WHERE worker.install_id = $1 AND worker.group_id = $2
-                        AND worker.kind = 'native' AND worker.status = 'ready'
+                        AND worker.kind = 'native' AND worker.status = 'ready' AND worker.capacity > 0
                         AND worker.last_heartbeat_at_ms > $8
+                        AND coalesce(worker.function_seen_at_ms, worker.last_heartbeat_at_ms) > $8
                         AND worker.function_capability::jsonb->>'protocol_version' = '1'
-                        AND worker.function_capability::jsonb->'environments'
-                            @> jsonb_build_array(r.function_target::jsonb->'environment'))
+                        AND (worker.function_capability::jsonb->'environments'
+                            @> jsonb_build_array(r.function_target::jsonb->'environment')
+                            -- Only published steps may surface for terminal rejection.
+                            -- An explicit retirement also applies to custom pins.
+                            OR (left(r.step_run_id, 13) <> 'sr_0000000000'
+                                AND worker.function_capability::jsonb->'catalog' @>
+                                    jsonb_build_array(jsonb_build_object('pin',r.function_target::jsonb->'environment',
+                                                                         'status','retired')))
+                            -- Infer removal only from stable, complete group observations.
+                            OR (left(r.step_run_id, 13) <> 'sr_0000000000'
+                                AND r.function_target::jsonb->'environment'->>'environment_id' LIKE 'builtin:%'
+                                AND NOT EXISTS (SELECT 1 FROM runbook.runner_runners peer
+                                    WHERE peer.install_id=$1 AND peer.group_id=$2 AND peer.kind='native'
+                                    AND peer.last_heartbeat_at_ms >= $10::bigint
+                                    AND (peer.function_inactive_since_ms IS NULL OR peer.function_inactive_since_ms >= $10)
+                                    AND (peer.status='ready' AND peer.capacity>0
+                                        AND peer.last_heartbeat_at_ms > $8 AND peer.function_seen_at_ms > $8
+                                        AND peer.function_seen_at_ms - peer.function_catalog_since_ms >= $9
+                                        AND peer.function_capability::jsonb->>'protocol_version'='1'
+                                        AND jsonb_array_length(peer.function_capability::jsonb->'catalog')>0
+                                        AND NOT peer.function_capability::jsonb->'catalog' @>
+                                            jsonb_build_array(jsonb_build_object('pin',r.function_target::jsonb->'environment'))
+                                        AND NOT peer.function_capability::jsonb->'environments' @>
+                                            jsonb_build_array(r.function_target::jsonb->'environment')) IS NOT TRUE))))
                     AND EXISTS (SELECT 1 FROM runbook.function_policy p
                         WHERE p.org_id=r.org_id AND p.project_id=r.project_id
                             AND p.body::jsonb->>'enabled' = 'true' AND p.body::jsonb->>'group_id'=g.id))
@@ -119,6 +142,10 @@ impl PostgresRunners {
                     &int(limit).map_err(RunnerError::Store)?,
                     &protocols.decision_since,
                     &protocols.function_since,
+                    &runbook_core::function_admission::CATALOG_STABILITY_MS,
+                    &protocols.function_since.map(|since| since.saturating_sub(
+                        runbook_core::function_admission::MAX_PROBE_AGE_MS - runbook_core::runners::HEARTBEAT_STALE_MS
+                    )),
                 ],
             )
             .await

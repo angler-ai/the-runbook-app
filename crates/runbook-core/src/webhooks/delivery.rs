@@ -336,6 +336,7 @@ pub fn new_delivery(
         window_ends_at_ms: at_ms + RETRY_WINDOW_MS,
         next_attempt_at_ms: Some(at_ms),
         attempts: 0,
+        expired_leases: 0,
         failure: None,
     }
 }
@@ -482,7 +483,8 @@ pub fn complete(
             }),
         ),
         AttemptOutcome::Retry => {
-            let next = finished_at.saturating_add(backoff_ms(number));
+            let next = finished_at
+                .saturating_add(backoff_ms(number.saturating_sub(delivery.expired_leases)));
             if finished_at >= delivery.window_ends_at_ms {
                 (
                     AttemptOutcome::Failed,

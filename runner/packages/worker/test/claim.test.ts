@@ -1,3 +1,5 @@
+import { workerFailure } from '../src/main.ts';
+import { InternalError } from '../src/clients.ts';
 import { CoreError } from '@runbook/runner-shared/core-client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { admissionLoop } from '@runbook/runner-shared/agent/admission';
@@ -34,9 +36,11 @@ it('coalesces wake requests during an admission outage and backs off with jitter
     .mockRejectedValueOnce(new Error('core unavailable'))
     .mockRejectedValueOnce(new Error('core unavailable'))
     .mockResolvedValue({ items: [] });
-  const worker = admissionLoop(1, admit, async () => false, () => undefined);
+  const failure = vi.fn();
+  const worker = admissionLoop(1, admit, async () => false, failure);
   try {
     await vi.advanceTimersByTimeAsync(0);
+    expect(failure).toHaveBeenCalledWith(expect.objectContaining({ message: 'core unavailable' }));
     for (let i = 0; i < 10; i++) worker.wake();
     await vi.advanceTimersByTimeAsync(1499);
     expect(admit).toHaveBeenCalledTimes(1);
@@ -103,6 +107,34 @@ it('failed_claim_releases_slot', async () => {
   const f = fixture(true);
   await expect(f.run()).resolves.toBe(false);
   expect(f.calls).toEqual(['core.claim', 'slot.release']);
+});
+
+it('heartbeats the same claim throughout a two-minute function start before renewing the listener', async () => {
+  vi.useFakeTimers();
+  const { deps } = fixture();
+  const claim = { id: 'claim', generation: 1 };
+  const heartbeat = vi.fn(async () => {});
+  const renew = vi.fn(async () => {});
+  let issued = 0;
+  const deadline = Date.now() + 300_000;
+  const running = runClaim({ step_run_id: 'step', slot_id: 'slot', kind: 'function' }, {
+    ...deps, heartbeat, heartbeatMs: 10_000, renewSandbox: renew,
+    capability: async () => ({ token: `token-${++issued}`, expiresAt: deadline }),
+    async execute(ctx) {
+      ctx.registerSandbox('sandbox');
+      await new Promise((resolve) => setTimeout(resolve, 120_000));
+      ctx.sandboxStarted();
+      await new Promise((resolve) => setTimeout(resolve, 11_000));
+      return { status: 'succeeded', outputs: {}, evidence: [], logs: [], function: { protocol_version: 1, exit_code: 0 } };
+    },
+  }, new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(heartbeat).toHaveBeenCalledTimes(11);
+  expect(heartbeat).toHaveBeenLastCalledWith('step', claim, expect.any(AbortSignal));
+  expect(renew).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(11_001);
+  await expect(running).resolves.toBe(true);
+  expect(renew).toHaveBeenLastCalledWith('sandbox', 'token-14', expect.any(AbortSignal));
 });
 
 it('heartbeats_while_running_and_stops_on_lease_loss', async () => {
@@ -240,12 +272,18 @@ it('leaves slot release to the reaper when repeated sandbox deletion fails', asy
     ctx.sandboxStarted();
     return { status: 'succeeded', evidence: [], logs: [], outputs: {} };
   };
-  const destroy = vi.fn(async () => { throw new Error('controller unavailable'); });
+  const failure = vi.fn();
+  f.deps.onSandboxTeardownFailure = failure;
+  const error = new InternalError(503, undefined, 'sandbox.ledger_unavailable', undefined, 'secret response', 'sandbox-ctl');
+  const destroy = vi.fn(async () => { throw error; });
   f.deps.destroySandbox = destroy;
   const running = f.run();
   await vi.advanceTimersByTimeAsync(2000);
   await expect(running).resolves.toBe(true);
   expect(destroy).toHaveBeenCalledTimes(6);
+  expect(failure).toHaveBeenCalledWith(error);
+  expect(workerFailure(error)).toMatchObject({ code: 'sandbox.ledger_unavailable', status: 503, reason: 'sandbox-ctl request failed with HTTP 503' });
+  expect(JSON.stringify(workerFailure(new Error('secret response')))).not.toContain('secret response');
   expect(f.release).not.toHaveBeenCalled();
   expect(f.calls).toContain('core.report');
   expect(f.calls).not.toContain('core.release');

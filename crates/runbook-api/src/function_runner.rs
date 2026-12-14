@@ -34,7 +34,7 @@ pub(crate) async fn admission<B: Backends>(
     worker_id: &RunnerId,
     work: &ActorWork<B::Execution>,
     sr: &StepRunId,
-) -> Result<(), Error> {
+) -> Result<std::collections::BTreeMap<String, function_admission::ReviewedBinding>, Error> {
     if work.record.version.is_none() {
         return Err(FORBIDDEN);
     }
@@ -49,7 +49,7 @@ pub(crate) async fn admission<B: Backends>(
     let pin = function_target(work, sr)
         .and_then(|(_, _, step)| step.execution.as_ref())
         .ok_or(FORBIDDEN)?;
-    let registry = backends
+    let mut registry = backends
         .runners()
         .status(&scope.org_id, work.at_ms())
         .await
@@ -64,18 +64,52 @@ pub(crate) async fn admission<B: Backends>(
         let e = crate::actor_store::actor_error(e);
         (e.status, e.code)
     })?;
+    if !function_admission::group_allows(&registry, &scope.project_id, &pin.group_id)
+        || !registry.runners.iter().any(|worker| {
+            &worker.id == worker_id
+                && worker.kind == RunnerKind::Native
+                && worker.group_id.as_str() == pin.group_id
+        })
+    {
+        return Err(FORBIDDEN);
+    }
+    if function_admission::builtin_removed(&registry, pin, work.at_ms()) {
+        return Err((409, "spec.function_image_retired"));
+    }
+    // The directory heartbeat schedules new work. This claim also has
+    // direct evidence of liveness from the authenticated worker, renewed
+    // independently while Kubernetes provisions its pod. Count it only
+    // in this snapshot, for this owner. Never change the advertised
+    // status, protocol, image, bindings, or eligibility for a new claim.
+    if let Some(claim) = work.snapshot.claims.get(sr)
+        && !claim.released
+        && claim.session.principal == runner_key(worker_id)
+        && let Some(deadline) = claim.lease_deadline_at_ms
+        && deadline > work.at_ms()
+    {
+        function_admission::count_claim_heartbeat(
+            &mut registry,
+            worker_id,
+            deadline.saturating_sub(runbook_core::claims::AGENT_LEASE_MS),
+            work.at_ms(),
+        );
+    }
     function_admission::check_worker(&registry, &scope.project_id, worker_id, pin, work.at_ms())
         .map_err(|reason| (409, reason.code()))?;
     if !pin.connections.is_empty() {
-        let bindings = backends
-            .function_bindings(scope, &pin.group_id)
-            .await
-            .map_err(storage)?;
+        // Use the same registry snapshot for eligibility and binding consensus.
+        let bindings = function_admission::group_bindings(
+            &registry,
+            &scope.project_id,
+            &pin.group_id,
+            work.at_ms(),
+        );
         if !function_admission::check_bindings(pin, &bindings) {
             return Err((409, "function.binding_changed"));
         }
+        return Ok(bindings);
     }
-    Ok(())
+    Ok(Default::default())
 }
 
 fn live_claim<'a, B: Backends>(
@@ -170,9 +204,8 @@ pub(crate) async fn artifact<B: Backends>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn grant<B: Backends>(
     backends: &B,
-    r: &Request,
     runner: &RunnerPrincipal,
-    work: &ActorWork<B::Execution>,
+    work: ActorWork<B::Execution>,
     sr: &StepRunId,
     request: &GrantRequest,
     keys: &KeyRing,
@@ -182,10 +215,10 @@ pub(crate) async fn grant<B: Backends>(
         id: request.claim_id.clone(),
         generation: request.generation.try_into().map_err(|_| FORBIDDEN)?,
     };
-    let live = live_claim::<B>(work, sr, &request.runner_id, &claim)?;
-    admission(backends, runner, &request.runner_id, work, sr).await?;
-    let (node, task, target) = function_target(work, sr).ok_or(FORBIDDEN)?;
-    let operation = current_receipt(backends, work, sr, live)
+    let live = live_claim::<B>(&work, sr, &request.runner_id, &claim)?;
+    admission(backends, runner, &request.runner_id, &work, sr).await?;
+    let (node, task, target) = function_target(&work, sr).ok_or(FORBIDDEN)?;
+    let operation = current_receipt(backends, &work, sr, live)
         .await?
         .as_ref()
         .map(operation_view)
@@ -262,7 +295,9 @@ pub(crate) async fn grant<B: Backends>(
     let grant = keys
         .sign(KeyPurpose::Grant, GRANT_TYP, &grant)
         .map_err(|e| (503, e.code()))?;
-    let _ = r;
+    runbook_core::grants::record_release(work, sr, request)
+        .await
+        .map_err(function_actor_error)?;
     Ok((200, json!(GrantView { grant, expires_at })))
 }
 
@@ -384,6 +419,12 @@ pub(crate) async fn report<B: Backends>(
         return Ok((200, Value::Null));
     }
     let current = live_claim::<B>(&work, sr, worker, &report.claim)?;
+    if report.status == ReportStatus::Failed
+        && r.body["function"]["failure"] == "environment_retired"
+    {
+        report.summary =
+            Some(runbook_core::grants::retired_summary(&work, sr).map_err(function_actor_error)?);
+    }
     let receipt = current_receipt(backends, &work, sr, current).await?;
     let scope = work.runtime.scope.clone();
     let receipts = backends.operation_receipts(&scope);

@@ -29,13 +29,24 @@ async fn testing<B: Backends>(
         return Err(FORBIDDEN);
     }
     let now = backends.wall_clock_ms();
-    let registry = backends
+    let mut registry = backends
         .runners()
         .status(&scope.org_id, now)
         .await
         .map_err(runner_error)?;
     if registry.install_id.as_ref() != Some(&runner.install_id) {
         return Err(FORBIDDEN);
+    }
+    // Draft claims have a fixed allocation, not a renewable lease. Each
+    // operation below also checks the exact binding before accessing work.
+    if state.outcome.is_none()
+        && let Some(claim) = state
+            .claim
+            .as_ref()
+            .filter(|c| &c.worker == worker && c.deadline_ms > now)
+    {
+        let claimed_at = claim.deadline_ms.saturating_sub(draft.allocation_ms);
+        function_admission::count_claim_heartbeat(&mut registry, worker, claimed_at, now);
     }
     function_admission::check_worker(&registry, &scope.project_id, worker, &draft.execution, now)
         .map_err(|e| (409, e.code()))?;
@@ -67,10 +78,12 @@ async fn testing<B: Backends>(
         return Err((409, "function.policy_changed"));
     }
     if !draft.execution.connections.is_empty() {
-        let bindings = backends
-            .function_bindings(&scope, &draft.execution.group_id)
-            .await
-            .map_err(storage)?;
+        let bindings = function_admission::group_bindings(
+            &registry,
+            &scope.project_id,
+            &draft.execution.group_id,
+            now,
+        );
         if !function_admission::check_bindings(&draft.execution, &bindings)
             || !draft.execution.connections.keys().all(|name| {
                 bindings

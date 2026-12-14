@@ -80,10 +80,13 @@ export function classifyTest(result: GatewayTestResponse): TestResponse {
   return { ok: false, error_class: 'unexpected-response' };
 }
 
+const DISPATCH_WARNING_LIMIT = 32;
+
 export class ReleaseService {
   readonly renewer: Renewer;
   /** Also used to build a second renewer, as a restarted vault would. */
   readonly d: ReleaseDeps;
+  private readonly dispatchWarnings = new Map<string, number>();
   private readonly testRates = new Map<string, number>();
 
   constructor(deps: ReleaseDeps) {
@@ -134,20 +137,42 @@ export class ReleaseService {
   }
 
   async checkDispatch(token: unknown) {
-    const cap = await this.verifyCapability(token);
-    const context = gatewayClaim(cap);
-    const { claims } = await this.d.core.grant(cap.sub, {
-      kind: 'capability', claim_id: cap.claim_id, generation: cap.generation, runner_id: cap.runner_id,
-    }, { sub: cap.sub, claim_id: cap.claim_id, generation: cap.generation, runner_id: cap.runner_id, group_id: cap.group_id,
-      project_id: cap.project_id, agent_id: cap.agent_id, agent_version: cap.agent_version });
-    if (!isDeepStrictEqual(gatewayClaim(claims), context) || claims.destructive !== cap.destructive ||
-        !isDeepStrictEqual(claims.connections, cap.connections) || !isDeepStrictEqual(claims.network, cap.network) ||
-        Math.min(cap.exp * 1000, cap.step_deadline_ms ?? Infinity) <= this.d.now().getTime()) throw notAllowed();
-    return cap;
+    let step: string | undefined;
+    try {
+      const cap = await this.verifyCapability(token);
+      step = cap.sub;
+      const context = gatewayClaim(cap);
+      const { claims } = await this.d.core.grant(cap.sub, {
+        kind: 'capability', claim_id: cap.claim_id, generation: cap.generation, runner_id: cap.runner_id,
+      }, { sub: cap.sub, claim_id: cap.claim_id, generation: cap.generation, runner_id: cap.runner_id, group_id: cap.group_id,
+        project_id: cap.project_id, agent_id: cap.agent_id, agent_version: cap.agent_version });
+      if (!isDeepStrictEqual(gatewayClaim(claims), context) || claims.destructive !== cap.destructive ||
+          !isDeepStrictEqual(claims.connections, cap.connections) || !isDeepStrictEqual(claims.network, cap.network)) {
+        throw notAllowed('grant_policy_changed');
+      }
+      if (Math.min(cap.exp * 1000, cap.step_deadline_ms ?? Infinity) <= this.d.now().getTime()) throw notAllowed('deadline_elapsed');
+      return cap;
+    } catch (error) {
+      const now = this.d.now().getTime();
+      const fields = errorFields(error);
+      const reason = error instanceof ReleaseDenied ? error.reason : String(fields.code ?? 'unknown');
+      const key = JSON.stringify([step, reason]);
+      for (const [code, until] of this.dispatchWarnings) if (until <= now) this.dispatchWarnings.delete(code);
+      if (!this.dispatchWarnings.has(key) && this.dispatchWarnings.size < DISPATCH_WARNING_LIMIT) {
+        this.dispatchWarnings.set(key, now + 30_000);
+        this.d.log.warn('egress dispatch denied', { step_run_id: step, ...fields,
+          ...(error instanceof VaultError && { status: error.status }),
+          ...(error instanceof ReleaseDenied && { reason: error.reason }) });
+        if (this.dispatchWarnings.size === DISPATCH_WARNING_LIMIT) {
+          this.d.log.warn('egress dispatch warning limit reached', { limit: DISPATCH_WARNING_LIMIT });
+        }
+      }
+      throw error;
+    }
   }
 
   async bodyAuthAvailable(): Promise<boolean> {
-    return this.d.gateway.supportsBodyAuth().catch(() => false);
+    return this.d.gateway.supportsBodyAuth();
   }
 
   async sourceExecution(input: { capability?: unknown; action?: unknown; continuation?: unknown } | undefined) {
@@ -436,6 +461,7 @@ export class ReleaseService {
         credential_version: version,
         delivery,
       },
+      Math.min(cap.exp * 1000, cap.step_deadline_ms ?? Infinity),
     );
 
     // 3. Unwrap against the recomputed binding, push to the gateway and

@@ -26,6 +26,9 @@ spec:
       annotations:
         runbook.dev/revision: {{ $core.revision | quote }}
     spec:
+      {{- if gt (int $.Values.global.controlPlanePriority) 0 }}
+      priorityClassName: {{ include "runbook.controlPlaneClass" $ }}
+      {{- end }}
       {{- include "runbook.podDefaults" . | nindent 6 }}
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: false

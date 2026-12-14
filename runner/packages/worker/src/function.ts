@@ -128,7 +128,11 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
       if (error.code === 'sandbox.exec_timeout') return functionFailure('timeout');
       if (error.code === 'sandbox.function_output_limit') return functionFailure('output_limit');
       if (error.code === 'sandbox.function_runtime_mismatch') return functionFailure('runtime_mismatch');
-      if (error.code === 'sandbox.function_environment_retired') return functionFailure('environment_retired');
+      if (error.code === 'sandbox.function_environment_retired') {
+        const pin = target.execution.environment;
+        return functionFailure('environment_retired', [], undefined,
+          `Function Environment ${pin.environment_id} version ${pin.environment_version} is no longer available.`);
+      }
       if (error.code === 'sandbox.image_not_approved' || error.code === 'sandbox.image_missing') return functionFailure('environment_unavailable');
     }
     return functionFailure('sandbox_unavailable');

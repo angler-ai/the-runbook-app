@@ -23,6 +23,7 @@ similar = { version = "3.2", default-features = false, features = ["text"] }
 runbook-model = { path = "../runbook-model" }
 runbook-mcp = { path = "../runbook-mcp" }
 yaml-rust2 = { version = "0.10", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 ureq = { version = "2", features = ["json"] }
 url = "2"
 getrandom = "0.3"

@@ -534,7 +534,17 @@ pub(crate) async fn heartbeat<B: Backends>(
 ) -> Result<(u16, Value), Error> {
     let request: RunnerHeartbeatRequest = decode(r)?;
     if request.runners.iter().any(|runner| {
-        runner.functions.as_ref().is_some_and(|c| {
+        runner.function_restrictions.as_ref().is_some_and(|limits| {
+            runner.functions.is_some()
+                || limits
+                    .environments
+                    .as_ref()
+                    .is_some_and(|pins| pins.len() > 128)
+                || limits.bindings.as_ref().is_some_and(|projects| {
+                    projects.len() > 100 || projects.values().any(|list| list.len() > 100)
+                })
+                || serde_json::to_vec(limits).map_or(true, |body| body.len() > 256 * 1024)
+        }) || runner.functions.as_ref().is_some_and(|c| {
             c.catalog.len() > 128
                 || c.environments.len() > 128
                 || c.bindings.len() > 100

@@ -83,7 +83,7 @@ fn rejection(code: &'static str, fields: Vec<FieldError>) -> ApiError {
         | "claim.approval_missing"
         | "grant.claim_moved"
         | "grant.lease_expired" => 409,
-        "signing.unavailable" => 503,
+        "signing.unavailable" | "grant.release_conflict" => 503,
         _ => 422,
     };
     ApiError {

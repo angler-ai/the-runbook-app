@@ -132,7 +132,7 @@ run "google_cloud_creates_gsa_with_claude_user" {
   command = plan
 
   plan_options {
-    target = [kubernetes_manifest.runner]
+    target = [kubernetes_manifest.runner, kubernetes_deployment.runbook, kubernetes_pod_disruption_budget_v1.runner]
   }
   variables {
     runner_google_api_dns           = "pods"
@@ -162,6 +162,23 @@ run "google_cloud_creates_gsa_with_claude_user" {
       anthropic         = "projects/123456789/secrets/anthropic/versions/1"
       anthropic-sandbox = "projects/123456789/secrets/anthropic-sandbox/versions/1"
     }
+  }
+
+  assert {
+    condition = (
+      kubernetes_priority_class_v1.control_plane[0].value == 10000 &&
+      !kubernetes_priority_class_v1.control_plane[0].global_default &&
+      kubernetes_priority_class_v1.control_plane[0].preemption_policy == "Never" &&
+      kubernetes_priority_class_v1.sandbox[0].value == 0 &&
+      kubernetes_priority_class_v1.sandbox[0].preemption_policy == "PreemptLowerPriority" &&
+      [for e in kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env : e.value if e.name == "RUNNER_SANDBOX_PRIORITY_CLASS"] == ["runbook-sandbox"] &&
+      kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env[length(kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env) - 1].name == "RUNNER_SANDBOX_PRIORITY_CLASS" &&
+      contains(local.sandbox_admission_checks, "(has(object.spec.priorityClassName) && object.spec.priorityClassName == 'runbook-sandbox') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))") &&
+      kubernetes_deployment.runbook.spec[0].template[0].spec[0].priority_class_name == "runbook-control-10000-never" &&
+      alltrue([for pod in kubernetes_manifest.runner : pod.manifest.spec.template.spec.priorityClassName == "runbook-control-10000-never"]) &&
+      toset(keys(kubernetes_pod_disruption_budget_v1.runner)) == toset(["anthropic", "anthropic-sandbox"])
+    )
+    error_message = "Prioritize all control plane Deployments and budget disruptions on replicated runners only."
   }
 
   assert {
@@ -291,5 +308,70 @@ run "claude_api_has_no_gsa" {
       kubernetes_manifest.runner_anthropic_egress[0].manifest.spec.egress[0].ports[0].port == 443
     )
     error_message = "Claude API must allow HTTPS to api.anthropic.com from the coordinator and vault."
+  }
+}
+
+run "dedicated_cluster_preemption" {
+  command = plan
+  plan_options {
+    target = [kubernetes_priority_class_v1.control_plane]
+  }
+  variables {
+    control_plane_preemption_policy = "PreemptLowerPriority"
+  }
+  assert {
+    condition     = kubernetes_priority_class_v1.control_plane[0].preemption_policy == "PreemptLowerPriority"
+    error_message = "Dedicated clusters can explicitly enable preemption."
+  }
+}
+
+run "core_only_default_priority" {
+  command = plan
+  variables {
+    create_cluster         = false
+    runner_enabled         = false
+    runner_secret_versions = {}
+  }
+  assert {
+    condition = (
+      length(kubernetes_priority_class_v1.control_plane) == 1 &&
+      length(kubernetes_priority_class_v1.sandbox) == 0 &&
+      contains(local.sandbox_admission_checks, "!has(object.spec.priorityClassName)")
+    )
+    error_message = "Core-only installs must plan without a sandbox class."
+  }
+}
+
+run "priority_disabled" {
+  command = plan
+  variables {
+    create_cluster         = false
+    control_plane_priority = 0
+  }
+  assert {
+    condition = (
+      length(kubernetes_priority_class_v1.control_plane) == 0 &&
+      length(kubernetes_priority_class_v1.sandbox) == 0 &&
+      length(local.sandbox_ctl_appended_env) == 0 &&
+      contains(local.sandbox_admission_checks, "!has(object.spec.priorityClassName)")
+    )
+    error_message = "Opting out must remove both classes and their references."
+  }
+}
+
+run "existing_sandbox_class" {
+  command = plan
+  variables {
+    create_cluster         = false
+    control_plane_priority = 0
+    sandbox_priority_class = "shared.sandbox"
+  }
+  assert {
+    condition = (
+      length(kubernetes_priority_class_v1.sandbox) == 0 &&
+      local.sandbox_ctl_appended_env[0].value == "shared.sandbox" &&
+      contains(local.sandbox_admission_checks, "(has(object.spec.priorityClassName) && object.spec.priorityClassName == 'shared.sandbox') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))")
+    )
+    error_message = "The controller and admission must pin the same operator-managed class."
   }
 }

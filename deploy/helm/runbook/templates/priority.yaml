@@ -1,0 +1,19 @@
+{{- if gt (int .Values.global.controlPlanePriority) 0 }}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ include "runbook.controlPlaneClass" . }}
+value: {{ int .Values.global.controlPlanePriority }}
+globalDefault: false
+preemptionPolicy: {{ default "Never" .Values.global.controlPlanePreemptionPolicy }}
+{{- if and .Values.runner.enabled (not .Values.global.sandboxPriorityClass) }}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ include "runbook.policyName" . }}
+value: 0
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+{{- end }}
+{{- end }}

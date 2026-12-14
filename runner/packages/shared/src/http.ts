@@ -52,6 +52,7 @@ export interface ServerOptions {
   log: Logger;
   maxBodyBytes?: number;
   decisionSupport?: boolean;
+  invocationSupport?: boolean;
   functionCapabilities?: (signal: AbortSignal) => Promise<unknown>;
   /** Map a thrown error to an answer; return undefined for a 500. */
   mapError?(error: unknown): HttpError | undefined;
@@ -120,7 +121,10 @@ export function createJsonHandler(options: ServerOptions): http.RequestListener 
       return;
     }
     if (options.functionCapabilities && req.method === 'GET' && req.url === '/') {
-      res.writeHead(204, { 'runbook-function-protocol': String(FUNCTION_PROTOCOL), 'cache-control': 'no-store' });
+      res.writeHead(204, {
+        'runbook-function-protocol': String(FUNCTION_PROTOCOL), 'cache-control': 'no-store',
+        ...(options.invocationSupport === false && { 'runbook-function-invocations': 'disabled' }),
+      });
       res.end();
       return;
     }

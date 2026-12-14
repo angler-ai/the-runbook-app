@@ -123,6 +123,9 @@ export async function main(): Promise<void> {
   const stopHeartbeat = heartbeatRunners(runners).length ? startInstallationHeartbeat({
     coreUrl, installId, token, runners, states: runnerStates, pool: ledger,
     functionDirectory: { pool: db, orgId },
+    onLimit: (runner_id, code) => log.error('function capability limit exceeded', { runner_id, code,
+      limit: { projects_100: '100 projects', bindings_100: '100 bindings per project', capability_256_kib: '256 KiB' }[code] }),
+    onDegraded: (runner_id) => log.warn('runner probe incomplete, previous capabilities will age out', { runner_id }),
     gatewayUrl: config.decisionGatewayUrl, vaultUrl: config.urls.vault,
   }, () => log.error('runner installation heartbeat failed')) : undefined;
   const close = () => {

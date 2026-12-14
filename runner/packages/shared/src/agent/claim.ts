@@ -38,7 +38,8 @@ export interface ClaimDependencies {
   execute(ctx: ExecutionContext): Promise<Outcome>;
   heartbeatMs?: number;
   endClaim?(capability: string): Promise<void>;
-  onSlotReleaseFailure?(): void;
+  onSlotReleaseFailure?(error: unknown): void;
+  onSandboxTeardownFailure?(error: unknown): void;
 }
 
 function staleClaim(error: unknown) {
@@ -70,8 +71,9 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
         await deps.destroySandbox(id, capability);
         sandbox = undefined;
         return true;
-      } catch {
+      } catch (error) {
         if (attempt < 2) await sleep(retryDelay(attempt, 250, 1_000));
+        else deps.onSandboxTeardownFailure?.(error);
       }
     }
     // The controller retains the sandbox in its reaper until teardown succeeds.
@@ -185,9 +187,9 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
         try {
           await deps.release(slot, reported);
           break;
-        } catch {
+        } catch (error) {
           if (attempt < 2) await sleep(retryDelay(attempt, 250, 1_000));
-          else deps.onSlotReleaseFailure?.();
+          else deps.onSlotReleaseFailure?.(error);
         }
       }
     }
