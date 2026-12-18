@@ -213,8 +213,11 @@ describe('function values', () => {
       }
       return {};
     });
+    // The core gives every integer field 64-bit bounds, which an exact parse reads as bigints.
+    const integer = '{"type":"integer","minimum":-9223372036854775808,"maximum":9223372036854775807}';
+    const schema = `{"type":"object","properties":{"id":${integer}}}`;
     const artifact = parseExact(`{"source":${JSON.stringify(source)},"inputs":${options.inputs ?? '{}'},` +
-      '"input_schema":{"type":"object"},"output_schema":{"type":"object","properties":{"id":{"type":"integer"}}},"operation":null}');
+      `"input_schema":${schema},"output_schema":${schema},"operation":null}`);
     const result = await executeFunction({
       kind: 'function', signal: new AbortController().signal, capability: () => 'signed', registerSandbox: vi.fn(), sandboxStarted: vi.fn(),
     } as never, claims as never, { functionArtifact: async () => artifact, request } as never,

@@ -123,11 +123,16 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
     }
     const input = { inputs: artifact.inputs, operation: artifact.operation };
     const stdin = stringifyExact(input);
+    // The artifact is read with exact integers, so a schema's 64-bit bounds
+    // (every integer field has them) arrive as bigints, which Ajv rejects.
+    // The schemas only ever check doubles (see approximate below).
+    const inputSchema = approximate(artifact.input_schema);
+    const outputSchema = approximate(artifact.output_schema);
     if (!validProcessInput(input) || !isDeepStrictEqual(input.operation, claims.operation ?? null) || (target.purpose.kind === 'draft_test' && input.operation !== null) ||
-        Buffer.byteLength(stdin) > FUNCTION_LIMITS.stdin || !compileOutputSchema(artifact.input_schema)(approximate(input.inputs))) {
+        Buffer.byteLength(stdin) > FUNCTION_LIMITS.stdin || !compileOutputSchema(inputSchema)(approximate(input.inputs))) {
       return functionFailure('invalid_input');
     }
-    compileOutputSchema(artifact.output_schema);
+    compileOutputSchema(outputSchema);
     const connections = Object.values(target.execution.connections);
     for (const binding of connections) {
       stage = { connection: binding.connection_id };
@@ -163,7 +168,7 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
       return clean(restoreBigints(value, reply.value));
     };
     try {
-      return await functionResult(result, artifact.output_schema, redact, signal);
+      return await functionResult(result, outputSchema, redact, signal);
     } catch {
       ctx.signal.throwIfAborted();
       return functionFailure(wall.aborted ? 'timeout' : 'redaction_failed');
