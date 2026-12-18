@@ -99,6 +99,106 @@ async fn concurrent_creates_cannot_exceed_the_limit() {
     .await;
 }
 
+/// The trigger-signing rows reference a real organization, project and
+/// runbook.
+async fn seed_signing_runbook(db: &TestDatabase) {
+    let admin = PostgresStore::connect(db.config()).await.unwrap();
+    let scope = runbook_store_conformance::scope(1);
+    let runbook = runbook_store_conformance::webhooks::signing_runbook();
+    let (org, project, rb) = (
+        scope.org_id.as_str(),
+        scope.project_id.as_str(),
+        runbook.as_str(),
+    );
+    let c = admin.client();
+    c.execute(
+        "INSERT INTO runbook.organization (org_id, title) VALUES ($1, 'Org')",
+        &[&org],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "INSERT INTO runbook.project (project_id, org_id, slug, title) \
+         VALUES ($1, $2, 'api', 'API')",
+        &[&project, &org],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "INSERT INTO runbook.runbook (org_id, project_id, runbook_id, slug, origin, archived, \
+           draft_source, draft_revision) VALUES ($1, $2, $3, 'deploy', 'ui', false, '', 1)",
+        &[&org, &project, &rb],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn trigger_rotation_keeps_the_secret_it_replaces() {
+    with_webhooks(async |w, db| {
+        seed_signing_runbook(db).await;
+        runbook_store_conformance::webhooks::trigger_rotation_keeps_the_secret_it_replaces(w)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+/// Rotations racing on independent pools: each keeps, as its previous
+/// secret, the one it actually displaced. No two claim the same
+/// predecessor, so no newly issued secret drops out of the overlap except
+/// by a later rotation, as with rotations one after another.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn concurrent_trigger_rotations_never_drop_a_new_secret() {
+    use runbook_store_conformance::webhooks::{signing_issue, signing_runbook};
+    use std::collections::BTreeSet;
+    with_webhooks(async |w, db| {
+        seed_signing_runbook(db).await;
+        let scope = runbook_store_conformance::scope(1);
+        let at = w.webhook_time_ms().await.unwrap();
+        w.rotate_trigger_signing(&scope, signing_issue(0, at), None)
+            .await
+            .unwrap();
+        let workers: Vec<PostgresWebhooks> = (0..8)
+            .map(|_| PostgresWebhooks::new(db.config().clone()))
+            .collect();
+        for worker in &workers {
+            worker.webhook_time_ms().await.unwrap();
+        }
+        let results =
+            futures_util::future::join_all(workers.iter().enumerate().map(|(i, worker)| {
+                worker.rotate_trigger_signing(&scope, signing_issue(1 + i as u32, at + 1), None)
+            }))
+            .await;
+        let stored: Vec<_> = results.into_iter().map(|r| r.unwrap()).collect();
+        let replaced: BTreeSet<String> = stored
+            .iter()
+            .map(|s| {
+                s.previous
+                    .as_ref()
+                    .expect("each replaced one")
+                    .sealed
+                    .0
+                    .clone()
+            })
+            .collect();
+        assert_eq!(replaced.len(), stored.len(), "{stored:?}");
+        let current = w.trigger_signing(&scope, &signing_runbook()).await.unwrap();
+        assert_eq!(current.len(), 1);
+        let current = &current[0];
+        // Every secret but the one now current was displaced by exactly one
+        // rotation, and the first secret by one of the racers.
+        let issued: BTreeSet<String> = (0..=8).map(|n| format!("sealed-trigger-{n}")).collect();
+        let mut expected = issued;
+        expected.remove(&current.secret.0);
+        assert_eq!(replaced, expected);
+        assert!(stored.iter().any(|s| s == current));
+    })
+    .await;
+}
+
 /// F31: the delivery-log purge also removes recorded events older than the
 /// cutoff once no delivery references them, and D20 replay rows past their
 /// 24 hours. Events with a kept delivery, recent events and live replays stay.

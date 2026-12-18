@@ -19,7 +19,7 @@ use super::{
     ValueMap,
 };
 use crate::checker::ReferenceInfo;
-use crate::types::{ComprehensionData, Expr, SpannedExpr};
+use crate::types::{BinaryOp, ComprehensionData, Expr, SpannedExpr};
 
 /// The CEL expression evaluator.
 ///
@@ -288,6 +288,11 @@ impl<'a> Evaluator<'a> {
 
             // Operations
             Expr::Unary { op, expr } => self.eval_unary(*op, expr),
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                left,
+                right,
+            } => self.eval_coalesce(left, right, expr.id),
             Expr::Binary { op, left, right } => self.eval_binary(*op, left, right),
             Expr::Ternary {
                 cond,
@@ -482,6 +487,21 @@ impl<'a> Evaluator<'a> {
             Value::Bool(_) | Value::Error(_) => right_val,
             _ => Value::error(EvalError::no_matching_overload("_||_")),
         }
+    }
+
+    /// `left ?? right`: the left value unless it is null or an error (a
+    /// missing value, a field of a null record, an index past the end), in
+    /// which case the right value. Budget exhaustion is not absorbed: the
+    /// shared fuel stays exhausted and the caller reports it.
+    fn eval_coalesce(&self, left: &SpannedExpr, right: &SpannedExpr, expr_id: i64) -> Value {
+        let (selected, value) = match self.eval_expr(left) {
+            Value::Null | Value::Error(_) => (right, self.eval_expr(right)),
+            value => (left, value),
+        };
+        if !self.observe(|observer| observer.select_result(self.scope, expr_id, selected.id)) {
+            return Self::cancelled();
+        }
+        value
     }
 
     fn eval_ternary(
@@ -1393,6 +1413,17 @@ mod tests {
         assert_eq!(eval_expr("false || true"), Value::Bool(true));
         assert_eq!(eval_expr("false || false"), Value::Bool(false));
         assert_eq!(eval_expr("!true"), Value::Bool(false));
+    }
+
+    #[test]
+    fn test_coalesce() {
+        assert_eq!(eval_expr("null ?? 1"), Value::Int(1));
+        assert_eq!(eval_expr("2 ?? 1"), Value::Int(2));
+        assert_eq!(eval_expr("[1][3] ?? 7"), Value::Int(7));
+        assert_eq!(eval_expr("missing ?? 'd'"), "d".into());
+        assert_eq!(eval_expr("missing ?? null ?? 3"), Value::Int(3));
+        assert_eq!(eval_expr("false ?? true"), Value::Bool(false));
+        assert!(eval_expr("missing ?? other").is_error());
     }
 
     #[test]

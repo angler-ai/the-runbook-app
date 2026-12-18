@@ -25,7 +25,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, future::Future};
 
 mod function_targets;
+mod triggers;
 pub(crate) use function_targets::recognizes as recognizes_function_targets;
+pub(crate) use triggers::recognizes as recognizes_triggers;
 
 /// Host capabilities the portable service cannot have: entropy, the secret
 /// sealer, the self-hosted setting and DNS vetting of targets.

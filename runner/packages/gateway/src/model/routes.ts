@@ -1,15 +1,15 @@
 import { fetchWithTrace, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 import { createLogger } from '@runbook/runner-shared/log';
-import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import type { Config } from '@runbook/runner-shared/config';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import type { Redaction } from '@runbook/runner-shared/redact';
 import type { CapabilityVerifier } from '../capability.ts';
-import type { MaterialStore } from '../material.ts';
+import { secretFieldValues, type MaterialStore } from '../material.ts';
 import { generateModel, matchesModelMaterial, type ModelProfile } from './endpoint.ts';
 import { invokeModel, providerModel } from './providers.ts';
+import type { ReserveRefused, ReserveResponse } from '@runbook/runner-shared/contracts/internal';
 
-import { streamModel, type StreamInput } from './stream.ts';
+import { promptCacheTracker, streamModel, type StreamInput } from './stream.ts';
 import { observeProviderFetch, streamResponseLimit } from './stream-fetch.ts';
 
 const log = createLogger('gateway', { component: 'model' });
@@ -33,6 +33,8 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
     }
     throw new HttpError(502, 'model.api_unavailable', 'model control plane unavailable');
   }
+
+  const promptCache = promptCacheTracker();
 
   return {
     method: 'POST', path: streaming ? '/model/stream' : '/model/generate', maxBodyBytes: streaming ? 8 * 1024 * 1024 : undefined, callers: ['worker'],
@@ -81,27 +83,30 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
           matchesModelMaterial(profile, { ...candidate.material, binding: candidate.binding }));
         const release = findRelease();
         if (!release) throw new HttpError(403, 'model.material_denied', 'model credential unavailable');
-        const secrets = store.forStep(claims).flatMap(({ delivery, material }) => [
-          ...Object.values(CREDENTIAL_TYPES).filter((type) => type.deliveries.includes(delivery))
-            .flatMap((type) => type.secretFields.map(({ name }) => material.fields[name] ?? '')),
-          ...(delivery === 'model' && material.fields.access_token ? [material.fields.access_token] : []),
-        ]).filter((value) => value.length >= 8);
+        // Secret fields of live releases and of releases that ended during this claim (retired), as the
+        // non-streaming path redacts both. Refreshed before each provider call: a release can end mid-stream.
+        const currentSecrets = () => [...store.forStep(claims).flatMap(secretFieldValues), ...store.retiredSecrets(claims)]
+          .filter((value) => value.length >= 8);
+        const secrets = currentSecrets();
+        const cacheKey = JSON.stringify([claims.sub, claims.claim_id, claims.generation, profile.model]);
         return streamModel(streamInput, profile, {
-          signal, availableMs, secrets,
+          signal, availableMs, secrets, cacheWarm: promptCache.warm(cacheKey),
           async reserve(request) {
             return await (await api('/internal/ledger/reserve', request, 402)).json() as
-              { reservation_id: string; amount_usd?: number } | { level: string };
+              ReserveResponse | ReserveRefused;
           },
           async settle(request) { await api('/internal/ledger/settle', { ...request, capability: input.capability }); },
           invoke(call, tick, observe, dispatched, respond) {
             call.abortSignal?.throwIfAborted();
             const current = findRelease();
             if (!current) throw new Error('model release unavailable');
-            // The vault can rotate the token while the ledger reservation is in flight.
-            const token = current.material.fields.access_token;
-            if (token && !secrets.includes(token)) secrets.push(token);
+            // The vault can rotate the token, or end another release, while the ledger reservation is in flight.
+            for (const value of currentSecrets()) if (!secrets.includes(value)) secrets.push(value);
             return providerModel(profile, current.material.fields, (fetcher) =>
-              observeProviderFetch(fetcher, tick, observe, undefined, streamResponseLimit(profile), respond), dispatched).doStream(call);
+              observeProviderFetch(fetcher, tick, observe, undefined, streamResponseLimit(profile), respond), () => {
+              promptCache.dispatched(cacheKey);
+              dispatched();
+            }).doStream(call);
           },
           finished: () => verify(profile.verification),
         });
@@ -122,7 +127,7 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
         },
         async reserve(request) {
           const response = await api('/internal/ledger/reserve', request, 402);
-          return await response.json() as { reservation_id: string } | { level: string };
+          return await response.json() as ReserveResponse | ReserveRefused;
         },
         invoke(profile, request, _fields, dispatched, respond) {
           // Reservation involves network I/O. Recheck expiry/revocation before sending credentials.

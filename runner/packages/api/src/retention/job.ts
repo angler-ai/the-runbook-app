@@ -6,7 +6,10 @@ import type { RetentionConfig } from './config.ts';
 import type { ArchiveStore } from './storage.ts';
 
 const compress = promisify(gzip);
-export const retentionLeaderLock = 7419004;
+// Distinct from the budget settings lock (7419004, `lockBudgetSettings`): the
+// leader holds this session lock across compression and the archive upload, and
+// sharing the key made every admission and model or compute hold wait for it.
+export const retentionLeaderLock = 7419005;
 const dayMs = 86_400_000;
 
 export const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');

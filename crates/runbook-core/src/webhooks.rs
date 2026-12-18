@@ -44,6 +44,7 @@ pub const CATALOG: &[&str] = &[
     "step.completed",
     "step.reminder",
     "step.overdue",
+    "step.needs_attention",
     "step.escalated",
     "execution.queued",
     "execution.started",
@@ -71,6 +72,7 @@ pub const HUMAN_EVENTS: &[&str] = &[
     "step.blocked",
     "step.reminder",
     "step.overdue",
+    "step.needs_attention",
     "step.escalated",
 ];
 pub const TEST_EVENT: &str = "webhook.test";
@@ -593,6 +595,68 @@ pub trait WebhookStore {
         before_ms: i64,
         limit: usize,
     ) -> impl Future<Output = Result<usize, StoreError>>;
+
+    // Webhook trigger security: the project's trigger policy and
+    // each trigger's signing secret. A store without them answers
+    // `triggers.unsupported`, and trigger calls fail closed.
+
+    /// The project's policy; the default (URL tokens refused) when unset.
+    fn trigger_policy(
+        &self,
+        _scope: &TenantScope,
+    ) -> impl Future<Output = Result<crate::trigger_security::TriggerPolicy, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("triggers.unsupported")))
+    }
+    /// Set whether the project accepts tokens in trigger URLs.
+    fn set_trigger_policy(
+        &self,
+        _scope: &TenantScope,
+        _url_tokens: bool,
+        _actor: &str,
+        _at_ms: i64,
+    ) -> impl Future<Output = Result<crate::trigger_security::TriggerPolicy, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("triggers.unsupported")))
+    }
+    /// Record that a trigger accepted a token from its URL at `at_ms`,
+    /// unless one was recorded within `URL_TOKEN_NOTE_INTERVAL_MS`.
+    fn note_url_token_use(
+        &self,
+        _scope: &TenantScope,
+        _at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        std::future::ready(Err(StoreError::Backend("triggers.unsupported")))
+    }
+    /// The signing secrets of `runbook`'s triggers.
+    fn trigger_signing(
+        &self,
+        _scope: &TenantScope,
+        _runbook: &runbook_model::RunbookId,
+    ) -> impl Future<Output = Result<Vec<crate::trigger_security::TriggerSigning>, StoreError>>
+    {
+        std::future::ready(Err(StoreError::Backend("triggers.unsupported")))
+    }
+    /// Make `issue` the trigger's signing secret, with the replay row, and
+    /// return the stored record. The secret it replaces is the one stored
+    /// when this write lands, not one the caller read earlier, so
+    /// concurrent rotations cannot drop a just-issued secret from the
+    /// overlap ([`crate::trigger_security::NewSigningSecret::replacing`]).
+    fn rotate_trigger_signing(
+        &self,
+        _scope: &TenantScope,
+        _issue: crate::trigger_security::NewSigningSecret,
+        _replay: Option<WebhookReplay>,
+    ) -> impl Future<Output = Result<crate::trigger_security::TriggerSigning, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("triggers.unsupported")))
+    }
+    /// Remove one trigger's signing secret. False when it had none.
+    fn delete_trigger_signing(
+        &self,
+        _scope: &TenantScope,
+        _runbook: &runbook_model::RunbookId,
+        _trigger: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("triggers.unsupported")))
+    }
 }
 
 /// The delivery worker's retention pass for one tenant: drop delivery-log

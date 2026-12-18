@@ -35,7 +35,8 @@ export async function pinnedAddress(
   try {
     addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await resolve(host);
   } catch {
-    return deny();
+    // Refused like any denial; the code lets the sandbox proxy tell the agent it was a DNS failure.
+    throw new HttpError(403, 'egress.dns_failed', 'egress denied');
   }
   for (const { address, family } of addresses) {
     if (isIP(address) !== family) deny();

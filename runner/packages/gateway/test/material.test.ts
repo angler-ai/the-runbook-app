@@ -55,6 +55,57 @@ it('credential revocation drops all material and fences late pushes', () => {
   store.clear();
 });
 
+it('a withdrawn release refuses a push that arrives after the delete, until any such push has expired', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const store = new MaterialStore();
+  // The vault's push timed out and it withdrew the release before the push arrived.
+  expect(store.cancel('release')).toBe(false);
+  expect(() => store.put(release)).toThrow('release cancelled');
+  expect(store.size).toBe(0);
+  // Other releases are unaffected, and cancelling a stored release drops it.
+  store.put({ ...release, release_id: 'other-release' });
+  expect(store.cancel('other-release')).toBe(true);
+  expect(store.size).toBe(0);
+  // Every push sent before the delete expires within 630 s of it, so the fence lapses then.
+  vi.advanceTimersByTime(630_000);
+  store.put({ ...release, expires_at: new Date(640_000).toISOString() });
+  expect(store.size).toBe(1);
+  store.clear();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('the delete route fences the release ID even when nothing is stored yet', async () => {
+  const token = 't'.repeat(32);
+  const store = new MaterialStore(() => 1000);
+  const server = createGatewayServer({ inboundTokens: { vault: token }, log: createLogger('gateway-test') }, store);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/material`;
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  try {
+    expect((await fetch(`${base}/release`, { method: 'DELETE', headers })).status).toBe(404);
+    const late = await fetch(base, { method: 'POST', headers, body: JSON.stringify(release) });
+    expect(late.status).toBe(400);
+    expect(store.size).toBe(0);
+  } finally {
+    store.clear();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('keeps the secret fields of retired releases apart from identifiers such as a username', () => {
+  const store = new MaterialStore(() => 0);
+  const grant = claims as unknown as GrantClaims;
+  store.put({ ...release, delivery: 'model', material: { fields: { api_key: 'fixture-model-key', username: 'fixture-user' } } });
+  store.put({ ...release, release_id: 'oauth', delivery: 'mcp',
+    material: { fields: {}, mcp_oauth: { access_token: 'fixture-oauth-token', generation: 1, token_version: 1 } } });
+  store.delete('release');
+  store.delete('oauth');
+  expect(store.retiredValues(grant).sort()).toEqual(['fixture-model-key', 'fixture-oauth-token', 'fixture-user']);
+  expect(store.retiredSecrets(grant).sort()).toEqual(['fixture-model-key', 'fixture-oauth-token']);
+  store.clear();
+});
+
 it('capability_for_other_step_cannot_use_material', async () => {
   const key = generateSigningKey();
   const verifier = new CapabilityVerifier({

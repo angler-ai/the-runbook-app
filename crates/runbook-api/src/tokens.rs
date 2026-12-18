@@ -147,7 +147,7 @@ async fn create<B: Backends>(
         _ => TokenKind::Personal,
     };
     let secret = encode_secret(kind, random);
-    let (record, mut metadata) = plan_issue(
+    let (mut record, mut metadata) = plan_issue(
         caller,
         manager,
         snapshot,
@@ -157,6 +157,10 @@ async fn create<B: Backends>(
         secret_hash(&secret),
     )
     .map_err(issue_error)?;
+    if let Some(target) = &request.trigger {
+        let binding = trigger_binding(backends, &record, target).await?;
+        bind_to_trigger(&mut record, &mut metadata, binding).map_err(issue_error)?;
+    }
     metadata.fresh_mfa_at_issue = crate::mfa::fresh_at_issue(r, snapshot.security, now);
     let token = view(&record, &metadata);
     let issue = TokenIssue {
@@ -172,6 +176,42 @@ async fn create<B: Backends>(
         IssueOutcome::AlreadyIssued => Err((409, "tokens.secret_already_issued")),
         IssueOutcome::KeyReused => Err((409, "request.idempotency_key_reused")),
     }
+}
+
+/// The published trigger a service token is to be limited to, in the
+/// token's own project. An unknown runbook, one never published, or a
+/// trigger its latest version does not declare is 422 `tokens.trigger_not_found`.
+async fn trigger_binding<B: Backends>(
+    backends: &B,
+    record: &CredentialRecord,
+    target: &runbook_model::TokenTriggerRequest,
+) -> Result<runbook_core::trigger_security::TriggerBinding, Error> {
+    use crate::executions::ExecutionBackend;
+    let CredentialPrincipal::Service { project_id, .. } = &record.principal else {
+        return Err((422, "request.invalid"));
+    };
+    let scope = runbook_core::catalog::TenantScope {
+        org_id: record.org_id.clone(),
+        project_id: project_id.clone(),
+    };
+    let not_found = (422, "tokens.trigger_not_found");
+    let (published, triggers) = backends
+        .executions()
+        .published_triggers(&scope, &target.runbook)
+        .await
+        .map_err(|e| match e.status {
+            404 => not_found,
+            _ => (503, "storage.unavailable"),
+        })?
+        .ok_or(not_found)?;
+    if !triggers.webhook.iter().any(|t| t.id == target.trigger) {
+        return Err(not_found);
+    }
+    Ok(runbook_core::trigger_security::TriggerBinding {
+        project_id: project_id.clone(),
+        runbook_id: published.runbook_id,
+        trigger_id: target.trigger.clone(),
+    })
 }
 
 async fn list<B: Backends>(

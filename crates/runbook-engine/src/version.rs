@@ -29,9 +29,24 @@
 //!   replay unchanged and are not held to the ceiling.
 //! - 7: independent approval decisions exclude every recorded contributor.
 //! - 8: independent review uses shared foreach iterations, amended results and service-token attribution.
+//! - 9: a function step's retry gets the task's full `timeout` from when
+//!   the new attempt becomes ready, as other tasks do (F4). Earlier runs
+//!   kept one deadline across attempts and lost it after a backoff.
+//!   Also in 9: an expression a node consumes that cannot be evaluated (a guard,
+//!   switch, `set`, `end`, wait target, call input, loop condition, or the
+//!   run's outputs) is recorded as `ExecutionFaulted` with the expression's
+//!   path: the node fails and failure handling applies (a run output fails
+//!   the run), where earlier versions refused the commit that led to it, so
+//!   a valid report was lost. An `on_expired: fail` approval past its final
+//!   deadline is never decided by votes, even ones recorded late. A runner
+//!   can correct a claim's reported cost (`StepCostAdjusted`); earlier
+//!   versions refuse the event. A function step's task deadline adds
+//!   [`crate::FUNCTION_PROVISION_MS`] to its `timeout`, so waiting for a
+//!   sandbox to start (a cold node) does not use up its run time; earlier
+//!   runs keep a deadline of exactly `timeout`.
 
 /// The engine semantics this build writes for new runs.
-pub const ENGINE_VERSION: u32 = 8;
+pub const ENGINE_VERSION: u32 = 9;
 /// The version of logs recorded before the marker existed.
 pub const LEGACY_ENGINE_VERSION: u32 = 1;
 
@@ -57,6 +72,18 @@ pub(crate) const RUN_CEILING: u32 = 6;
 pub(crate) const INDEPENDENT_APPROVALS: u32 = 7;
 
 pub(crate) const SCOPED_INDEPENDENT_APPROVALS: u32 = 8;
+
+/// Version 9 rule: every function attempt gets a fresh task deadline.
+pub(crate) const FUNCTION_ATTEMPT_DEADLINE: u32 = 9;
+
+/// Version 9: expression faults fail their node, and approval expiry wins
+/// over late votes.
+pub(crate) const EXPRESSION_FAULTS: u32 = 9;
+/// Version 9: a claim's runner cost can be corrected after its report.
+pub const COST_ADJUSTMENTS: u32 = 9;
+/// Version 9 rule: a function step's task deadline allows for sandbox
+/// provisioning on top of its `timeout`.
+pub(crate) const FUNCTION_PROVISION_ALLOWANCE: u32 = 9;
 
 pub(crate) fn check(version: u32) -> Result<(), crate::EngineError> {
     if (LEGACY_ENGINE_VERSION..=ENGINE_VERSION).contains(&version) {

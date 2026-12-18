@@ -16,6 +16,7 @@ import { parse } from 'yaml';
 import { api, ApiError } from '../../api/client';
 import { runbooksQueryOptions, useMe, useRunbooks } from '../../api/hooks';
 import { useOrgContext } from '../context/OrgContext';
+import { useMyProjectRole } from '../execution/hooks';
 import { useCompiler, type CompilerBackend } from '../compile/useCompiler';
 import {
   draftQueryOptions,
@@ -184,6 +185,12 @@ function Overview({
   const navigate = useNavigate();
   const me = useMe();
   const { canWrite } = editorPermissions(me.data?.credential.scopes);
+  // Trigger signing secrets and the URL token policy are managed like
+  // outgoing webhooks: project admin (or org owner/admin) with webhooks:manage.
+  const webhooksScope = Boolean(me.data?.credential.scopes?.includes('webhooks:manage'));
+  const myRole = useMyProjectRole(webhooksScope ? projectId : undefined, me.data?.user?.id);
+  const orgAdmin = me.data?.org.role === 'owner' || me.data?.org.role === 'admin';
+  const canManageTriggers = webhooksScope && (orgAdmin || myRole === 'admin');
   const runbook = useQuery(runbookQueryOptions(runbookId));
   const latest = runbook.data?.latest_version ?? null;
   const published = useQuery({
@@ -262,6 +269,9 @@ function Overview({
         projectRef={projectRef}
         runbookSlug={row.slug}
         publishedVersion={row.latest_version ?? null}
+        manage={
+          canManageTriggers && projectId ? { projectId, runbookId: row.runbook_id } : undefined
+        }
       />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList aria-label="Runbook views">

@@ -679,8 +679,18 @@ async fn update<B: Backends>(
     if r.method == "GET" {
         return Ok(json!(snapshot.security));
     }
+    // A client that predates `slack_decisions` leaves it as it was.
+    let mut body = r.body.clone();
+    if let Some(fields) = body.as_object_mut()
+        && !fields.contains_key("slack_decisions")
+    {
+        fields.insert(
+            "slack_decisions".into(),
+            json!(snapshot.security.slack_decisions),
+        );
+    }
     let policy: OrgSecurity =
-        serde_json::from_value(r.body.clone()).map_err(|_| error(400, "request.invalid"))?;
+        serde_json::from_value(body).map_err(|_| error(400, "request.invalid"))?;
     policy
         .validate()
         .map_err(|_| error(400, "request.invalid"))?;

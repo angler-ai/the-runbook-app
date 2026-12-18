@@ -11,10 +11,15 @@ export const publishApi = {
     const result = await api.GET('/v1/projects/{p}/publish-policy', { params: { path: { p } } });
     return { policy: result.data!, etag: result.response.headers.get('etag') };
   },
-  async updatePolicy(p: string, etag: string, mode: Schemas['AgentPublish']) {
+  async updatePolicy(
+    p: string,
+    etag: string,
+    mode: Schemas['AgentPublish'],
+    independentReview?: boolean,
+  ) {
     const result = await api.PUT('/v1/projects/{p}/publish-policy', {
       params: { path: { p }, header: { 'If-Match': etag } },
-      body: { agent_publish: mode },
+      body: { agent_publish: mode, independent_review: independentReview },
     });
     return { policy: result.data!, etag: result.response.headers.get('etag') };
   },

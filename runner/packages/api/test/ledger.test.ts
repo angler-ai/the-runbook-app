@@ -8,6 +8,8 @@ import { admit, reapSlots, releaseSlot } from '../src/scheduler/admission.ts';
 import { reconcile, settle } from '../src/ledger/settle.ts';
 import { deliverBudgetAlerts } from '../src/ledger/alerts.ts';
 import { ledgerRoutes } from '../src/ledger/routes.ts';
+import { budgetsOverview } from '../src/ledger/overview.ts';
+import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 
 const context = (id: string): BudgetContext => ({
   orgId: id, groupId: id, projectId: id, agentId: id, runnerId: id, runId: id, stepId: id,
@@ -56,6 +58,68 @@ describe.skipIf(!hasTestDatabase)('ledger (Postgres)', () => {
       [model.reservation_id])).rows).toEqual([{ status: 'settled', actual_usd: '0.500000' }]);
     expect((await pool.query('SELECT kind, cost_usd FROM usage_events WHERE step_run_id = $1',
       [ctx.stepId])).rows).toEqual([{ kind: 'model', cost_usd: '0.500000' }]);
+  });
+  it('gives each attempt its own step cap while the run cap accumulates across attempts', async () => {
+    const pool = db.pool('scheduler');
+    const ctx = { ...context('per-attempt'), caps: { step: 1, run: 1.5 } };
+    // Attempt 1 is cut off and its whole hold is booked.
+    const first = await reserve(pool, { ...ctx, attemptId: 'slot-1' }, 1, 'model');
+    if (!('reservation_id' in first)) throw new Error('reservation refused');
+    await settle(pool, { reservation_id: first.reservation_id, actual_usd: 1, usage: {}, usage_pending: true });
+    expect(await reserve(pool, { ...ctx, attemptId: 'slot-1' }, 0.01, 'model')).toMatchObject({ level: 'step' });
+    // Attempt 2 starts with a fresh step cap, bounded by what is left of the run.
+    expect(await reserve(pool, { ...ctx, attemptId: 'slot-2' }, 0.25, 'model')).toHaveProperty('reservation_id');
+    expect(await reserve(pool, { ...ctx, attemptId: 'slot-2' }, 0.5, 'model')).toMatchObject({ level: 'run' });
+    expect((await pool.query("SELECT key FROM ledger_buckets WHERE level = 'step' AND key LIKE 'per-attempt%' ORDER BY key")).rows)
+      .toEqual([{ key: 'per-attempt/slot-1' }, { key: 'per-attempt/slot-2' }]);
+  });
+  it('admits each claim of a step into its own step bucket', async () => {
+    const pool = db.pool('scheduler');
+    const ctx = { ...context('per-claim'), caps: { step: 1 } };
+    const now = new Date();
+    const item = { step_run_id: ctx.stepId, execution_id: ctx.runId, project_id: ctx.projectId,
+      agent_id: ctx.agentId, ready_at: now.toISOString(), max_cost_usd: 1 };
+    const limits = { org: 20, group: null, project: null, agent: 5, runner: 1 };
+    const deadline = new Date(now.getTime() + 600_000);
+    const slots: string[] = [];
+    for (let claim = 0; claim < 2; claim++) {
+      const slot = await admit(pool, item, ctx, limits, deadline, now);
+      if (!slot || !('slot_id' in slot)) throw new Error('admission failed');
+      slots.push(slot.slot_id);
+      expect(await releaseSlot(pool, ctx.runnerId, slot.slot_id)).toBe(true);
+    }
+    expect((await pool.query("SELECT key FROM ledger_buckets WHERE level = 'step' AND key LIKE 'per-claim%' ORDER BY key")).rows
+      .map(({ key }) => key).sort()).toEqual(slots.map((slot) => `per-claim/${slot}`).sort());
+  });
+  it('shows a step in the budgets overview with its latest attempt\'s cap and spend', async () => {
+    const pool = db.pool('scheduler');
+    const ctx = { ...context('overview-step'), caps: { step: 1 } };
+    const now = new Date();
+    const item = { step_run_id: ctx.stepId, execution_id: ctx.runId, project_id: ctx.projectId,
+      agent_id: ctx.agentId, ready_at: now.toISOString(), max_cost_usd: 1 };
+    const limits = { org: 20, group: null, project: null, agent: 5, runner: 1 };
+    const deadline = new Date(now.getTime() + 600_000);
+    const charge = async (slot: string, amount: number) => {
+      const hold = await reserve(pool, { ...ctx, attemptId: slot }, amount, 'model');
+      if (!('reservation_id' in hold)) throw new Error('reservation refused');
+      await settle(pool, { reservation_id: hold.reservation_id, actual_usd: amount, usage: {} });
+    };
+    const first = await admit(pool, item, ctx, limits, deadline, now);
+    if (!first || !('slot_id' in first)) throw new Error('admission failed');
+    await charge(first.slot_id, 0.7);
+    expect(await releaseSlot(pool, ctx.runnerId, first.slot_id)).toBe(true);
+    const second = await admit(pool, item, ctx, limits, deadline, new Date(now.getTime() + 1000));
+    if (!second || !('slot_id' in second)) throw new Error('admission failed');
+    await charge(second.slot_id, 0.2);
+    const user: UserAssertionClaims = {
+      iss: 'core', aud: 'runner:install', jti: 'overview', iat: 0, exp: 60, user_id: 'reader',
+      org_id: ctx.orgId, org_role: 'owner', principal: 'human', scopes: ['runner:read'], project_roles: {},
+      htm: 'GET', htu: '/runner/v1/budgets?scope=step', bh: '',
+    };
+    const { items } = await budgetsOverview(db.pool('api'), user);
+    expect(items.filter(({ id }) => id === ctx.stepId)).toEqual([expect.objectContaining({
+      scope: 'step', period: 'step', name: ctx.stepId, project_id: ctx.projectId, execution_id: ctx.runId, cap: 1, spend: 0.2,
+    })]);
   });
   it('keeps a spent monthly budget closed when a later policy raises the cap', async () => {
     const pool = db.pool('scheduler');

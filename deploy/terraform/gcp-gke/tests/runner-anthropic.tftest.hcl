@@ -172,7 +172,8 @@ run "google_cloud_creates_gsa_with_claude_user" {
       kubernetes_priority_class_v1.sandbox[0].value == 0 &&
       kubernetes_priority_class_v1.sandbox[0].preemption_policy == "PreemptLowerPriority" &&
       [for e in kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env : e.value if e.name == "RUNNER_SANDBOX_PRIORITY_CLASS"] == ["runbook-sandbox"] &&
-      kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env[length(kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env) - 1].name == "RUNNER_SANDBOX_PRIORITY_CLASS" &&
+      # Appended after the 0.3.1 entries; the drain grace follows it.
+      [for e in slice(kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env, length(kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env) - 2, length(kubernetes_manifest.runner["sandbox-ctl"].manifest.spec.template.spec.containers[0].env)) : e.name] == ["RUNNER_SANDBOX_PRIORITY_CLASS", "RUNNER_DRAIN_GRACE_SECONDS"] &&
       contains(local.sandbox_admission_checks, "(has(object.spec.priorityClassName) && object.spec.priorityClassName == 'runbook-sandbox') || (request.operation == 'UPDATE' && !has(object.spec.priorityClassName) && !has(oldObject.spec.priorityClassName))") &&
       kubernetes_deployment.runbook.spec[0].template[0].spec[0].priority_class_name == "runbook-control-10000-never" &&
       alltrue([for pod in kubernetes_manifest.runner : pod.manifest.spec.template.spec.priorityClassName == "runbook-control-10000-never"]) &&

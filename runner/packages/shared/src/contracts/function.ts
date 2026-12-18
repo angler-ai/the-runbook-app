@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
 
-import { FUNCTION_PROTOCOL,
-  type FunctionClaimCapability, type FunctionEnvironmentPin, type FunctionRuntime,
+import { FUNCTION_LIMIT_CEILINGS, FUNCTION_LIMIT_DEFAULTS, FUNCTION_PROTOCOL,
+  type FunctionClaimCapability, type FunctionLimits, type FunctionEnvironmentPin, type FunctionRuntime,
 } from './function-types.ts';
 
 export * from './function-types.ts';
 export const FUNCTION_LIMITS = {
   source: 128 * 1024, stdin: 64 * 1024, stdout: 64 * 1024, stderr: 32 * 1024,
   timeoutMs: 300_000, defaultTimeoutMs: 30_000, vcpu: 1, gib: 0.5, pids: 32, scratchMiB: 32,
+  // Waiting for a sandbox (a cold node, scheduling) has its own bound and does
+  // not spend the step's run time; the core's signed deadline still caps both.
+  provisionMs: 300_000,
 } as const;
 export const FUNCTION_RESOURCES = { vcpu: FUNCTION_LIMITS.vcpu, gib: FUNCTION_LIMITS.gib };
 export const GKE_FUNCTION_RESOURCES = { ...FUNCTION_RESOURCES, vcpu: 0.5 };
@@ -23,7 +26,8 @@ export interface FunctionSandboxEnvironment {
 }
 export type FunctionFailure = 'transient' | 'invalid_output' | 'invalid_input' | 'artifact_digest_mismatch' |
   'capability_mismatch' | 'policy_denied' | 'process_exit' | 'output_limit' | 'timeout' | 'redaction_failed' | 'environment_unavailable' |
-  'environment_retired' | 'runtime_mismatch' | 'quota_exhausted' | 'execution_failed' | 'connection_unavailable' | 'sandbox_unavailable';
+  'environment_retired' | 'runtime_mismatch' | 'quota_exhausted' | 'execution_failed' | 'connection_unavailable' | 'sandbox_unavailable' |
+  'artifact_unavailable' | 'vault_unavailable' | 'sandbox_lost' | 'output_redacted';
 export interface FunctionFinish {
   protocol_version: typeof FUNCTION_PROTOCOL;
   failure?: FunctionFailure;
@@ -100,4 +104,23 @@ export function validProcessInput(value: unknown): boolean {
   return op === null || (record(op) && Object.keys(op).every((key) => key === 'reference' || key === 'provider_ref') &&
     text(op.reference) && (op.provider_ref === undefined ||
       (typeof op.provider_ref === 'string' && Buffer.byteLength(op.provider_ref) <= 512)));
+}
+
+export function validFunctionLimits(value: unknown): value is Partial<FunctionLimits> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.entries(value).every(([key, limit]) => Object.hasOwn(FUNCTION_LIMIT_CEILINGS, key) &&
+      Number.isSafeInteger(limit) && limit >= 1 && limit <= FUNCTION_LIMIT_CEILINGS[key as keyof FunctionLimits]);
+}
+
+/** The defaults, overridden by each valid layer in turn (policy, then group). */
+export function functionLimits(...layers: unknown[]): FunctionLimits {
+  const limits = { ...FUNCTION_LIMIT_DEFAULTS };
+  for (const layer of layers) {
+    if (!layer || typeof layer !== 'object') continue;
+    for (const key of Object.keys(limits) as (keyof FunctionLimits)[]) {
+      const value = (layer as Record<string, unknown>)[key];
+      if (validFunctionLimits({ [key]: value })) limits[key] = value as number;
+    }
+  }
+  return limits;
 }

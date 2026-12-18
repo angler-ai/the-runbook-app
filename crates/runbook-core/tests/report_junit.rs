@@ -154,6 +154,7 @@ fn state(store: &MemoryExecutionStore, directory: &MemoryDirectory) -> Execution
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
         overdue_steps: vec![],
+        attention_steps: vec![],
         url: String::new(),
         web_url: String::new(),
         schema_revision: NonZeroU32::MIN,
@@ -321,6 +322,7 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
         trace_project: None,
         header: ExecutionView {
             overdue_steps: vec![],
+            attention_steps: vec![],
             url: String::new(),
             web_url: String::new(),
             schema_revision: NonZeroU32::MIN,
@@ -390,6 +392,7 @@ fn failures_and_skipped_counts_match() {
         trace_project: None,
         header: ExecutionView {
             overdue_steps: vec![],
+            attention_steps: vec![],
             url: String::new(),
             web_url: String::new(),
             schema_revision: NonZeroU32::MIN,
@@ -519,6 +522,7 @@ fn output_order_is_deterministic() {
         trace_project: None,
         header: ExecutionView {
             overdue_steps: vec![],
+            attention_steps: vec![],
             url: String::new(),
             web_url: String::new(),
             schema_revision: NonZeroU32::MIN,
@@ -637,6 +641,7 @@ fn named_junit_names_people_and_reports_only_when_terminal() {
             membership_revision: std::num::NonZeroU64::MIN,
             option: "keep".into(),
             comment: Some("fine".into()),
+            auth_method: None,
         }],
     });
     let xml = render_junit_named(&live, &document, &names);

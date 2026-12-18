@@ -746,6 +746,7 @@ pub async fn on_conflict_cancel_previous_bounds_its_preparation<
 fn header(state: &runbook_engine::ExecutionState) -> runbook_model::ExecutionView {
     runbook_model::ExecutionView {
         overdue_steps: vec![],
+        attention_steps: vec![],
         url: String::new(),
         web_url: String::new(),
         schema_revision: std::num::NonZeroU32::MIN,

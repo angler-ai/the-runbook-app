@@ -9,7 +9,12 @@ pub(crate) fn register(paths: &mut Map<String, Value>) {
             "require_mfa": {"enum": ["off", "admins", "everyone"]},
             "allow_passkeys": {"type": "boolean"},
             "allow_authenticator": {"type": "boolean"},
-            "fresh_minutes": {"type": "integer", "minimum": 5, "maximum": 60}
+            "fresh_minutes": {"type": "integer", "minimum": 5, "maximum": 60},
+            "slack_decisions": {
+                "enum": ["none", "non_destructive", "all"],
+                "default": "non_destructive",
+                "description": "Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged."
+            }
         }
     });
     let view = json!({

@@ -23,6 +23,7 @@ types, or to `*` for all of them. How to receive them is in
 | [`step.completed`](#stepcompleted) | Steps | A step reached a final status. |
 | [`step.reminder`](#stepreminder) | People | A step has been open for `remind_after` (and every `remind_every` after). |
 | [`step.overdue`](#stepoverdue) | People | An unfinished step reached its run-relative `due_after` deadline. |
+| [`step.needs_attention`](#stepneeds_attention) | People | A step no one is making progress on needs a person: a keyed write's outcome is unknown, or a step routed to an agent or runner stayed ready and unclaimed past the threshold. |
 | [`step.escalated`](#stepescalated) | People | A step has been open for `escalate_after` and escalated to `escalate_to`. |
 | [`execution.queued`](#executionqueued) | Runs | A start was queued behind the runbook's concurrency limit. |
 | [`execution.started`](#executionstarted) | Runs | A run started (or a queued run got its slot). |
@@ -452,6 +453,43 @@ the step's people or, for pending work, the runbook's owners.
     "due_at_ms": 1794998875004,
     "reason": "not_open",
     "recipients": [{ "type": "user", "id": "usr_01JC0000000000000000000A1C" }],
+    "link": "https://runbooks.example.com/v1/executions/exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7"
+  }
+}
+```
+
+### `step.needs_attention`
+
+A step no one is making progress on needs a person: a keyed write's outcome is unknown, or a step routed to an agent or runner stayed ready and unclaimed past the threshold.
+`reason` is `outcome_unknown` (check whether the write happened, then resolve the
+step) or `unclaimed` (check that the step's agent or runner is online and may
+take it). `since_at_ms` is when the condition began, in epoch milliseconds.
+Recipients are the runbook's owners and the step's people.
+
+```json title="Example body"
+{
+  "id": "evt_01JD31F6H8K0M2P4R6T8V0X2Z4",
+  "type": "step.needs_attention",
+  "version": 1,
+  "created_at": "2026-11-18T12:17:55.004Z",
+  "org": "org_01JC0000000000000000000001",
+  "project": "prj_01JC0000000000000000000001",
+  "execution": {
+    "id": "exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7",
+    "title": "Verify api",
+    "runbook": "rb_01JC9Z0000000000000000000A",
+    "runbook_version_id": "rbv_01JD0000000000000000000003",
+    "runbook_version": 3,
+    "url": "https://runbooks.example.com/v1/executions/exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7",
+    "web_url": "https://runbooks.example.com/x/exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7"
+  },
+  "sequence": 16,
+  "data": {
+    "step_run_id": "sr_01JD2XC8D0F2H4K6M8P0R2T4V6",
+    "path": "check_health",
+    "since_at_ms": 1795000675004,
+    "reason": "unclaimed",
+    "recipients": [{ "type": "team", "id": "team_01JC0000000000000000000T01" }],
     "link": "https://runbooks.example.com/v1/executions/exe_01JD2X6PZ5R8E2W4Y6A0C3D5F7"
   }
 }

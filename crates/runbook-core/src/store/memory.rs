@@ -1204,6 +1204,7 @@ mod memory_git {
             PublishCommand::SetPolicy {
                 expected,
                 mode,
+                independent_review,
                 user,
                 ..
             } => {
@@ -1215,6 +1216,7 @@ mod memory_git {
                     revision: expected + 1,
                     changed_by: Some(user),
                     changed_at_ms: Some(now),
+                    independent_review,
                 };
                 Ok(response(
                     200,

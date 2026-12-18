@@ -82,8 +82,11 @@ fn rejection(code: &'static str, fields: Vec<FieldError>) -> ApiError {
         | "claim.agent_paused"
         | "claim.approval_missing"
         | "grant.claim_moved"
-        | "grant.lease_expired" => 409,
-        "signing.unavailable" | "grant.release_conflict" => 503,
+        | "grant.lease_expired"
+        | "function.claim_limit"
+        | "cost.version_stale"
+        | "cost.adjustment_unsupported" => 409,
+        "signing.unavailable" | "grant.release_conflict" | "cost.conflict" => 503,
         _ => 422,
     };
     ApiError {
@@ -344,6 +347,7 @@ impl<B: Backends> ActorBackend for StoreActorBackend<B> {
             replay: identity,
             request,
             new_id,
+            auth_method,
         } = invocation;
         let store = self.scoped(target.scope.clone());
         let directory = self.backends.directory();
@@ -447,6 +451,10 @@ impl<B: Backends> ActorBackend for StoreActorBackend<B> {
             }
         }
         let mut identity = Identity::from_principal(&verified, current.id.to_string());
+        // A person's vote records how they signed in.
+        if matches!(request, ActorRequest::Decision(_)) && identity.human.is_some() {
+            identity.credential_ref = auth_method.credential_ref(&identity.credential_ref);
+        }
         identity.service_attribution =
             service_attribution(&self.backends, &target.scope.org_id, &verified).await?;
         execute_ready::<B>(&store, work, identity, target, request, new_id, replay).await

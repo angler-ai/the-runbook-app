@@ -420,11 +420,15 @@ pub(crate) fn evaluate_raw_with_source(
     if let Some(error) = session.terminal_error() {
         return Err(error);
     }
-    if let Some(index) = missing {
-        return Err(session.reads.missing_error(index, &session.budget));
-    }
     match result.result {
+        // A missing value evaluates to a CEL error. `&&`, `||`, `?:`, `??` and
+        // `exists` absorb an error that cannot change their result, so a
+        // missing read is a fault only when the error reaches the result:
+        // `false && m` and `m && false` are both false.
         Ok(cel_core::Value::Error(error)) => {
+            if let Some(index) = missing {
+                return Err(session.reads.missing_error(index, &session.budget));
+            }
             Err(if error.kind == cel_core::EvalErrorKind::IndexOutOfBounds {
                 EvalError::IndexOutOfBounds
             } else {

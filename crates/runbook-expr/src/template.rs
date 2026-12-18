@@ -117,7 +117,7 @@ pub fn check_template(source: &str, env: &TypeEnv) -> Result<CheckedTemplate, Ex
 // Private sequential scanner shared by checking and syntax metadata. Processing
 // occurs before scanning the next segment, preserving existing error precedence.
 // No caller-provided callback is accepted by either public boundary.
-fn visit_expressions(
+pub(crate) fn visit_expressions(
     source: &str,
     mut visit: impl FnMut(Range<usize>) -> Result<(), ExprDiagnostic>,
 ) -> Result<TemplateMode, ExprDiagnostic> {

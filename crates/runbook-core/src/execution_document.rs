@@ -170,6 +170,34 @@ pub fn apply_amendment_facts(state: &ExecutionState, view: &mut ExecutionView) {
     } else {
         vec![]
     };
+    view.attention_steps = if matches!(
+        state.status,
+        ExecutionStatus::Running | ExecutionStatus::Paused
+    ) {
+        runbook_order(state)
+            .into_iter()
+            .filter_map(|step| {
+                let attention = step.attention?;
+                Some(runbook_model::AttentionStepView {
+                    path: step.step_id.clone(),
+                    title: runbook_engine::step_title(state, step)
+                        .unwrap_or_else(|| step.node_id.clone()),
+                    reason: match attention.reason {
+                        runbook_engine::AttentionReason::OutcomeUnknown => {
+                            runbook_model::AttentionReasonView::OutcomeUnknown
+                        }
+                        runbook_engine::AttentionReason::Unclaimed => {
+                            runbook_model::AttentionReasonView::Unclaimed
+                        }
+                    },
+                    since_at_ms: attention.since_ms,
+                    step_run_id: step.id.clone()?,
+                })
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     view.amended = state.steps.iter().any(|step| step.amended);
     view.amendments = state
         .steps
@@ -724,6 +752,9 @@ pub(crate) fn decisions_of(approval: &runbook_engine::ApprovalState) -> Vec<Deci
                     .unwrap_or(NonZeroU64::MIN),
                 option: signature.vote.option.clone(),
                 comment: signature.vote.comment.clone(),
+                auth_method: runbook_model::VoteAuthMethod::from_credential_ref(
+                    &signature.vote.credential_ref,
+                ),
             })
         })
         .collect();

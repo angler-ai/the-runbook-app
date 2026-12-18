@@ -105,6 +105,37 @@ impl MfaRequirement {
     }
 }
 
+/// Which approvals people may decide from a Slack message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackDecisions {
+    /// Slack messages link to the run; every decision is made in the app.
+    None,
+    /// Approvals that lead to no destructive step (the behaviour before
+    /// this setting existed).
+    #[default]
+    NonDestructive,
+    /// Every approval, except where a decision needs verification the
+    /// person can only give in the app (the organization's MFA policy, or
+    /// their own enrolled factor, on a destructive approval).
+    All,
+}
+
+impl SlackDecisions {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NonDestructive => "non_destructive",
+            Self::All => "all",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::None, Self::NonDestructive, Self::All]
+            .into_iter()
+            .find(|v| v.as_str() == value)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrgSecurity {
@@ -112,6 +143,10 @@ pub struct OrgSecurity {
     pub allow_passkeys: bool,
     pub allow_authenticator: bool,
     pub fresh_minutes: u8,
+    /// Stored apart from the other fields (the previous release reads
+    /// those with unknown fields refused).
+    #[serde(default)]
+    pub slack_decisions: SlackDecisions,
 }
 
 impl Default for OrgSecurity {
@@ -121,6 +156,7 @@ impl Default for OrgSecurity {
             allow_passkeys: true,
             allow_authenticator: true,
             fresh_minutes: 10,
+            slack_decisions: SlackDecisions::NonDestructive,
         }
     }
 }

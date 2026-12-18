@@ -122,6 +122,12 @@ runbook step report "$SR" --status succeeded --verdict pass \
 A step's outputs are at most 64 KiB, and all of a run's outputs together
 at most 900 KiB.
 
+Don't name an agent step's output `summary`. Every report already carries a
+summary, so the agent tends to write the real text there and fill the output
+with a pointer to it. Publishing warns about it
+(`spec.output_named_summary`); name the output for what it holds, such as
+`reply_text`.
+
 ## Variables and fields
 
 Both change with `set`. Use **variables** for working values that steps
@@ -186,4 +192,27 @@ spec:
   report: |
     ## Canary for ${{ inputs.service }}
     Verdict **${{ steps.canary.verdict }}** at ${{ steps.canary.outputs.error_rate }} errors.
+```
+
+Every run output is required: a run that succeeds produces all of them, and
+one that reads the outputs of a skipped step fails the run
+(`expression.missing_value`). Declare an output that may have nothing to
+report as `{ value: …, required: false }`; it is `null` when its step
+didn't run, and a parent's `call` sees it as absent. Or give the read a
+default with `??`:
+
+```yaml title="page-if-needed.yaml"
+metadata: { id: page-if-needed }
+spec:
+  inputs:
+    page: { type: boolean, default: false }
+  steps:
+    - id: notify
+      if: "${{ inputs.page }}"
+      actor: agent
+      outputs:
+        ticket: { type: string, required: true }
+  outputs:
+    ticket: { value: "${{ steps.notify.outputs.ticket }}", required: false }
+    status: "${{ steps.notify.outputs.ticket ?? 'not paged' }}"
 ```

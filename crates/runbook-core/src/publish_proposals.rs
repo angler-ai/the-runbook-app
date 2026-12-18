@@ -36,11 +36,38 @@ pub struct PublishPolicy {
     pub revision: u64,
     pub changed_by: Option<UserId>,
     pub changed_at_ms: Option<i64>,
+    /// A proposal that isn't non-widening needs an approver other
+    /// than its proposer, the proposing agent's sponsor, and the proposing
+    /// service token's creator and owner.
+    #[serde(default)]
+    pub independent_review: bool,
 }
 
 impl PublishPolicy {
     pub fn etag(&self) -> String {
         format!("\"publish-policy-{}\"", self.revision)
+    }
+
+    /// Whether this policy refuses `approver` for a proposal. A
+    /// non-widening proposal is never refused. `token` is the proposing
+    /// service or personal token's metadata, when a token proposed it.
+    pub fn refuses_reviewer(
+        &self,
+        intent: &PublishIntent,
+        approver: &UserId,
+        token: Option<&crate::credentials::issuance::TokenMetadata>,
+    ) -> bool {
+        if !self.independent_review || intent.classification == Classification::NonWidening {
+            return false;
+        }
+        // A person's own proposal, or one by an agent they sponsor.
+        let proposer = matches!(&intent.proposer,
+            CredentialPrincipal::User { user_id, .. } if user_id == approver);
+        let token_holder = token.is_some_and(|metadata| {
+            metadata.created_by.as_ref() == Some(approver)
+                || metadata.owner.as_ref() == Some(approver)
+        });
+        proposer || token_holder
     }
 }
 
@@ -100,6 +127,74 @@ impl PublishIntent {
                 .filter_map(|reason| reason["code"].as_str()).collect::<Vec<_>>(),
         })
     }
+}
+
+/// Names the first reviewed fact that no longer holds when a proposal is
+/// rebuilt for approval and its review digest differs. Reviews compare the
+/// same draft revision, so the change came from the catalog, the function
+/// library, the runner or the classifier rather than from the source.
+pub fn invalidated_by(
+    old: &PublishIntent,
+    old_review: &Value,
+    new: &PublishIntent,
+    new_review: &Value,
+) -> &'static str {
+    if old.base_version_id != new.base_version_id {
+        return "publish.base_changed";
+    }
+    let steps = |review: &Value| {
+        review["functions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|diff| {
+                let after = diff.get("after").filter(|after| !after.is_null())?;
+                Some((after["node"].as_str()?.to_owned(), after.clone()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let (before, after) = (steps(old_review), steps(new_review));
+    let changed = |fields: &[&str]| {
+        before.len() != after.len()
+            || before.iter().any(|(node, old)| {
+                after
+                    .get(node)
+                    .is_none_or(|new| fields.iter().any(|field| old[field] != new[field]))
+            })
+    };
+    if changed(&["version", "source_digest", "inputs", "outputs"]) {
+        return "function.head_changed";
+    }
+    let execution = |step: &Value| {
+        let mut pin = step["execution"].clone();
+        if let Some(pin) = pin.as_object_mut() {
+            pin.remove("connections");
+        }
+        pin
+    };
+    if before.iter().any(|(node, old)| {
+        after
+            .get(node)
+            .is_some_and(|new| execution(old) != execution(new))
+    }) {
+        return "function.environment_changed";
+    }
+    if changed(&["connections"])
+        || before.iter().any(|(node, old)| {
+            after.get(node).is_some_and(|new| {
+                old["execution"]["connections"] != new["execution"]["connections"]
+            })
+        })
+    {
+        return "function.binding_changed";
+    }
+    if old.classification != new.classification || old_review["reasons"] != new_review["reasons"] {
+        return "publish.reach_changed";
+    }
+    if old.snapshot_digest != new.snapshot_digest {
+        return "publish.snapshot_changed";
+    }
+    "function.review_stale"
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -214,6 +309,7 @@ pub enum PublishCommand {
     SetPolicy {
         expected: u64,
         mode: AgentPublish,
+        independent_review: bool,
         user: UserId,
         actor_credential: SubmitterCredential,
     },
@@ -235,4 +331,111 @@ pub enum PublishCommand {
         actor_credential: SubmitterCredential,
         decision: ProposalDecision,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn intent() -> PublishIntent {
+        PublishIntent {
+            runbook_id: format!("rb_{:026}", 1).parse().unwrap(),
+            runbook_slug: "alert-investigator".into(),
+            draft_revision: 3,
+            base_version_id: Some(format!("rbv_{:026}", 1).parse().unwrap()),
+            publish_policy_revision: 1,
+            function_policy_revision: 1,
+            classifier_version: crate::publish_reach::CLASSIFIER_VERSION,
+            mode: AgentPublish::NonWidening,
+            classification: Classification::NonWidening,
+            review_digest: "a".repeat(64),
+            snapshot_digest: [1; 32],
+            proposer: CredentialPrincipal::Service {
+                project_id: format!("prj_{:026}", 1).parse().unwrap(),
+                role: runbook_model::ProjectRole::Admin,
+            },
+            credential: SubmitterCredential::Browser { id: "s".into() },
+            oauth_proof: None,
+        }
+    }
+
+    fn review() -> Value {
+        json!({
+            "classification": "non_widening", "reasons": [],
+            "functions": [{"before": null, "after": {
+                "node": "dedup", "source_digest": "d1", "version": {"version": 1},
+                "inputs": {}, "outputs": {},
+                "execution": {"group_id": "g", "environment_name": null,
+                    "environment": {"environment_version": 3000},
+                    "connections": {"bigquery": {"connection_id": "c1"}}},
+                "connections": {"bigquery": {"rules": {"routes": []}}},
+            }}],
+        })
+    }
+
+    #[test]
+    fn names_the_fact_that_invalidated_a_reviewed_proposal() {
+        let (old, old_review) = (intent(), review());
+        let check = |change: &dyn Fn(&mut PublishIntent, &mut Value), expected: &str| {
+            let (mut new, mut new_review) = (intent(), review());
+            change(&mut new, &mut new_review);
+            assert_eq!(
+                invalidated_by(&old, &old_review, &new, &new_review),
+                expected
+            );
+        };
+        check(
+            &|new, _| new.base_version_id = Some(format!("rbv_{:026}", 2).parse().unwrap()),
+            "publish.base_changed",
+        );
+        let after = "/functions/0/after";
+        check(
+            &|_, review| {
+                *review
+                    .pointer_mut(&format!("{after}/version/version"))
+                    .unwrap() = json!(2)
+            },
+            "function.head_changed",
+        );
+        check(
+            &|_, review| {
+                *review
+                    .pointer_mut(&format!(
+                        "{after}/execution/environment/environment_version"
+                    ))
+                    .unwrap() = json!(3001)
+            },
+            "function.environment_changed",
+        );
+        check(
+            &|_, review| {
+                *review
+                    .pointer_mut(&format!(
+                        "{after}/execution/connections/bigquery/connection_id"
+                    ))
+                    .unwrap() = json!("c2")
+            },
+            "function.binding_changed",
+        );
+        check(
+            &|_, review| {
+                *review
+                    .pointer_mut(&format!("{after}/connections/bigquery/rules"))
+                    .unwrap() = json!({"routes": [{"effect": "write"}]})
+            },
+            "function.binding_changed",
+        );
+        check(
+            &|new, review| {
+                new.classification = Classification::Widening;
+                review["reasons"] = json!([{"code": "function.added"}]);
+            },
+            "publish.reach_changed",
+        );
+        check(
+            &|new, _| new.snapshot_digest = [2; 32],
+            "publish.snapshot_changed",
+        );
+        check(&|_, _| (), "function.review_stale");
+    }
 }

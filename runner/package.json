@@ -1,6 +1,6 @@
 {
   "name": "@runbook/runner",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -26,6 +26,7 @@
     "test:watch": "vitest",
     "check": "npm run gen:check && npm run lint && npm run typecheck && npm run test && npm run build",
     "gen:routes": "node --conditions=development scripts/gen-routes.ts",
+    "request-policy-preset": "node --conditions=development scripts/request-policy-preset.ts",
     "gen:core": "node scripts/gen-core-types.mjs",
     "gen:check": "node --conditions=development scripts/gen-routes.ts --check && node scripts/gen-core-types.mjs --check",
     "wasm:build": "node scripts/build-wasm.mjs",

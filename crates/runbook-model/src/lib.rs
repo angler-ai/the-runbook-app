@@ -663,6 +663,11 @@ pub struct ExecutionView {
     /// Milestones that passed their run-relative deadline and are still unfinished.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overdue_steps: Vec<OverdueStepView>,
+    /// Steps no one is making progress on: a write whose outcome is
+    /// unknown, or a step routed to an agent or runner that stayed ready,
+    /// unclaimed, past the run's threshold. The run needs a person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attention_steps: Vec<AttentionStepView>,
     /// The run's API address.
     #[serde(default)]
     pub url: String,
@@ -746,6 +751,27 @@ pub struct OverdueStepView {
     pub step_run_id: Option<StepRunId>,
 }
 
+/// A step that needs a person's attention, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttentionStepView {
+    pub path: String,
+    pub title: String,
+    pub reason: AttentionReasonView,
+    /// When the condition began, in epoch milliseconds.
+    pub since_at_ms: i64,
+    pub step_run_id: StepRunId,
+}
+
+/// `outcome_unknown`: a keyed write may or may not have happened; check,
+/// then resolve the step. `unclaimed`: no agent or runner has claimed the
+/// ready step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionReasonView {
+    OutcomeUnknown,
+    Unclaimed,
+}
+
 /// LANG3: a run cancelled because a newer run took its concurrency key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SupersededBy {
@@ -790,6 +816,10 @@ pub enum DecisionRecord {
         membership_revision: NonZeroU64,
         option: String,
         comment: Option<String>,
+        /// How the person was signed in when they voted. Absent
+        /// on votes recorded before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_method: Option<VoteAuthMethod>,
     },
     System {
         policy: String,
@@ -812,6 +842,46 @@ pub enum DecisionRecord {
         option: String,
         comment: Option<String>,
     },
+}
+
+/// How a person was signed in when they cast a vote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoteAuthMethod {
+    /// A browser session.
+    Web,
+    /// A button in Slack, matched to the person by their Slack email.
+    Slack,
+    /// An OAuth access token (a connected app, such as an MCP client).
+    Oauth,
+    /// A personal access token.
+    Token,
+}
+
+impl VoteAuthMethod {
+    const ALL: [Self; 4] = [Self::Web, Self::Slack, Self::Oauth, Self::Token];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Slack => "slack",
+            Self::Oauth => "oauth",
+            Self::Token => "token",
+        }
+    }
+
+    /// The vote's stored credential reference: the method, then the
+    /// credential ID (`slack:tok_…`).
+    pub fn credential_ref(self, credential_id: &str) -> String {
+        format!("{}:{credential_id}", self.as_str())
+    }
+
+    /// The method a stored credential reference names; none for references
+    /// stored before methods were recorded (a bare `tok_…`).
+    pub fn from_credential_ref(credential_ref: &str) -> Option<Self> {
+        let (method, _) = credential_ref.split_once(':')?;
+        Self::ALL.into_iter().find(|m| m.as_str() == method)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1139,6 +1209,9 @@ pub use execution_api::*;
 
 pub mod webhook_api;
 pub use webhook_api::*;
+
+pub mod trigger_api;
+pub use trigger_api::*;
 
 pub mod token_api;
 pub use token_api::*;

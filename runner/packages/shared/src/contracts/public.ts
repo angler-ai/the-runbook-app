@@ -143,6 +143,7 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
   route('GET', '/projects/{project_id}/mcp-tools', READ),
   route('GET', '/budgets', READ),
   route('GET', '/usage', READ),
+  route('GET', '/setup-progress', READ),
   route('GET', '/transcripts/{step_run_id}', READ, true),
   route('GET', '/audit', READ),
   // Anthropic vault storage (design §6.6): Managed Agents vaults, listed and linked through the vault process.

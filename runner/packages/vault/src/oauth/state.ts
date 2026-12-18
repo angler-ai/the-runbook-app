@@ -59,6 +59,19 @@ export function requireAdmin(claims: UserAssertionClaims) {
   }
 }
 
+/**
+ * Who may disconnect (and so revoke) an OAuth connection: a human org owner
+ * or admin, or, for a project-scoped credential only, a human admin of that
+ * project. An org-scoped credential still needs an org owner or admin.
+ */
+export function canDisconnect(claims: UserAssertionClaims, credential: Pick<CredentialRow, 'scope' | 'project_id'>): boolean {
+  if (claims.principal !== 'human' || !claims.scopes.includes('runner:admin')) return false;
+  if (claims.org_role === 'owner' || claims.org_role === 'admin') return true;
+  const project = credential.project_id;
+  return credential.scope === 'project' && project !== null &&
+    Object.hasOwn(claims.project_roles, project) && claims.project_roles[project] === 'admin';
+}
+
 export function sessionHash(claims: UserAssertionClaims): string {
   requireAdmin(claims);
   if (typeof claims.session_hash !== 'string' || !digestPattern.test(claims.session_hash)) {
@@ -83,9 +96,12 @@ export async function locked(db: pg.PoolClient, id: string) {
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 7419006))', [id]);
 }
 
-export async function oauthCredential(secrets: SecretStore, db: pg.PoolClient | pg.Pool, id: string): Promise<OAuthCredential> {
+export async function oauthCredential(secrets: SecretStore, db: pg.PoolClient | pg.Pool, id: string,
+  disconnecting?: UserAssertionClaims): Promise<OAuthCredential> {
   const credential = await secrets.credential(id, db);
-  if (credential.type !== 'mcp-oauth' || credential.scope !== 'org' || credential.status === 'revoked') throw unavailable();
+  // Only a disconnect reaches a project-scoped row (its project admin revoking it); connecting stays org-scoped.
+  if (credential.type !== 'mcp-oauth' || (credential.scope !== 'org' && !disconnecting) || credential.status === 'revoked') throw unavailable();
+  if (disconnecting && !canDisconnect(disconnecting, credential)) throw new VaultError(403, 'auth.denied', 'OAuth operation refused');
   return { ...credential, config: record(credential.config) };
 }
 

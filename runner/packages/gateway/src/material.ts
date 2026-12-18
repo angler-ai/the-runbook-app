@@ -2,14 +2,40 @@ import { isDeepStrictEqual } from 'node:util';
 import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import type { ClaimFence, MaterialPush } from '@runbook/runner-shared/contracts/internal';
+import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 
 export function materialValues(material: MaterialPush['material'] | undefined): string[] {
   if (!material) return [];
   return material.mcp_oauth ? [material.mcp_oauth.access_token] : Object.values(material.fields);
 }
 
+/**
+ * The values of a release's secret fields (those of the credential types its
+ * delivery serves, and OAuth access tokens), not identifiers such as a
+ * username. Streamed model output is blocked on these.
+ */
+export function secretFieldValues(release: Pick<MaterialPush, 'delivery' | 'material'>): string[] {
+  const { fields, mcp_oauth: oauth } = release.material;
+  return [
+    ...Object.values(CREDENTIAL_TYPES).filter((type) => type.deliveries.includes(release.delivery))
+      .flatMap((type) => type.secretFields.map(({ name }) => fields[name] ?? '')),
+    ...(release.delivery === 'model' && fields.access_token ? [fields.access_token] : []),
+    ...(oauth ? [oauth.access_token] : []),
+  ].filter((value) => value.length > 0);
+}
+
 /** How long retired values outlive the latest known expiry of their claim. */
 const RETIRED_GRACE_MS = 630_000;
+/** The longest a pushed release may live (`put` refuses a later expiry). */
+const MAX_RELEASE_TTL_MS = 630_000;
+
+interface Retired {
+  values: Set<string>;
+  /** The subset that are secret fields (`secretFieldValues`). */
+  secrets: Set<string>;
+  until: number;
+  timer?: NodeJS.Timeout;
+}
 
 export class MaterialStore {
   private readonly entries = new Map<string, { release: MaterialPush; timer: NodeJS.Timeout; abort: AbortController }>();
@@ -17,6 +43,12 @@ export class MaterialStore {
   private readonly oauthUses = new Map<string, { generation: number; version: number; at: number; timer: NodeJS.Timeout }>();
   private readonly revocations = new Map<string, NodeJS.Timeout>();
   private readonly ended = new Map<string, NodeJS.Timeout>();
+  /**
+   * Release IDs the vault deleted. A push of one of them that arrives later
+   * (sent before the delete, delivered after it) is refused. Any such push
+   * expires within MAX_RELEASE_TTL_MS of the delete, so the fence can too.
+   */
+  private readonly cancelled = new Map<string, NodeJS.Timeout>();
   private readonly steps = new Map<string, Set<string>>();
   /**
    * Values of releases removed while their claim lives on (e.g. the vault ended a
@@ -25,7 +57,7 @@ export class MaterialStore {
    * open. Dropped when the claim ends, or RETIRED_GRACE_MS after the latest known
    * expiry of the claim (its capabilities seen here) or of its retired releases.
    */
-  private readonly retired = new Map<string, { values: Set<string>; until: number; timer?: NodeJS.Timeout }>();
+  private readonly retired = new Map<string, Retired>();
 
   private readonly now: () => number;
 
@@ -42,12 +74,13 @@ export class MaterialStore {
         this.ended.has(sandboxIdForClaim({ sub: release.step_run_id, claim_id: release.claim_id,
           generation: release.generation, runner_id: release.runner_id }))) throw new RangeError('claim ended');
     if (this.revocations.has(release.credential_id)) throw new RangeError('credential revoked');
+    if (this.cancelled.has(release.release_id)) throw new RangeError('release cancelled');
     const minimum = this.oauthGenerations.get(release.credential_id);
     if (minimum && (release.material.mcp_oauth?.generation ?? -1) < minimum.generation) {
       throw new RangeError('OAuth connection ended');
     }
     const ttl = Date.parse(release.expires_at) - this.now();
-    if (!Number.isFinite(ttl) || ttl <= 0 || ttl > 630_000) throw new RangeError('invalid release expiry');
+    if (!Number.isFinite(ttl) || ttl <= 0 || ttl > MAX_RELEASE_TTL_MS) throw new RangeError('invalid release expiry');
     const previous = this.get(release.release_id);
     let abort = new AbortController();
     if (previous && Date.parse(release.expires_at) >= Date.parse(previous.expires_at) &&
@@ -106,15 +139,23 @@ export class MaterialStore {
 
   /** Values of this claim's retired releases (see `retired`). A read with a later capability extends retention. */
   retiredValues(claims: GrantClaims): string[] {
-    if (!this.active(claims)) return [];
-    const id = sandboxIdForClaim(claims);
-    const entry = this.retired.get(id);
-    if (!entry) return [];
-    this.retain(id, entry, claims.exp * 1000);
-    return [...entry.values];
+    return [...this.retiredEntry(claims)?.values ?? []];
   }
 
-  private retain(id: string, entry: { values: Set<string>; until: number; timer?: NodeJS.Timeout }, until: number): void {
+  /** Only the secret-field values of this claim's retired releases (see `secretFieldValues`). */
+  retiredSecrets(claims: GrantClaims): string[] {
+    return [...this.retiredEntry(claims)?.secrets ?? []];
+  }
+
+  private retiredEntry(claims: GrantClaims): Retired | undefined {
+    if (!this.active(claims)) return undefined;
+    const id = sandboxIdForClaim(claims);
+    const entry = this.retired.get(id);
+    if (entry) this.retain(id, entry, claims.exp * 1000);
+    return entry;
+  }
+
+  private retain(id: string, entry: Retired, until: number): void {
     if (entry.timer && until <= entry.until) return;
     entry.until = Math.max(entry.until, until);
     clearTimeout(entry.timer);
@@ -132,6 +173,13 @@ export class MaterialStore {
           release.runner_id === claims.runner_id) releases.push(release);
     }
     return releases;
+  }
+
+  /** The vault withdrew this release: drop it and refuse any later push of the same ID. */
+  cancel(id: string): boolean {
+    clearTimeout(this.cancelled.get(id));
+    this.cancelled.set(id, setTimeout(() => this.cancelled.delete(id), MAX_RELEASE_TTL_MS).unref());
+    return this.delete(id);
   }
 
   delete(id: string): boolean {
@@ -156,8 +204,9 @@ export class MaterialStore {
     const values = materialValues(release.material);
     if (!values.length) return;
     let entry = this.retired.get(claim);
-    if (!entry) this.retired.set(claim, entry = { values: new Set(), until: 0 });
+    if (!entry) this.retired.set(claim, entry = { values: new Set(), secrets: new Set(), until: 0 });
     for (const value of values) entry.values.add(value);
+    for (const value of secretFieldValues(release)) entry.secrets.add(value);
     const expiry = Date.parse(release.expires_at);
     this.retain(claim, entry, Math.max(this.now(), Number.isFinite(expiry) ? expiry : 0));
   }
@@ -217,6 +266,8 @@ export class MaterialStore {
     this.revocations.clear();
     for (const timer of this.ended.values()) clearTimeout(timer);
     this.ended.clear();
+    for (const timer of this.cancelled.values()) clearTimeout(timer);
+    this.cancelled.clear();
     for (const id of this.entries.keys()) this.delete(id);
     for (const { timer } of this.retired.values()) clearTimeout(timer);
     this.retired.clear();

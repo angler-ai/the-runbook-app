@@ -10,6 +10,7 @@ export interface CoreRequestOptions {
   signal?: AbortSignal | undefined;
   maxResponseBytes?: number;
   idempotencyKey?: string | undefined;
+  exactIntegers?: boolean;
 }
 
 /** One JSON call to the core with the runner's credentials already bound. */
@@ -28,7 +29,9 @@ export function coreClient(request: CoreRequest, runner: string) {
         ...(step.startsWith('inv_') && { invocation_protocol_version: 1 }) }),
     functionArtifact: (step: string, claim: Claim, signal: AbortSignal) => {
       const query = new URLSearchParams({ claim_id: claim.id, generation: String(claim.generation) });
-      return request<FunctionArtifact>({ signal, maxResponseBytes: 1536 * 1024 }, 'GET', path(step, `/function-artifact?${query}`));
+      // Function inputs keep 64-bit integers exact through to the process's stdin.
+      return request<FunctionArtifact>({ signal, maxResponseBytes: 1536 * 1024, exactIntegers: true }, 'GET',
+        path(step, `/function-artifact?${query}`));
     },
     heartbeat: (step: string, claim: Claim, signal: AbortSignal) => request<void>({ signal, idempotencyKey: randomUUID() },
       'POST', path(step, '/heartbeat'), { claim }),

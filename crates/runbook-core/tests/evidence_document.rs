@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
         overdue_steps: vec![],
+        attention_steps: vec![],
         url: String::new(),
         web_url: String::new(),
         schema_revision: NonZeroU32::MIN,

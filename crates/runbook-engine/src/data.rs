@@ -380,6 +380,48 @@ fn eval_error(e: EvalError) -> EngineError {
         EvalError::IndexOutOfBounds => "expression.index_out_of_bounds",
     })
 }
+/// An evaluation error with a sentence for people (engine version 9 records
+/// it on the fault). It names the missing path, never a run value.
+fn eval_failure(e: EvalError) -> EngineError {
+    let message = match &e {
+        EvalError::MissingValue { path } => format!("{path} has no value"),
+        EvalError::CostExceeded => "the expression exceeded its evaluation budget".into(),
+        EvalError::Cancelled => "the evaluation was cancelled".into(),
+        EvalError::ReadLimit => "the expression read too many values".into(),
+        EvalError::OutputLimit => "the expression's result is too large".into(),
+        EvalError::SchemaMismatch => "a value does not match its declared type".into(),
+        EvalError::TypeError => "an operation was applied to values of the wrong type".into(),
+        EvalError::IndexOutOfBounds => "an index is outside its list".into(),
+    };
+    let error = eval_error(e);
+    EngineError::Rejected {
+        code: error.code(),
+        errors: vec![runbook_model::FieldError {
+            path: String::new(),
+            code: error.code().into(),
+            message,
+        }],
+    }
+}
+/// `error` located at the definition path it was evaluated at, unless an
+/// inner evaluation already located it.
+pub(crate) fn at_path(error: EngineError, path: &str) -> EngineError {
+    match error {
+        EngineError::Rejected { code, mut errors } if code.starts_with("expression.") => {
+            match errors.first_mut() {
+                Some(first) if first.path.is_empty() => first.path = path.into(),
+                Some(_) => {}
+                None => errors.push(runbook_model::FieldError {
+                    path: path.into(),
+                    code: code.into(),
+                    message: "the expression could not be evaluated".into(),
+                }),
+            }
+            EngineError::Rejected { code, errors }
+        }
+        other => other,
+    }
+}
 pub(crate) fn append_reads(out: &mut Vec<ReadRef>, incoming: impl IntoIterator<Item = ReadRef>) {
     let mut seen: BTreeSet<_> = out.iter().cloned().collect();
     out.extend(incoming.into_iter().filter(|r| seen.insert(r.clone())));
@@ -401,7 +443,7 @@ fn evaluate_value(
             let bindings = bound_scoped(state, site.environment, scope, extra)?;
             let mut session = EvalSession::new(100_000).map_err(|e| EngineError::new(e.code))?;
             let evaluated = runbook_expr::render_template(site.template, &bindings, &mut session)
-                .map_err(eval_error)?;
+                .map_err(eval_failure)?;
             append_reads(reads, evaluated.stats.reads);
             Ok(evaluated.value)
         }
@@ -450,7 +492,7 @@ pub(crate) fn template_parts(
                     .to_owned();
                 let value =
                     runbook_expr::evaluate_in(expression.expression, &bindings, &mut session)
-                        .map_err(eval_error)?
+                        .map_err(|e| at_path(eval_failure(e), path))?
                         .value;
                 values.insert(key, value);
             }
@@ -476,7 +518,7 @@ pub(crate) fn evaluate_scoped_path(
         .compiled()
         .checked_value(path)
         .ok_or(EngineError::new("engine.invalid_definition"))?;
-    evaluate_value(state, value, scope, None, reads)
+    evaluate_value(state, value, scope, None, reads).map_err(|e| at_path(e, path))
 }
 pub(crate) fn evaluate_key(
     state: &ExecutionState,
@@ -498,6 +540,7 @@ pub(crate) fn evaluate_key(
         Some((parent, alias, index, item)),
         reads,
     )
+    .map_err(|e| at_path(e, path))
 }
 /// Prepare the one start fact; applying/replaying it never runs an initializer.
 pub fn prepare_start(
@@ -716,13 +759,21 @@ pub(crate) fn evaluate_closing_outputs(
     }
     Ok(out)
 }
+/// A succeeded run's outputs. An output declared `required: false` that
+/// reads a missing value (a skipped step's outputs) is null; any other
+/// error, and a missing value in a required output, still fails.
 pub fn evaluate_outputs(state: &ExecutionState) -> Result<ExecutionOutputs, EngineError> {
     let mut out = ExecutionOutputs::default();
+    let optional = &state.compiled().ir().optional_outputs;
     for name in state.compiled().ir().outputs.keys() {
-        out.values.insert(
-            name.clone(),
-            evaluate_path(state, &pointer("/spec/outputs", name), &mut out.reads)?,
-        );
+        let value = match evaluate_path(state, &pointer("/spec/outputs", name), &mut out.reads) {
+            Ok(value) => value,
+            Err(error) if error.code() == "expression.missing_value" && optional.contains(name) => {
+                Value::Null
+            }
+            Err(error) => return Err(error),
+        };
+        out.values.insert(name.clone(), value);
     }
     Ok(out)
 }

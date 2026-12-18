@@ -50,6 +50,10 @@ pub struct TokenMetadata {
     pub owner: Option<UserId>,
     #[serde(default)]
     pub fresh_mfa_at_issue: bool,
+    /// A service token that may start only this webhook trigger. Its
+    /// record's project list is empty, so nothing else accepts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<crate::trigger_security::TriggerBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,7 +271,11 @@ pub fn plan_issue(
         created_by: Some(manager.user_id.clone()),
         owner: None,
         fresh_mfa_at_issue: false,
+        trigger: None,
     };
+    if request.trigger.is_some() && kind != ManagedTokenKind::Service {
+        return Err(IssueError::Invalid("trigger"));
+    }
     let record = match kind {
         ManagedTokenKind::Personal => {
             if request.role.is_some() {
@@ -411,6 +419,34 @@ pub fn plan_issue(
     Ok((record, meta))
 }
 
+/// Limit a planned service token to starting one webhook trigger. The
+/// host resolved `binding` from the request against the token's
+/// project's published triggers. The record keeps its project principal
+/// but gets an empty project list, which no route accepts: only the trigger
+/// call honors the binding, and a release that does not know bindings
+/// refuses the token everywhere.
+pub fn bind_to_trigger(
+    record: &mut CredentialRecord,
+    meta: &mut TokenMetadata,
+    binding: crate::trigger_security::TriggerBinding,
+) -> Result<(), IssueError> {
+    let CredentialPrincipal::Service { project_id, role } = &record.principal else {
+        return Err(IssueError::Invalid("trigger"));
+    };
+    if *project_id != binding.project_id {
+        return Err(IssueError::Invalid("trigger"));
+    }
+    if record.scopes != BTreeSet::from([Scope::ExecutionsStart]) {
+        return Err(IssueError::Invalid("scopes"));
+    }
+    if !crate::identity::role_allows(*role, crate::identity::ProjectAction::Run) {
+        return Err(IssueError::Invalid("role"));
+    }
+    record.projects = Some(BTreeSet::new());
+    meta.trigger = Some(binding);
+    Ok(())
+}
+
 /// What `GET /v1/tokens` shows: the caller's own live personal tokens
 /// (human and agent kind), plus the organization's service tokens for org
 /// owners and admins.
@@ -479,6 +515,13 @@ pub fn view(record: &CredentialRecord, meta: &TokenMetadata) -> TokenView {
         created_at_ms: meta.created_at,
         expires_at_ms: record.expires_at,
         last_used_at_ms: record.last_used_at,
+        trigger: meta
+            .trigger
+            .as_ref()
+            .map(|binding| runbook_model::TokenTriggerView {
+                runbook_id: binding.runbook_id.clone(),
+                trigger: binding.trigger_id.clone(),
+            }),
     }
 }
 

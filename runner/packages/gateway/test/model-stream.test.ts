@@ -65,10 +65,13 @@ it('rejects worker-selected speed, arbitrary betas and server tools', () => {
 
 it('settles cache discounts while reserving for full cache creation across turns', async () => {
   let remaining = 1;
-  const prompt = [{ role: 'system' as const, content: 'fixture '.repeat(5000) }];
+  const cache = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+  const prompt: { role: 'system'; content: string; providerOptions?: typeof cache }[] =
+    [{ role: 'system', content: 'fixture '.repeat(5000), providerOptions: cache }];
   for (let turn = 0; turn < 25; turn++) {
     const request = { prompt: [...prompt], maxOutputTokens: 32000 };
-    expect(reservationInput(profile, request)).toBeGreaterThanOrEqual(40_000 * 4 / 1_000_000);
+    // 40,000 ASCII characters, all of them possibly written to a fresh cache entry.
+    expect(reservationInput(profile, request)).toBeGreaterThanOrEqual(Math.ceil(40_000 / 3) * 4 / 1_000_000);
     const result = await streamModel({ profile: profile.model, capability: 'cap', request }, profile, {
       ...defaults(),
       async reserve(reservation) {
@@ -86,14 +89,100 @@ it('settles cache discounts while reserving for full cache creation across turns
   expect(remaining).toBeGreaterThan(0);
 });
 
+it('estimates tokens at three ASCII characters a token and one token per byte of anything else', async () => {
+  const { estimateTokens } = await import('../src/model/pricing.ts');
+  expect(estimateTokens('abcdef')).toBe(2);
+  expect(estimateTokens('abcdefg')).toBe(3);
+  expect(estimateTokens('界')).toBe(3);
+  expect(estimateTokens('é')).toBe(2);
+  expect(estimateTokens('🙂')).toBe(4);
+});
+
+it('prices the cached prefix at the read rate and only the new suffix at the write rate', async () => {
+  const { estimateInput, finishHeadroom, promptLayout } = await import('../src/model/stream.ts');
+  const cache = { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } };
+  const result = (id: string, cached: boolean) => ({ role: 'tool' as const, content: [{ type: 'tool-result' as const,
+    toolCallId: id, toolName: 'view', output: { type: 'text' as const, value: 'r'.repeat(30_000) },
+    ...(cached && { providerOptions: cache }) }] });
+  const call = (id: string) => ({ role: 'assistant' as const, content: [{ type: 'tool-call' as const, toolCallId: id, toolName: 'view', input: '{}' }] });
+  const request = { maxOutputTokens: 32000, prompt: [
+    { role: 'system' as const, content: 's'.repeat(15_000), providerOptions: cache },
+    { role: 'user' as const, content: [{ type: 'text' as const, text: 'investigate' }] },
+    call('a'), result('a', false), call('b'), result('b', true), call('c'), result('c', true),
+  ] };
+  const { tokens, breaks } = promptLayout(request);
+  expect(breaks).toHaveLength(3);
+  expect(tokens).toBeGreaterThan(35_000);
+  const estimate = estimateInput(profile, request);
+  const [, prior, last] = breaks as [number, number, number];
+  expect(estimate.worstUsd).toBeCloseTo(tokens * 4 / 1_000_000, 9);
+  expect(estimate.expectedUsd).toBeCloseTo((prior * 0.2 + (last - prior) * 4 + (tokens - last) * 2) / 1_000_000, 9);
+  expect(estimate.expectedUsd).toBeLessThan(estimate.worstUsd / 2);
+  // The finish turn re-reads this prompt from cache and writes this call's
+  // output plus one batch of tool results (96 KiB at 3 characters a token).
+  expect(finishHeadroom(profile, request, 32000)).toBeCloseTo(
+    (last * 0.2 + (tokens - last + 32000 + 32768 + 512) * 4 + 4096 * 10) / 1_000_000, 9);
+  // Without cache control, everything is uncached input at the input rate.
+  const plain = { maxOutputTokens: 100, prompt: [{ role: 'system' as const, content: 'x'.repeat(3000) }] };
+  expect(estimateInput(profile, plain)).toMatchObject({ worstUsd: estimateInput(profile, plain).expectedUsd });
+  expect(estimateInput(profile, plain).worstUsd).toBeCloseTo(promptLayout(plain).tokens * 2 / 1_000_000, 9);
+});
+
+it('sizes a cold call\'s minimum and output cap from its worst-case input', async () => {
+  const { estimateInput, promptCacheTracker } = await import('../src/model/stream.ts');
+  const cache = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+  const result = (id: string) => ({ role: 'tool' as const, content: [{ type: 'tool-result' as const,
+    toolCallId: id, toolName: 'view', output: { type: 'text' as const, value: 'r'.repeat(30_000) }, providerOptions: cache }] });
+  const call = (id: string) => ({ role: 'assistant' as const, content: [{ type: 'tool-call' as const, toolCallId: id, toolName: 'view', input: '{}' }] });
+  const request = { maxOutputTokens: 32000, prompt: [
+    { role: 'system' as const, content: 's'.repeat(30_000), providerOptions: cache },
+    { role: 'user' as const, content: [{ type: 'text' as const, text: 'investigate' }] },
+    call('a'), result('a'), call('b'), result('b'),
+  ] };
+  const { worstUsd, expectedUsd, outputRate } = estimateInput(profile, request);
+  expect(expectedUsd).toBeLessThan(worstUsd / 1.5);
+  // The ledger clamps the hold to room for 1,000 output tokens after a cold input.
+  const room = worstUsd + 1000 * outputRate;
+  const sized = async (cacheWarm: boolean | undefined) => {
+    const reserve = vi.fn(async () => ({ reservation_id: 'fixture', amount_usd: room }));
+    let cap: number | undefined;
+    const result = await streamModel({ profile: profile.model, capability: 'cap', request }, profile, {
+      ...defaults(), reserve, cacheWarm,
+      async invoke(call) {
+        cap = call.maxOutputTokens;
+        return { stream: new ReadableStream({ start(controller) { controller.enqueue(finish); controller.close(); } }) };
+      },
+    });
+    await new Response(result.body).text();
+    return { minimum: (reserve.mock.calls[0] as unknown as [{ minimum_usd: number }])[0].minimum_usd, cap };
+  };
+  const cold = await sized(false);
+  expect(cold.minimum).toBeCloseTo(worstUsd + 32 * outputRate, 9);
+  expect(cold.cap).toBe(1000);
+  const warm = await sized(undefined);
+  expect(warm.minimum).toBeCloseTo(expectedUsd + 32 * outputRate, 9);
+  expect(warm.cap).toBeGreaterThan(1000);
+
+  let now = 0;
+  const tracker = promptCacheTracker(300_000, () => now);
+  expect(tracker.warm('claim')).toBe(false);
+  tracker.dispatched('claim');
+  now = 299_999;
+  expect(tracker.warm('claim')).toBe(true);
+  expect(tracker.warm('other')).toBe(false);
+  now = 300_000;
+  expect(tracker.warm('claim')).toBe(false);
+});
+
 it('reserves for dense tool definitions even when the system prompt repeats', () => {
   const prompt = [{ role: 'system' as const, content: 'fixture' }];
   const request = { prompt, tools: [{ type: 'function' as const, name: 'lookup',
     description: '界'.repeat(20_000), inputSchema: { type: 'object' as const } }] };
-  expect(reservationInput(profile, request)).toBeGreaterThanOrEqual(60_000 * 4 / 1_000_000);
+  // Each UTF-8 byte of a dense script counts as a token; nothing is cached.
+  expect(reservationInput(profile, request)).toBeGreaterThanOrEqual(60_000 * 2 / 1_000_000);
 });
 
-it.each(['input-only', 'unknown', 'pre-dispatch'])('settles an interrupted %s call conservatively', async (kind) => {
+it.each(['input-only', 'unknown', 'pre-dispatch'])('settles an interrupted %s call at what was measured', async (kind) => {
   const deps = defaults();
   const request = { prompt: [{ role: 'system' as const, content: 'fixture' }], maxOutputTokens: 100 };
   const result = await streamModel({ profile: profile.model, capability: 'cap', request, attemptLimit: 1 }, profile, {
@@ -110,8 +199,10 @@ it.each(['input-only', 'unknown', 'pre-dispatch'])('settles an interrupted %s ca
     },
   });
   await new Response(result.body).text();
+  // Reported input is charged as measured (4,000 tokens at $2 per million),
+  // provisionally; only a call the provider reported nothing for keeps its hold.
   expect(deps.settle).toHaveBeenCalledWith(expect.objectContaining({
-    actual_usd: kind === 'pre-dispatch' ? 0 : 0.1,
+    actual_usd: kind === 'pre-dispatch' ? 0 : kind === 'input-only' ? 0.008 : 0.1,
     ...(kind !== 'pre-dispatch' && { usage_pending: true }),
     usage: kind === 'input-only' ? expect.objectContaining({ input_tokens: 4000 }) : {},
   }));
@@ -231,9 +322,11 @@ it('settles a complete fallback on the served model and keeps a broken fallback 
       },
     });
     expect(await new Response(result.body).text()).toContain(complete ? 'tool_use' : 'model.call_failed');
-    expect(deps.settle).toHaveBeenCalledWith(expect.objectContaining(complete
-      ? { actual_usd: usageCost(alternate, usage) }
-      : { actual_usd: 0.1, usage_pending: true }));
+    // A broken fallback is charged its reported usage on the served model, provisionally.
+    expect(deps.settle).toHaveBeenCalledWith(complete
+      ? expect.objectContaining({ actual_usd: usageCost(alternate, usage) })
+      : expect.objectContaining({ actual_usd: usageCost(alternate, usage), usage_pending: true }));
+    if (complete) expect((deps.settle.mock.calls as unknown[][])[0]![0]).not.toHaveProperty('usage_pending');
   }
 });
 
@@ -417,6 +510,94 @@ it.each(['anthropic', 'vertex'] as const)('round trips %s wire requests with sig
   }));
 });
 
+// A $1 step cap with a realistic Sonnet agent: large tool results, cache
+// breakpoints on the system prompt and the last two tool results. The ledger
+// stub applies the runner ledger's rule (room = cap - reserved - spent -
+// protected headroom; refuse when room < minimum; clamp the hold to room).
+it('lets a Sonnet agent use its $1 step cap instead of refusing it at a few cents', async () => {
+  const { claudeSettings } = await import('@runbook/runner-shared/claude-settings');
+  const { modelCachePricing } = await import('@runbook/runner-shared/model-pricing');
+  const { runNativeAgent } = await import('../../worker/src/loop/native.ts');
+  const { providerModel } = await import('../src/model/providers.ts');
+  const { observeProviderFetch } = await import('../src/model/stream-fetch.ts');
+  const sonnet: ModelProfile = { ...profile, inputUsdPerMillion: 3, outputUsdPerMillion: 15, maxOutputTokens: 32000,
+    ...modelCachePricing('anthropic', profile.model, 3) };
+  const ledger = { cap: 1, spent: 0, reserved: 0, refusals: [] as number[] };
+  const holds = new Map<string, number>();
+  let previousTokens = 0;
+  let calls = 0;
+  const model = gatewayModel(profile.model, {
+    gatewayUrl: 'http://fixture', streaming: true, capability: () => 'cap', processToken: 'fixture', maxOutputTokens: 32000,
+    async fetch(_url, init) {
+      try {
+        const stream = await streamModel(JSON.parse(String(init?.body)), sonnet, {
+          ...defaults(),
+          async reserve(hold) {
+            const room = ledger.cap - ledger.reserved - ledger.spent - (hold.headroom_usd ?? 0);
+            if (room < hold.minimum_usd!) {
+              ledger.refusals.push(ledger.spent);
+              return { level: 'step', period: 'step' };
+            }
+            const amount = Math.min(hold.amount_usd, room);
+            const id = `hold-${holds.size}`;
+            holds.set(id, amount);
+            ledger.reserved += amount;
+            return { reservation_id: id, amount_usd: amount };
+          },
+          async settle(settlement) {
+            ledger.reserved -= holds.get(settlement.reservation_id)!;
+            ledger.spent += settlement.actual_usd;
+          },
+          invoke: (call, tick, observe) => providerModel(sonnet, { api_key: 'fixture-secret' }, () =>
+            observeProviderFetch(async (_url, request) => {
+              // Usage as the provider reports it: about 3.5 characters a token,
+              // the previous request read from cache and the new suffix written.
+              const tokens = Math.ceil(String(request?.body).length / 3.5);
+              const read = previousTokens;
+              previousTokens = tokens;
+              calls++;
+              const view = calls <= 5;
+              const tool = view ? 'view' : 'submit_result';
+              const input = view ? { path: `logs/part-${calls}.txt` }
+                : { outputs: '{"ok":true}', summary: 'Read the logs', evidence: [{ claim: 'Read', tool_call_ids: ['call 1'] }], unverified: [] };
+              const blocks = [
+                { type: 'message_start', message: { id: 'msg_' + calls, type: 'message', role: 'assistant', model: sonnet.model,
+                  content: [], stop_reason: null, stop_sequence: null,
+                  usage: { input_tokens: 20, output_tokens: 0, cache_read_input_tokens: read, cache_creation_input_tokens: tokens - read - 20 } } },
+                { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_' + calls, name: tool, input: {} } },
+                { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } },
+                { type: 'content_block_stop', index: 0 },
+                { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 600 } },
+                { type: 'message_stop' },
+              ];
+              return new Response(blocks.map((part) => 'data: ' + JSON.stringify(part) + '\n\n').join(''),
+                { headers: { 'content-type': 'text/event-stream' } });
+            }, tick, observe)).doStream(call),
+        });
+        return new Response(stream.body, { headers: stream.headers });
+      } catch (error) {
+        return Response.json({ error: { message: (error as Error).message } }, { status: (error as { status: number }).status });
+      }
+    },
+  });
+  const log = (part: number) => Array.from({ length: 300 }, (_, line) =>
+    `2026-12-16T10:${String(line % 60).padStart(2, '0')}:00Z worker-${part} INFO processed batch ${part * 1000 + line} rows=${line * 17} latency_ms=${line % 97}`).join('\n');
+  const result = await runNativeAgent({ model, ...claudeSettings('anthropic', sonnet.model, 'default'),
+    system: 'You investigate alerts. '.repeat(200), input: 'Investigate the latency alert. Read logs/part-1.txt to logs/part-5.txt.',
+    outputSchema: undefined, signal: new AbortController().signal,
+    limits: { maxTurns: 20, maxTokens: 200_000, maxOutputTokens: 32000, timeoutMs: 10_000, idleMs: 5000, toolMs: 1000, stallMs: 2000 },
+    tools: [{ name: 'view', description: 'Read a file', schema: { type: 'object', properties: { path: { type: 'string' } } },
+      async call(args) { return log(Number(/part-(\d+)/.exec(String((args as { path?: string }).path))?.[1] ?? 0)); } }],
+    async storeResult(id) { return '/runbook-results/' + id.replace(' ', '-') + '.txt'; },
+  });
+  expect(ledger.refusals).toEqual([]);
+  expect(result).toMatchObject({ status: 'succeeded', outputs: { ok: true } });
+  expect(calls).toBe(6);
+  // Real spend stays a small part of the cap.
+  expect(ledger.spent).toBeGreaterThan(0.05);
+  expect(ledger.spent).toBeLessThan(0.5);
+});
+
 it('keeps a worker stream alive throughout Retry-After backoff', async () => {
   const { nativeTurn } = await import('../../worker/src/loop/native-turn.ts');
   const deps = defaults();
@@ -471,6 +652,24 @@ it('reserves finish-turn input room for the next tool batch', async () => {
     },
     async invoke() { throw new Error('should not invoke'); },
   })).rejects.toMatchObject({ code: 'model.budget_reached' });
+});
+
+it('carries an environment daily cap to the worker instead of rewriting it to unknown', async () => {
+  const request = { prompt: [{ role: 'system' as const, content: 'fixture' }], maxOutputTokens: 100 };
+  const model = gatewayModel('sonnet', {
+    gatewayUrl: 'http://fixture', streaming: true, capability: () => 'cap', processToken: 'process', maxOutputTokens: 100,
+    async fetch(_url, init) {
+      try {
+        await streamModel(JSON.parse(String(init?.body)), profile, { ...defaults(),
+          async reserve() { return { level: 'environment', period: 'day' }; },
+          async invoke() { throw new Error('should not invoke'); } });
+      } catch (error) {
+        return Response.json({ error: { message: (error as Error).message } }, { status: (error as { status: number }).status });
+      }
+      throw new Error('expected a refusal');
+    },
+  });
+  await expect(model.doStream(request)).rejects.toThrow(/^budget reached: environment:day$/);
 });
 
 it.each([
@@ -563,10 +762,41 @@ it('keeps a broken 2xx stream pending and records observed input usage', async (
   const wire = await new Response(result.body).text();
   expect(wire).toContain('model.call_failed');
   expect(wire).not.toContain('overflow');
-  expect(deps.settle).toHaveBeenCalledWith({
-    reservation_id: 'fixture', actual_usd: 0.1, usage_pending: true,
-    usage: { input_tokens: 100, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+  // The reported input and the output received before the cut, provisionally.
+  const [settlement] = deps.settle.mock.calls[0]! as unknown as [{ actual_usd: number; usage: Record<string, number> }];
+  expect(settlement).toMatchObject({ reservation_id: 'fixture', usage_pending: true,
+    usage: { input_tokens: 100, cached_tokens: 0, cache_write_tokens: 0 } });
+  expect(settlement.actual_usd).toBeCloseTo((100 * 2 + settlement.usage.output_tokens! * 10) / 1_000_000, 9);
+});
+
+it.each([
+  ['output without input', { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined }, { total: 10 }],
+  ['input without output', { total: 4000, noCache: 4000, cacheRead: 0, cacheWrite: 0 }, { total: undefined }],
+  ['an explicit zero output', { total: 4000, noCache: 4000, cacheRead: 0, cacheWrite: 0 }, { total: 0 }],
+] as const)('does not charge a finished call reporting %s as complete', async (name, inputTokens, outputTokens) => {
+  const deps = defaults();
+  const request = { prompt: [{ role: 'system' as const, content: 'fixture' }], maxOutputTokens: 100 };
+  const result = await streamModel({ profile: profile.model, capability: 'cap', request }, profile, {
+    ...deps,
+    async invoke() {
+      return { stream: new ReadableStream({ start(controller) {
+        controller.enqueue({ ...finish, usage: { inputTokens, outputTokens: { ...outputTokens, text: undefined, reasoning: undefined } } });
+        controller.close();
+      } }) };
+    },
   });
+  await new Response(result.body).text();
+  const [settlement] = deps.settle.mock.calls[0]! as unknown as [{ actual_usd: number; usage_pending?: boolean }];
+  if (name === 'an explicit zero output') {
+    // Zero is a measurement, not absent telemetry.
+    expect(settlement).toEqual(expect.objectContaining({ actual_usd: 0.008 }));
+    expect(settlement).not.toHaveProperty('usage_pending');
+    return;
+  }
+  expect(settlement.usage_pending).toBe(true);
+  // The missing side is filled in conservatively: worst-case input, or the call's whole output allowance.
+  expect(settlement.actual_usd).toBeCloseTo(name === 'output without input'
+    ? 10 * 10 / 1_000_000 + reservationInput(profile, request) : 0.008 + 100 * 10 / 1_000_000, 9);
 });
 
 it('settles only measured usage when a 503 is followed by success', async () => {
@@ -604,6 +834,7 @@ it.each(['claude-haiku-5-5@20261001', 'publishers/anthropic/models/claude-haiku-
     const { modelCost, estimateWorstCase } = await import('../src/model/pricing.ts');
     const rates = { inputUsdPerMillion: 1.1, outputUsdPerMillion: 5.5, ...modelCachePricing('vertex', id, 1.1) };
     expect(modelCost(rates, 150_000, 1000)).toBeCloseTo(0.8525);
-    expect(estimateWorstCase(rates, { prompt: 'x'.repeat(600_000), max_tokens: 1000 })).toBeCloseTo(6.638764);
+    // 600,000 ASCII characters estimate 200,000 tokens (plus 1,024 of framing): above 100K, so 5x.
+    expect(estimateWorstCase(rates, { prompt: 'x'.repeat(600_000), max_tokens: 1000 })).toBeCloseTo(2.238764);
   },
 );

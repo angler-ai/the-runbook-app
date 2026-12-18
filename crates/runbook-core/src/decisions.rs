@@ -108,6 +108,9 @@ pub async fn vote<S: SessionStore>(
             })?,
         option: signed.vote.option.clone(),
         comment: signed.vote.comment.clone(),
+        auth_method: runbook_model::VoteAuthMethod::from_credential_ref(
+            &signed.vote.credential_ref,
+        ),
     };
     match work
         .commit_replay(vec![], replay, &operation, &response)
@@ -435,7 +438,10 @@ pub async fn record_decision_cost<S: SessionStore>(
         Event::StepCostReported {
             step_run_id: step_run_id.clone(),
             cost,
-            claim_id: None,
+            // Runner cost corrections (B8) name the lease as the claim.
+            // Runs recorded before engine 9 keep their event bytes.
+            claim_id: (work.runtime.state.engine_version >= runbook_engine::COST_ADJUSTMENTS)
+                .then(|| lease_id.clone()),
         },
         actor,
     )?;

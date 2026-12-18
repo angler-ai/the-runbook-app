@@ -50,6 +50,10 @@ locals {
   # Appended after the env entries released in 0.3.1; see the runner manifest.
   sandbox_ctl_appended_env = local.sandbox_class != null ? [{ name = "RUNNER_SANDBOX_PRIORITY_CLASS", value = local.sandbox_class }] : []
   runner_core_env          = var.ingress_enabled ? { RUNNER_CORE_PUBLIC_URL = local.core_origin } : { RUNNER_INSECURE_CORE_HTTP = "true" }
+  # Processes that drain on SIGTERM: they keep running steps alive for the
+  # grace period, so their pods get the grace plus teardown time to stop.
+  runner_drain_roles = toset(["worker", "sandbox-ctl", "gateway"])
+  runner_drain_env   = [{ name = "RUNNER_DRAIN_GRACE_SECONDS", value = tostring(var.runner_drain_grace_seconds) }]
   runner_common_env = {
     CORE_URL                      = local.core_origin
     RUNNER_INSECURE_INTERNAL_HTTP = "true"
@@ -290,7 +294,9 @@ resource "kubernetes_manifest" "runner" {
               # Added in 0.2.6, after every entry released in 0.2.5.
               [for name, value in local.runner_core_env : { name = name, value = value }],
               # Added in 0.3.2, after every entry released in 0.3.1.
-              each.key == "sandbox-ctl" ? local.sandbox_ctl_appended_env : []
+              each.key == "sandbox-ctl" ? local.sandbox_ctl_appended_env : [],
+              # Added in 0.4.0, after every entry released in 0.3.2.
+              contains(local.runner_drain_roles, each.key) ? local.runner_drain_env : []
             )
             securityContext = merge(local.runner_security, { runAsUser = 10001, runAsGroup = 10001 })
             resources = {
@@ -318,6 +324,8 @@ resource "kubernetes_manifest" "runner" {
           ]
           }, local.runner_google_api_host_aliases, length(local.runner_claude_host_aliases) > 0 && contains(local.runner_anthropic_upstream_roles, each.key) ? {
           hostAliases = concat(local.runner_google_api_host_aliases.hostAliases, local.runner_claude_host_aliases)
+          } : {}, contains(local.runner_drain_roles, each.key) ? {
+          terminationGracePeriodSeconds = var.runner_drain_grace_seconds + 90
         } : {})
       }
     })
@@ -333,6 +341,10 @@ resource "kubernetes_service_v1" "runner" {
   }
   spec {
     selector = local.runner_pod_selectors[each.key]
+    # A draining sandbox controller or gateway still serves its running
+    # sandboxes. With one Recreate replica there is no ready endpoint during
+    # the drain, so keep the terminating pod routable.
+    publish_not_ready_addresses = contains(["sandbox-ctl", "gateway"], each.key)
     dynamic "port" {
       for_each = local.runner_services[each.key]
       content {

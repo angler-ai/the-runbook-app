@@ -173,6 +173,15 @@ describe.skipIf(!hasTestDatabase)('the Claude API key', () => {
       'prov_missing', `prov_${other}`, `prov_${everywhere}`, `prov_${native}`, `prov_${shared}`, `prov_${proxyOnly}`,
       `prov_${revoked}`, `prov_${native}`].sort());
     expect(JSON.stringify(denied)).not.toContain(KEY);
+    // Each refusal names why, in the audit entry and the log.
+    expect(denied.map(({ detail }) => `${detail.provider_id} ${detail.reason}`).sort()).toEqual([
+      'prov_missing provider_not_anthropic_api', `prov_${other} provider_not_anthropic_api`,
+      `prov_${everywhere} group_not_allowed`, `prov_${native} group_not_allowed`, `prov_${native} group_not_allowed`,
+      `prov_${shared} provider_key_not_eligible`, `prov_${proxyOnly} provider_key_not_eligible`,
+      `prov_${revoked} provider_key_not_eligible`].sort());
+    const logged = h.logs.lines.map((line) => JSON.parse(line)).filter((line) => line.message === 'provider key denied');
+    expect(logged.map((line) => line.reason)).toContain('group_not_allowed');
+    expect(logged.every((line) => typeof line.reason === 'string')).toBe(true);
     expect(await audits('anthropic.provider_key_released')).toHaveLength(0);
   });
 });

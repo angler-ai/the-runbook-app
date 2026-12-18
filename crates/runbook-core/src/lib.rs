@@ -27,6 +27,7 @@ pub mod runtime;
 pub mod search;
 pub mod session;
 pub mod start;
+pub mod trigger_security;
 pub mod triggers;
 
 pub mod blob;

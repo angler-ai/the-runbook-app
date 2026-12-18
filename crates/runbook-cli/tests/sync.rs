@@ -309,6 +309,36 @@ fn native_dry_run_uploads_exact_dependency_bytes_in_one_request() {
     assert!(out(&o).contains("function.no_runner"), "{}", out(&o));
 }
 
+#[test]
+fn push_prints_each_runbooks_publish_warnings() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = folder(&[(
+        "alpha.yaml",
+        "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: alpha, title: A}\nspec:\n  steps: [{id: a, title: A}]\n",
+    )]);
+    let (host, server) = serve(vec![reply(
+        200,
+        json!({"dry_run":true,"runbooks":[{"action":"update","slug":"alpha","path":"alpha.yaml",
+            "warnings":[{"code":"spec.skippable_output_read","path":"/spec/outputs/x","line":7,"column":5,
+                "message":"This reads steps.a.outputs, but step `a` may be skipped."}]}]}),
+    )]);
+    let o = cli(
+        &host,
+        home.path(),
+        &["sync", "push", dir.path().to_str().unwrap(), "--dry-run"],
+        &[("RUNBOOK_TOKEN", PAT)],
+    );
+    server.join().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains(
+            "    warning:7:5: spec.skippable_output_read /spec/outputs/x This reads steps.a.outputs"
+        ),
+        "{}",
+        out(&o)
+    );
+}
+
 const SKILL_SOURCE: &str = "apiVersion: therunbook.app/v1
 kind: Runbook
 metadata: {id: alpha, title: A}

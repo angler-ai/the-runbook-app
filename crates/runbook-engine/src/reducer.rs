@@ -58,6 +58,7 @@ pub fn apply(
             | Event::ApprovalEscalated { .. }
             | Event::StepOverdue { .. }
             | Event::StepReminded { .. }
+            | Event::StepUnclaimed { .. }
             | Event::StepEscalated { .. }
             | Event::ApprovalExpired { .. }
             | Event::ApprovalNotificationQueued { .. }
@@ -223,6 +224,12 @@ pub fn apply(
         }
         Event::StepOverdue { step_id, due_at_ms } => {
             crate::followup::mark_overdue(&mut next, step_id, *due_at_ms, envelope.at_ms)?;
+        }
+        Event::StepUnclaimed {
+            step_run_id,
+            due_at_ms,
+        } => {
+            crate::attention::flag_unclaimed(&mut next, step_run_id, *due_at_ms, envelope.at_ms)?;
         }
         Event::StepReminded {
             step_run_id,
@@ -437,6 +444,9 @@ pub fn apply(
             let parent = state.step_index(step_run_id)?;
             crate::loop_node::apply_check(&mut next, parent, check, envelope.at_ms)?;
             crate::data::note_step_revision(&mut next, parent, envelope.seq);
+        }
+        Event::ExecutionFaulted { fault } if fault.expression.is_some() => {
+            crate::expression_fault::apply(state, &mut next, fault, envelope.at_ms, envelope.seq)?
         }
         Event::ExecutionFaulted { fault } if fault.code == crate::QUIESCE_FAULT => {
             // The host could not settle this run within its bound (F16):
@@ -771,7 +781,9 @@ pub fn apply(
                 .execution
                 .timeout
                 .as_ref()
-                .map(|d| crate::deadline::add(envelope.at_ms, d.millis))
+                .map(|d| d.millis)
+                .or(next.limits.default_timeout_ms)
+                .map(|millis| crate::deadline::add(envelope.at_ms, millis))
                 .transpose()?;
             if let Some(hard) = next.limits.hard_deadline_at_ms {
                 next.execution_deadline_at_ms = Some(
@@ -920,8 +932,25 @@ pub fn apply(
             next.steps[index].runner.trace_id = Some(trace_id.clone());
         }
         Event::StepCostReported {
-            step_run_id, cost, ..
-        } => crate::runner::cost_reported(&mut next, state, step_run_id, cost)?,
+            step_run_id,
+            cost,
+            claim_id,
+        } => crate::runner::cost_reported(&mut next, state, step_run_id, claim_id.as_ref(), cost)?,
+        Event::StepCostAdjusted {
+            step_run_id,
+            claim_id,
+            reservation_id,
+            version,
+            total_micro_usd,
+        } => crate::runner::cost_adjusted(
+            &mut next,
+            state,
+            step_run_id,
+            claim_id,
+            reservation_id,
+            *version,
+            *total_micro_usd,
+        )?,
         Event::FunctionSendStarted { step_run_id } => {
             let index = state.step_index(step_run_id)?;
             crate::authorize_at_deadline(state, envelope.at_ms)?;
@@ -955,7 +984,8 @@ pub fn apply(
             step.actor = None;
             step.deadline_at_ms = None;
             step.function_send_deadline_at_ms = None;
-            step.runner.waiting_reason = Some("receipt.outcome_unknown".into());
+            step.runner.waiting_reason = Some(crate::attention::OUTCOME_UNKNOWN.into());
+            crate::attention::outcome_unknown(step, envelope.at_ms);
             crate::runner::claim_ended(&mut next, index);
         }
         Event::FunctionReceiptResolved { step_run_id } => {
@@ -973,12 +1003,8 @@ pub fn apply(
             step.runner.waiting_reason = None;
             step.agent_notified_attempt = None;
             step.opened_at_ms = Some(envelope.at_ms);
-            let timeout = state
-                .node(&state.steps[index].step_id)
-                .and_then(|node| node.timeout.as_ref());
-            next.steps[index].deadline_at_ms = timeout
-                .map(|duration| crate::deadline::add(envelope.at_ms, duration.millis))
-                .transpose()?;
+            next.steps[index].deadline_at_ms =
+                crate::deadline::task_deadline(state, &state.steps[index].step_id, envelope.at_ms)?;
         }
         Event::StepClaimed {
             step_run_id,
@@ -1205,14 +1231,15 @@ pub fn apply(
             }
             let index = next.step_index(step_run_id)?;
             if matches!(envelope.event, Event::StepReady { .. }) {
-                let duration = state.node(step_id).and_then(|node| match &node.kind {
-                    runbook_spec::ir::NodeKind::Task(_) => node.timeout.as_ref(),
-                    runbook_spec::ir::NodeKind::Approval(a) => a.timeout.as_ref(),
-                    _ => None,
-                });
-                next.steps[index].deadline_at_ms = duration
-                    .map(|d| crate::deadline::add(envelope.at_ms, d.millis))
-                    .transpose()?;
+                next.steps[index].deadline_at_ms = match state.node(step_id).map(|node| &node.kind)
+                {
+                    Some(runbook_spec::ir::NodeKind::Approval(a)) => a
+                        .timeout
+                        .as_ref()
+                        .map(|d| crate::deadline::add(envelope.at_ms, d.millis))
+                        .transpose()?,
+                    _ => crate::deadline::task_deadline(state, step_id, envelope.at_ms)?,
+                };
             }
             if matches!(envelope.event, Event::StepReady { .. })
                 && matches!(
@@ -1261,6 +1288,7 @@ pub fn apply(
         }
     };
     crate::followup::note_open(state, &mut next, envelope.at_ms);
+    crate::attention::note(state, &mut next, envelope.at_ms);
     next.sequence = envelope.seq;
     next.at_ms = envelope.at_ms;
     Ok(next)

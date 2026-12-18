@@ -109,6 +109,36 @@ pub trait StartStore: ExecutionStore {
     ) -> impl Future<Output = Result<bool, StoreError>>;
 }
 
+/// Stuck runs: a run started by a trigger (a webhook or a schedule) whose
+/// runbook sets no `execution.timeout` times out after this long. A runbook
+/// sets its own with `execution.timeout`.
+pub const DEFAULT_TRIGGERED_RUN_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
+/// Stuck runs: how long a step routed to an agent or runner may stay ready
+/// and unclaimed before it is flagged as needing attention.
+pub const DEFAULT_UNCLAIMED_AFTER_MS: u64 = 30 * 60 * 1000;
+
+/// Whether a principal is a trigger (`webhook:…`, `schedule:…`) rather than
+/// a person or a service acting for one.
+pub fn started_by_trigger(principal: &str) -> bool {
+    principal.starts_with("webhook:") || principal.starts_with("schedule:")
+}
+
+/// The limits a new run records: the caller's, with the stuck-run defaults
+/// filled in where the caller left them unset.
+pub fn start_limits(
+    mut limits: ExecutionLimits,
+    created_by: &str,
+    spec_timeout: bool,
+) -> ExecutionLimits {
+    if limits.default_timeout_ms.is_none() && !spec_timeout && started_by_trigger(created_by) {
+        limits.default_timeout_ms = Some(DEFAULT_TRIGGERED_RUN_TIMEOUT_MS);
+    }
+    if limits.unclaimed_after_ms.is_none() {
+        limits.unclaimed_after_ms = Some(DEFAULT_UNCLAIMED_AFTER_MS);
+    }
+    limits
+}
+
 #[derive(Clone, Debug)]
 pub struct StartCommand {
     pub execution_id: ExecutionId,
@@ -458,9 +488,14 @@ pub async fn prepare_start_commit(
     if !errors.is_empty() {
         return Err(StartError::InvalidData(errors));
     }
+    let limits = start_limits(
+        command.limits,
+        &command.created_by,
+        compiled.ir().execution.timeout.is_some(),
+    );
     let state = ExecutionState::new(command.execution_id.clone(), Rc::new(compiled));
     let context = StartContext {
-        limits: command.limits,
+        limits,
         inputs: command.inputs.clone(),
         fields: command.fields.clone(),
         project_vars: command.project_vars.clone(),
@@ -474,7 +509,7 @@ pub async fn prepare_start_commit(
     // replay); the working state also renders title and concurrency key.
     let working = working_state(&state, &context)?;
     let resolved_context = StartContext {
-        limits: command.limits,
+        limits,
         inputs: working.inputs.clone(),
         fields: working.fields.clone(),
         project_vars: working.project_vars.clone(),

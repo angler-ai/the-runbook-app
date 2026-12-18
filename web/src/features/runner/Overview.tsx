@@ -8,12 +8,10 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { StatusPill } from '../../ui/status/StatusPill';
-import type { AgentToolCall, BudgetOverview, Connection, Share, ToolConnection } from './resources';
+import type { BudgetOverview, Connection, Share } from './resources';
 import type { Credential } from './Credentials';
 import { useId, useState } from 'react';
 import { useLocation } from '@tanstack/react-router';
-import type { Agent } from '../agents/AgentConfiguration';
-import type { ActivityData } from '../agents/AgentActivity';
 import { providerKindLabel, sharedWith } from './resources';
 import { textLink } from './runnerForms';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -168,6 +166,15 @@ export function Checklist({
   );
 }
 
+interface SetupProgress {
+  project_id: string;
+  group_id: string;
+  agent_id: string;
+  archived: boolean;
+  has_tool: boolean;
+  execution_id: string | null;
+}
+
 export function Overview({
   status,
   org,
@@ -245,85 +252,41 @@ export function Overview({
   );
   const providerTypes = providers.data?.items.map((provider) => provider.type);
   const runnerKind = (kind: string) => runnerDisplayName(kind, providerTypes);
-  const allowedProjects = projects.filter(({ id }) =>
-    groupsShown.some((group) => group.all_projects || group.projects.includes(id)),
+  const allowedProjects = projects.filter(
+    ({ id, slug }) =>
+      (!setupProject || id === setupProject || slug === setupProject) &&
+      groupsShown.some((group) => group.all_projects || group.projects.includes(id)),
   );
-  const project = setupProject
-    ? allowedProjects.find(({ id, slug }) => id === setupProject || slug === setupProject)
-    : allowedProjects[0];
-  const agents = useRunnerQuery<Items<Agent>>(
+  const setupQuery = new URLSearchParams();
+  if (setupAgent) setupQuery.set('agent', setupAgent);
+  if (setupConnection) setupQuery.set('connection', setupConnection);
+  const progress = useRunnerQuery<Items<SetupProgress>>(
     status,
-    `/projects/${project?.id ?? '-'}/agents`,
-    Boolean(project),
+    setupQuery.size ? `/setup-progress?${setupQuery}` : '/setup-progress',
+    allowedProjects.length > 0,
   );
-  const shared =
-    connections.data?.items.filter(
-      (connection) =>
-        project &&
-        sharedWith(connection.sharing, project.id) &&
-        (!setupConnection || connection.id === setupConnection),
-    ) ?? [];
-  const availableTools = useRunnerQuery<Items<ToolConnection>>(
-    status,
-    `/projects/${project?.id ?? '-'}/mcp-tools`,
-    Boolean(project),
+  const byProject = new Map(allowedProjects.map((project) => [project.id, project]));
+  const rows = (progress.data?.items ?? []).filter(
+    (row) =>
+      byProject.has(row.project_id) &&
+      (!scoped || row.group_id === root?.key) &&
+      (!setupAgent || (row.agent_id === setupAgent && !row.archived)),
   );
-  const hasTool = (agent: Agent) =>
-    agent.config?.mcp?.some(({ server_id, tool }) =>
-      shared.some(
-        (connection) =>
-          connection.id === server_id &&
-          connection.pinned_snapshot_id &&
-          availableTools.data?.items.some(
-            (available) =>
-              available.id === server_id && available.tools.some(({ name }) => name === tool),
-          ) &&
-          (!connection.credential_id ||
-            (agent.config?.credentials?.some(
-              (binding) =>
-                binding.credential_id === connection.credential_id && binding.delivery === 'mcp',
-            ) &&
-              credentials.data?.items.some(
-                (credential) =>
-                  credential.id === connection.credential_id &&
-                  credential.status === 'active' &&
-                  project &&
-                  sharedWith(credential.sharing, project.id),
-              ))),
-      ),
-    );
-  const projectAgents =
-    agents.data?.items.filter(
-      (agent) => agent.status !== 'archived' && (!scoped || agent.group_id === root?.key),
-    ) ?? [];
-  const agent = setupAgent
-    ? projectAgents.find(({ id }) => id === setupAgent)
-    : (projectAgents.find(hasTool) ?? projectAgents[0]);
-  const activity = useRunnerQuery<ActivityData>(
-    status,
-    `/projects/${project?.id ?? '-'}/agents/${agent?.id ?? '-'}/activity`,
-    Boolean(project && agent),
+  // Rank link targets separately from completion. The working tool and the
+  // successful step can belong to different agents, even in different projects.
+  const agents = rows.filter((row) => !row.archived);
+  const score = (row: SetupProgress) => Number(row.has_tool) + Number(Boolean(row.execution_id));
+  const agent = agents.reduce<SetupProgress | undefined>(
+    (best, row) => (!best || score(row) > score(best) ? row : best),
+    undefined,
   );
-  const calls = useRunnerQuery<Items<AgentToolCall>>(
-    status,
-    `/projects/${project?.id ?? '-'}/agents/${agent?.id ?? '-'}/tool-calls`,
-    Boolean(project && agent && setupConnection),
+  const project = agent ? byProject.get(agent.project_id) : allowedProjects[0];
+  const runId =
+    agent?.execution_id ?? rows.find((row) => row.execution_id)?.execution_id ?? undefined;
+  const sharedProfiles = profiles.data?.items.filter(
+    (profile) =>
+      !allowedProjects.length || allowedProjects.some(({ id }) => sharedWith(profile.sharing, id)),
   );
-  const runId = activity.data?.recent?.find(
-    (step) =>
-      step.status === 'succeeded' &&
-      step.execution_id &&
-      (!setupConnection ||
-        calls.data?.items.some(
-          (call) =>
-            !call.error &&
-            call.step_run_id === step.step_run_id &&
-            call.server_id === setupConnection &&
-            agent?.config?.mcp?.some(
-              ({ server_id, tool }) => server_id === setupConnection && call.tool === tool,
-            ),
-        )),
-  )?.execution_id;
   const proposals = useRunnerQuery<Items<ProposalSummary>>(status, '/proposals');
   const open = proposals.data?.items.filter((proposal) => proposal.status === 'open');
   const groupOf = useProposalGroups(status, open);
@@ -422,23 +385,19 @@ export function Overview({
         key={root?.key}
         pending={
           projectsLoading ||
-          [profiles, agents, connections, availableTools, credentials, activity, calls].some(
-            (query) => query.isEnabled && query.isPending,
-          )
+          [profiles, progress].some((query) => query.isEnabled && query.isPending)
         }
         online={root ? rootOnline(status, root) : status.status === 'online'}
-        profiles={profiles.data?.items.filter(
-          (profile) => !project || sharedWith(profile.sharing, project.id),
-        )}
+        profiles={sharedProfiles}
         hasProject={Boolean(project)}
         project={project?.slug}
         hasAgent={Boolean(agent)}
-        hasTool={Boolean(agent && hasTool(agent))}
+        hasTool={agents.some((row) => row.has_tool)}
         runId={runId}
         connectionLink={
           setupConnection && project && agent
             ? href(
-                `/runner/agents/${project.slug}/${agent.id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`,
+                `/runner/agents/${project.slug}/${agent.agent_id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`,
               )
             : undefined
         }

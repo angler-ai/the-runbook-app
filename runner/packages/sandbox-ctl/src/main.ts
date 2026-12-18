@@ -4,11 +4,14 @@ import { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import { loadConfig, required } from '@runbook/runner-shared/config';
 import { createJsonServer } from '@runbook/runner-shared/http';
 import { createLogger } from '@runbook/runner-shared/log';
+import { DRAIN_TEARDOWN_MS, drainGraceMs } from '@runbook/runner-shared/drain';
+import { drainSandboxes } from './drain.ts';
+import { strandedSandboxes } from './reconcile.ts';
 import { DockerSandboxBackend } from './docker.ts';
 import { KubernetesApi } from './kubernetes-api.ts';
 import { KubernetesSandboxBackend } from './kubernetes.ts';
 import { computeClient } from './meter.ts';
-import { gatewayListenerAlive, liveGrant, startReaper } from './reaper.ts';
+import { functionEnvironmentLive, gatewayListenerAlive, liveGrant, startReaper } from './reaper.ts';
 import { sandboxService } from './server.ts';
 import { startupProbe } from './startup-probe.ts';
 
@@ -25,6 +28,7 @@ export async function requireDockerIsolation(docker: Pick<Docker, 'version' | 'i
 
 export async function main(): Promise<void> {
   const config = loadConfig('sandbox-ctl');
+  const graceMs = drainGraceMs();
   const image = required(process.env.RUNNER_SANDBOX_IMAGE, 'RUNNER_SANDBOX_IMAGE');
   const mode = process.env.RUNNER_SANDBOX_BACKEND ?? 'docker';
   if (mode !== 'docker' && mode !== 'kubernetes') throw new Error('invalid RUNNER_SANDBOX_BACKEND');
@@ -64,9 +68,20 @@ export async function main(): Promise<void> {
     }));
     if (finished.some(({ status }) => status === 'rejected')) log.warn('sandbox slot release incomplete');
   }
-  await flushSlots();
   const service = sandboxService(backend, config, verifier, (id) => { cleaned.add(id); },
     { kubernetes: mode === 'kubernetes', environments: true });
+  let reconciling: Promise<void> | undefined;
+  function reconcileSlots(): Promise<void> {
+    reconciling ??= strandedSandboxes(() => compute.unstoppedSandboxes(), () => backend.inventory(), (id) => service.owns(id))
+      .then((ids) => {
+        if (ids.length) log.warn('releasing slots of sandboxes missing from the runtime', { sandboxes: ids.length });
+        ids.forEach((id) => cleaned.add(id));
+      }, () => log.warn('sandbox slot reconciliation will retry'))
+      .then(flushSlots)
+      .finally(() => { reconciling = undefined; });
+    return reconciling;
+  }
+  await reconcileSlots();
   let reaping = false;
   const orphanRetry = backend instanceof KubernetesSandboxBackend ? setInterval(() => {
     if (reaping) return;
@@ -82,21 +97,32 @@ export async function main(): Promise<void> {
     server.listen(config.listen.port, config.listen.host, resolve);
   });
   const slotRetry = setInterval(() => { void flushSlots(); }, 15_000).unref();
+  const slotReconcile = setInterval(() => { void reconcileSlots(); }, 60_000).unref();
   const seedRetry = localDigest && setInterval(() => { void seed().catch(() => undefined); }, 60_000).unref();
   const grantIsLive = liveGrant(config, verifier);
   const stopReaper = startReaper(service.live, async (entry) =>
     (backend instanceof KubernetesSandboxBackend ? await backend.isRunning(entry.sandbox) : true) &&
-    (!entry.function || await compute.functionEnvironment(entry.capability).then(
-      ({ image }) => backend instanceof DockerSandboxBackend ? backend.requireLocalImage(image).then(() => true, () => false) : true,
-      () => false)) &&
+    (!entry.function || await functionEnvironmentLive(() => compute.functionEnvironment(entry.capability),
+      backend instanceof DockerSandboxBackend ? (image) => backend.requireLocalImage(image) : undefined)) &&
     await gatewayListenerAlive(config, entry).catch(() => true) && await grantIsLive(entry),
     service.destroy, () => log.error('sandbox teardown incomplete'));
+  // Drain: running sandboxes keep their lease checks, slot flushes and API
+  // until their steps end, for up to the worker's grace plus its teardown.
+  let closing: Promise<void> | undefined;
   const stop = () => {
-    stopReaper();
-    clearInterval(slotRetry);
-    if (seedRetry) clearInterval(seedRetry);
-    clearInterval(orphanRetry);
-    server.close(() => { void Promise.allSettled([...service.live.values()].map(service.destroy)).then(flushSlots); });
+    closing ??= (async () => {
+      if (service.busy()) log.info('sandbox controller draining', { sandboxes: service.busy(), grace_s: graceMs / 1000 });
+      const { drained, destroyed, failed } = await drainSandboxes(service, graceMs + DRAIN_TEARDOWN_MS);
+      if (!drained) log.warn('sandbox drain grace expired; tearing down running sandboxes', { sandboxes: destroyed });
+      if (failed) log.error('sandbox teardown incomplete', { sandboxes: failed });
+      stopReaper();
+      clearInterval(slotRetry);
+      clearInterval(slotReconcile);
+      if (seedRetry) clearInterval(seedRetry);
+      clearInterval(orphanRetry);
+      await flushSlots();
+      server.close();
+    })();
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

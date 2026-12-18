@@ -228,7 +228,8 @@ as: doc
 
 The most a whole run may take. A run past it times out and its cleanup
 (`finally`) runs. It also bounds signal waits, which have no limit of
-their own.
+their own. A run started by a webhook or a schedule of a runbook that sets
+no timeout gets 24 hours; set `timeout` to choose another.
 
 ```yaml
 metadata: { id: post-deploy }
@@ -443,17 +444,33 @@ as: doc
 The run's results, computed when it ends. They show on the run page and in
 the run report, and a parent's `call` step reads them.
 
+Every output is required by default: a run that succeeds must produce it,
+and reading a skipped step's output fails the run
+(`expression.missing_value`). Write an output as
+`{ value: "${{ … }}", required: false }` to make it optional: it is null
+when it reads the outputs of a step that didn't run, and a parent's `call`
+sees it as absent. `??` gives a default instead.
+
 ```yaml
 metadata: { id: canary }
 spec:
+  inputs:
+    page: { type: boolean, default: false }
   steps:
     - id: measure
       check: true
       outputs:
         error_rate: { type: number, required: true }
+    - id: notify
+      if: "${{ inputs.page }}"
+      check: true
+      outputs:
+        ticket: { type: string, required: true }
   outputs:
     error_rate: "${{ steps.measure.outputs.error_rate }}"
     verdict: "${{ steps.measure.verdict }}"
+    ticket: { value: "${{ steps.notify.outputs.ticket }}", required: false }
+    paged: "${{ steps.notify.outputs.ticket ?? 'not paged' }}"
 ```
 
 ## spec.report
@@ -1067,10 +1084,16 @@ type: list
 as: doc
 
 Runs started by an HTTP call to
-`POST /v1/projects/{project}/runbooks/{runbook}/triggers/{id}`, with a
-token that may start runs in the project, in `Authorization` or as
-`?token=` for senders that can't set headers. The body is the sender's
-own JSON. Runs record `webhook:<id>` as who started them.
+`POST /v1/projects/{project}/runbooks/{runbook}/triggers/{id}`. The
+sender either signs the call with the trigger's signing secret
+(`Runbook-Timestamp` and `Runbook-Signature: v1=<hex HMAC-SHA256 of
+"{timestamp}.{body}">`, within 5 minutes; see `runbook trigger
+rotate-secret`) or sends a token that may start runs in the project in
+`Authorization`. A service token can be limited to one trigger with
+`runbook token create --kind service --trigger RUNBOOK/TRIGGER`. A
+`?token=` in the URL is refused unless the project allows it
+(`runbook trigger policy --url-tokens on`). The body is the sender's own
+JSON. Runs record `webhook:<id>` as who started them.
 
 ```yaml
 metadata: { id: post-deploy }
@@ -1106,7 +1129,7 @@ spec:
 ```
 
 ## spec.triggers.webhook[].payload
-type: map of declarations
+type: map of declarations, or `inputs`
 as: doc
 
 The payload fields expressions may read, as declarations. Fields the
@@ -1123,6 +1146,24 @@ spec:
         payload:
           service: { type: string }
         inputs: { service: "${{ payload.service }}" }
+  steps:
+    - id: triage
+```
+
+`payload: inputs` takes the runbook's `inputs` as the payload schema: an
+input with a default may be left out, and each input the trigger doesn't
+map in `inputs` is read from the payload field of the same name.
+
+```yaml
+metadata: { id: on-page }
+spec:
+  inputs:
+    service: { type: string, required: true }
+    severity: { type: string, default: warning }
+  triggers:
+    webhook:
+      - id: pager
+        payload: inputs
   steps:
     - id: triage
 ```

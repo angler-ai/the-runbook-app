@@ -771,6 +771,44 @@
         ],
         "type": "string"
       },
+      "AttentionReasonView": {
+        "description": "`outcome_unknown`: a keyed write may or may not have happened; check,\nthen resolve the step. `unclaimed`: no agent or runner has claimed the\nready step.",
+        "enum": [
+          "outcome_unknown",
+          "unclaimed"
+        ],
+        "type": "string"
+      },
+      "AttentionStepView": {
+        "description": "A step that needs a person's attention, and why.",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/AttentionReasonView"
+          },
+          "since_at_ms": {
+            "description": "When the condition began, in epoch milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "step_run_id": {
+            "$ref": "#/components/schemas/StepRunId"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "title",
+          "reason",
+          "since_at_ms",
+          "step_run_id"
+        ],
+        "type": "object"
+      },
       "AuthDiscovery": {
         "description": "The `auth` block of `/.well-known/runbook`. Empty `methods` and a null\nendpoint mean sign-in is not configured (D48): the bootstrap PAT still works.",
         "properties": {
@@ -1352,6 +1390,17 @@
               "null"
             ]
           },
+          "trigger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenTriggerRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Service tokens only: the token may start only this\nwebhook trigger of the token's project, and nothing else. Its scopes\nmust be exactly `executions:start`, its role one that runs."
+          },
           "user_id": {
             "anyOf": [
               {
@@ -1448,6 +1497,17 @@
         "oneOf": [
           {
             "properties": {
+              "auth_method": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/VoteAuthMethod"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How the person was signed in when they voted. Absent\non votes recorded before it was kept."
+              },
               "by": {
                 "const": "human",
                 "type": "string"
@@ -2822,6 +2882,13 @@
           "amendments": {
             "items": {
               "$ref": "#/components/schemas/Amendment"
+            },
+            "type": "array"
+          },
+          "attention_steps": {
+            "description": "Steps no one is making progress on: a write whose outcome is\nunknown, or a step routed to an agent or runner that stayed ready,\nunclaimed, past the run's threshold. The run needs a person.",
+            "items": {
+              "$ref": "#/components/schemas/AttentionStepView"
             },
             "type": "array"
           },
@@ -6146,6 +6213,9 @@
               "null"
             ]
           },
+          "independent_review": {
+            "type": "boolean"
+          },
           "revision": {
             "type": "integer"
           }
@@ -6154,6 +6224,7 @@
           "agent_publish",
           "changed_at_ms",
           "changed_by",
+          "independent_review",
           "revision"
         ],
         "type": "object"
@@ -7356,6 +7427,68 @@
           "expires_at"
         ],
         "type": "object"
+      },
+      "RunnerCostAdjustmentRequest": {
+        "description": "`POST /v1/runner-installs/{ri}/cost-adjustments`: the runner's ledger\nchanged a claim's cost after the claim reported it (B8). The core keeps\nthe highest `version` per claim and applies `total_usd`; `delta_usd` is\ninformational. See docs/architecture/runner-cost-adjustments.md.",
+        "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/ClaimId",
+            "description": "The task claim, or for a decision the lease ID."
+          },
+          "claim_kind": {
+            "$ref": "#/components/schemas/RunnerCostClaimKind"
+          },
+          "delta_usd": {
+            "description": "How much this change moved the claim's total: a signed decimal\nstring with at most six places.",
+            "pattern": "^-?[0-9]{1,13}(\\.[0-9]{1,6})?$",
+            "type": "string"
+          },
+          "reservation_id": {
+            "description": "The ledger reservation whose charge changed.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "runner_id": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "step_run_id": {
+            "description": "The step run (`sr_…`) whose claim's cost changed.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "total_usd": {
+            "description": "The claim's corrected model-plus-compute total, a decimal string.",
+            "pattern": "^[0-9]{1,13}(\\.[0-9]{1,6})?$",
+            "type": "string"
+          },
+          "version": {
+            "description": "Increases by one with each correction to the claim; 0 is the\nclaim's original cost report.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step_run_id",
+          "runner_id",
+          "claim_kind",
+          "claim_id",
+          "reservation_id",
+          "delta_usd",
+          "total_usd",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RunnerCostClaimKind": {
+        "description": "`task` for a step claim, `decision` for an approval's decision lease.",
+        "enum": [
+          "task",
+          "decision"
+        ],
+        "type": "string"
       },
       "RunnerDecideRequest": {
         "additionalProperties": false,
@@ -9957,6 +10090,41 @@
         ],
         "type": "object"
       },
+      "TokenTriggerRequest": {
+        "additionalProperties": false,
+        "description": "The trigger a service token is limited to.",
+        "properties": {
+          "runbook": {
+            "description": "Runbook ID or slug, in the token's project, with a published version\nthat declares the trigger.",
+            "type": "string"
+          },
+          "trigger": {
+            "description": "The webhook trigger's `id`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runbook",
+          "trigger"
+        ],
+        "type": "object"
+      },
+      "TokenTriggerView": {
+        "description": "The one trigger a service token may start.",
+        "properties": {
+          "runbook_id": {
+            "$ref": "#/components/schemas/RunbookId"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runbook_id",
+          "trigger"
+        ],
+        "type": "object"
+      },
       "TokenView": {
         "description": "Token metadata. Never the secret or its hash.",
         "properties": {
@@ -10059,6 +10227,17 @@
             },
             "type": "array"
           },
+          "trigger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenTriggerView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Service tokens limited to starting one webhook trigger."
+          },
           "user_id": {
             "anyOf": [
               {
@@ -10076,6 +10255,40 @@
           "kind",
           "name",
           "scopes"
+        ],
+        "type": "object"
+      },
+      "TriggerPolicyView": {
+        "properties": {
+          "changed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "changed_by": {
+            "description": "Who changed it last (`human:usr_…`, `service:tok_…`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url_token_used_at_ms": {
+            "description": "When a trigger last accepted a token from its URL (to within five\nminutes).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "url_tokens": {
+            "description": "Whether the project's triggers accept a token in their URL\n(`?token=`). A compatibility setting: proxies and load balancers log\nURLs. Off for projects created from 0.3.3 on.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url_tokens"
         ],
         "type": "object"
       },
@@ -10107,6 +10320,48 @@
         },
         "required": [
           "started"
+        ],
+        "type": "object"
+      },
+      "TriggerSigningSecretView": {
+        "description": "The issue response: the only time the raw secret is shown.",
+        "properties": {
+          "secret": {
+            "description": "`whsec_` signing secret, returned exactly once.",
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/WebhookTriggerView"
+          }
+        },
+        "required": [
+          "trigger",
+          "secret"
+        ],
+        "type": "object"
+      },
+      "TriggerSigningView": {
+        "properties": {
+          "previous_secret_expires_at_ms": {
+            "description": "While set, the previous secret is also accepted.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rotated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rotated_by": {
+            "description": "Who issued the current secret (`human:usr_…`, `service:tok_…`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rotated_at_ms",
+          "rotated_by"
         ],
         "type": "object"
       },
@@ -10417,6 +10672,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "UpdateTriggerPolicyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "url_tokens": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url_tokens"
+        ],
         "type": "object"
       },
       "UpdateUserRequest": {
@@ -10885,6 +11152,31 @@
         ],
         "type": "object"
       },
+      "VoteAuthMethod": {
+        "description": "How a person was signed in when they cast a vote.",
+        "oneOf": [
+          {
+            "const": "web",
+            "description": "A browser session.",
+            "type": "string"
+          },
+          {
+            "const": "slack",
+            "description": "A button in Slack, matched to the person by their Slack email.",
+            "type": "string"
+          },
+          {
+            "const": "oauth",
+            "description": "An OAuth access token (a connected app, such as an MCP client).",
+            "type": "string"
+          },
+          {
+            "const": "token",
+            "description": "A personal access token.",
+            "type": "string"
+          }
+        ]
+      },
       "WebhookId": {
         "pattern": "^whk_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "type": "string"
@@ -11311,6 +11603,58 @@
             "type": "object"
           }
         ]
+      },
+      "WebhookTriggerPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookTriggerView"
+            },
+            "type": "array"
+          },
+          "runbook_id": {
+            "$ref": "#/components/schemas/RunbookId"
+          },
+          "version": {
+            "description": "The published version whose triggers these are.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runbook_id",
+          "version",
+          "items"
+        ],
+        "type": "object"
+      },
+      "WebhookTriggerView": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The trigger's API path, to POST the payload to.",
+            "type": "string"
+          },
+          "signing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerSigningView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when callers may sign their requests instead of sending a token."
+          }
+        },
+        "required": [
+          "id",
+          "path"
+        ],
+        "type": "object"
       },
       "WebhookView": {
         "properties": {
@@ -19362,6 +19706,15 @@
                         "admins",
                         "everyone"
                       ]
+                    },
+                    "slack_decisions": {
+                      "default": "non_destructive",
+                      "description": "Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.",
+                      "enum": [
+                        "none",
+                        "non_destructive",
+                        "all"
+                      ]
                     }
                   },
                   "required": [
@@ -19489,6 +19842,15 @@
                       "admins",
                       "everyone"
                     ]
+                  },
+                  "slack_decisions": {
+                    "default": "non_destructive",
+                    "description": "Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.",
+                    "enum": [
+                      "none",
+                      "non_destructive",
+                      "all"
+                    ]
                   }
                 },
                 "required": [
@@ -19528,6 +19890,15 @@
                             "off",
                             "admins",
                             "everyone"
+                          ]
+                        },
+                        "slack_decisions": {
+                          "default": "non_destructive",
+                          "description": "Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.",
+                          "enum": [
+                            "none",
+                            "non_destructive",
+                            "all"
                           ]
                         }
                       },
@@ -19598,6 +19969,15 @@
                                 "off",
                                 "admins",
                                 "everyone"
+                              ]
+                            },
+                            "slack_decisions": {
+                              "default": "non_destructive",
+                              "description": "Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.",
+                              "enum": [
+                                "none",
+                                "non_destructive",
+                                "all"
                               ]
                             }
                           },
@@ -27228,6 +27608,10 @@
                 "properties": {
                   "agent_publish": {
                     "$ref": "#/components/schemas/AgentPublish"
+                  },
+                  "independent_review": {
+                    "description": "A proposal that isn't non-widening needs an approver other than its proposer, the proposing agent's sponsor, and the proposing token's creator and owner. Omitted: unchanged.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -27860,7 +28244,8 @@
               "auth.forbidden",
               "auth.mfa_step_up",
               "auth.browser_session_required",
-              "function.publish_forbidden"
+              "function.publish_forbidden",
+              "publish.independent_review_required"
             ]
           },
           "404": {
@@ -28812,9 +29197,128 @@
         ]
       }
     },
+    "/v1/projects/{p}/runbooks/{rb}/triggers": {
+      "get": {
+        "description": "List the webhook triggers of the runbook's latest published version, the path to call each (by ID, as signed calls need), and whether each has a signing secret. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__runbooks__rb__triggers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookTriggerPage"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found",
+              "trigger.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "List the webhook triggers of the runbook's latest published version, the path to call each (by ID, as signed calls need), and whether each has a signing secret. Views never include secret material.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      }
+    },
     "/v1/projects/{p}/runbooks/{rb}/triggers/{trigger}": {
       "post": {
-        "description": "LANG9b: starts a run of the runbook's latest published version from this webhook trigger (`spec.triggers.webhook`). The body is the caller's own JSON payload: fields the trigger's `payload` schema doesn't declare are ignored, the rest are checked (422 trigger.invalid_payload names each field), `when` decides whether to start (200, started false, reason when), and `inputs` maps the payload to the runbook's inputs. The run records webhook:<id> as who started it. A call whose `dedupe` value (else Idempotency-Key, else none) matches an earlier call returns that run (200, duplicate true). Needs executions:start on the project, as a token in Authorization or, for senders that can't set headers, in ?token= (use a service token limited to this project). Unknown runbook or trigger is 404.",
+        "description": "LANG9b: starts a run of the runbook's latest published version from this webhook trigger (`spec.triggers.webhook`). The body is the caller's own JSON payload: fields the trigger's `payload` schema doesn't declare are ignored, the rest are checked (422 trigger.invalid_payload names each field), `when` decides whether to start (200, started false, reason when), and `inputs` maps the payload to the runbook's inputs. The run records webhook:<id> as who started it. A call whose `dedupe` value (else, for a token call, its Idempotency-Key) matches an earlier call returns that run (200, duplicate true). Authenticate in one of three ways. (1) Signed: Runbook-Timestamp (unix seconds) and Runbook-Signature: v1=<hex HMAC-SHA256 of \"{timestamp}.{raw body}\"> keyed by the trigger's whsec_ signing secret; address the project by ID; calls more than 300 seconds old are 401 trigger.signature_expired and a wrong signature is 401 trigger.invalid_signature; during a rotation the previous secret also verifies for 24 hours; without dedupe, the same timestamp and body start one run, and Idempotency-Key is ignored because the signature does not cover it. Until the signature verifies, an unknown project, runbook or trigger, or a trigger without a signing secret, answers exactly like a wrong signature (401 trigger.invalid_signature, or trigger.signature_expired for an old timestamp), so an unsigned caller cannot tell which IDs exist; once it verifies, an archived project or a trigger no longer in the latest published version is 404. (2) A token in Authorization with executions:start on the project, or one limited to this trigger alone. (3) ?token=, only when the project's trigger policy allows URL tokens (off for projects created from this release; 403 trigger.url_token_refused otherwise); each use is logged as a warning. For a token call, an unknown runbook or trigger is 404.",
         "operationId": "post_v1_projects__p__runbooks__rb__triggers__trigger_",
         "parameters": [
           {
@@ -28848,6 +29352,24 @@
             "schema": {
               "maxLength": 256,
               "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix seconds the caller signed, for a signed call.",
+            "in": "header",
+            "name": "Runbook-Timestamp",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "v1=<hex>; comma-separated values are each tried.",
+            "in": "header",
+            "name": "Runbook-Signature",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -28896,8 +29418,13 @@
                 }
               }
             },
-            "description": "Stable problem details and X-Request-ID.",
-            "x-error-codes": []
+            "description": "No credential, an unknown token, or a signature that doesn't verify. A signed call to an unknown project, runbook or trigger is refused the same way.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential",
+              "trigger.invalid_signature",
+              "trigger.signature_expired"
+            ]
           },
           "403": {
             "content": {
@@ -28907,8 +29434,12 @@
                 }
               }
             },
-            "description": "Stable problem details and X-Request-ID.",
-            "x-error-codes": []
+            "description": "The token can't start this trigger, or the project refuses URL tokens.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "trigger.url_token_refused"
+            ]
           },
           "404": {
             "content": {
@@ -28918,7 +29449,7 @@
                 }
               }
             },
-            "description": "Unknown runbook, no published version, or unknown trigger.",
+            "description": "Unknown runbook, no published version, or unknown trigger (a token call); an archived project or unpublished trigger (a signed call whose signature verifies).",
             "x-error-codes": [
               "resource.not_found",
               "trigger.not_found"
@@ -28990,6 +29521,288 @@
         "x-implementation": "implemented",
         "x-required-scopes": [
           "executions:start"
+        ]
+      }
+    },
+    "/v1/projects/{p}/runbooks/{rb}/triggers/{trigger}/signing-secret": {
+      "delete": {
+        "description": "Remove the trigger's signing secret. Signed calls to it then fail; token calls are unaffected. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "delete_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found",
+              "trigger.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Remove the trigger's signing secret. Signed calls to it then fail; token calls are unaffected.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      },
+      "post": {
+        "description": "Issue a signing secret for the trigger (whsec_…), returned once. Issuing again rotates it: the previous secret also verifies for 24 hours. A replay of the same key answers 409 webhooks.secret_already_issued. Unknown trigger is 404 trigger.not_found. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "post_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerSigningSecretView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found",
+              "trigger.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_reused",
+              "webhooks.secret_already_issued"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Issue a signing secret for the trigger (whsec_…), returned once. Issuing again rotates it: the previous secret also verifies for 24 hours. A replay of the same key answers 409 webhooks.secret_already_issued. Unknown trigger is 404 trigger.not_found.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
         ]
       }
     },
@@ -30261,6 +31074,249 @@
         },
         "x-implementation": "implemented",
         "x-required-scopes": []
+      }
+    },
+    "/v1/projects/{p}/trigger-policy": {
+      "get": {
+        "description": "Read the project's webhook trigger policy: whether trigger calls may carry a token in the URL (?token=), who last changed it, and when a URL token was last accepted. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "get_v1_projects__p__trigger_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerPolicyView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found",
+              "trigger.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read the project's webhook trigger policy: whether trigger calls may carry a token in the URL (?token=), who last changed it, and when a URL token was last accepted.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
+      },
+      "put": {
+        "description": "Allow or refuse tokens in trigger URLs (?token=). A compatibility setting for senders that can't set headers or sign: off for projects created from this release, on for projects that existed before it. Prefer a signing secret or an Authorization header; a URL token ends up in proxy and server logs. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.",
+        "operationId": "put_v1_projects__p__trigger_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTriggerPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerPolicyView"
+                }
+              }
+            },
+            "description": "Typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found",
+              "trigger.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "webhooks.not_configured"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Allow or refuse tokens in trigger URLs (?token=). A compatibility setting for senders that can't set headers or sign: off for projects created from this release, on for projects that existed before it. Prefer a signing secret or an Authorization header; a URL token ends up in proxy and server logs.",
+        "x-implementation": "implemented",
+        "x-project-role": "admin",
+        "x-required-scopes": [
+          "webhooks:manage"
+        ]
       }
     },
     "/v1/projects/{p}/vars": {
@@ -38025,6 +39081,133 @@
         "x-required-scopes": []
       }
     },
+    "/v1/runner-installs/{ri}/cost-adjustments": {
+      "post": {
+        "description": "A versioned correction of one claim's runner cost after its report (B8). The core keeps the highest version per claim and applies its total_usd; a version at or below the recorded one, or a run recorded before engine 9, is refused with 409 so the runner stops retrying.",
+        "operationId": "post_v1_runner_installs__ri__cost_adjustments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ri",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerCostAdjustmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.forbidden",
+              "auth.scope_missing"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found",
+              "claim.not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "cost.version_stale",
+              "cost.adjustment_unsupported"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "signing.unavailable",
+              "cost.conflict"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "A versioned correction of one claim's runner cost after its report (B8). The core keeps the highest version per claim and applies its total_usd; a version at or below the recorded one, or a run recorded before engine 9, is refused with 409 so the runner stops retrying.",
+        "x-implementation": "implemented",
+        "x-required-principal": "directory_token",
+        "x-required-scopes": []
+      }
+    },
     "/v1/runner-installs/{ri}/events": {
       "post": {
         "description": "A runner event (runner.budget_threshold, runner.probe_succeeded, runner.secret_in_response, runner.binding_mismatch or runner.release_denied) with its data (at most 16 KiB), sent as a webhook to every project subscription of that event type in the organization. Internal runner.decision_cost and runner.task_cost reports reconcile settled decision leases and task claims with the step record instead.",
@@ -45333,6 +46516,7 @@
       "step.completed",
       "step.reminder",
       "step.overdue",
+      "step.needs_attention",
       "step.escalated",
       "execution.queued",
       "execution.started",

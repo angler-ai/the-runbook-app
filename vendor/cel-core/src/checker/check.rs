@@ -1194,6 +1194,7 @@ fn binary_op_to_function(op: BinaryOp) -> &'static str {
         BinaryOp::And => "_&&_",
         BinaryOp::Or => "_||_",
         BinaryOp::In => "@in",
+        BinaryOp::Coalesce => "_??_",
     }
 }
 

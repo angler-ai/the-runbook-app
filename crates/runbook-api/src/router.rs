@@ -229,7 +229,9 @@ impl<B: Backends> Router<B> {
                     store: b.webhooks(),
                     host: b.webhook_host(),
                 };
-                if crate::webhooks::recognizes_function_targets(&r.path) {
+                if crate::webhooks::recognizes_triggers(&r.path) {
+                    service.handle_triggers(b, r).await
+                } else if crate::webhooks::recognizes_function_targets(&r.path) {
                     service.handle_function_targets(b, r).await
                 } else {
                     service.handle(r).await
@@ -247,6 +249,11 @@ impl<B: Backends> Router<B> {
                 .handle(r)
                 .await
             }),
+            Area::TriggerCalls => Box::pin(crate::trigger_calls::handle(
+                b,
+                &self.config.discovery.origin,
+                r,
+            )),
             Area::Executions => Box::pin(async move {
                 crate::executions::ExecutionService {
                     directory: b.directory(),
@@ -358,6 +365,8 @@ pub enum Area {
     StepReads,
     Webhooks,
     Actors,
+    /// LANG9b: a call to a webhook trigger, which signs or brings a token.
+    TriggerCalls,
     Executions,
     Authoring,
     /// The directory service: discovery, meta, orgs, projects, variables,
@@ -413,7 +422,9 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         || crate::step_reads::recognizes_logs(method, path)
     {
         Area::StepReads
-    } else if crate::webhooks::recognizes(path) {
+    } else if crate::trigger_calls::recognizes(method, path) {
+        Area::TriggerCalls
+    } else if crate::webhooks::recognizes(path) || crate::webhooks::recognizes_triggers(path) {
         Area::Webhooks
     } else if crate::actors::recognizes(method, path) {
         Area::Actors

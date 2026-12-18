@@ -4,6 +4,7 @@
 // env) on an internal network.
 import type { components } from '../generated/core-openapi.ts';
 import type { Delivery, Label } from './core.ts';
+import type { FunctionLimits } from './function-types.ts';
 
 /** `anthropic` is the Anthropic Runner's coordinator; `anthropic-sandbox` its self-hosted sandbox worker. */
 export type RunnerProcess = 'api' | 'worker' | 'sandbox-ctl' | 'vault' | 'gateway' | 'anthropic' | 'anthropic-sandbox';
@@ -48,6 +49,7 @@ export const INTERNAL_ROUTES: readonly InternalRoute[] = [
   { process: 'gateway', method: 'DELETE', path: '/internal/sandboxes/{sandbox_id}', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/admission', callers: ['worker', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/release', callers: ['worker', 'anthropic'] },
+  { process: 'api', method: 'GET', path: '/internal/slots/sandboxes', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/slots/sandbox/{sandbox_id}/release', callers: ['sandbox-ctl'] },
   { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/cost', callers: ['worker', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/heartbeat', callers: ['worker', 'anthropic'] },
@@ -132,6 +134,8 @@ export interface EgressPolicy {
   connectionNames?: Record<string, string>;
   /** Credentials whose real value may go into the sandbox environment (a `secret` with `env_value` on the agent's binding). */
   envValues?: string[];
+  /** A function step's egress limits; absent for other steps, which keep the defaults. */
+  functionLimits?: FunctionLimits;
 }
 
 export const TRANSCRIPT_ROLES = ['system', 'input', 'model', 'tool', 'output'] as const;
@@ -309,15 +313,38 @@ export interface ReserveResponse {
   amount_usd?: number;
   reservation_id: string;
 }
-/** 402 body. */
+export type BudgetLevel = 'step' | 'run' | 'agent' | 'project' | 'environment' | 'group' | 'org';
+export type BudgetPeriod = 'step' | 'run' | 'day' | 'month';
+const budgetLevels: ReadonlySet<string> = new Set<BudgetLevel>(['step', 'run', 'agent', 'project', 'environment', 'group', 'org']);
+/** 402 body. `level` alone is what releases before 0.3.3 sent. */
 export interface ReserveRefused {
-  level: string;
+  level: BudgetLevel | 'function_quota';
+  /** The cap's period: `day` or `month` for shared caps. */
+  period?: BudgetPeriod;
+}
+/**
+ * The limiting scope of a budget refusal as it appears in a step's failure
+ * reason (`limit:<scope>`): `step`, `run`, or `<level>:<day|month>`, such as
+ * `environment:day`. Anything unrecognised is `undefined`, never passed on.
+ */
+export function budgetScope(refusal: { level?: unknown; period?: unknown } | null | undefined): string | undefined {
+  const { level, period } = refusal ?? {};
+  if (level === 'function_quota') return level;
+  if (typeof level !== 'string' || !budgetLevels.has(level)) return undefined;
+  return (period === 'day' || period === 'month') && level !== 'step' && level !== 'run' ? `${level}:${period}` : level;
 }
 export interface SettleRequest {
   reservation_id: string;
   actual_usd: number;
   usage: Record<string, number>;
   usage_pending?: boolean;
+  /**
+   * sandbox-ctl: the compute hold went unused because the sandbox never
+   * started. The ledger releases it (no charge, no usage, no function start),
+   * so a retried creation in the same claim can take a fresh hold. Requires a
+   * zero amount and usage. An older ledger ignores it and settles at zero.
+   */
+  unused?: boolean;
 }
 
 // sandbox-ctl
@@ -344,6 +371,11 @@ export interface ExecResponse {
   stdout: string;
   /** The sandbox retained bounded head and tail output. */
   truncated?: boolean;
+  /**
+   * sandbox-ctl redacted part of stdout (a credential pattern or the
+   * transport secret). For a function step the worker then fails the step
+   * with `output_redacted`. Absent (an older sandbox-ctl) means not redacted.
+   */
   stdout_redacted?: boolean;
   stderr: string;
 }

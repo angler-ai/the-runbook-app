@@ -13,6 +13,14 @@ pub enum ExecutionPhase {
 pub struct ExecutionLimits {
     pub max_step_runs: Option<u64>,
     pub hard_deadline_at_ms: Option<i64>,
+    /// Stuck runs: the run's timeout when its spec sets none (the host sets
+    /// it for trigger-started runs). The spec's `execution.timeout` wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_timeout_ms: Option<u64>,
+    /// Stuck runs: how long a step routed to an agent or runner may stay
+    /// ready, unclaimed, before it is flagged as needing attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclaimed_after_ms: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CleanupRoot {
@@ -210,7 +218,14 @@ pub(crate) fn advance(state: &ExecutionState) -> Result<Vec<Command>, EngineErro
     }
     let Some(root) = active_root(state)? else {
         let status = status(state)?;
-        let outputs = crate::data::evaluate_closing_outputs(state, status)?;
+        let outputs = match crate::data::evaluate_closing_outputs(state, status) {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                return crate::expression_fault::for_outputs(state, &error)
+                    .map(|fault| vec![fault])
+                    .ok_or(error);
+            }
+        };
         if status == ExecutionStatus::Succeeded && crate::data::outputs_too_large(state, &outputs) {
             // CF13: past the budget after cleanup, the run fails instead.
             return Ok(vec![Command::SuppressCleanup {

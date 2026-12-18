@@ -486,6 +486,7 @@ fn initial_view(
 ) -> ExecutionView {
     ExecutionView {
         overdue_steps: vec![],
+        attention_steps: vec![],
         schema_revision: NonZeroU32::MIN,
         id: id.clone(),
         url: record.context.url.clone(),

@@ -489,6 +489,41 @@ pub struct RunnerEventRequest {
     #[serde(default)]
     pub data: serde_json::Value,
 }
+/// `POST /v1/runner-installs/{ri}/cost-adjustments`: the runner's ledger
+/// changed a claim's cost after the claim reported it (B8). The core keeps
+/// the highest `version` per claim and applies `total_usd`; `delta_usd` is
+/// informational. See docs/architecture/runner-cost-adjustments.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerCostAdjustmentRequest {
+    /// The step run (`sr_…`) whose claim's cost changed.
+    #[schemars(length(min = 1, max = 64))]
+    pub step_run_id: String,
+    pub runner_id: RunnerId,
+    pub claim_kind: RunnerCostClaimKind,
+    /// The task claim, or for a decision the lease ID.
+    pub claim_id: ClaimId,
+    /// The ledger reservation whose charge changed.
+    #[schemars(length(min = 1, max = 128))]
+    pub reservation_id: String,
+    /// How much this change moved the claim's total: a signed decimal
+    /// string with at most six places.
+    #[schemars(regex(pattern = r"^-?[0-9]{1,13}(\.[0-9]{1,6})?$"))]
+    pub delta_usd: String,
+    /// The claim's corrected model-plus-compute total, a decimal string.
+    #[schemars(regex(pattern = r"^[0-9]{1,13}(\.[0-9]{1,6})?$"))]
+    pub total_usd: String,
+    /// Increases by one with each correction to the claim; 0 is the
+    /// claim's original cost report.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+}
+/// `task` for a step claim, `decision` for an approval's decision lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerCostClaimKind {
+    Task,
+    Decision,
+}
 /// Payload of the runner directory's internal decision ledger event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -719,6 +754,13 @@ pub const RUNNER_ROUTES: &[PublicRoute] = &[
         "POST",
         "/v1/runner-installs/{ri}/events",
         Some("RunnerEventRequest"),
+        None,
+        204,
+    ),
+    route(
+        "POST",
+        "/v1/runner-installs/{ri}/cost-adjustments",
+        Some("RunnerCostAdjustmentRequest"),
         None,
         204,
     ),

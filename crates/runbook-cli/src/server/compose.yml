@@ -1,6 +1,7 @@
 x-runner: &runner
   image: "@RUNNER@"
   restart: unless-stopped
+  stop_grace_period: 30s
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -27,6 +28,7 @@ services:
       timeout: 3s
       retries: 30
   server:
+    stop_grace_period: 30s
     image: "@CORE@"
     restart: unless-stopped
     read_only: true
@@ -88,6 +90,9 @@ services:
   runner-worker:
     <<: *runner
     command: [worker]
+    # The runner drains for RUNNER_DRAIN_GRACE_SECONDS (default 60) on stop;
+    # give it that plus 90 seconds before Docker kills it.
+    stop_grace_period: 150s
     environment:
       RUNNER_SANDBOX_IMAGE: "@SANDBOX@"
     env_file:
@@ -100,6 +105,9 @@ services:
   runner-sandbox-ctl:
     <<: *runner
     command: [sandbox-ctl]
+    # The runner drains for RUNNER_DRAIN_GRACE_SECONDS (default 60) on stop;
+    # give it that plus 90 seconds before Docker kills it.
+    stop_grace_period: 150s
     environment:
       RUNNER_SANDBOX_IMAGE: "@SANDBOX@"
       RUNNER_DOCKER_INSTALL_ID: "@INSTALL@"
@@ -140,6 +148,9 @@ services:
   runner-gateway:
     <<: *runner
     command: [gateway]
+    # The runner drains for RUNNER_DRAIN_GRACE_SECONDS (default 60) on stop;
+    # give it that plus 90 seconds before Docker kills it.
+    stop_grace_period: 150s
     container_name: "@PROJECT@-runner-gateway"
     environment:
       RUNNER_LISTEN: "@GATEWAY_IP@:8092"

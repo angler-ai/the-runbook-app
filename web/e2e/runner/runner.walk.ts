@@ -307,6 +307,17 @@ async function mockRunner(page: Page) {
             idle_stops: 4,
           },
         ]);
+      case '/setup-progress':
+        return list([
+          {
+            project_id: fixture.project.id,
+            group_id: fixture.group,
+            agent_id: agent.id,
+            archived: false,
+            has_tool: agent.config.mcp.some(({ server_id }) => server_id === connectionId),
+            execution_id: resultChecks > 1 ? 'exe_sample' : null,
+          },
+        ]);
       case '/usage':
         return list([
           { kind: 'model', resource_id: fixture.agent.id, cost_usd: '17.50' },

@@ -258,6 +258,29 @@ fn defaults() -> TaskDefaults {
         agent: None,
     }
 }
+/// The payload schema of a `payload: inputs` webhook: the runbook's inputs,
+/// where an input with a default need not be sent.
+fn payload_from_inputs(inputs: &crate::DataSchema) -> crate::DataSchema {
+    let mut payload = inputs.clone();
+    if let crate::DataType::Object { properties } = &mut payload.kind {
+        for property in properties.values_mut() {
+            if !matches!(property.default, crate::DefaultValue::Missing) {
+                property.required = false;
+            }
+        }
+    }
+    payload
+}
+
+/// `Some(required)` when a `spec.outputs` entry is the declaration form
+/// `{ value, required }` rather than a value.
+pub(crate) fn output_declaration(value: &Value) -> Option<bool> {
+    let map = value.as_object()?;
+    if map.len() != 2 || !map.contains_key("value") {
+        return None;
+    }
+    map.get("required")?.as_bool()
+}
 impl Reader<'_> {
     fn err(&self, code: &str, path: &str) -> Diagnostic {
         diagnostic(self.spec, code, path)
@@ -962,6 +985,7 @@ impl Reader<'_> {
         }
         let inputs = self.schema(body, "inputs", "/spec")?;
         let triggers = self.triggers(body, &inputs)?;
+        let (outputs, optional_outputs) = self.run_outputs(body)?;
         let ir = NormalizedRunbook {
             metadata: RunbookMetadata {
                 id: self.runbook_slug(metadata)?,
@@ -983,7 +1007,8 @@ impl Reader<'_> {
             agent_params: self.agent_params(body)?,
             steps: self.body(self.required(body, "steps", "/spec")?, "/spec/steps", &def)?,
             finally: self.optional_body(body, "finally", "/spec", &def)?,
-            outputs: self.data_map(body, "outputs", "/spec")?,
+            outputs,
+            optional_outputs,
             report: self.optional_string(body, "report", "/spec")?,
             triggers,
             vaults: self.vaults(body)?,
@@ -1191,11 +1216,23 @@ impl Reader<'_> {
         let mut webhook = vec![];
         for (p, map) in webhook_maps {
             allowed(map, &p, &["id", "payload", "when", "inputs", "dedupe"])?;
-            let payload = map
-                .contains_key("payload")
-                .then(|| self.schema(map, "payload", &p))
-                .transpose()?;
-            let values: BTreeMap<String, Value> = match map.get("inputs") {
+            // `payload: inputs`: the payload is the runbook's inputs, so the
+            // schema is written once.
+            let from_inputs = match map.get("payload") {
+                Some(Value::String(name)) if name == "inputs" => true,
+                Some(Value::String(_)) => {
+                    return Err(self.err("spec.invalid_value", &pointer(&p, "payload")));
+                }
+                _ => false,
+            };
+            let payload = if from_inputs {
+                Some(payload_from_inputs(inputs))
+            } else {
+                map.contains_key("payload")
+                    .then(|| self.schema(map, "payload", &p))
+                    .transpose()?
+            };
+            let mut values: BTreeMap<String, Value> = match map.get("inputs") {
                 None => BTreeMap::new(),
                 Some(v) => self
                     .object(v, &pointer(&p, "inputs"))?
@@ -1206,6 +1243,16 @@ impl Reader<'_> {
             // Mapped values are known only per call: check the names (and
             // literal values) here, the expressions with the scopes.
             self.trigger_inputs(inputs, &values, &pointer(&p, "inputs"), false)?;
+            if from_inputs && let crate::DataType::Object { properties } = &inputs.kind {
+                // Each input not mapped explicitly comes from the payload
+                // field of the same name; a missing field leaves the input to
+                // its default, as any unmapped webhook input.
+                for name in properties.keys() {
+                    values
+                        .entry(name.clone())
+                        .or_insert_with(|| Value::String(format!("${{{{ payload.{name} }}}}")));
+                }
+            }
             webhook.push(WebhookTrigger {
                 id: self.required_string(map, "id", &p)?,
                 payload,
@@ -1762,6 +1809,27 @@ impl Reader<'_> {
     ) -> Result<Vec<String>> {
         map.get(key)
             .map_or(Ok(vec![]), |v| self.strings(v, &pointer(path, key)))
+    }
+    /// `spec.outputs`: each output is a value, or `{ value, required }` to
+    /// declare whether a succeeded run must produce it. An optional output
+    /// (`required: false`) that reads a missing value (a skipped step's
+    /// outputs) is null. Only an object with exactly these two keys and a
+    /// boolean `required` is a declaration; any other object is a value.
+    fn run_outputs(
+        &self,
+        body: &Map<String, Value>,
+    ) -> Result<(BTreeMap<String, Value>, BTreeSet<String>)> {
+        let mut outputs = self.data_map(body, "outputs", "/spec")?;
+        let mut optional = BTreeSet::new();
+        for (name, value) in &mut outputs {
+            if let Some(required) = output_declaration(value) {
+                if !required {
+                    optional.insert(name.clone());
+                }
+                *value = value["value"].take();
+            }
+        }
+        Ok((outputs, optional))
     }
     fn data_map(
         &self,

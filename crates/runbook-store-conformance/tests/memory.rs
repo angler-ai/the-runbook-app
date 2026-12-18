@@ -478,6 +478,14 @@ fn webhook_stale_saves_conflict() {
     ))
 }
 #[test]
+fn webhook_trigger_rotation_keeps_the_secret_it_replaces() {
+    run(
+        runbook_store_conformance::webhooks::trigger_rotation_keeps_the_secret_it_replaces(
+            &runbook_core::webhooks::memory::MemoryWebhooks::new(10_000),
+        ),
+    )
+}
+#[test]
 fn webhook_delivery_log_purge_is_bounded_and_keeps_verdicts() {
     run(
         runbook_store_conformance::webhooks::delivery_log_purge_is_bounded_and_keeps_verdicts(

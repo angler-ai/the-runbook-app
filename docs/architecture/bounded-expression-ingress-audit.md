@@ -94,7 +94,7 @@ five children; the pending vector is bounded by the already bounded parser
 tree. The exists accumulator is `@result`, inaccessible through admitted source
 tokens or schema names. No caller can supply a raw AST, resolver or callback.
 
-The checker is created from `Env::new` with exactly 14 functions/31 overloads,
+The checker is created from `Env::new` with exactly 15 functions/32 overloads,
 the validated roots and sealed field resolver. The separate checker audit
 accounts for recursive inference, candidate substitutions, recovery and cleanup.
 After checking, operations and all value types/overload references are checked

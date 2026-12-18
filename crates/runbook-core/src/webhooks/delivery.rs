@@ -151,6 +151,15 @@ pub fn envelope(scope: &TenantScope, intent: &NotificationIntent, meta: &Executi
             "reason": intent.reason,
             "link": intent.link,
         }),
+        // Stuck runs: a step no one is making progress on.
+        "step.needs_attention" => json!({
+            "step_run_id": step,
+            "path": intent.detail.as_ref().and_then(|d| d.get("path")),
+            "since_at_ms": intent.detail.as_ref().and_then(|d| d.get("since_at_ms")),
+            "reason": intent.reason,
+            "recipients": recipients(&intent.recipients),
+            "link": intent.link,
+        }),
         "execution.started" => json!({
             "status": intent.detail.as_ref().and_then(|detail| detail.get("status")),
         }),

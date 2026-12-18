@@ -38,6 +38,13 @@
 {{- printf "%s-%s-sandbox" .Release.Namespace (include "runbook.fullname" .) -}}
 {{- end -}}
 
+{{- /* Values stored by a release before drainGraceSeconds existed (helm upgrade
+--reuse-values) lack the key; fall back to the chart default but keep an
+explicit 0. */}}
+{{- define "runbook.drainGraceSeconds" -}}
+{{- ternary .drainGraceSeconds 60 (and (hasKey . "drainGraceSeconds") (not (kindIs "invalid" .drainGraceSeconds))) | int -}}
+{{- end -}}
+
 {{- define "runbook.runnerEnv" -}}
 {{- $root := .root -}}
 {{- $role := .role -}}
@@ -127,6 +134,9 @@
 {{- if has $role (list "api" "vault") -}}
 {{- $_ := merge $env (dict "RUNNER_DB_POOL_SIZE" $db.poolSize "RUNNER_DB_ROLE_PREFIX" $db.rolePrefix) -}}
 {{- end -}}
+{{- if has $role (list "worker" "sandbox-ctl" "gateway") -}}
+{{- $_ := set $env "RUNNER_DRAIN_GRACE_SECONDS" (include "runbook.drainGraceSeconds" $runner) -}}
+{{- end -}}
 {{- range $key, $value := $env }}
 - name: {{ $key }}
   value: {{ $value | quote }}
@@ -160,6 +170,9 @@ serviceAccountName: {{ include "runbook.fullname" $root }}-{{ $role }}
 automountServiceAccountToken: {{ eq $role "sandbox-ctl" }}
 {{- if .retention }}
 restartPolicy: Never
+{{- else if has $role (list "worker" "sandbox-ctl" "gateway") }}
+{{- /* The drain lets running steps finish; leave time for the final teardown. */}}
+terminationGracePeriodSeconds: {{ add (include "runbook.drainGraceSeconds" $runner | int) 90 }}
 {{- end }}
 {{- if eq $role "vault" }}
 initContainers:

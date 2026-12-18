@@ -272,6 +272,54 @@ describe('OrganizationAdminPage', () => {
     await waitFor(() => expect(revokedTokenId).toBe('tok_svc_1'));
   });
 
+  it('creates a service token limited to one webhook trigger', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('*/v1/tokens', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json(
+          {
+            token: {
+              id: 'tok_svc_trigger',
+              kind: 'service',
+              name: 'Alerts',
+              role: 'editor',
+              projects: [],
+              scopes: ['executions:start'],
+              expires_at_ms: null,
+              created_at_ms: Date.now(),
+              last_used_at_ms: null,
+              trigger: { runbook_id: 'rb_1', trigger: 'on_alert' },
+            },
+            secret: 'trb_svc_trigger-secret',
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
+    await user.click(await screen.findByRole('button', { name: /new service token/i }));
+    await user.type(await screen.findByLabelText(/token name/i), 'Alerts');
+    const trigger = screen.getByLabelText(/only start one webhook trigger/i);
+    await user.type(trigger, 'alerts');
+    await user.click(screen.getByRole('button', { name: /^create token$/i }));
+    expect(await screen.findByText(/runbook\/trigger/)).toBeInTheDocument();
+    expect(bodies).toEqual([]);
+    await user.type(trigger, '/on_alert');
+    expect(screen.getByRole('checkbox', { name: /runbooks:read/ })).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: /^create token$/i }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({
+      kind: 'service',
+      scopes: ['executions:start'],
+      trigger: { runbook: 'alerts', trigger: 'on_alert' },
+    });
+  });
+
   it('shows refusal message on members and teams tabs when signed in with token lacking project:admin, passing axe check', async () => {
     tokenStore.set('trb_pat_no_admin');
     const meNoAdmin = {

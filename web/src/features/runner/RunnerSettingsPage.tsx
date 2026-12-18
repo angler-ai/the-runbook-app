@@ -149,7 +149,9 @@ export function RunnerSettingsPage() {
             projects={projects}
             projectsLoading={projectsLoading}
             editable={editable}
-            setupProject={current?.slug}
+            // Every runner URL carries the workspace project. Only a guided
+            // setup link should narrow the checklist to that project.
+            setupProject={agent || setupConnection ? current?.slug : undefined}
             setupAgent={agent}
             setupConnection={setupConnection}
           />

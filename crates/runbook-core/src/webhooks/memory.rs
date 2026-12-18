@@ -23,6 +23,9 @@ struct Db {
     deliveries: BTreeMap<DeliveryId, LeasedDelivery>,
     attempts: BTreeMap<DeliveryId, Vec<AttemptRecord>>,
     replays: BTreeMap<(TenantScope, String), WebhookReplay>,
+    trigger_policies: BTreeMap<TenantScope, crate::trigger_security::TriggerPolicy>,
+    trigger_signing:
+        BTreeMap<(TenantScope, RunbookId, String), crate::trigger_security::TriggerSigning>,
 }
 
 #[derive(Clone, Default)]
@@ -502,6 +505,89 @@ impl WebhookStore for MemoryWebhooks {
                 }
             }
             Ok(removed)
+        })
+    }
+    async fn trigger_policy(
+        &self,
+        scope: &TenantScope,
+    ) -> Result<crate::trigger_security::TriggerPolicy, StoreError> {
+        Ok(self
+            .db
+            .borrow()
+            .trigger_policies
+            .get(scope)
+            .cloned()
+            .unwrap_or_default())
+    }
+    async fn set_trigger_policy(
+        &self,
+        scope: &TenantScope,
+        url_tokens: bool,
+        actor: &str,
+        at_ms: i64,
+    ) -> Result<crate::trigger_security::TriggerPolicy, StoreError> {
+        self.transaction(|db| {
+            let policy = db.trigger_policies.entry(scope.clone()).or_default();
+            policy.url_tokens = url_tokens;
+            policy.changed_by = Some(actor.to_owned());
+            policy.changed_at_ms = Some(at_ms);
+            Ok(policy.clone())
+        })
+    }
+    async fn note_url_token_use(&self, scope: &TenantScope, at_ms: i64) -> Result<(), StoreError> {
+        self.transaction(|db| {
+            let policy = db.trigger_policies.entry(scope.clone()).or_default();
+            if policy.url_token_used_at_ms.is_none_or(|last| {
+                at_ms - last >= crate::trigger_security::URL_TOKEN_NOTE_INTERVAL_MS
+            }) {
+                policy.url_token_used_at_ms = Some(at_ms);
+            }
+            Ok(())
+        })
+    }
+    async fn trigger_signing(
+        &self,
+        scope: &TenantScope,
+        runbook: &RunbookId,
+    ) -> Result<Vec<crate::trigger_security::TriggerSigning>, StoreError> {
+        Ok(self
+            .db
+            .borrow()
+            .trigger_signing
+            .iter()
+            .filter(|((s, r, _), _)| s == scope && r == runbook)
+            .map(|(_, signing)| signing.clone())
+            .collect())
+    }
+    async fn rotate_trigger_signing(
+        &self,
+        scope: &TenantScope,
+        issue: crate::trigger_security::NewSigningSecret,
+        replay: Option<WebhookReplay>,
+    ) -> Result<crate::trigger_security::TriggerSigning, StoreError> {
+        self.transaction(|db| {
+            put_replay(db, scope, replay)?;
+            let key = (
+                scope.clone(),
+                issue.runbook_id.clone(),
+                issue.trigger_id.clone(),
+            );
+            let next = issue.replacing(db.trigger_signing.get(&key));
+            db.trigger_signing.insert(key, next.clone());
+            Ok(next)
+        })
+    }
+    async fn delete_trigger_signing(
+        &self,
+        scope: &TenantScope,
+        runbook: &RunbookId,
+        trigger: &str,
+    ) -> Result<bool, StoreError> {
+        self.transaction(|db| {
+            Ok(db
+                .trigger_signing
+                .remove(&(scope.clone(), runbook.clone(), trigger.to_owned()))
+                .is_some())
         })
     }
 }

@@ -164,7 +164,7 @@ A function step runs one Python or TypeScript file per attempt (PostgreSQL only)
 - Library: declare `spec.functions: { name: ./functions/name.py }` and use `run: { function: name }`. Library files open with the `runbook-function:v1` contract header (Python module docstring or TypeScript block comment) declaring `inputs`, `outputs`, `connections`.
 - Runtimes: `python@3.12`, `python@3.13`, `node@24`, `node@26`; defaults Python 3.12, Node 26. Optional step `environment: name` selects a runner Environment with a matching runtime.
 - Protocol: stdin JSON `{"inputs": {...}, "operation": null}`, stdout `{"outputs": {...}}`, exit 0 success, exit 75 with a transient envelope asks for a retry. Retries need `retry.on: [transient]` and a nonzero budget.
-- Network: declare `connections` on the step; empty means no network. Use `runbook_http.request` (Python) or `request` from `/runbook-trusted/function/runbook-http.mjs` (TypeScript). Confirm a write with `record_receipt(exchange_id, provider_ref)`.
+- Network: declare `connections` on the step; empty means no network. Use `runbook_http.request` (Python) or `request` from `/runbook-trusted/function/runbook-http.mjs` (TypeScript). For a keyed step's write, call `keyed_write(operation, connection, method, url, options)` (`keyedWrite` in TypeScript): it sends, confirms the receipt, and on a retry returns the recorded receipt without sending. The low-level `record_receipt(exchange_id, provider_ref)` still works.
 - A step with a write route needs a stable `idempotency_key` (1 to 128 bytes, no attempt number). One mutation per key. An unresolved send pauses for operator resolution as Applied or No effect verified.
 
 ## Skills on a step
@@ -241,8 +241,11 @@ spec:
 
 Call a webhook trigger with
 `POST /v1/projects/{project}/runbooks/{runbook}/triggers/{id}` and the
-sender's JSON as the body, authorized like any start (or with `?token=` when
-the sender can't set headers; use a service token limited to the project).
+sender's JSON as the body. Authenticate with the trigger's signing secret
+(`Runbook-Timestamp` and `Runbook-Signature: v1=<HMAC-SHA256 of
+"{timestamp}.{body}">`, project addressed by ID), or a bearer token that can
+start runs (a service token can be limited to this one trigger). `?token=`
+works only where the project's trigger policy allows URL tokens.
 Fields the payload schema doesn't declare are ignored. Runs show who started
 them as "Schedule nightly" or "Webhook on_deploy".
 

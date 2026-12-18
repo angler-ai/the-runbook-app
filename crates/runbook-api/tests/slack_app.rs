@@ -202,3 +202,277 @@ fn a_stranger_from_a_shared_channel_is_refused() {
         only_reply(fake)
     );
 }
+
+// The organization's Slack setting, MFA, and the vote's
+// recorded auth method, against a real gated run in the memory stores.
+
+const SAFE: &str = "apiVersion: therunbook.app/v1\nkind: Runbook\n\
+    metadata: {id: gate-check, title: Gate check}\n\
+    spec:\n  steps:\n    \
+    - id: gate\n      approval: {prompt: \"Go?\", options: [keep], approvers: {teams: [oncall]}, min: 1}\n    \
+    - id: after\n      title: After\n";
+const DESTRUCTIVE: &str = "apiVersion: therunbook.app/v1\nkind: Runbook\n\
+    metadata: {id: gate-check, title: Gate check}\n\
+    spec:\n  steps:\n    \
+    - id: gate\n      approval: {prompt: \"Go?\", options: [keep], approvers: {teams: [oncall]}, min: 1}\n    \
+    - id: deploy\n      title: Deploy\n      destructive: true\n";
+
+fn ready<T>(f: impl std::future::Future<Output = T>) -> T {
+    run(f)
+}
+fn id<T: std::str::FromStr>(prefix: &str, n: u8) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    format!("{prefix}_{n:026}").parse().unwrap()
+}
+fn scope() -> runbook_core::catalog::TenantScope {
+    runbook_core::catalog::TenantScope {
+        org_id: id("org", 1),
+        project_id: id("prj", 1),
+    }
+}
+
+/// The seeded owner (Slack email `owner@example.test`) is the one approver
+/// of a running gate; returns the router, the owner's token and the gate's
+/// step run.
+/// (The fake store's own projection is `exe_…1`; this run is `exe_…2`.)
+fn gated(source: &str) -> (runbook_api::router::Router<Fake>, String, String) {
+    use runbook_core::{
+        actor::begin_actor,
+        catalog::{CatalogStore, RunbookOrigin, RunbookRecord},
+        directory::{DirectoryCommit, DirectoryMutation, DirectoryStore, TeamRecord},
+        publish::{prepare, publish_draft},
+        start::{StartCommand, StartStore, activate, prepare_start_commit},
+        work_queue::WorkQueue,
+    };
+    let r = router(false);
+    let fake: &Fake = &r.backends;
+    let owner = run(fake.seed());
+    {
+        let mut slack = fake.slack.borrow_mut();
+        slack.app = Some(app());
+        slack.users_info =
+            Some(json!({"ok": true, "user": {"profile": {"email": "owner@example.test"}}}));
+    }
+    let team: runbook_model::TeamId = id("team", 1);
+    ready(fake.directory.commit(DirectoryCommit {
+        org_id: id("org", 1),
+        expected_revision: 1,
+        mutations: vec![
+            DirectoryMutation::CreateTeam(TeamRecord {
+                id: team.clone(),
+                org_id: id("org", 1),
+                slug: "oncall".into(),
+                title: "Oncall".into(),
+            }),
+            DirectoryMutation::AddTeamMember {
+                team_id: team.clone(),
+                user_id: id("usr", 1),
+            },
+            DirectoryMutation::BindVerifiedEmail {
+                user_id: id("usr", 1),
+                email: "owner@example.test".into(),
+            },
+        ],
+    }))
+    .unwrap();
+    let store = fake.store.scoped(scope());
+    let rb: runbook_model::RunbookId = id("rb", 1);
+    ready(store.create_runbook(
+        RunbookRecord {
+            runbook_id: rb.clone(),
+            slug: "gate-check".into(),
+            origin: RunbookOrigin::Ui,
+            archived: false,
+        },
+        source.into(),
+    ))
+    .unwrap();
+    let context = runbook_spec::CompileContext {
+        teams: [("oncall".into(), team)].into(),
+        ..Default::default()
+    };
+    let prepared = prepare("gate-check", source, &context, id("rbv", 1)).unwrap();
+    ready(publish_draft(&store, &store, &rb, 1, prepared)).unwrap();
+    let command = StartCommand {
+        execution_id: id("exe", 2),
+        runbook_id: rb,
+        version: None,
+        inputs: Default::default(),
+        fields: Default::default(),
+        project_vars: Default::default(),
+        title: None,
+        tags: vec![],
+        url: String::new(),
+        created_by: "owner".into(),
+        limits: Default::default(),
+        idempotency_key: "k1".into(),
+        principal: "user:owner".into(),
+        request_hash: [1; 32],
+    };
+    let commit = ready(prepare_start_commit(&store, &store, &command)).unwrap();
+    ready(store.commit_start(commit)).unwrap();
+    let claim = ready(store.claim_due(1, 60_000)).unwrap().remove(0);
+    ready(activate(&store, &fake.directory, scope(), &claim)).unwrap();
+    let work = ready(begin_actor(&store, &fake.directory, scope(), &id("exe", 2))).unwrap();
+    let gate = work
+        .runtime
+        .state
+        .steps
+        .iter()
+        .find(|s| s.step_id == "gate")
+        .and_then(|s| s.id.clone())
+        .unwrap()
+        .to_string();
+    (r, owner, gate)
+}
+
+fn click_gate(gate: &str) -> Value {
+    let mut payload = click("keep");
+    payload["actions"][0]["value"] =
+        json!(json!({"org": format!("org_{:026}", 1), "sr": gate, "option": "keep"}).to_string());
+    payload
+}
+
+/// The votes recorded on the gate, as their stored credential references.
+fn votes(fake: &Fake) -> Vec<String> {
+    let work = run(runbook_core::actor::begin_actor(
+        &fake.store.scoped(scope()),
+        &fake.directory,
+        scope(),
+        &id("exe", 2),
+    ))
+    .unwrap();
+    work.runtime
+        .state
+        .steps
+        .iter()
+        .filter_map(|s| s.approval.as_ref())
+        .flat_map(|a| a.votes.iter().map(|v| v.vote.credential_ref.clone()))
+        .collect()
+}
+
+fn set_slack(fake: &Fake, slack_decisions: SlackDecisions, require_mfa: MfaRequirement) {
+    use runbook_core::directory::{DirectoryCommit, DirectoryMutation, DirectoryStore};
+    let revision = run(fake.directory.snapshot(&id("org", 1)))
+        .unwrap()
+        .revision;
+    run(fake.directory.commit(DirectoryCommit {
+        org_id: id("org", 1),
+        expected_revision: revision,
+        mutations: vec![DirectoryMutation::SetOrgSecurity {
+            policy: OrgSecurity {
+                slack_decisions,
+                require_mfa,
+                ..OrgSecurity::default()
+            },
+            actor: id("usr", 1),
+            occurred_at_ms: 1,
+        }],
+    }))
+    .unwrap();
+}
+
+use runbook_core::auth_links::AuthLinkStore as _;
+use runbook_core::directory::{MfaRequirement, OrgSecurity, SlackDecisions};
+
+#[test]
+fn a_slack_vote_records_that_it_was_cast_in_slack() {
+    let (r, _, gate) = gated(SAFE);
+    let response = run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    assert_eq!(response.status, 200);
+    assert_eq!(only_reply(&r.backends), "Your vote (keep) is recorded.");
+    let votes = votes(&r.backends);
+    assert_eq!(votes.len(), 1, "{votes:?}");
+    assert_eq!(
+        runbook_model::VoteAuthMethod::from_credential_ref(&votes[0]),
+        Some(runbook_model::VoteAuthMethod::Slack),
+        "{votes:?}"
+    );
+}
+
+#[test]
+fn a_token_vote_records_the_token_method() {
+    let (r, owner, gate) = gated(SAFE);
+    let mut vote = fake_backends::request(
+        "POST",
+        &format!("/v1/step-runs/{gate}/decisions"),
+        Some(&owner),
+        json!({"option": "keep"}),
+    );
+    vote.idempotency_key = Some("vote-1".into());
+    let response = run(r.handle(vote));
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(response.body["auth_method"], "token", "{}", response.body);
+    assert!(votes(&r.backends)[0].starts_with("token:tok_"));
+}
+
+#[test]
+fn slack_decisions_off_refuses_every_vote_with_a_link() {
+    let (r, _, gate) = gated(SAFE);
+    set_slack(&r.backends, SlackDecisions::None, MfaRequirement::Off);
+    run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    let text = only_reply(&r.backends);
+    assert!(text.contains("not in Slack"), "{text}");
+    assert!(
+        text.contains(&format!("/x/exe_{:026}|Open the run>", 2)),
+        "{text}"
+    );
+    assert!(votes(&r.backends).is_empty());
+}
+
+#[test]
+fn a_destructive_approval_needs_the_all_setting() {
+    let (r, _, gate) = gated(DESTRUCTIVE);
+    run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    assert!(only_reply(&r.backends).contains("requires verification in The Runbook"));
+    assert!(votes(&r.backends).is_empty());
+
+    r.backends.slack.borrow_mut().replies.clear();
+    set_slack(&r.backends, SlackDecisions::All, MfaRequirement::Off);
+    // The sign-in service says the person has no factor.
+    r.backends.apps.borrow_mut().1 = Some(json!({"enrolled": false}));
+    run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    assert_eq!(only_reply(&r.backends), "Your vote (keep) is recorded.");
+    assert_eq!(votes(&r.backends).len(), 1);
+}
+
+#[test]
+fn the_all_setting_still_sends_mfa_decisions_to_the_app() {
+    // The organization requires MFA of the owner's role.
+    let (r, _, gate) = gated(DESTRUCTIVE);
+    set_slack(&r.backends, SlackDecisions::All, MfaRequirement::Admins);
+    run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    assert!(only_reply(&r.backends).contains("requires verification in The Runbook"));
+    assert!(votes(&r.backends).is_empty());
+
+    // The person enrolled a factor themselves.
+    let (r, _, gate) = gated(DESTRUCTIVE);
+    set_slack(&r.backends, SlackDecisions::All, MfaRequirement::Off);
+    run(r.backends.directory.link_identity(
+        &id("org", 1),
+        runbook_core::auth_links::LinkRequest {
+            auth_user_id: "ba_1".into(),
+            verified_email: "owner@example.test".into(),
+            user_id: id("usr", 1),
+            name: "Owner".into(),
+            invitation: None,
+            now_ms: 1,
+        },
+    ))
+    .unwrap();
+    r.backends.apps.borrow_mut().1 = Some(json!({"enrolled": true}));
+    run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    assert!(only_reply(&r.backends).contains("requires verification in The Runbook"));
+
+    // MFA policy doesn't stop a non-destructive approval.
+    let (r, _, gate) = gated(SAFE);
+    set_slack(
+        &r.backends,
+        SlackDecisions::NonDestructive,
+        MfaRequirement::Everyone,
+    );
+    run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
+    assert_eq!(only_reply(&r.backends), "Your vote (keep) is recorded.");
+}

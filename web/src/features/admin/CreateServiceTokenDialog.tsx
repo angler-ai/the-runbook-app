@@ -55,7 +55,9 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
   const createMutation = useCreateServiceToken();
 
   const [name, setName] = useState('');
-  const [project, setProject] = useState(projects[0]?.id ?? '');
+  const [chosenProject, setProject] = useState(projects[0]?.id ?? '');
+  // The dialog mounts before the organization's projects load.
+  const project = chosenProject || projects[0]?.id || '';
   const [role, setRole] = useState<ProjectRole>('editor');
   const [selectedScopes, setSelectedScopes] = useState<string[]>([
     'runbooks:read',
@@ -63,6 +65,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
     'executions:start',
   ]);
   const [expiryDays, setExpiryDays] = useState(90);
+  const [trigger, setTrigger] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [createdSecret, setCreatedSecret] = useState<TokenSecretView | null>(null);
   const [copied, setCopied] = useState(false);
@@ -73,6 +76,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
     setRole('editor');
     setSelectedScopes(['runbooks:read', 'executions:read', 'executions:start']);
     setExpiryDays(90);
+    setTrigger('');
     setError(null);
     setCreatedSecret(null);
     setCopied(false);
@@ -108,6 +112,12 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
       setError('Please select a project for this service token.');
       return;
     }
+    const target = trigger.trim();
+    const [triggerRunbook, triggerId, ...rest] = target.split('/');
+    if (target && (!triggerRunbook || !triggerId || rest.length > 0)) {
+      setError('Name the trigger as runbook/trigger, for example deploy-check/on_deploy.');
+      return;
+    }
     setError(null);
 
     const expires_at_ms = expiryDays > 0 ? Date.now() + expiryDays * 24 * 60 * 60 * 1000 : null;
@@ -117,8 +127,10 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
         name: name.trim(),
         project,
         role,
-        scopes: selectedScopes,
+        // A trigger-bound token may do nothing else.
+        scopes: target ? ['executions:start'] : selectedScopes,
         expires_at_ms,
+        ...(target ? { trigger: { runbook: triggerRunbook!, trigger: triggerId! } } : {}),
       });
       setCreatedSecret(result);
     } catch (err) {
@@ -246,6 +258,21 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
             </Select>
           </div>
 
+          <div className="grid gap-1.5">
+            <Label htmlFor="service-token-trigger">Only start one webhook trigger (optional)</Label>
+            <Input
+              id="service-token-trigger"
+              value={trigger}
+              onChange={(e) => setTrigger(e.target.value)}
+              placeholder="runbook/trigger"
+              aria-describedby="service-token-trigger-hint"
+            />
+            <p id="service-token-trigger-hint" className="text-2xs text-fg-muted">
+              The token can then only start that trigger of the project&apos;s published runbook,
+              with executions:start and no other scope.
+            </p>
+          </div>
+
           <div className="grid gap-2 border-t border-border pt-3">
             <span className="text-xs font-medium text-fg">Scopes</span>
             <div className="grid max-h-40 gap-2 overflow-y-auto rounded-md border border-border p-2.5">
@@ -255,9 +282,13 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
                   <div key={scope.id} className="flex items-start gap-2 text-xs text-fg">
                     <Checkbox
                       id={scopeId}
-                      checked={selectedScopes.includes(scope.id)}
+                      checked={
+                        trigger.trim()
+                          ? scope.id === 'executions:start'
+                          : selectedScopes.includes(scope.id)
+                      }
                       onCheckedChange={() => toggleScope(scope.id)}
-                      disabled={createMutation.isPending}
+                      disabled={createMutation.isPending || trigger.trim() !== ''}
                     />
                     <label htmlFor={scopeId} className="grid gap-0.5 cursor-pointer">
                       <span className="font-mono font-medium">{scope.label}</span>

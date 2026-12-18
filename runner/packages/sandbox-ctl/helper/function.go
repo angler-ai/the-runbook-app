@@ -316,23 +316,14 @@ func runFunction(input request, backend string) int {
 	if !drainChildren() {
 		return 125
 	}
-	if exceeded.Load() {
-		return 127
-	}
-	if ctx.Err() != nil {
-		return 124
-	}
-	if denied.Load() {
-		return 128
-	}
-	if err == nil {
-		return 0
-	}
+	status := -1
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		return exit.ExitCode()
+	if err == nil {
+		status = 0
+	} else if errors.As(err, &exit) {
+		status = exit.ExitCode()
 	}
-	return 125
+	return functionExit(status, exceeded.Load(), ctx.Err() != nil, denied.Load())
 }
 
 func idleFunction(timeout string) int {

@@ -1,4 +1,4 @@
-import { activeContext, clientKind, inSpan, scopedSpan, serverKind, stripTraceHeaders } from '@runbook/runner-shared/telemetry';
+import { activeContext, clientKind, currentSpan, inSpan, scopedSpan, serverKind, stripTraceHeaders } from '@runbook/runner-shared/telemetry';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -18,9 +18,10 @@ import { checkAuthority, checkMethod, connectHost, deny, pinnedAddress, policyFo
 import { bodyAuthResponse, insertBodyAuth, removeBodyAuthMarker } from './body-auth.ts';
 import { injectHeader } from './inject.ts';
 import { responseGuard } from './guard.ts';
+import { describeEgressFailure, EgressFailure, upstreamFailure, type DescribedFailure } from './failure.ts';
 import { MAX_SUBSTITUTION_BODY_BYTES, newPlaceholder, substituteSecrets, type SecretRelease } from './substitute.ts';
 
-import { RequestPolicies, strictJson, type ConnectionRates } from './request-policy.ts';
+import { receiptFromResponse, RequestPolicies, strictJson, type ConnectionRates, type DeclaredReceipt } from './request-policy.ts';
 import { Exchanges, type ReceiptFence } from './receipts.ts';
 
 export type ListenerVariable = SandboxCredentialVariable;
@@ -60,16 +61,26 @@ function endToEnd(raw: http.IncomingHttpHeaders): Headers {
   return headers;
 }
 
-async function readBounded(stream: http.IncomingMessage, max: number): Promise<Buffer> {
+async function readBounded(stream: http.IncomingMessage, max: number,
+  tooLarge: () => Error = () => new HttpError(413, 'egress.limit', 'egress limit exceeded')): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const part of stream) {
     const chunk = part as Buffer;
     length += chunk.length;
-    if (length > max) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+    if (length > max) throw tooLarge();
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+/** A proxy answer for a failed request: a fixed message and the reason in a header, never upstream text. */
+function failureResponse(failure: DescribedFailure): { headers: Record<string, string>; body: string } {
+  currentSpan()?.setAttribute('runbook.egress.failure', failure.reason);
+  return {
+    headers: { 'connection': 'close', 'content-type': 'text/plain; charset=utf-8', 'runbook-egress-error': failure.reason },
+    body: `${failure.message} (${failure.reason})\n`,
+  };
 }
 
 export async function sandboxListener(options: {
@@ -101,6 +112,8 @@ export async function sandboxListener(options: {
   const secret = new ListenerSecret();
   // Reassigned only by a renewal that confirms a keyed write (read-only from then on).
   let context = gatewayClaim(claims);
+  // Refreshed from each policy lookup: a function step's group or policy can change its egress limits.
+  let limits = functionLimits();
   const ca = await sandboxCA();
   const exchanges = new Exchanges(options.receiptFence);
   const policies = new RequestPolicies();
@@ -115,7 +128,9 @@ export async function sandboxListener(options: {
       if (!options.live) deny();
       await options.live();
     }
-    return options.policy ? options.policy() : { layers: options.layers, destructive: false, credentialLabels: {} };
+    const current = options.policy ? await options.policy() : { layers: options.layers, destructive: false, credentialLabels: {} };
+    limits = functionLimits(current.functionLimits);
+    return current;
   }
   function allowedReleases(current: EgressPolicy) {
     return store.forStep(claims).filter(({ binding, delivery, credential_id }) => {
@@ -204,14 +219,14 @@ export async function sandboxListener(options: {
   let transferred = 0;
   const attempt = new AbortController();
   const requestLimit = 256 * 1024;
-  const responseLimit = 1024 * 1024;
   function budget(bytes: number) {
     transferred += bytes;
-    if (transferred > 4 * 1024 * 1024) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+    if (transferred > limits.egress_step_bytes) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
   }
 
   async function dispatch(host: string, target: string, method: string, headers: Headers, received: Buffer,
     address?: Awaited<ReturnType<typeof pinnedAddress>>, traced = false, selector?: string, authPlaceholder?: string) {
+    const started = Date.now();
     if (context.function?.purpose.kind === 'invocation' && options.controlPlaneHosts?.has(host)) deny();
     const { releases, release, connectionName, secrets, access, label, pin } = await proxyPolicy(host, selector);
     const managed = release?.binding.request_policy !== undefined;
@@ -222,7 +237,7 @@ export async function sandboxListener(options: {
         placement.origin !== `https://${host}` || placement.method !== method || placement.path !== target)) deny();
     if (authPlaceholder !== undefined && (!placement || issued.get(authPlaceholder) !== release?.credential_id)) deny();
     if (managed && release) {
-      if (received.length > requestLimit || ++calls > 32) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+      if (received.length > requestLimit || ++calls > limits.egress_requests) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
       budget(received.length);
     }
     const prepared = managed && release ? policies.prepare(release.credential_id, release.binding.request_policy,
@@ -289,7 +304,7 @@ export async function sandboxListener(options: {
         fingerprint: bindingHash(release.credential_type ?? '', release.binding).toString('hex'),
       });
     }
-    const signals = [attempt.signal, AbortSignal.timeout(Math.max(1, Math.min(managed ? 15_000 : 30_000, currentDeadline() - Date.now())))];
+    const signals = [attempt.signal, AbortSignal.timeout(Math.max(1, Math.min(managed ? limits.egress_request_timeout_s * 1000 : 30_000, currentDeadline() - Date.now())))];
     if (release) signals.push(store.signal(release));
     for (const candidate of releases) {
       if (isSecret(candidate) && candidate !== release && secrets.has(candidate.credential_id)) signals.push(store.signal(candidate));
@@ -327,14 +342,24 @@ export async function sandboxListener(options: {
     checkLive();
     signal.throwIfAborted();
     const send = () => (options.send ?? sendHttps)(pinned, host, method, substituted.target, headers, outgoing, signal);
-    const response = await (traced ? inSpan('egress.http.client', send, clientKind) : send());
+    let response: http.IncomingMessage;
+    try {
+      response = await (traced ? inSpan('egress.http.client', send, clientKind) : send());
+    } catch (error) {
+      throw upstreamFailure(error, signal);
+    }
     const status = response.statusCode ?? 502;
     if ((managed && status >= 300 && status < 400 && (placement || status !== 304)) ||
         (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
       response.destroy();
       deny();
     }
-    const bytes = await readBounded(response, managed ? responseLimit : 8 * 1024 * 1024);
+    let bytes: Buffer;
+    try {
+      bytes = await readBounded(response, managed ? limits.egress_response_bytes : 8 * 1024 * 1024, () => new EgressFailure('response_too_large'));
+    } catch (error) {
+      throw upstreamFailure(error, signal);
+    }
     if (managed) budget(bytes.length);
     checkLive();
     signal.throwIfAborted();
@@ -344,10 +369,10 @@ export async function sandboxListener(options: {
     if (placement) {
       const safe = bodyAuthResponse(bytes, placement, guard);
       if (exchange) exchanges.observe(exchange);
-      return { status, headers: new Headers(), body: safe, exchange };
+      return { status, headers: new Headers(), body: safe, exchange, receipt: await declaredReceipt(exchange, prepared?.route, status, safe, started) };
     }
     const safe = guard(bytes);
-    if (managed && safe.length > responseLimit) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+    if (managed && safe.length > limits.egress_response_bytes) throw new EgressFailure('response_too_large');
     if (googleToken && safe !== bytes) deny();
     const outboundHeaders = endToEnd(response.headers);
     for (const [name, value] of outboundHeaders) {
@@ -366,7 +391,28 @@ export async function sandboxListener(options: {
     }
     if (status >= 200 && status < 300) prepared?.observe(safe);
     if (exchange) exchanges.observe(exchange);
-    return { status, headers: outboundHeaders, body: safe, exchange };
+    return { status, headers: outboundHeaders, body: safe, exchange, receipt: await declaredReceipt(exchange, prepared?.route, status, safe, started) };
+  }
+
+  // A function write whose route declares a receipt rule is confirmed here,
+  // from the same guarded body the function receives. A failed confirmation
+  // still returns the reference so the SDK can retry record_receipt; an
+  // unmatched response returns no reference and the outcome stays unknown.
+  async function declaredReceipt(exchange: string | undefined, route: { receipt?: Parameters<typeof receiptFromResponse>[0] } | undefined,
+    status: number, body: Buffer, started: number): Promise<(Partial<DeclaredReceipt> & { confirmed: boolean }) | undefined> {
+    if (!exchange || !context.function || !route?.receipt) return undefined;
+    const found = receiptFromResponse(route.receipt, status, body);
+    if (!found) return { confirmed: false };
+    // Never let confirmation cost the function its response: the sandbox
+    // broker gives each SDK call 15 seconds in total.
+    const remaining = 14_000 - (Date.now() - started);
+    if (remaining < 1_000) return { ...found, confirmed: false };
+    let timer: NodeJS.Timeout | undefined;
+    const confirmed = await Promise.race([
+      recordReceipt(exchange, found.provider_ref).then(() => true, () => false),
+      new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), remaining); }),
+    ]).finally(() => clearTimeout(timer));
+    return { ...found, confirmed };
   }
 
   async function dispatchBounded(...args: Parameters<typeof dispatch>) {
@@ -389,12 +435,17 @@ export async function sandboxListener(options: {
       if (result.exchange) result.headers.set('runbook-exchange-id', result.exchange);
       res.writeHead(result.status, Object.fromEntries(result.headers));
       res.end(result.body);
-    } catch {
-      res.writeHead(403, { connection: 'close' }).end('egress denied');
+    } catch (error) {
+      const failure = describeEgressFailure(error);
+      const { headers, body } = failureResponse(failure);
+      res.writeHead(failure.status, headers).end(body);
     }
   }
 
   async function recordReceipt(id: unknown, raw: unknown) {
+    // Repeating a confirmation that already succeeded changes nothing, so it
+    // stays allowed after the renewal that confirmed it made the claim read-only.
+    if (exchanges.confirmedAs(id, raw)) return;
     if (context.readOnly || typeof raw !== 'string' || isCredentialPlaceholder(raw)) deny();
     const bytes = Buffer.from(raw);
     const secrets = [...store.forStep(claims).flatMap(({ material }) => Object.values(material.fields)), ...store.retiredValues(claims)];
@@ -429,7 +480,7 @@ export async function sandboxListener(options: {
             (action !== 'detail' && action !== 'report') ||
             Object.keys(input).some((key) => key !== 'action' && key !== 'continuation') ||
             (continuation !== undefined && (typeof continuation !== 'string' || continuation.length > SOURCE_READ_CURSOR_BYTES))) deny();
-        if (++calls > 32) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+        if (++calls > limits.egress_requests) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
         await options.live();
         checkLive();
         const page = await options.sourceRead(claims, action, continuation);
@@ -477,18 +528,18 @@ export async function sandboxListener(options: {
       reply(200, {
         status: result.status, headers: Object.fromEntries([...result.headers].map(([key, value]) => [key, [value]])),
         body_base64: result.body.toString('base64'), ...(result.exchange && { exchange_id: result.exchange }),
+        ...(result.receipt && { receipt: result.receipt }),
       });
     } catch (error) {
       if (req.url === '/v1/source_execution' && error instanceof HttpError && error.code === 'function.source_read_changed') {
         reply(409, { code: error.code, message: error.message });
         return;
       }
-      const limit = error instanceof HttpError && (error.status === 413 || error.status === 429);
-      const policy = (error instanceof HttpError && error.status < 500) || error instanceof SyntaxError || error instanceof TypeError;
-      const code = limit ? 'limit_exceeded' : policy ? 'policy_denied' : 'transport';
-      const message = error instanceof HttpError && error.code === 'egress.draft_write_denied'
-        ? error.message : 'gateway request failed';
-      reply(limit ? 413 : policy ? 403 : 502, { code, message });
+      // `code` stays in the SDK's closed set; `reason` and `message` say what actually failed.
+      const failure = describeEgressFailure(error);
+      currentSpan()?.setAttribute('runbook.egress.failure', failure.reason);
+      const status = failure.code === 'limit_exceeded' ? 413 : failure.code === 'policy_denied' ? 403 : failure.status;
+      reply(status, { code: failure.code, reason: failure.reason, message: failure.message });
     }
   }
   let stepSpan: ReturnType<typeof scopedSpan> | undefined;
@@ -532,8 +583,12 @@ export async function sandboxListener(options: {
         secured.on('error', () => secured.destroy());
         secured.setTimeout(30_000, () => secured.destroy());
         tlsHttp.emit('connection', secured);
-      } catch {
-        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      } catch (error) {
+        const failure = describeEgressFailure(error);
+        const { headers, body } = failureResponse(failure);
+        const head = Object.entries({ ...headers, 'content-length': String(Buffer.byteLength(body)) })
+          .map(([name, value]) => `${name}: ${value}\r\n`).join('');
+        socket.end(`HTTP/1.1 ${failure.status} ${http.STATUS_CODES[failure.status] ?? 'Error'}\r\n${head}\r\n${body}`);
       }
     })();
   });
@@ -616,4 +671,4 @@ function sendHttps(address: Awaited<ReturnType<typeof pinnedAddress>>, host: str
     outbound.end(body);
   });
 }
-import { SOURCE_READ_CURSOR_BYTES } from '@runbook/runner-shared/contracts/function';
+import { functionLimits, SOURCE_READ_CURSOR_BYTES } from '@runbook/runner-shared/contracts/function';

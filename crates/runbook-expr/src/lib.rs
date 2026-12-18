@@ -35,5 +35,8 @@ pub use template::{
 
 mod reads;
 
+mod guards;
+pub use guards::{StepOutputRead, step_output_reads, template_dependencies};
+
 mod metadata;
 pub use metadata::StaticDependency;

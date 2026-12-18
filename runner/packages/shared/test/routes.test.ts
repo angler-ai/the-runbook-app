@@ -40,6 +40,7 @@ describe('public routes', () => {
       'POST /runner/v1/proposals/{proposal_id}/approve',
       'POST /runner/v1/proposals/{proposal_id}/reject',
       'GET /runner/v1/usage',
+      'GET /runner/v1/setup-progress',
       'GET /runner/v1/transcripts/{step_run_id}',
       'GET /runner/v1/audit',
     ]) {

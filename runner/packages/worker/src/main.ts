@@ -6,6 +6,7 @@ import { createJsonServer } from '@runbook/runner-shared/http';
 import { CoreError } from '@runbook/runner-shared/core-client';
 import { createLogger, errorFields } from '@runbook/runner-shared/log';
 import { admissionLoop } from '@runbook/runner-shared/agent/admission';
+import { drainGraceMs } from '@runbook/runner-shared/drain';
 import { runClaim } from '@runbook/runner-shared/agent/claim';
 import { claimExecutor } from './execute.ts';
 import { InternalError, workerClients } from './clients.ts';
@@ -27,13 +28,13 @@ export async function main(): Promise<void> {
   const config = loadConfig('worker');
   const capacity = Number(process.env.RUNNER_CAPACITY ?? 1);
   if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 1000) throw new Error('invalid RUNNER_CAPACITY');
+  const graceMs = drainGraceMs();
   const log = createLogger('worker', { runner_id: config.runnerId, group_id: config.groupId });
   const clients = workerClients(config, fetch, true);
   const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: [config.runnerId!] });
   const image = required(process.env.RUNNER_SANDBOX_IMAGE, 'RUNNER_SANDBOX_IMAGE');
   const redaction = await loadRedaction();
-  const installId = required(process.env.RUNNER_INSTALL_ID, 'RUNNER_INSTALL_ID');
-  const execute = claimExecutor(config, clients, verifier, image, { redaction, installId });
+  const execute = claimExecutor(config, clients, verifier, image, { redaction });
   const worker = admissionLoop(capacity, clients.admit, (item, signal) => withStep(item.step_run_id, () =>
     inSpan('runner.step', async () => {
       const finished = await runClaim(item, {
@@ -65,9 +66,18 @@ export async function main(): Promise<void> {
     server.once('error', reject);
     server.listen(config.listen.port, config.listen.host, resolve);
   });
+  // Drain: stop claiming, let running steps finish for up to the grace
+  // period, then hand what remains back to the queue with a logged reason.
+  // The wake and health listener stays up until the drain ends.
+  let closing: Promise<void> | undefined;
   const close = () => {
-    server.close();
-    void worker.close();
+    closing ??= (async () => {
+      const running = worker.running();
+      if (running) log.info('runner draining', { running, grace_s: graceMs / 1000 });
+      await worker.close({ graceMs, onGraceExpired: (remaining) =>
+        log.warn('runner drain grace expired; releasing running steps', { running: remaining }) });
+      server.close();
+    })();
   };
   process.once('SIGINT', close);
   process.once('SIGTERM', close);

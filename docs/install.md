@@ -949,11 +949,11 @@ update from a git checkout with `--source git`, which fetches the tags from
 `origin`, checks the release tag out and builds it with `docker compose
 build`.
 
-**Choosing and pinning a release.** `--to 0.3.2` installs that release;
-`--to 0.3` the newest `0.3.x`; `--to latest` (the default) the newest. Put
-`RUNBOOK_UPDATE_PIN=0.3` (or `0.3.2`) in `deploy/.env` to make that the
-default, so a plain `deploy/update.sh` only takes patch releases of 0.3 (or
-stays on 0.3.2). Keep `RUNBOOK_IMAGE` a local name (the default
+**Choosing and pinning a release.** `--to 0.4.0` installs that release;
+`--to 0.4` the newest `0.4.x`; `--to latest` (the default) the newest. Put
+`RUNBOOK_UPDATE_PIN=0.4` (or `0.4.0`) in `deploy/.env` to make that the
+default, so a plain `deploy/update.sh` only takes patch releases of 0.4 (or
+stays on 0.4.0). Keep `RUNBOOK_IMAGE` a local name (the default
 `runbook-pilot:local`): the update points it at the release it installs,
 so a later `docker compose up` runs the same release.
 

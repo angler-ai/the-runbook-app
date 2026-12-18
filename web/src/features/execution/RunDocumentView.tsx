@@ -46,6 +46,7 @@ import {
 } from './overlay';
 import { EvidenceList } from './evidence/EvidenceViewer';
 import { strictAssigneeLabel, takenOverText } from './takeOver';
+import { voteVia } from './voteVia';
 
 type Icon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' }>;
 
@@ -149,13 +150,13 @@ function StepBody({
   names,
   documentAt,
   printNote,
-  executionId,
+  header,
 }: {
   record: RunRecord;
   names: DirectoryNames;
   documentAt: number;
   printNote: string;
-  executionId?: string;
+  header: RunDocument['header'];
 }) {
   const { section, step } = record;
   const logs = useLogView(section, documentAt);
@@ -229,7 +230,11 @@ function StepBody({
         className="max-w-xl"
       />
       {section.evidence.length > 0 ? (
-        <EvidenceList evidence={section.evidence} executionId={executionId} />
+        <EvidenceList
+          evidence={section.evidence}
+          executionId={header.id}
+          projectId={header.project_id}
+        />
       ) : null}
       {approval ? (
         <Callout
@@ -271,6 +276,7 @@ function StepBody({
                       ? `Agent ${d.agent_name}${d.model ? ` (${d.model})` : ''}`
                       : `System policy (${d.policy})`}{' '}
                   chose <strong className="font-semibold">{d.option}</strong>
+                  {voteVia(d)}
                   {'comment' in d && d.comment ? `: “${d.comment}”` : ''}
                 </li>
               ))}
@@ -355,13 +361,13 @@ function Items({
   names,
   documentAt,
   printNote,
-  executionId,
+  header,
 }: {
   items: DocItem[];
   names: DirectoryNames;
   documentAt: number;
   printNote: string;
-  executionId?: string;
+  header: RunDocument['header'];
 }) {
   return (
     <>
@@ -410,7 +416,7 @@ function Items({
                   names={names}
                   documentAt={documentAt}
                   printNote={printNote}
-                  executionId={executionId}
+                  header={header}
                 />
               </div>
             </div>
@@ -423,7 +429,7 @@ function Items({
             names={names}
             documentAt={documentAt}
             printNote={printNote}
-            executionId={executionId}
+            header={header}
           />
         );
       })}
@@ -436,13 +442,13 @@ function StepItem({
   names,
   documentAt,
   printNote,
-  executionId,
+  header,
 }: {
   item: Extract<DocItem, { kind: 'step' }>;
   names: DirectoryNames;
   documentAt: number;
   printNote: string;
-  executionId?: string;
+  header: RunDocument['header'];
 }) {
   const { section } = item.record;
   const state = runState(section);
@@ -489,7 +495,7 @@ function StepItem({
           names={names}
           documentAt={documentAt}
           printNote={printNote}
-          executionId={executionId}
+          header={header}
         />
         {item.children.length > 0 ? (
           <div className="mt-2 border-l border-border pl-4">
@@ -498,7 +504,7 @@ function StepItem({
               names={names}
               documentAt={documentAt}
               printNote={printNote}
-              executionId={executionId}
+              header={header}
             />
           </div>
         ) : null}
@@ -623,7 +629,7 @@ export function RunDocumentView({ doc, outline, names, documentAt, now }: RunDoc
             names={names}
             documentAt={documentAt}
             printNote={printNote}
-            executionId={header.id}
+            header={header}
           />
         )}
       </div>

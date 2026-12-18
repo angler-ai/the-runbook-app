@@ -383,6 +383,20 @@ describe.skipIf(!hasTestDatabase)('Anthropic providers and policy', () => {
     await expect(call('POST', '/groups', { group_id: 'rg_x', name: 'x', kind: 'anthropic' })).rejects.toMatchObject({ status: 422 });
   });
 
+  it('validates function limits on the policy and groups', async () => {
+    expect((await call('GET', '/policy')).body).toMatchObject({ function_limits: {} });
+    expect((await call('PUT', '/policy', { function_limits: { starts_per_day: 2000, egress_response_bytes: 2_097_152 } })).body)
+      .toMatchObject({ function_limits: { starts_per_day: 2000, egress_response_bytes: 2_097_152 } });
+    for (const function_limits of [{ starts_per_day: 0 }, { egress_request_timeout_s: 31 }, { vcpu_seconds_per_day: 1.5 },
+      { egress_step_bytes: 64 * 1024 * 1024 + 1 }, { unknown: 1 }, [], null]) {
+      await expect(call('PUT', '/policy', { function_limits }), JSON.stringify(function_limits)).rejects.toMatchObject({ status: 422 });
+      await expect(call('POST', '/groups', { group_id: 'rg_limits', name: 'limits', function_limits }))
+        .rejects.toMatchObject({ status: 422 });
+    }
+    expect((await call('POST', '/groups', { group_id: 'rg_limits', name: 'limits', function_limits: { egress_requests: 64 } })).body)
+      .toMatchObject({ function_limits: { egress_requests: 64 } });
+  });
+
   it('policy_null_clears_an_organization_cap', async () => {
     // The policy screen sends null for a cap it clears: the cap is removed, not kept.
     await call('PUT', '/policy', { org_cost_per_day_usd: 60, org_cost_per_month_usd: 1200, org_concurrency: 20,

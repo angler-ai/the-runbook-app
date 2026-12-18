@@ -170,9 +170,24 @@ the enrollment material together.
 
 Set a different `runner.revision` when updating in-place Secret values or
 use new versioned Secret references. Update both peers of any rotated
-process token together. Plan a brief drain and restart window for the
-single-replica runner Deployments. In-flight gateway listeners and sandbox
-ownership live in memory. Follow the [core upgrade and restore
+process token together. Plan a restart window for the single-replica runner
+Deployments: gateway listeners and sandbox ownership live in memory. On
+SIGTERM the worker stops claiming and running steps finish for
+`runner.drainGraceSeconds` (default 60). Steps still running are then
+released to run again on the next runner, without using their retry
+budget. The worker, sandbox-ctl and gateway pods get a termination grace of
+that value plus 90 seconds. The Deployments use `Recreate` because
+sandbox-ctl and the gateway must not overlap, so no step is claimed until
+the old pods stop and the new ones start. A function step must be claimed
+and get its sandbox within 5 minutes of becoming ready, on top of its
+`timeout`. Keep the grace plus 90 seconds well under that, or steps that
+become ready during a restart can time out unclaimed. Set it to 0 to
+release running steps at once.
+
+During a runner upgrade the old worker, sandbox-ctl and gateway pods can
+keep serving their running steps for up to the grace plus 90 seconds (150
+seconds by default) while the runner API, vault and core already run the
+new release. Upgrade the core first, then the runner. Follow the [core upgrade and restore
 procedure](/getting-started/kubernetes/#upgrade-and-restore) for the matching
 image pair. After restoring the databases and keys, verify enrolled IDs,
 token hashes and the vault fingerprint before resuming work.

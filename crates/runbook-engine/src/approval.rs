@@ -298,6 +298,9 @@ fn check<'a>(
 /// - On an `on_timeout: decide` gate, timeout handling wins at or after the
 ///   gate deadline even before its timer is drained, as at the execution
 ///   deadline (PRD §5): the automatic decision is the first valid one.
+/// - On an `on_expired: fail` gate, expiry wins at or after the final
+///   deadline (the escalation's end) even before its timers are drained:
+///   a late vote cannot pass a gate that has failed.
 pub(crate) fn admit(
     state: &ExecutionState,
     step: &StepState,
@@ -325,7 +328,44 @@ pub(crate) fn admit(
     {
         return Err(EngineError::new("approval.deadline_exceeded"));
     }
+    if step.status == StepStatus::Waiting
+        && definition(state, step)?.on_expired == runbook_spec::ir::ExpiredPolicy::Fail
+        && final_deadline(state, step)?.is_some_and(|deadline| at_ms >= deadline)
+    {
+        return Err(EngineError::new("approval.deadline_exceeded"));
+    }
     Ok(())
+}
+/// When an escalating gate expires: its timeout plus its escalation
+/// timeout, whether or not the escalation has been recorded yet. `None`
+/// for a gate that never expires (or has been decided or expired).
+fn final_deadline(state: &ExecutionState, step: &StepState) -> Result<Option<i64>, EngineError> {
+    let approval = definition(state, step)?;
+    let open = step
+        .approval
+        .as_ref()
+        .is_some_and(|record| !record.expired && record.decision.is_none());
+    let (Some(first), Some(escalation), true, runbook_spec::ir::ApprovalTimeout::Escalate) = (
+        step.deadline_at_ms,
+        approval.escalation_timeout.as_ref(),
+        open,
+        &approval.on_timeout,
+    ) else {
+        return Ok(None);
+    };
+    crate::deadline::add(first, escalation.millis).map(Some)
+}
+/// Engine version 9: an `on_expired: fail` gate that expired is closed. No
+/// vote, however it was recorded, decides it; a gate whose
+/// expiry paused the run stays open to a late decision.
+pub(crate) fn closed_by_expiry(state: &ExecutionState, step: &StepState) -> bool {
+    state.engine_version >= crate::version::EXPRESSION_FAULTS
+        && step.status == StepStatus::Expired
+        && !step.id.as_ref().is_some_and(|id| {
+            state
+                .pause_reasons
+                .contains(&crate::PauseReason::ApprovalExpired(id.clone()))
+        })
 }
 fn duplicate(record: &ApprovalState, vote: &ResolvedVote) -> bool {
     record
@@ -378,6 +418,20 @@ pub(crate) fn record_vote(
     if state.engine_version >= crate::version::INDEPENDENT_APPROVALS {
         check_independent_vote(state, &state.steps[index], voter(vote)?)?;
     }
+    // Version 9: a recorded vote was admitted before the gate's final
+    // deadline (see `admit`), so a log cannot carry one past it.
+    if state.engine_version >= crate::version::EXPRESSION_FAULTS {
+        let step = &state.steps[index];
+        if closed_by_expiry(state, step) {
+            return Err(EngineError::new("approval.not_open"));
+        }
+        if step.status == StepStatus::Waiting
+            && definition(state, step)?.on_expired == runbook_spec::ir::ExpiredPolicy::Fail
+            && final_deadline(state, step)?.is_some_and(|deadline| at_ms >= deadline)
+        {
+            return Err(EngineError::new("approval.deadline_exceeded"));
+        }
+    }
     if duplicate(record, vote) {
         return Err(EngineError::new("approval.duplicate_vote"));
     }
@@ -410,7 +464,7 @@ pub(crate) fn decision(
     state: &ExecutionState,
     step: &StepState,
 ) -> Result<Option<ApprovalDecision>, EngineError> {
-    if independent_review_missing_report(state, step) {
+    if independent_review_missing_report(state, step) || closed_by_expiry(state, step) {
         return Ok(None);
     }
     count_decision(state, step, &excluded_completers(state, step))

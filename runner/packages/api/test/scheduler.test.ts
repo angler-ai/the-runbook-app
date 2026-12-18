@@ -9,7 +9,7 @@ import { scheduler } from '../src/scheduler/service.ts';
 import { expect, it, vi } from 'vitest';
 import { fairOrder } from '../src/scheduler/fairness.ts';
 import { ReadyQueue } from '../src/scheduler/queue.ts';
-import { admissionAmount, checkConcurrency, defaultLimits, liveSlot, refreshSlot, releaseSlot } from '../src/scheduler/admission.ts';
+import { admissionAmount, checkConcurrency, defaultLimits, liveSlot, reapSlots, refreshSlot, releaseSlot } from '../src/scheduler/admission.ts';
 import { schedulerMetrics } from '../src/scheduler/webhook.ts';
 
 const item = (project_id: string, index: number) => ({
@@ -170,15 +170,15 @@ it.skipIf(!hasTestDatabase)('enforces configured run and daily spend caps at adm
     const reserveCall = (amount_usd: number) => reserveRoute!.handle({
       caller: 'gateway', params: {}, body: { capability: 'test', kind: 'model', amount_usd },
     });
-    expect(await reserveCall(0.8)).toEqual({ status: 402, body: { level: 'run' } });
+    expect(await reserveCall(0.8)).toEqual({ status: 402, body: { level: 'run', period: 'run' } });
     await admin.query(`UPDATE policy SET project_limits = jsonb_set(project_limits, '{p,cost_per_day_usd}', '0.4')`);
-    expect(await reserveCall(0.45)).toEqual({ status: 402, body: { level: 'project' } });
+    expect(await reserveCall(0.45)).toEqual({ status: 402, body: { level: 'project', period: 'day' } });
     await admin.query(`UPDATE policy SET project_limits = jsonb_set(project_limits, '{p,cost_per_day_usd}', '0.6')`);
-    expect(await reserveCall(0.55)).toEqual({ status: 402, body: { level: 'agent' } });
+    expect(await reserveCall(0.55)).toEqual({ status: 402, body: { level: 'agent', period: 'day' } });
     await admin.query(`INSERT INTO agent_versions(id,agent_id,version,config,ceiling,created_by)
       VALUES ('narrow','p',2,'{"limits":{"cost_per_day_usd":0.5,"cost_per_month_usd":0.4}}','{"max_cost_usd":1}','test')`);
     await admin.query("UPDATE agents SET current_version_id = 'narrow' WHERE id = 'p'");
-    expect(await reserveCall(0.45)).toMatchObject({ status: 402, body: { level: 'agent' } });
+    expect(await reserveCall(0.45)).toMatchObject({ status: 402, body: { level: 'agent', period: 'month' } });
     await admin.query("UPDATE agents SET current_version_id = 'v' WHERE id = 'p'");
     const reserved = (await reserveCall(0.5)).body as { reservation_id: string };
     expect(reserved).toHaveProperty('reservation_id');
@@ -217,7 +217,8 @@ it.skipIf(!hasTestDatabase)('enforces configured run and daily spend caps at adm
     await admin.query(`INSERT INTO agent_versions(id,agent_id,version,config,ceiling,created_by)
       VALUES ('v2','p',3,'{"limits":{"cost_per_day_usd":1}}','{"max_cost_usd":1}','test')`);
     await schedule.routes[0]!.handle(ctx);
-    expect(waiting.at(-1)).toEqual({ step_run_id: 'p-3', reason: 'limit:agent', detail: 'agent agent: daily budget $0.5 reached' });
+    // The step's $0.5 is still provisional, so it did not close the agent's day for good.
+    expect(waiting.at(-1)).toEqual({ step_run_id: 'p-3', reason: 'limit:project', detail: 'project p: daily budget $0.6 reached' });
   } finally {
     vi.unstubAllGlobals();
     await db.drop();
@@ -242,6 +243,35 @@ it('loads later ready pages before ordering projects fairly', async () => {
     expect(fetcher.mock.calls[0]?.[0]).toContain('project=A');
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('lists open slots whose sandbox started and never stopped, until the controller releases them', async () => {
+  const db = await createTestDatabase();
+  const pool = db.pool('scheduler');
+  const sandbox = (n: number) => `rb-${String(n).repeat(64)}`;
+  try {
+    await db.admin().query(`INSERT INTO slots (id, step_run_id, group_id, runner_id, project_id, agent_id, claim_id, claim_generation,
+        sandbox_id, sandbox_started_at, sandbox_stopped_at, released_at, expires_at)
+      VALUES ('stranded','s1','g','r','p','a','c1',1,$1, now() - interval '2 hours', NULL, NULL, now() - interval '1 hour'),
+             ('stopped','s2','g','r','p','a','c2',1,$2, now() - interval '2 hours', now(), NULL, now() + interval '1 hour'),
+             ('pending','s3','g','r','p','a','c3',1,$3, NULL, NULL, NULL, now() + interval '1 hour'),
+             ('released','s4','g','r','p','a','c4',1,$4, now() - interval '2 hours', NULL, now(), now() - interval '1 hour'),
+             ('running','s5','g','r','p','a','c5',1,$5, now() - interval '1 minute', NULL, NULL, now() + interval '1 hour')`,
+      [sandbox(1), sandbox(2), sandbox(3), sandbox(4), sandbox(5)]);
+    const { routes } = scheduler({ db: pool, coreUrl: 'https://core.example', installId: 'install', token: 'directory', orgId: 'org' });
+    const list = routes.find(({ method, path }) => method === 'GET' && path === '/internal/slots/sandboxes')!;
+    const release = routes.find(({ path }) => path === '/internal/slots/sandbox/{sandbox_id}/release')!;
+    expect(list.callers).toEqual(['sandbox-ctl']);
+    expect((await list.handle({ caller: 'sandbox-ctl', params: {}, body: undefined })).body).toEqual({ unstopped: [sandbox(1), sandbox(5)] });
+    // The expiry sweep never frees a started, unstopped slot on its own.
+    await reapSlots(pool);
+    expect((await pool.query("SELECT released_at FROM slots WHERE id = 'stranded'")).rows[0].released_at).toBeNull();
+    await release.handle({ caller: 'sandbox-ctl', params: { sandbox_id: sandbox(1) }, body: undefined });
+    expect((await list.handle({ caller: 'sandbox-ctl', params: {}, body: undefined })).body).toEqual({ unstopped: [sandbox(5)] });
+    expect((await pool.query("SELECT released_at IS NOT NULL AS released FROM slots WHERE id = 'stranded'")).rows[0].released).toBe(true);
+  } finally {
+    await db.drop();
   }
 });
 
@@ -317,7 +347,7 @@ it.skipIf(!hasTestDatabase)('requires the default environment and attributes liv
       VALUES ('v-default-2',$1,2,'{"budgets":{"cost_per_month_usd":0.8,"concurrency":1}}')`, [env!.id]);
     await expect(admission()).resolves.toEqual({ body: { items: [] } });
     expect(waiting).toContainEqual(expect.objectContaining({ step_run_id: ready.step_run_id, reason: 'limit:environment' }));
-    await expect(compute()).resolves.toEqual({ status: 402, body: { level: 'environment', budget: {
+    await expect(compute()).resolves.toEqual({ status: 402, body: { level: 'environment', period: 'month', budget: {
       scope: 'environment', key: env!.id, period: 'month', cap: 0.8, detail: 'environment Default: monthly budget $0.8 reached',
     } } });
     await settle(pool, { ...hold, actual_usd: 0.75, usage: {} });

@@ -439,6 +439,20 @@ fn print_result(project: &str, reply: &Value, host: &str) {
             version,
             r["path"].as_str().unwrap_or("")
         );
+        // Publish warnings never block; show them so a file push sees them.
+        for w in r["warnings"].as_array().into_iter().flatten() {
+            let at = match (w["line"].as_u64(), w["column"].as_u64()) {
+                (Some(line), Some(column)) => format!(":{line}:{column}"),
+                (Some(line), None) => format!(":{line}"),
+                _ => String::new(),
+            };
+            println!(
+                "    warning{at}: {} {} {}",
+                w["code"].as_str().unwrap_or(""),
+                w["path"].as_str().unwrap_or(""),
+                w["message"].as_str().unwrap_or("")
+            );
+        }
     }
 }
 

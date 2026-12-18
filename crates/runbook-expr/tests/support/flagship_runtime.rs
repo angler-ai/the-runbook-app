@@ -106,7 +106,8 @@ fn site_reads(scenario: Scenario, pointer: &str) -> Vec<ReadRef> {
                 // Ordinary missing values are not terminal resource failures.
                 // CEL's exists continues its error accumulator, observes the
                 // next true predicate, then stops at the third loop condition.
-                // The wrapper returns the saved first MissingValue afterward.
+                // The true predicate decides the result, so the absorbed
+                // missing read is recorded but is not a fault.
                 reads.push(regional_read(1, "outputs.rate", V));
             } else {
                 reads.push(regional_read(0, "outputs.rate", V));

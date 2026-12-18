@@ -135,6 +135,15 @@ impl TypedExpression {
                 Expr::String(value) => {
                     values.insert(value);
                 }
+                // Either side of a default can be the result.
+                Expr::Binary {
+                    op: BinaryOp::Coalesce,
+                    left,
+                    right,
+                } => {
+                    collect(&left.node, enum_field, guards, values)?;
+                    collect(&right.node, enum_field, guards, values)?;
+                }
                 Expr::Ternary {
                     cond,
                     then_expr,

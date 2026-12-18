@@ -526,6 +526,16 @@ A value nests deeper than 64 levels.
 
 **Fix:** flatten the value.
 
+### `spec.output_named_summary`
+
+A warning; publishing goes ahead. A step an agent can complete declares
+an output named `summary`. Every step report already carries a summary,
+so agents tend to put the real text there and fill the output with a
+pointer such as "see summary".
+
+**Fix:** rename the output to say what it holds, such as `reply_text`, and
+say in the instructions what it must contain.
+
 ## Expressions
 
 ### `expression.syntax_error`
@@ -610,6 +620,24 @@ over 256 declared outputs, or `foreach` and `loop` nested more than 4
 deep.
 
 **Fix:** split the runbook and `call` the parts, or flatten the loops.
+
+### `spec.skippable_output_read`
+
+A warning; publishing goes ahead. A step input (`with`, `call.with`) or a
+required run output reads `steps.<id>.outputs` of a step that may not run:
+it, or a step around it, has an `if:`, sits in a `switch` case or a group's
+`catch`. When that step is skipped its outputs are missing and the read
+fails the run (`expression.missing_value`). The read isn't flagged when it
+has a `??` default, when the reading step only runs under the same
+condition (the same `if:` text, or inside the same case), or when it sits
+in a `?:` branch or beside `&&`/`||` with a condition that reads the step
+or what its condition reads.
+
+**Fix:** give the read a default
+(`"${{ steps.reply.outputs.ts ?? '' }}"`), guard it with the same
+condition, or, for a run output, declare it
+`{ value: "${{ … }}", required: false }` so it is null when the step was
+skipped.
 
 ### `spec.unsupported_profile`
 

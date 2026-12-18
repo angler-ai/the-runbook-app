@@ -143,7 +143,10 @@ export class Vault {
     const interval = options.renewIntervalMs ?? 5_000;
     if (vault.releases && interval > 0) {
       const live = await vault.releases.renewer.loadLive();
-      if (live > 0) vault.log.info('live releases picked up', { count: live });
+      if (live.loaded + live.skipped + live.failed + live.withdrawn > 0) {
+        if (live.failed > 0) vault.log.warn('live releases picked up', { ...live });
+        else vault.log.info('live releases picked up', { ...live });
+      }
       vault.every(interval, 'grant renewal', () => vault.releases!.renewer.runDue());
       vault.every(3_600_000, 'secret version cleanup', () => vault.secrets.destroyExpiredVersions());
     }

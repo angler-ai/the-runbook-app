@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { loadRedaction, redactValue } from '@runbook/runner-shared/redact';
+import { parseExact, stringifyExact } from '@runbook/runner-shared/exact-json';
 import { FUNCTION_LIMITS, FUNCTION_PROTOCOL, FUNCTION_RESOURCES, GKE_FUNCTION_RESOURCES, pinnedImage, sourceDigest,
   validProcessInput, validRuntime, wellFormedUtf8, type FunctionRuntime, type FunctionSandboxRequest } from '@runbook/runner-shared/contracts/function';
 import { fetchWithTrace, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
@@ -373,8 +374,11 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       }
       const timeout = () => new HttpError(408, 'sandbox.exec_timeout', 'function deadline elapsed');
       const startWall = Date.now();
-      const absolute = Math.min(fn.deadline_ms, startWall + Math.min(FUNCTION_LIMITS.timeoutMs,
-        claims.timeout_ms ?? FUNCTION_LIMITS.defaultTimeoutMs));
+      // The step's timeout is run time, counted from when the sandbox starts
+      // on a node. Waiting for a node is bounded by provisionMs instead. The
+      // core's signed deadline (fn.deadline_ms) caps both.
+      const runMs = Math.min(FUNCTION_LIMITS.timeoutMs, claims.timeout_ms ?? FUNCTION_LIMITS.defaultTimeoutMs);
+      const absolute = Math.min(fn.deadline_ms, startWall + FUNCTION_LIMITS.provisionMs + runMs);
       if (absolute <= startWall) throw timeout();
       const id = sandboxIdForClaim(claims);
       if (live.has(id) || creating.has(id)) throw new HttpError(409, 'sandbox.exists', 'sandbox already exists');
@@ -388,6 +392,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       let entry: RunningSandbox | undefined;
       let started: number | undefined;
       let resources: DockerSandbox['resources'];
+      const window = new AbortController();
+      let windowTimer: NodeJS.Timeout | undefined;
       try {
         const environment = await compute.functionEnvironment(capability);
         const { image, runtime } = environment;
@@ -396,10 +402,21 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
           runtime.profile !== pin.profile || runtime.release !== pin.release) throw unavailable();
         if (backend instanceof DockerSandboxBackend) await backend.requireLocalImage(image);
         const rates = await compute.rates(capability);
-        const runDeadline = Math.min(absolute, startWall + environment.timeout_s * 1000, startWall + rates.timeout_s * 1000);
-        const allowance = runDeadline - Date.now();
+        const runLimit = Math.min(runMs, environment.timeout_s * 1000, rates.timeout_s * 1000);
+        // The sandbox's own lifetime, also used for its activeDeadlineSeconds
+        // and compute hold; both count from the start on a node.
+        const allowance = Math.min(runLimit, fn.deadline_ms - Date.now());
         if (allowance <= 0) throw timeout();
-        const bounded = AbortSignal.any([signal, AbortSignal.timeout(allowance)]);
+        let runDeadline = Math.min(fn.deadline_ms, Date.now() + runLimit);
+        const provisioning = new HttpError(503, 'sandbox.provision_timeout', 'the function sandbox did not start in time');
+        windowTimer = setTimeout(() => window.abort(provisioning),
+          Math.max(0, Math.min(FUNCTION_LIMITS.provisionMs, fn.deadline_ms - Date.now()))).unref();
+        const startRun = (at: number) => {
+          runDeadline = Math.min(fn.deadline_ms, at + runLimit);
+          clearTimeout(windowTimer);
+          windowTimer = setTimeout(() => window.abort(timeout()), Math.max(0, runDeadline - Date.now())).unref();
+        };
+        const bounded = AbortSignal.any([signal, window.signal]);
         if (![0.5, 1].includes(environment.vcpu)) throw unavailable();
         const profile = options.kubernetes ? GKE_FUNCTION_RESOURCES : { ...FUNCTION_RESOURCES, vcpu: environment.vcpu };
         const reservation = await compute.reserve(capability, 'small', { ...rates, timeout_s: allowance / 1000 }, profile, true);
@@ -434,12 +451,17 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         const resourcesStarted = (admitted: NonNullable<DockerSandbox['resources']>, at: number) => {
           resources = admitted;
           started = Math.floor(performance.now()) - Math.max(0, Date.now() - at);
+          startRun(Math.min(at, Date.now()));
           if (admitted.vcpu > profile.vcpu || admitted.gib > profile.gib) throw unavailable();
         };
+        // Docker has no node to wait for: the run starts with the container.
+        if (!(backend instanceof KubernetesSandboxBackend)) startRun(Date.now());
         const sandbox = backend instanceof KubernetesSandboxBackend
           ? await backend.start(id, network, 'small', provision, allowance, claims, bounded, resourcesStarted, image, stage)
           : await backend.startFunction(id, network, image, stage, allowance, await provision(), bounded, profile);
         started ??= Math.floor(performance.now());
+        clearTimeout(windowTimer);
+        if (Date.now() >= runDeadline) throw timeout();
         const timer = setTimeout(() => {
           const current = live.get(id);
           if (current) void destroy(current).catch(() => undefined);
@@ -456,10 +478,16 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         else {
           if (network) await backend.destroy(id, network).catch(() => undefined);
           if (listenerRequested) await deleteListener(id, capability).catch(() => undefined);
-          if (hold) await hold.settle(started === undefined ? 0 : Math.floor(performance.now()) - started, resources).catch(() => undefined);
+          // A sandbox that never started frees its hold for the worker's retry.
+          if (hold) {
+            await (started === undefined ? hold.release()
+              : hold.settle(Math.floor(performance.now()) - started, resources)).catch(() => undefined);
+          }
         }
-        throw Date.now() >= absolute ? timeout() : error instanceof HttpError ? error : unavailable();
+        throw Date.now() >= absolute ? timeout() : window.signal.reason instanceof HttpError ? window.signal.reason
+          : error instanceof HttpError ? error : unavailable();
       } finally {
+        clearTimeout(windowTimer);
         creating.delete(id);
       }
     },
@@ -485,7 +513,13 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
           // Redact complete values to preserve JSON quoting and schema types.
           if (result.stdout) {
             try {
-              result.stdout = JSON.stringify(redactValue(JSON.parse(result.stdout), redact, 0, true));
+              // Exact parsing keeps integers past 2^53 unchanged.
+              const parsed = parseExact(result.stdout);
+              const clean = redactValue(parsed, redact, 0, true);
+              // The worker fails a step whose outputs were redacted, as it does
+              // for the gateway's redaction. A worker that predates the flag ignores it.
+              if (!isDeepStrictEqual(parsed, clean)) result.stdout_redacted = true;
+              result.stdout = stringifyExact(clean);
             } catch {
               result.stdout = '';
             }
@@ -500,7 +534,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       }
     },
   }];
-  return { routes, live, destroy, owns: (id: string, uid?: string) => {
+  return { routes, live, destroy, busy: () => live.size + creating.size, owns: (id: string, uid?: string) => {
     const entry = live.get(id);
     return entry ? uid === undefined || uid === entry.sandbox.containerId : creating.has(id);
   } };

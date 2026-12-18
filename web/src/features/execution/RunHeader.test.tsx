@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { LiveIndicator, stoppedBecause } from './RunHeader';
+import { LiveIndicator, needsAttentionBecause, stoppedBecause } from './RunHeader';
 
 describe('the live indicator', () => {
   it('says Reconnecting… (not Live) after the stream failed or stalled', () => {
@@ -21,5 +21,12 @@ describe('why a run stopped', () => {
     expect(stoppedBecause('something.new')).toBe('something.new');
     expect(stoppedBecause('cancelled')).toBeNull();
     expect(stoppedBecause(undefined)).toBeNull();
+  });
+});
+
+describe('why a step needs attention', () => {
+  it('names an unknown write outcome and an unclaimed step', () => {
+    expect(needsAttentionBecause('outcome_unknown')).toMatch(/check it, then resolve the step/);
+    expect(needsAttentionBecause('unclaimed')).toBe('no agent or runner has claimed it');
   });
 });

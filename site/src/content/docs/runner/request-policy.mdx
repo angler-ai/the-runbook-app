@@ -7,7 +7,7 @@ sidebar:
 
 import { Aside } from '@astrojs/starlight/components';
 
-Request policy v1 lets an administrator bind versioned HTTPS request rules
+A request policy lets an administrator bind versioned HTTPS request rules
 to a managed connection that a function or native agent uses. The gateway
 applies the policy before it mints credentials or forwards the request. A
 request outside the policy is denied. No code in the sandbox can widen it.
@@ -26,8 +26,8 @@ Each rule names one allowed call:
 | --- | --- |
 | Method and path | One HTTP method and an anchored path. Path parameters use `{name}` segments |
 | Effect | `read`, `write`, or `destructive`. The gateway rejects a write on a read connection |
-| Typed parameters | Caller fields with a declared type. String takes a `max_length` from 1 to 65,536 UTF-8 bytes. Integer takes min and max. Boolean takes no extra keys |
-| Query and body template | A closed JSON template. `{"$parameter":"name"}` inserts one typed scalar. Trusted defaults are inserted by the gateway |
+| Typed parameters | Caller fields with a declared type. String takes a `max_length` from 1 to 65,536 UTF-8 bytes. Integer takes min and max. Boolean takes no extra keys. Version 2 adds string enums and bounded arrays |
+| Query and body template | A closed JSON template. `{"$parameter":"name"}` inserts one typed value. Trusted defaults are inserted by the gateway |
 | Numeric ceilings | JSON pointers to fields the provider honors, with nonnegative integer caps, including decimal Int64 strings |
 | Observed references | Response fields saved as named references for later calls on the same connection in the same attempt |
 
@@ -46,6 +46,79 @@ in the outgoing body. The gateway emits the fixed query with the cap
 serialized as an Int64 string. Caller-supplied execution options and
 arbitrary query text are refused. Result polling can use only job references
 the gateway observed on the same claim, project, and location.
+
+## Version 2
+
+Set `"version": 2` to use bounded arrays, enums, iteration and receipt
+rules. Version 1 is frozen: a v1 policy keeps its meaning and fingerprint,
+and a v1 body that contains `$each` or `$item` keys treats them as literal
+JSON. [Presets](/runner/request-policy-presets/) are v2 policies.
+
+| Field | What it adds |
+| --- | --- |
+| String `enum` | `{"type": "string", "max_length": 16, "enum": ["STRING", "INT64"]}` accepts only the listed values, at most 64 |
+| Array parameter | `{"type": "array", "max_items": 20, "min_items": 0, "items": ...}` with at most 100 items. Items are one scalar type, or `{"type": "object", "properties": {...}}` with 1 to 16 scalar properties. An item object must carry exactly its declared properties |
+| `{"$each": "name", "as": template}` | Renders the template once for each item of an object array. `{"$item": "property"}` inside it inserts that item's property. As an element of a JSON array, the results are spliced in place, so fixed elements can come before or after |
+| `{"$each": "name", "by": "property", "as": {...}}` | Picks the template per item by an enum property, with one template for each enum value |
+| `receipt` | On a write or destructive route, how the platform reads the provider reference from the response. See [Receipt rules](#receipt-rules) |
+
+Arrays are body parameters only. Path segments, query values and observed
+references stay scalar. `{"$parameter": "name"}` can insert a whole array
+as validated. A `$each` template cannot iterate again.
+
+For example, this body lets the caller send up to 16 BigQuery named
+parameters with a closed type list, instead of fixed `name_1`, `value_1`
+slots:
+
+```json
+"queryParameters": { "$each": "query_parameters", "as": {
+  "name": { "$item": "name" },
+  "parameterType": { "type": { "$item": "type" } },
+  "parameterValue": { "value": { "$item": "value" } }
+} }
+```
+
+### Receipt rules
+
+A receipt rule tells the gateway where the provider's reference is in a
+write's response, so a keyed function step records its receipt without
+code:
+
+```json
+"receipt": {
+  "provider_ref": ["/channel", "/ts"],
+  "require": { "/ok": true },
+  "affected_rows": "/numDmlAffectedRows"
+}
+```
+
+- `provider_ref` lists one to four JSON pointers. Each must point at a
+  non-empty string or an integer. The values are joined with `:`, and the
+  result must be a valid provider reference of at most 512 bytes.
+- `require` (optional) lists up to eight pointers whose values must equal
+  the given scalar, for providers such as Slack that answer HTTP 200 with
+  `ok: false` on failure.
+- `affected_rows` (optional) points at a count of changed rows or items,
+  as an integer or a decimal Int64 string.
+
+The gateway applies the rule only to a 2xx JSON response, after it redacts
+the response. When the rule matches, the gateway confirms the receipt
+before it returns the response, and the SDK response carries
+`receipt: {"confirmed": true, "provider_ref": ..., "affected_rows": ...}`.
+When confirmation fails, `confirmed` is false and the SDK confirms the same
+reference itself. When the response does not match, the response carries
+`receipt: {"confirmed": false}` with no reference: the write's outcome is
+unknown and waits for an operator. Native agents still record their own
+receipts.
+
+<Aside type="caution" title="Updating runners">
+Runners older than the release that added version 2 refuse a v2 policy.
+Their heartbeat then stops publishing function connections for the whole
+runner group until the policy is removed. Bind v2 policies after every
+runner in the group is updated, and remove them before you roll a runner
+back. From that release on, a runner that meets a policy it cannot read
+leaves out only that connection.
+</Aside>
 
 ## What stays denied
 
@@ -80,12 +153,15 @@ an exact normalized HTTPS host on port 443, verified upstream TLS, and no
 redirects. Response limits apply as well as request limits. Function steps
 keep their attempt caps: 32 upstream requests, 256 KiB per request, 1 MiB
 per response, 4 MiB per attempt, and 15 seconds per call within the step
-deadline. The per-request limit applies to the whole encoded body, including
+deadline. A runner's policy or group can change all of these except the
+per-request size (see [Function limits](/runner/limits/#function-limits)). The per-request limit applies to the whole encoded body, including
 JSON escaping and template fields. The policy JSON itself is capped at
 128 KiB. See [Function step limits](/language/functions/#limits).
 
 ## Next
 
+- [Request policy presets](/runner/request-policy-presets/) cover BigQuery,
+  Slack and GitHub.
 - [Google identity](/runner/google-identity/) covers token minting and the
   operator allowlist.
 - [Credentials](/runner/credentials/) covers connection labels, sharing,

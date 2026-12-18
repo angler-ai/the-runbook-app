@@ -29,6 +29,8 @@ pub use scopes::trigger_env;
 
 mod semantic;
 
+mod warnings;
+
 mod wire;
 
 mod bindings;

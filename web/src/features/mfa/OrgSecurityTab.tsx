@@ -13,6 +13,7 @@ import {
   type OrgSecurityPolicy,
   type PolicyPreview,
   type RequireMfa,
+  type SlackDecisions,
 } from './hooks';
 import { securityCodeMessage } from './messages';
 
@@ -24,6 +25,25 @@ const REQUIRE_OPTIONS: { value: RequireMfa; label: string; description: string }
     description: 'Owners and admins must use a second factor to sign in.',
   },
   { value: 'everyone', label: 'Everyone', description: 'Every member must use a second factor.' },
+];
+
+const SLACK_OPTIONS: { value: SlackDecisions; label: string; description: string }[] = [
+  {
+    value: 'none',
+    label: 'Never',
+    description: 'Approvals are decided only in The Runbook. Slack messages link to the run.',
+  },
+  {
+    value: 'non_destructive',
+    label: 'Except destructive approvals',
+    description: 'Slack buttons decide ordinary approvals; destructive ones are decided on the web.',
+  },
+  {
+    value: 'all',
+    label: 'All approvals',
+    description:
+      'Slack buttons decide every approval. A destructive one still goes to the web for anyone who would need a second-factor check there: this policy requires one of them, or they set one up.',
+  },
 ];
 
 export function orgSecurityError(error: unknown): string {
@@ -73,7 +93,8 @@ function PolicyForm({ orgId, initial }: { orgId: string; initial: OrgSecurityPol
     policy.require_mfa !== initial.require_mfa ||
     policy.allow_passkeys !== initial.allow_passkeys ||
     policy.allow_authenticator !== initial.allow_authenticator ||
-    minutes !== initial.fresh_minutes;
+    minutes !== initial.fresh_minutes ||
+    policy.slack_decisions !== initial.slack_decisions;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -195,6 +216,46 @@ function PolicyForm({ orgId, initial }: { orgId: string; initial: OrgSecurityPol
           </p>
         ) : null}
       </fieldset>
+
+      {initial.slack_decisions !== undefined ? (
+        <fieldset className="grid gap-2">
+          <legend className="mb-1 text-sm font-semibold text-fg">Deciding approvals in Slack</legend>
+          {SLACK_OPTIONS.map((option) => (
+            <div
+              key={option.value}
+              className="flex items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent"
+            >
+              <input
+                type="radio"
+                id={`${id}-slack-${option.value}`}
+                name={`${id}-slack`}
+                value={option.value}
+                checked={policy.slack_decisions === option.value}
+                onChange={() => setPolicy({ ...policy, slack_decisions: option.value })}
+                aria-describedby={`${id}-slack-${option.value}-description`}
+                className="mt-1 size-4 accent-[var(--color-accent)]"
+              />
+              <div className="grid gap-0.5">
+                <label
+                  htmlFor={`${id}-slack-${option.value}`}
+                  className="cursor-pointer text-sm font-medium text-fg"
+                >
+                  {option.label}
+                </label>
+                <span
+                  id={`${id}-slack-${option.value}-description`}
+                  className="text-xs text-fg-muted"
+                >
+                  {option.description}
+                </span>
+              </div>
+            </div>
+          ))}
+          <p className="text-xs text-fg-muted">
+            Each vote records where it was cast (web, Slack, OAuth app or token).
+          </p>
+        </fieldset>
+      ) : null}
 
       <div className="grid max-w-xs gap-1.5">
         <Label htmlFor={`${id}-minutes`}>Fresh check window (minutes)</Label>

@@ -8,6 +8,7 @@ import type pg from 'pg';
 import type { RunnerEntry } from '@runbook/runner-shared/config';
 import { RUNNER_VERSION } from '@runbook/runner-shared/version';
 import { RunnerStates, sendInstallationHeartbeat } from '../src/installation-heartbeat.ts';
+import { functionBindingsForProject } from '../src/resources/gateway.ts';
 
 const NATIVE: RunnerEntry = { id: 'runner_test', group_id: 'rg_native', kind: 'native', worker_url: 'http://worker', capacity: 2 };
 const ANTHROPIC: RunnerEntry = { id: 'rn_anthropic', group_id: 'rg_anthropic', kind: 'anthropic', capacity: 20 };
@@ -269,4 +270,13 @@ it('withdraws disabled invocation support even while the sandbox probe fails', a
   } finally {
     worker.close();
   }
+});
+
+it('leaves out only a connection whose request policy this release cannot read', async () => {
+  const policy = { version: 1, max_requests: 1, routes: [{ id: 'lookup', method: 'GET', path: '/lookup', effect: 'read' }] };
+  const row = (name: string, request_policy: unknown) => ({ id: name, name, label: 'read', fingerprint: 'a'.repeat(64),
+    binding: { hosts: ['example.test'], request_policy } });
+  const query = vi.fn().mockResolvedValue({ rows: [row('readable', policy), row('newer', { ...policy, version: 99 })] });
+  const bindings = await functionBindingsForProject({ query } as unknown as pg.Pool, 'org', 'rg_native', 'p', false, true);
+  expect(Object.keys(bindings)).toEqual(['readable']);
 });

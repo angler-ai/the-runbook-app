@@ -615,6 +615,15 @@ fn projection_base(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Value {
             ]),
         ),
     ]);
+    // Projected only when set, so existing hashes don't change.
+    if !ir.optional_outputs.is_empty() {
+        projection["optional_outputs"] = Value::Array(
+            ir.optional_outputs
+                .iter()
+                .map(|name| string(name))
+                .collect(),
+        );
+    }
     if !ir.functions.is_empty() {
         projection["functions"] = map(&ir.functions, |path| {
             string(crate::functions::function_path(path).map_or(path.as_str(), |(path, _, _)| path))

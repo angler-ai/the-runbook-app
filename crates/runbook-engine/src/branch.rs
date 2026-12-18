@@ -17,7 +17,7 @@ pub(crate) fn condition(
     Ok(Condition {
         passes: value
             .as_bool()
-            .ok_or(EngineError::new("expression.type_error"))?,
+            .ok_or_else(|| crate::data::at_path(EngineError::new("expression.type_error"), path))?,
         reads,
     })
 }

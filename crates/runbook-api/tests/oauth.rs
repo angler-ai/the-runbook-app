@@ -689,7 +689,27 @@ fn enabling_security_policy_requires_an_allowed_fresh_factor_and_limits_partial_
     owner.mfa_method = Some(MfaMethod::Passkey);
     let enabled = call(&owner, "PUT", &settings, policy.clone());
     assert_eq!(enabled.status, 200, "{enabled:?}");
-    assert_eq!(enabled.body, policy);
+    let mut saved = policy.clone();
+    saved["slack_decisions"] = json!("non_destructive");
+    assert_eq!(enabled.body, saved);
+    // Slack decisions are part of the policy; a client that
+    // omits them leaves them as they were.
+    let mut slack_all = policy.clone();
+    slack_all["slack_decisions"] = json!("all");
+    assert_eq!(
+        call(&owner, "PUT", &settings, slack_all).body["slack_decisions"],
+        "all"
+    );
+    assert_eq!(
+        call(&owner, "PUT", &settings, policy.clone()).body["slack_decisions"],
+        "all"
+    );
+    let mut unknown = policy.clone();
+    unknown["slack_decisions"] = json!("sometimes");
+    assert_eq!(
+        call(&owner, "PUT", &settings, unknown).body["code"],
+        "request.invalid"
+    );
 
     let denied = call(&viewer, "GET", "/v1/orgs", Value::Null);
     assert_eq!(denied.body["code"], "auth.mfa_required");

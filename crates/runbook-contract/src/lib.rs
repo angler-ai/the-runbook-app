@@ -44,10 +44,12 @@ pub fn openapi() -> Value {
     register!(requests; Jwks, RunnerBootstrapRequest, RunnerBootstrapView, RunnerRegisterRequest,
         RunnerRegisteredView, RunnerJoinTokenView, RunnerJoinRequest, RunnerJoinedView, RunnerHeartbeatRequest,
         RunnerStatusView, RunnerGroupRegistryView, RunnerGroupProjectsRequest, RunnerGroupProjectsApprovalRequest, RunnerVaultIdentityRequest, AgentDirectoryEntry, RunnerWaitingRequest,
-        RunnerEventRequest, RunnerDecideRequest, RunnerAbstainRequest, ApprovalAgentNote, ReadyStepPage, RunnerMemoryProposal, RunnerSkillPin, GrantRequest, GrantView, GrantRevokedRequest);
+        RunnerEventRequest, RunnerCostAdjustmentRequest, RunnerDecideRequest, RunnerAbstainRequest, ApprovalAgentNote, ReadyStepPage, RunnerMemoryProposal, RunnerSkillPin, GrantRequest, GrantView, GrantRevokedRequest);
     register!(requests; CreateTokenRequest, TokenView, TokenSecretView, TokenPage);
     register!(requests; CreateWebhookRequest, UpdateWebhookRequest, WebhookView, WebhookSecretView,
         WebhookPage, DeliveryView, DeliveryPage, UndeliveredNotification);
+    register!(requests; TriggerPolicyView, UpdateTriggerPolicyRequest, WebhookTriggerPage,
+        TriggerSigningSecretView);
     register!(requests; FunctionWebhookReviewRequest, ConfirmFunctionWebhookReviewRequest,
         StopFunctionWebhookRequest, WebhookTargetView, WebhookTargetPage, FunctionWebhookReviewView,
         WebhookTargetDeliveryView, WebhookTargetDeliveryPage, FunctionInvocationView, FunctionInvocationPage,
@@ -731,6 +733,7 @@ pub fn openapi() -> Value {
     actors::register(&mut paths);
     credentials::register(&mut paths);
     webhooks::register(&mut paths);
+    webhooks::register_triggers(&mut paths);
     tokens::register(&mut paths);
     post_pilot::register(&mut paths);
     archives::register(&mut paths);

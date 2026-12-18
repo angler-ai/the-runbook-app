@@ -260,6 +260,13 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
                 "function.publish_forbidden"
             ]);
         }
+        if route.path.ends_with("/approve") {
+            // The project requires an independent reviewer.
+            responses["403"]["x-error-codes"]
+                .as_array_mut()
+                .expect("decision routes list 403 codes")
+                .push(json!("publish.independent_review_required"));
+        }
         let typed = |name: &str, description: &str| {
             json!({
                 "description":description,
@@ -338,7 +345,8 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             ("PUT", _) if policy => Some(object(
                 &["agent_publish"],
                 json!({
-                    "agent_publish":{"$ref":"#/components/schemas/AgentPublish"}
+                    "agent_publish":{"$ref":"#/components/schemas/AgentPublish"},
+                    "independent_review":{"type":"boolean","description":"A proposal that isn't non-widening needs an approver other than its proposer, the proposing agent's sponsor, and the proposing token's creator and owner. Omitted: unchanged."}
                 }),
             )),
             ("POST", path) if decision => Some(object(
@@ -426,6 +434,7 @@ fn publish_schemas(schemas: &mut Map<String, Value>) {
         ("PublishReachReason".into(), object(json!({"code":string,"path":string,"before":optional,"after":optional}))),
         ("ProjectPublishPolicy".into(), object(json!({
             "agent_publish":reference("AgentPublish"),"revision":integer,"changed_by":optional,"changed_at_ms":optional_int,
+            "independent_review":{"type":"boolean"},
         }))),
         ("PublishReviewStep".into(), object(json!({
             "node":string,"source_digest":optional,

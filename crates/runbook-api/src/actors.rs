@@ -27,6 +27,8 @@ pub struct ActorInvocation {
     pub replay: Option<ActorReplay>,
     pub request: ActorRequest,
     pub new_id: String,
+    /// How the caller signed in; a person's vote records it.
+    pub auth_method: VoteAuthMethod,
 }
 pub trait ActorBackend {
     fn step_run_execution(
@@ -85,7 +87,19 @@ pub(crate) fn parse_step_run_id(parameter: &str) -> Option<StepRunId> {
 
 impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D, C, B> {
     pub async fn handle(&self, r: Request) -> Response {
-        match self.dispatch(&r).await {
+        self.handle_via(r, None).await
+    }
+    /// `via` names how the person reached the API when their credential
+    /// doesn't say (a Slack button casts its vote with a short-lived token).
+    pub async fn handle_via(&self, r: Request, via: Option<VoteAuthMethod>) -> Response {
+        let auth_method = via.unwrap_or(match &r.credential {
+            Some(crate::Credential::Session(session)) if session.scopes.is_some() => {
+                VoteAuthMethod::Oauth
+            }
+            Some(crate::Credential::Session(_)) => VoteAuthMethod::Web,
+            _ => VoteAuthMethod::Token,
+        });
+        match self.dispatch(&r, auth_method).await {
             Ok(value) => Response::json(200, value, &r.request_id),
             Err(e) => {
                 let mut out = Response::error(e.status, e.code, &r.request_id);
@@ -98,7 +112,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
             }
         }
     }
-    async fn dispatch(&self, r: &Request) -> Result<Value, ApiError> {
+    async fn dispatch(&self, r: &Request, auth_method: VoteAuthMethod) -> Result<Value, ApiError> {
         let err = ApiError::new;
         let (method, op, params) = served_routes()
             .find_map(|(method, path, op)| {
@@ -253,6 +267,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
                 replay,
                 request,
                 new_id: r.new_id.clone(),
+                auth_method,
             })
             .await
     }

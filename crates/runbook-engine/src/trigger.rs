@@ -58,10 +58,11 @@ pub fn webhook_start(
                     errors
                         .into_iter()
                         .map(|d| FieldError {
-                            path: if d.path.is_empty() {
-                                "payload".into()
+                            // Data paths are `name`, `a.b` or `[0]`.
+                            path: if d.path.is_empty() || d.path.starts_with('[') {
+                                format!("payload{}", d.path)
                             } else {
-                                format!("payload{}", d.path.replace('/', "."))
+                                format!("payload.{}", d.path)
                             },
                             code: d.code,
                             message: d.message.unwrap_or_default(),

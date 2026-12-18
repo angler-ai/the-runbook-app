@@ -86,7 +86,12 @@ pub(crate) fn failure_action_for(
             .at_ms
             .checked_add(delay)
             .ok_or(EngineError::new("retry.deadline_overflow"))?;
-        if task.function.is_none() || step.deadline_at_ms.is_none_or(|deadline| at < deadline) {
+        // Before version 9 a function's attempts shared one deadline, so the
+        // backoff had to end inside it. Each attempt now gets its own.
+        if task.function.is_none()
+            || state.engine_version >= crate::version::FUNCTION_ATTEMPT_DEADLINE
+            || step.deadline_at_ms.is_none_or(|deadline| at < deadline)
+        {
             return Ok(FailureAction::RetryAt(at));
         }
     }
@@ -133,7 +138,10 @@ pub(crate) fn ready_next(step: &mut StepState) -> Result<(), EngineError> {
 }
 /// Re-arm the task deadline for a new attempt or a handoff: each attempt
 /// gets the task's full `timeout` from when it becomes ready again (F4).
-/// Runs recorded before engine version 2 keep the original deadline.
+/// Runs recorded before engine version 2 keep the original deadline, and
+/// function steps in runs recorded before version 9 keep theirs too. From
+/// version 9 a function attempt's deadline includes the provisioning
+/// allowance (see [`crate::deadline::task_deadline`]).
 pub(crate) fn rearm(
     state: &mut ExecutionState,
     index: usize,
@@ -144,21 +152,15 @@ pub(crate) fn rearm(
     {
         return Ok(());
     }
-    if state
-        .node(&state.steps[index].step_id)
-        .is_some_and(|node| matches!(&node.kind, NodeKind::Task(task) if task.function.is_some()))
+    if state.engine_version < crate::version::FUNCTION_ATTEMPT_DEADLINE
+        && state.node(&state.steps[index].step_id).is_some_and(
+            |node| matches!(&node.kind, NodeKind::Task(task) if task.function.is_some()),
+        )
     {
         return Ok(());
     }
-    let timeout = state
-        .node(&state.steps[index].step_id)
-        .and_then(|node| match node.kind {
-            NodeKind::Task(_) => node.timeout.as_ref().map(|d| d.millis),
-            _ => None,
-        });
-    state.steps[index].deadline_at_ms = timeout
-        .map(|millis| crate::deadline::add(at_ms, millis))
-        .transpose()?;
+    state.steps[index].deadline_at_ms =
+        crate::deadline::task_deadline(state, &state.steps[index].step_id, at_ms)?;
     Ok(())
 }
 /// Enter recovery after a failed attempt when retry or handoff applies.

@@ -149,3 +149,31 @@ run "disable_control_plane_priority" {
     error_message = "Opting out must remove both the class and all references."
   }
 }
+
+run "drain_grace_default_and_termination_margin" {
+  command = plan
+
+  plan_options {
+    target = [kubernetes_manifest.runner]
+  }
+
+  variables {
+    runner_function_images = jsonencode([var.current])
+  }
+
+  assert {
+    condition = alltrue([for role in ["worker", "sandbox-ctl", "gateway"] :
+      [for e in kubernetes_manifest.runner[role].manifest.spec.template.spec.containers[0].env : e.value if e.name == "RUNNER_DRAIN_GRACE_SECONDS"] == ["60"] &&
+      kubernetes_manifest.runner[role].manifest.spec.template.spec.terminationGracePeriodSeconds == 150
+    ])
+    error_message = "The draining roles default to a 60 second drain and a 150 second termination grace."
+  }
+
+  assert {
+    condition = alltrue([for role in ["api", "vault"] :
+      length([for e in kubernetes_manifest.runner[role].manifest.spec.template.spec.containers[0].env : e if e.name == "RUNNER_DRAIN_GRACE_SECONDS"]) == 0 &&
+      !can(kubernetes_manifest.runner[role].manifest.spec.template.spec.terminationGracePeriodSeconds)
+    ])
+    error_message = "Only the worker, sandbox controller and gateway drain."
+  }
+}

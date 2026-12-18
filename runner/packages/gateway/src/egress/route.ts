@@ -265,6 +265,8 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
     routes,
     exchanges: (id: string) => listeners.get(id)?.listener.exchanges,
     hasSandbox: (id: string) => listeners.has(id),
+    /** Sandbox listeners open or being opened; a shutdown drain waits for zero. */
+    active: () => listeners.size + creating.size,
     close() {
       closing = true;
       for (const { listener } of listeners.values()) listener.close();

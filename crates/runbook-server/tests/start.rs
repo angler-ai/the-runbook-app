@@ -112,8 +112,10 @@ impl Fixture {
         Self::with_database(db.config().clone().with_step_cap(Some(cap))).await
     }
     async fn with_database(database: runbook_store_postgres::DatabaseConfig) -> Self {
-        let config =
+        let mut config =
             ServerConfig::new(database, "https://runbooks.example", "127.0.0.1:0").unwrap();
+        // Trigger signing secrets are sealed with the webhook key.
+        config.webhooks.secret_key = Some([5; 32]);
         let issued = runbook_server::bootstrap::run(&config, &Default::default())
             .await
             .unwrap();
@@ -2088,6 +2090,10 @@ spec:
         when: "${{ payload.status == 'success' }}"
         inputs: {service: "${{ payload.repository.name }}"}
         dedupe: "${{ payload.deployment.id }}"
+      - id: on_alert
+        payload:
+          service: {type: string, required: true}
+        inputs: {service: "${{ payload.service }}"}
   steps: [{id: check, title: Check}]
 "#;
         let rb = f.create("deploy-check").await;
@@ -2164,24 +2170,148 @@ spec:
             .await
             .unwrap();
         assert_eq!(anonymous.status().as_u16(), 401);
-        // A sender that can't set headers puts the token in the URL.
-        let by_query = f
+        // A token in the URL only once the project allows it
+        // (new projects don't).
+        let by_query = async || {
+            f.app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("{path}?token={}", f.token))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"status": "success", "repository": {"name": "web"}, "deployment": {"id": 9}})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        assert_eq!(by_query().await, 403);
+        let policy_path = format!("/v1/projects/{}/trigger-policy", f.project);
+        let allowed = call(&f.app, &f.token, "PUT", &policy_path, json!({"url_tokens": true}), None, None).await;
+        assert_eq!(allowed.status, 200, "{}", allowed.body);
+        assert_eq!(by_query().await, 201);
+        let policy = call(&f.app, &f.token, "GET", &policy_path, Value::Null, None, None).await;
+        assert!(policy.body["url_token_used_at_ms"].is_i64(), "{}", policy.body);
+
+        // A signed call: no token, the trigger's signing secret instead.
+        let issued = call(
+            &f.app,
+            &f.token,
+            "POST",
+            &format!("/v1/projects/{}/runbooks/deploy-check/triggers/on_deploy/signing-secret", f.project),
+            Value::Null,
+            Some("sign-1"),
+            None,
+        )
+        .await;
+        assert_eq!(issued.status, 200, "{}", issued.body);
+        let secret = issued.body["secret"].as_str().unwrap().to_owned();
+        assert_eq!(
+            issued.body["trigger"]["path"],
+            format!("/v1/projects/{}/runbooks/{rb}/triggers/on_deploy", f.project)
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let body = json!({"status": "success", "repository": {"name": "signed"}, "deployment": {"id": 10}}).to_string();
+        let signature = runbook_core::webhooks::signature_header(&[secret.as_str()], now as i64, body.as_bytes());
+        let send = async |signature: &str| {
+            let response = f
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(issued.body["trigger"]["path"].as_str().unwrap())
+                        .header("content-type", "application/json")
+                        .header("runbook-timestamp", now.to_string())
+                        .header("runbook-signature", signature)
+                        .body(Body::from(body.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        };
+        let (status, reply) = send(&signature).await;
+        assert_eq!(status, 201, "{reply}");
+        assert_eq!(reply["execution"]["created_by"], "webhook:on_deploy");
+        let (status, reply) = send("v1=00").await;
+        assert_eq!((status, reply["code"].as_str()), (401, Some("trigger.invalid_signature")));
+
+        // A trigger without `dedupe`: a signed replay carrying a different
+        // (unsigned) Idempotency-Key gets the first run back.
+        let alert = call(
+            &f.app,
+            &f.token,
+            "POST",
+            &format!("/v1/projects/{}/runbooks/deploy-check/triggers/on_alert/signing-secret", f.project),
+            Value::Null,
+            Some("sign-alert"),
+            None,
+        )
+        .await;
+        assert_eq!(alert.status, 200, "{}", alert.body);
+        let alert_secret = alert.body["secret"].as_str().unwrap().to_owned();
+        let alert_body = json!({"service": "pager"}).to_string();
+        let alert_signature =
+            runbook_core::webhooks::signature_header(&[alert_secret.as_str()], now as i64, alert_body.as_bytes());
+        let send_alert = async |key: &str| {
+            let response = f
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(alert.body["trigger"]["path"].as_str().unwrap())
+                        .header("content-type", "application/json")
+                        .header("runbook-timestamp", now.to_string())
+                        .header("runbook-signature", alert_signature.as_str())
+                        .header("idempotency-key", key)
+                        .body(Body::from(alert_body.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        };
+        let (status, first_alert) = send_alert("alert-1").await;
+        assert_eq!(status, 201, "{first_alert}");
+        for key in ["alert-2", "alert-3"] {
+            let (status, replay) = send_alert(key).await;
+            assert_eq!(status, 200, "{replay}");
+            assert_eq!(replay["duplicate"], true, "{replay}");
+            assert_eq!(replay["execution"]["id"], first_alert["execution"]["id"]);
+        }
+        // Without a valid signature, an unknown trigger looks like a bad
+        // signature, not a 404.
+        let unknown_signed = f
             .app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("{path}?token={}", f.token))
+                    .uri(alert.body["trigger"]["path"].as_str().unwrap().replace("on_alert", "nope"))
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({"status": "success", "repository": {"name": "web"}, "deployment": {"id": 9}})
-                            .to_string(),
-                    ))
+                    .header("runbook-timestamp", now.to_string())
+                    .header("runbook-signature", alert_signature.as_str())
+                    .body(Body::from(alert_body.clone()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(by_query.status().as_u16(), 201);
+        assert_eq!(unknown_signed.status().as_u16(), 401);
 
         // The schedule: one run for this minute, however many passes.
         let mut drainer = runbook_server::drain::Drainer::new(f.config.clone(), Default::default());

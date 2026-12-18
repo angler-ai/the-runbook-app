@@ -3,7 +3,7 @@
 use crate::DataSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +35,11 @@ pub struct NormalizedRunbook {
         deserialize_with = "crate::schema::storage::deserialize_map"
     )]
     pub outputs: BTreeMap<String, Value>,
+    /// Outputs declared `required: false`: a missing value they read is
+    /// null instead of failing a succeeded run. Left out of the stored form
+    /// when empty, so existing snapshots keep their bytes and hash.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub optional_outputs: BTreeSet<String>,
     pub report: Option<String>,
     /// LANG9b: what starts this runbook on its own (schedules and webhooks).
     /// Left out of the stored form when there are none.

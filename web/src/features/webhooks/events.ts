@@ -24,6 +24,7 @@ export const EVENT_GROUPS: EventGroup[] = [
       { kind: 'step.completed', label: 'Step completed' },
       { kind: 'step.reminder', label: 'Step reminder' },
       { kind: 'step.overdue', label: 'Step overdue' },
+      { kind: 'step.needs_attention', label: 'Step needs attention' },
       { kind: 'step.escalated', label: 'Step escalated' },
     ],
   },

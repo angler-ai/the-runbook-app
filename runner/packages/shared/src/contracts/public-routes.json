@@ -502,6 +502,13 @@
     },
     {
       "method": "GET",
+      "path": "/runner/v1/setup-progress",
+      "scope": "runner:read",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization"
+    },
+    {
+      "method": "GET",
       "path": "/runner/v1/transcripts/{step_run_id}",
       "scope": "runner:read",
       "sensitive": false,

@@ -56,6 +56,7 @@ pub fn emailable(kind: &str) -> bool {
             "step.blocked"
                 | "step.reminder"
                 | "step.overdue"
+                | "step.needs_attention"
                 | "step.escalated"
                 | "execution.completed"
         )
@@ -215,6 +216,23 @@ pub fn render(intent: &NotificationIntent, to: &str, facts: &EmailFacts) -> Opti
                 Some("The step has yet to open. Check the run for work that is holding it up.")
             } else {
                 Some("The step is open and still needs attention.")
+            },
+        ),
+        "step.needs_attention" => frame(
+            facts,
+            format!(
+                "{}Step needs attention: {step} in {run}",
+                place_prefix(facts)
+            ),
+            &if intent.reason.as_deref() == Some("outcome_unknown") {
+                format!("“{step}” in {run} sent a write whose outcome is unknown.")
+            } else {
+                format!("“{step}” in {run} is ready, and no agent or runner has claimed it.")
+            },
+            if intent.reason.as_deref() == Some("outcome_unknown") {
+                Some("Check whether the write happened, then resolve the step on the run page.")
+            } else {
+                Some("Check that its agent or runner is online and allowed to take the step.")
             },
         ),
         "step.escalated" => frame(

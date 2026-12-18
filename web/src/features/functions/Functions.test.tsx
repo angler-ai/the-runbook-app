@@ -286,6 +286,14 @@ test('distinguishes a vault refusal from a sandbox failure', () => {
   expect(screen.getByText(/Connection unavailable.*vault/)).toBeVisible();
   rerender(<TestResultDetails result={{ status: 'failed', failure: 'sandbox_unavailable' }} />);
   expect(screen.getByText(/Sandbox unavailable.*controller/)).toBeVisible();
+  rerender(<TestResultDetails result={{ status: 'failed', failure: 'vault_unavailable' }} />);
+  expect(screen.getByText(/Vault unavailable/)).toBeVisible();
+  rerender(<TestResultDetails result={{ status: 'failed', failure: 'artifact_unavailable' }} />);
+  expect(screen.getByText(/Function source unavailable/)).toBeVisible();
+  rerender(<TestResultDetails result={{ status: 'failed', failure: 'sandbox_lost' }} />);
+  expect(screen.getByText(/Sandbox lost/)).toBeVisible();
+  rerender(<TestResultDetails result={{ status: 'failed', failure: 'output_redacted' }} />);
+  expect(screen.getByText(/credential value/)).toBeVisible();
 });
 
 test('distinguishes a missing native group, offline worker and incompatible runner', () => {
@@ -828,4 +836,77 @@ test('lists the publication inbox and resumes approval on the same proposal afte
   } finally {
     unregister();
   }
+});
+
+test('separates source, code, privilege and policy changes and says why a review went stale', async () => {
+  const id = 'pp_stale';
+  const inbox = `*/v1/projects/${fixture.project.id}/publish-proposals`;
+  const binding = (privilege: string, rules: unknown) => ({
+    pin: { connection_id: 'cred_bq', fingerprint: 'f', privilege, permits_mutation: false },
+    rules,
+  });
+  const step = (connections: Record<string, unknown>) => ({
+    node: 'dedup',
+    source_digest: 'd1',
+    version: { function_id: 'fn_dedup', version: 1, digest: 'd1' },
+    connections,
+  });
+  const proposal = {
+    proposal_id: id,
+    runbook_slug: 'alert-investigator',
+    draft_revision: 5,
+    created_at: 1_700_000_000_000,
+    expires_at: 1_700_086_400_000,
+    proposer: { User: { user_id: fixture.fixtureUser.id, actor: 'agent' } },
+    classification: 'widening',
+    review_digest: 'reviewed-digest',
+    status: 'open',
+    review: {
+      classification: 'widening',
+      reasons: [
+        { code: 'function.environment_updated', path: '/spec/steps/0/run' },
+        { code: 'function.binding_added', path: '/spec/steps/0/connections/gcs' },
+        { code: 'function.binding_changed', path: '/spec/steps/0/connections/bigquery' },
+      ],
+      functions: [
+        {
+          before: step({ bigquery: binding('read', { routes: [] }), slack: binding('read', {}) }),
+          after: step({
+            bigquery: binding('read', { routes: [{ id: 'q' }] }),
+            slack: binding('write', {}),
+            gcs: binding('read', {}),
+          }),
+        },
+      ],
+      before_source: 'old',
+      after_source: 'new',
+    },
+  };
+  server.use(
+    http.get(`${inbox}/${id}`, () => HttpResponse.json(proposal)),
+    http.post(`${inbox}/${id}/approve`, () =>
+      HttpResponse.json(
+        { code: 'publish.proposal_stale', status: 409, reason_code: 'function.head_changed' },
+        { status: 409, headers: { 'content-type': 'application/problem+json' } },
+      ),
+    ),
+  );
+  open(`/p/operations/publish-proposals/${id}`);
+  expect(await screen.findByRole('heading', { name: 'Source changes' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Function changes' })).toBeVisible();
+  for (const [group, reason] of [
+    ['Code and runtime', /Built-in runtime image updated/],
+    ['Connection privileges', /Connection added/],
+    ['Connection policy', /Connection policy or effects changed/],
+  ] as const) {
+    const heading = screen.getByRole('heading', { name: group });
+    expect(within(heading.parentElement!).getByText(reason)).toBeVisible();
+  }
+  expect(screen.getByText('slack · Privilege read → write')).toBeVisible();
+  expect(screen.getByText('bigquery · Policy changed')).toBeVisible();
+  expect(screen.getByText('gcs · Added · read')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+  expect(
+    await screen.findByText(/A referenced function has a newer library version\./),
+  ).toBeVisible();
 });

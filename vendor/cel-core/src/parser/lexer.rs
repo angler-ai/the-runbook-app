@@ -178,6 +178,8 @@ pub enum Token {
     Not,
     #[token("?")]
     Question,
+    #[token("??")]
+    QuestionQuestion,
     #[token(":")]
     Colon,
 
@@ -230,6 +232,7 @@ impl std::fmt::Display for Token {
             Token::Or => write!(f, "||"),
             Token::Not => write!(f, "!"),
             Token::Question => write!(f, "?"),
+            Token::QuestionQuestion => write!(f, "??"),
             Token::Colon => write!(f, ":"),
             Token::LParen => write!(f, "("),
             Token::RParen => write!(f, ")"),

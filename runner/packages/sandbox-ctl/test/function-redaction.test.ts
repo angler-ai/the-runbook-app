@@ -36,7 +36,7 @@ it.each(['reaper', 'heartbeat'])('keeps a confirmed write registered for output 
   const gateway = sandboxRoute(config, verifier, store, '127.0.0.1');
   const redact = stepRedactionRoute(verifier, store, await loadRedaction(), undefined, Date.now, gateway.hasSandbox);
   const backend = { destroy: vi.fn(async () => {}), runFunction: async () => ({
-    exit_code: 0, stdout: JSON.stringify({ outputs: { result: secret } }), stderr: secret,
+    exit_code: 0, stdout: `{"outputs":{"result":${JSON.stringify(secret)},"id":1234567890123456789}}`, stderr: secret,
   }) };
   const service = sandboxService(backend as unknown as Parameters<typeof sandboxService>[0], config, verifier);
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -59,15 +59,17 @@ it.each(['reaper', 'heartbeat'])('keeps a confirmed write registered for output 
     const created = await gateway.routes[0]!.handle({ caller: 'sandbox-ctl', params: {}, body: { capability: 'original', sandbox_id: id } });
     const entry = { sandbox: { id, network: { id }, containerId: 'pod', listener: created.body as SandboxListenerResponse },
       claims, capability: 'original', started: 0, timer: setTimeout(() => {}, 60_000).unref(),
-      meter: { timeoutMs: 60_000, settle: async () => {} },
+      meter: { timeoutMs: 60_000, settle: async () => {}, release: async () => {} },
       function: { runtime, stdin: '{}', deadline, signal: AbortSignal.timeout(60_000) } };
     service.live.set(id, entry);
     const { body } = await call('/function', 'original');
     const { stdout, stderr } = body as { stdout: string; stderr: string };
+    // Redacting the listener secret rewrites stdout without rounding 64-bit integers.
+    expect(stdout).toContain('"id":1234567890123456789}');
     if (tick === 'heartbeat') await call('/renew', 'confirmed');
     await reapSandboxes(service.live.values(), liveGrant(config, verifier), service.destroy);
     await expect(clean(stderr)).resolves.toEqual({ body: { value: RELEASED_MARKER } });
-    await expect(clean(JSON.parse(stdout).outputs)).resolves.toEqual({ body: { value: { result: RELEASED_MARKER } } });
+    await expect(clean(JSON.parse(stdout).outputs)).resolves.toEqual({ body: { value: { result: RELEASED_MARKER, id: expect.any(Number) } } });
     await expect(clean(secret, 'other')).rejects.toMatchObject({ status: 403 });
     expect(backend.destroy).not.toHaveBeenCalled();
     await call('', 'confirmed');
@@ -108,4 +110,42 @@ it('lets a gateway renewal confirm a keyed write only as a read-only narrowing',
   expect(confirmsKeyedWrite(confirmed, keyed)).toBe(false);
   expect(confirmsKeyedWrite(keyed, gatewayClaim({ ...base, operation: { reference: 'other', provider_ref: 'id' } } as never))).toBe(false);
   expect(confirmsKeyedWrite(gatewayClaim(base as never), confirmed)).toBe(false);
+});
+
+it('reports that it redacted a credential pattern from a function\'s stdout', async () => {
+  const deadline = Date.now() + 60_000;
+  const claims = {
+    kind: 'capability', sub: 'step', runner_id: 'runner', group_id: 'group', project_id: 'project', claim_id: 'claim',
+    generation: 1, exp: Math.floor(deadline / 1000), step_deadline_ms: deadline,
+    function: { protocol_version: 1, project_id: 'project', claim_id: 'claim', generation: 1, deadline_ms: deadline,
+      purpose: { kind: 'published', version_id: 'version' }, code_digest: 'a'.repeat(64), execution: { group_id: 'group', connections: {} } },
+  } as unknown as GrantClaims;
+  const id = sandboxIdForClaim(claims);
+  let stdout = '';
+  const backend = { destroy: vi.fn(async () => {}), runFunction: async () => ({ exit_code: 0, stdout, stderr: '' }) };
+  const service = sandboxService(backend as unknown as Parameters<typeof sandboxService>[0], config, { verifyCapability: async () => claims });
+  const run = async (output: string) => {
+    stdout = output;
+    service.live.set(id, { sandbox: { id, network: { id }, containerId: 'pod',
+      listener: { proxy_url: 'http://10.0.0.1:20000/', listener_secret: 'transport-secret-fixture', ca_pem: '' } },
+    claims, capability: 'grant', started: 0, timer: setTimeout(() => {}, 60_000).unref(),
+    meter: { timeoutMs: 60_000, settle: async () => {}, release: async () => {} },
+    function: { runtime, stdin: '{}', deadline, signal: AbortSignal.timeout(60_000) } });
+    const route = service.routes.find((r) => r.path === '/internal/sandboxes/{id}/function')!;
+    const { body } = await route.handle({ caller: 'worker', params: { id }, body: {},
+      request: { method: route.method, headers: { 'x-runbook-capability': 'grant' } } });
+    return body as { stdout: string; stdout_redacted?: boolean };
+  };
+  try {
+    const token = 'ghp_' + 'FAKEfakeFAKEfakeFAKEfakeFAKEfake1234';
+    const redacted = await run(`{"outputs":{"token":${JSON.stringify(token)},"id":1234567890123456789}}`);
+    expect(redacted.stdout_redacted).toBe(true);
+    expect(redacted.stdout).not.toContain(token);
+    expect(redacted.stdout).toContain('"id":1234567890123456789}');
+    const clean = await run('{"outputs":{"count":2,"id":1234567890123456789}}');
+    expect(clean).not.toHaveProperty('stdout_redacted');
+    expect(clean.stdout).toBe('{"outputs":{"count":2,"id":1234567890123456789}}');
+  } finally {
+    for (const entry of service.live.values()) clearTimeout(entry.timer);
+  }
 });

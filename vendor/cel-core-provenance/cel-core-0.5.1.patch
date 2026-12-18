@@ -319,8 +319,27 @@
 +[[test]]
 +name = "bounded_observer"
 +path = "tests/bounded_observer.rs"
+--- a/src/checker/check.rs
++++ b/src/checker/check.rs
+@@ -1194,6 +1194,7 @@
+         BinaryOp::And => "_&&_",
+         BinaryOp::Or => "_||_",
+         BinaryOp::In => "@in",
++        BinaryOp::Coalesce => "_??_",
+     }
+ }
+ 
 --- a/src/eval/evaluator.rs
 +++ b/src/eval/evaluator.rs
+@@ -19,7 +19,7 @@
+     ValueMap,
+ };
+ use crate::checker::ReferenceInfo;
+-use crate::types::{ComprehensionData, Expr, SpannedExpr};
++use crate::types::{BinaryOp, ComprehensionData, Expr, SpannedExpr};
+ 
+ /// The CEL expression evaluator.
+ ///
 @@ -27,6 +27,10 @@
  /// function registry. Optionally supports proto message construction
  /// when configured with a proto type registry.
@@ -466,7 +485,17 @@
  
              // Collections
              Expr::List(elements) => self.eval_list(elements),
-@@ -192,7 +293,7 @@
+@@ -187,12 +288,17 @@
+ 
+             // Operations
+             Expr::Unary { op, expr } => self.eval_unary(*op, expr),
++            Expr::Binary {
++                op: BinaryOp::Coalesce,
++                left,
++                right,
++            } => self.eval_coalesce(left, right, expr.id),
+             Expr::Binary { op, left, right } => self.eval_binary(*op, left, right),
+             Expr::Ternary {
                  cond,
                  then_expr,
                  else_expr,
@@ -475,7 +504,7 @@
  
              // Access
              Expr::Member {
-@@ -201,10 +302,10 @@
+@@ -201,10 +307,10 @@
                  optional,
              } => self.eval_member(inner, field, *optional, expr),
              Expr::Index {
@@ -488,7 +517,27 @@
              Expr::Call { expr: callee, args } => self.eval_call(callee, args, expr),
              Expr::Struct { type_name, fields } => self.eval_struct(type_name, fields),
  
-@@ -388,12 +489,20 @@
+@@ -383,17 +489,40 @@
+         }
+     }
+ 
++    /// `left ?? right`: the left value unless it is null or an error (a
++    /// missing value, a field of a null record, an index past the end), in
++    /// which case the right value. Budget exhaustion is not absorbed: the
++    /// shared fuel stays exhausted and the caller reports it.
++    fn eval_coalesce(&self, left: &SpannedExpr, right: &SpannedExpr, expr_id: i64) -> Value {
++        let (selected, value) = match self.eval_expr(left) {
++            Value::Null | Value::Error(_) => (right, self.eval_expr(right)),
++            value => (left, value),
++        };
++        if !self.observe(|observer| observer.select_result(self.scope, expr_id, selected.id)) {
++            return Self::cancelled();
++        }
++        value
++    }
++
+     fn eval_ternary(
+         &self,
          cond: &SpannedExpr,
          then_expr: &SpannedExpr,
          else_expr: &SpannedExpr,
@@ -511,7 +560,7 @@
              Value::Error(_) => cond_val,
              _ => Value::error(EvalError::type_mismatch(
                  "bool",
-@@ -409,42 +518,54 @@
+@@ -409,42 +538,54 @@
          optional: bool,
          member_expr: &SpannedExpr,
      ) -> Value {
@@ -597,7 +646,7 @@
          }
  
          // Handle optional select
-@@ -464,6 +585,13 @@
+@@ -464,6 +605,13 @@
      }
  
      pub(super) fn access_field(&self, value: &Value, field: &str, optional: bool) -> Value {
@@ -611,7 +660,7 @@
          match value {
              Value::Map(map) => {
                  let key = MapKey::String(Arc::from(field));
-@@ -522,7 +650,13 @@
+@@ -522,7 +670,13 @@
          }
      }
  
@@ -626,7 +675,7 @@
          let value = self.eval_expr(expr);
          if value.is_error() {
              return value;
-@@ -531,6 +665,20 @@
+@@ -531,6 +685,20 @@
          let index_val = self.eval_expr(index);
          if index_val.is_error() {
              return index_val;
@@ -647,7 +696,7 @@
          }
  
          // Handle optional index
-@@ -550,6 +698,13 @@
+@@ -550,6 +718,13 @@
      }
  
      fn access_index(&self, value: &Value, index: &Value, optional: bool) -> Value {
@@ -661,7 +710,7 @@
          match value {
              Value::List(list) => {
                  let idx = match index {
-@@ -865,6 +1020,9 @@
+@@ -865,6 +1040,9 @@
      }
  
      fn call_function(&self, name: &str, args: &[Value], is_member: bool) -> Value {
@@ -671,7 +720,7 @@
          // Look up function
          let overloads = self.functions.find_overloads(name, args.len(), is_member);
  
-@@ -886,6 +1044,9 @@
+@@ -886,6 +1064,9 @@
          // In a typed system, we'd use type information to select the right overload
          // For now, try them all and return the first non-error result
          for overload in &overloads {
@@ -681,7 +730,7 @@
              let result = overload.call(args);
              if !result.is_error() {
                  return result;
-@@ -893,6 +1054,9 @@
+@@ -893,6 +1074,9 @@
          }
  
          // All overloads failed, return the error from the first one
@@ -691,7 +740,7 @@
          overloads[0].call(args)
      }
  
-@@ -903,6 +1067,14 @@
+@@ -903,6 +1087,14 @@
              return range_val;
          }
  
@@ -706,7 +755,7 @@
          // Initialize accumulator
          let mut accu = self.eval_expr(&comp.accu_init);
          if accu.is_error() {
-@@ -913,6 +1085,25 @@
+@@ -913,6 +1105,25 @@
          match &range_val {
              Value::List(list) => {
                  for (i, elem) in list.iter().enumerate() {
@@ -732,7 +781,7 @@
                      // Create nested activation with iteration variables
                      let mut iter_activation = HierarchicalActivation::new(self.activation)
                          .with_binding(&comp.accu_var, accu.clone());
-@@ -930,7 +1121,8 @@
+@@ -930,7 +1141,8 @@
                          iter_activation.insert(&comp.iter_var2, elem.clone());
                      }
  
@@ -742,7 +791,7 @@
  
                      // Check loop condition
                      let cond = iter_eval.eval_expr(&comp.loop_condition);
-@@ -948,10 +1140,19 @@
+@@ -948,10 +1160,19 @@
  
                      // Compute next accumulator value
                      accu = iter_eval.eval_expr(&comp.loop_step);
@@ -762,7 +811,7 @@
                      let mut iter_activation = HierarchicalActivation::new(self.activation)
                          .with_binding(&comp.accu_var, accu.clone());
  
-@@ -962,7 +1163,8 @@
+@@ -962,7 +1183,8 @@
                          iter_activation.insert(&comp.iter_var2, val.clone());
                      }
  
@@ -772,7 +821,7 @@
  
                      // Check loop condition
                      let cond = iter_eval.eval_expr(&comp.loop_condition);
-@@ -980,6 +1182,9 @@
+@@ -980,6 +1202,9 @@
  
                      // Compute next accumulator value
                      accu = iter_eval.eval_expr(&comp.loop_step);
@@ -782,7 +831,7 @@
                  }
              }
              _ => {
-@@ -993,7 +1198,11 @@
+@@ -993,7 +1218,11 @@
          // Compute final result
          let result_activation =
              HierarchicalActivation::new(self.activation).with_binding(&comp.accu_var, accu);
@@ -795,7 +844,7 @@
          result_eval.eval_expr(&comp.result)
      }
  
-@@ -1098,7 +1307,11 @@
+@@ -1098,7 +1327,11 @@
  
          let bind_activation =
              HierarchicalActivation::new(self.activation).with_binding(var_name, init_val);
@@ -808,6 +857,24 @@
          bind_eval.eval_expr(body)
      }
  }
+@@ -1180,6 +1413,17 @@
+         assert_eq!(eval_expr("false || true"), Value::Bool(true));
+         assert_eq!(eval_expr("false || false"), Value::Bool(false));
+         assert_eq!(eval_expr("!true"), Value::Bool(false));
++    }
++
++    #[test]
++    fn test_coalesce() {
++        assert_eq!(eval_expr("null ?? 1"), Value::Int(1));
++        assert_eq!(eval_expr("2 ?? 1"), Value::Int(2));
++        assert_eq!(eval_expr("[1][3] ?? 7"), Value::Int(7));
++        assert_eq!(eval_expr("missing ?? 'd'"), "d".into());
++        assert_eq!(eval_expr("missing ?? null ?? 3"), Value::Int(3));
++        assert_eq!(eval_expr("false ?? true"), Value::Bool(false));
++        assert!(eval_expr("missing ?? other").is_error());
+     }
+ 
+     #[test]
 --- /dev/null
 +++ b/src/eval/fuel.rs
 @@ -0,0 +1,86 @@
@@ -1116,6 +1183,14 @@
          }
  
          match op {
+@@ -82,6 +137,7 @@
+             BinaryOp::Ge => self.eval_ge(left_val, right_val),
+             BinaryOp::In => self.eval_in(left_val, right_val),
+             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
++            BinaryOp::Coalesce => unreachable!("evaluated before eval_binary"),
+         }
+     }
+ 
 --- a/src/eval/program.rs
 +++ b/src/eval/program.rs
 @@ -24,6 +24,15 @@
@@ -1609,7 +1684,24 @@
  #[logos(skip r"[ \t\n\r\f]+")]
  #[logos(skip r"//[^\n]*")]
  pub enum Token {
-@@ -216,29 +246,41 @@
+@@ -148,6 +178,8 @@
+     Not,
+     #[token("?")]
+     Question,
++    #[token("??")]
++    QuestionQuestion,
+     #[token(":")]
+     Colon,
+ 
+@@ -200,6 +232,7 @@
+             Token::Or => write!(f, "||"),
+             Token::Not => write!(f, "!"),
+             Token::Question => write!(f, "?"),
++            Token::QuestionQuestion => write!(f, "??"),
+             Token::Colon => write!(f, ":"),
+             Token::LParen => write!(f, "("),
+             Token::RParen => write!(f, ")"),
+@@ -216,29 +249,41 @@
  // === Lexer Callbacks for Numbers ===
  
  fn lex_decimal_int(lex: &mut logos::Lexer<Token>) -> Option<i64> {
@@ -1651,7 +1743,7 @@
      let s = lex.slice();
      s[1..s.len() - 1].to_string() // Strip backticks
  }
-@@ -246,14 +288,20 @@
+@@ -246,14 +291,20 @@
  // === Lexer Callbacks for Strings ===
  
  fn lex_double_string(lex: &mut logos::Lexer<Token>) -> Option<String> {
@@ -1672,7 +1764,7 @@
      let remainder = lex.remainder();
      let mut chars = remainder.chars().peekable();
      let mut result = std::string::String::new();
-@@ -268,19 +316,19 @@
+@@ -268,19 +319,19 @@
              let escape_char = chars.next()?;
              consumed += escape_char.len_utf8();
              match escape_char {
@@ -1705,7 +1797,7 @@
                  'x' | 'X' => {
                      // \xHH or \XHH - 2 hex digits
                      let h1 = chars.next()?;
-@@ -288,7 +336,7 @@
+@@ -288,7 +339,7 @@
                      consumed += h1.len_utf8() + h2.len_utf8();
                      let hex = format!("{}{}", h1, h2);
                      let val = u8::from_str_radix(&hex, 16).ok()?;
@@ -1714,7 +1806,7 @@
                  }
                  'u' => {
                      // \uXXXX - 4 hex digits
-@@ -298,7 +346,7 @@
+@@ -298,7 +349,7 @@
                          return None;
                      }
                      let val = u32::from_str_radix(&hex, 16).ok()?;
@@ -1723,7 +1815,7 @@
                  }
                  'U' => {
                      // \UXXXXXXXX - 8 hex digits
-@@ -308,7 +356,7 @@
+@@ -308,7 +359,7 @@
                          return None;
                      }
                      let val = u32::from_str_radix(&hex, 16).ok()?;
@@ -1732,7 +1824,7 @@
                  }
                  c @ '0'..='3' => {
                      // \DDD - octal (first digit 0-3, then 2 more digits)
-@@ -320,7 +368,7 @@
+@@ -320,7 +371,7 @@
                      }
                      let octal = format!("{}{}{}", c, d2, d3);
                      let val = u8::from_str_radix(&octal, 8).ok()?;
@@ -1741,7 +1833,7 @@
                  }
                  _ => return None, // Invalid escape
              }
-@@ -328,7 +376,7 @@
+@@ -328,7 +379,7 @@
              // Newline not allowed in regular strings
              return None;
          } else {
@@ -1750,7 +1842,7 @@
          }
      }
  
-@@ -336,14 +384,20 @@
+@@ -336,14 +387,20 @@
  }
  
  fn lex_raw_double_string(lex: &mut logos::Lexer<Token>) -> Option<String> {
@@ -1771,7 +1863,7 @@
      let remainder = lex.remainder();
      let mut result = std::string::String::new();
      let mut consumed = 0;
-@@ -354,21 +408,27 @@
+@@ -354,21 +411,27 @@
              lex.bump(consumed);
              return Some(result);
          }
@@ -1800,7 +1892,7 @@
      let remainder = lex.remainder();
      let end_bytes = end_quote.as_bytes();
      let end_len = end_bytes.len();
-@@ -390,26 +450,26 @@
+@@ -390,26 +453,26 @@
              let escape_char = chars.next()?;
              consumed += escape_char.len_utf8();
              match escape_char {
@@ -1841,7 +1933,7 @@
                  }
                  'u' => {
                      let hex: String = chars.by_ref().take(4).collect();
-@@ -418,7 +478,7 @@
+@@ -418,7 +481,7 @@
                          return None;
                      }
                      let val = u32::from_str_radix(&hex, 16).ok()?;
@@ -1850,7 +1942,7 @@
                  }
                  'U' => {
                      let hex: String = chars.by_ref().take(8).collect();
-@@ -427,7 +487,7 @@
+@@ -427,7 +490,7 @@
                          return None;
                      }
                      let val = u32::from_str_radix(&hex, 16).ok()?;
@@ -1859,7 +1951,7 @@
                  }
                  c @ '0'..='3' => {
                      let d2 = chars.next()?;
-@@ -438,13 +498,13 @@
+@@ -438,13 +501,13 @@
                      }
                      let octal = format!("{}{}{}", c, d2, d3);
                      let val = u8::from_str_radix(&octal, 8).ok()?;
@@ -1875,7 +1967,7 @@
          }
      }
  
-@@ -461,18 +521,25 @@
+@@ -461,18 +524,25 @@
  }
  
  fn lex_raw_triple_double_string(lex: &mut logos::Lexer<Token>) -> Option<String> {
@@ -1901,7 +1993,7 @@
          lex.bump(end_pos + end_quote.len());
          Some(content.to_string())
      } else {
-@@ -483,10 +550,14 @@
+@@ -483,10 +553,14 @@
  // === Lexer Callbacks for Bytes ===
  
  fn lex_bytes_double(lex: &mut logos::Lexer<Token>) -> Option<Vec<u8>> {
@@ -1916,7 +2008,7 @@
      lex_quoted_bytes(lex, '\'')
  }
  
-@@ -494,6 +565,8 @@
+@@ -494,6 +568,8 @@
  /// Unlike `lex_quoted_string`, octal/hex escapes push raw byte values
  /// rather than interpreting them as Unicode code points.
  fn lex_quoted_bytes(lex: &mut logos::Lexer<Token>, quote: char) -> Option<Vec<u8>> {
@@ -1925,7 +2017,7 @@
      let remainder = lex.remainder();
      let mut chars = remainder.chars().peekable();
      let mut result = Vec::new();
-@@ -508,19 +581,19 @@
+@@ -508,19 +584,19 @@
              let escape_char = chars.next()?;
              consumed += escape_char.len_utf8();
              match escape_char {
@@ -1958,7 +2050,7 @@
                  'x' | 'X' => {
                      // \xHH or \XHH - 2 hex digits -> raw byte
                      let h1 = chars.next()?;
-@@ -528,7 +601,7 @@
+@@ -528,7 +604,7 @@
                      consumed += h1.len_utf8() + h2.len_utf8();
                      let hex = format!("{}{}", h1, h2);
                      let val = u8::from_str_radix(&hex, 16).ok()?;
@@ -1967,7 +2059,7 @@
                  }
                  'u' => {
                      // \uXXXX - 4 hex digits -> encode as UTF-8 bytes
-@@ -541,6 +614,7 @@
+@@ -541,6 +617,7 @@
                      let ch = char::from_u32(val)?;
                      let mut buf = [0u8; 4];
                      let encoded = ch.encode_utf8(&mut buf);
@@ -1975,7 +2067,7 @@
                      result.extend_from_slice(encoded.as_bytes());
                  }
                  'U' => {
-@@ -554,6 +628,7 @@
+@@ -554,6 +631,7 @@
                      let ch = char::from_u32(val)?;
                      let mut buf = [0u8; 4];
                      let encoded = ch.encode_utf8(&mut buf);
@@ -1983,7 +2075,7 @@
                      result.extend_from_slice(encoded.as_bytes());
                  }
                  c @ '0'..='3' => {
-@@ -566,7 +641,7 @@
+@@ -566,7 +644,7 @@
                      }
                      let octal = format!("{}{}{}", c, d2, d3);
                      let val = u8::from_str_radix(&octal, 8).ok()?;
@@ -1992,7 +2084,7 @@
                  }
                  _ => return None, // Invalid escape
              }
-@@ -577,6 +652,7 @@
+@@ -577,6 +655,7 @@
              // Regular character: encode as UTF-8 bytes
              let mut buf = [0u8; 4];
              let encoded = c.encode_utf8(&mut buf);
@@ -2000,7 +2092,7 @@
              result.extend_from_slice(encoded.as_bytes());
          }
      }
-@@ -585,14 +661,20 @@
+@@ -585,14 +664,20 @@
  }
  
  fn lex_bytes_triple_double(lex: &mut logos::Lexer<Token>) -> Option<Vec<u8>> {
@@ -2021,7 +2113,7 @@
      let remainder = lex.remainder();
      let end_bytes = end_quote.as_bytes();
      let end_len = end_bytes.len();
-@@ -613,26 +695,26 @@
+@@ -613,26 +698,26 @@
              let escape_char = chars.next()?;
              consumed += escape_char.len_utf8();
              match escape_char {
@@ -2062,7 +2154,7 @@
                  }
                  'u' => {
                      let hex: String = chars.by_ref().take(4).collect();
-@@ -644,6 +726,7 @@
+@@ -644,6 +729,7 @@
                      let ch = char::from_u32(val)?;
                      let mut buf = [0u8; 4];
                      let encoded = ch.encode_utf8(&mut buf);
@@ -2070,7 +2162,7 @@
                      result.extend_from_slice(encoded.as_bytes());
                  }
                  'U' => {
-@@ -656,6 +739,7 @@
+@@ -656,6 +742,7 @@
                      let ch = char::from_u32(val)?;
                      let mut buf = [0u8; 4];
                      let encoded = ch.encode_utf8(&mut buf);
@@ -2078,7 +2170,7 @@
                      result.extend_from_slice(encoded.as_bytes());
                  }
                  c @ '0'..='3' => {
-@@ -667,13 +751,14 @@
+@@ -667,13 +754,14 @@
                      }
                      let octal = format!("{}{}{}", c, d2, d3);
                      let val = u8::from_str_radix(&octal, 8).ok()?;
@@ -2094,7 +2186,7 @@
              result.extend_from_slice(encoded.as_bytes());
          }
      }
-@@ -690,18 +775,26 @@
+@@ -690,18 +778,26 @@
  }
  
  fn lex_raw_bytes_double(lex: &mut logos::Lexer<Token>) -> Option<Vec<u8>> {
@@ -2121,7 +2213,7 @@
      lex_raw_triple_string(lex, "'''").map(|s| s.into_bytes())
  }
  
-@@ -998,3 +1091,75 @@
+@@ -998,3 +1094,75 @@
          );
      }
  }
@@ -2557,7 +2649,7 @@
          }
      }
  
-@@ -143,12 +250,14 @@
+@@ -143,13 +250,15 @@
      // === Expression Parsing ===
  
      /// Parse an expression (entry point).
@@ -2569,12 +2661,14 @@
  
      /// Parse ternary conditional: expr ? expr : expr
 -    fn parse_ternary(&mut self) -> Result<SpannedExpr, ParseError> {
+-        let cond = self.parse_or()?;
 +    fn parse_ternary(&mut self) -> Result<Box<SpannedExpr>, Box<ParseError>> {
 +        let _frame = self.enter()?;
-         let cond = self.parse_or()?;
++        let cond = self.parse_coalesce()?;
  
          if self.match_token(&Token::Question) {
-@@ -157,14 +266,14 @@
+             let then_expr = self.parse_expr()?;
+@@ -157,22 +266,46 @@
              let else_expr = self.parse_expr()?;
              let span = cond.span.start..else_expr.span.end;
  
@@ -2596,9 +2690,32 @@
              ))
          } else {
              Ok(cond)
-@@ -172,7 +281,8 @@
+         }
      }
  
++    /// Parse a default: expr ?? expr. It binds looser than `||` and tighter
++    /// than `?:`. Defaults are associative, so a chain groups to the left
++    /// like `||`, without another recursion frame.
++    fn parse_coalesce(&mut self) -> Result<Box<SpannedExpr>, Box<ParseError>> {
++        use crate::types::BinaryOp;
++
++        let mut left = self.parse_or()?;
++
++        while self.match_token(&Token::QuestionQuestion) {
++            let right = self.parse_or()?;
++            let span = left.span.start..right.span.end;
++            left = Self::node(self.next_id([&*left, &*right])?, span, move || {
++                Expr::Binary {
++                    op: BinaryOp::Coalesce,
++                    left,
++                    right,
++                }
++            });
++        }
++
++        Ok(left)
++    }
++
      /// Parse logical OR: expr || expr
 -    fn parse_or(&mut self) -> Result<SpannedExpr, ParseError> {
 +    fn parse_or(&mut self) -> Result<Box<SpannedExpr>, Box<ParseError>> {
@@ -2606,7 +2723,7 @@
          use crate::types::BinaryOp;
  
          let mut left = self.parse_and()?;
-@@ -180,22 +290,21 @@
+@@ -180,22 +313,21 @@
          while self.match_token(&Token::Or) {
              let right = self.parse_and()?;
              let span = left.span.start..right.span.end;
@@ -2636,7 +2753,7 @@
          use crate::types::BinaryOp;
  
          let mut left = self.parse_relation()?;
-@@ -203,37 +312,30 @@
+@@ -203,37 +335,30 @@
          while self.match_token(&Token::And) {
              let right = self.parse_relation()?;
              let span = left.span.start..right.span.end;
@@ -2684,7 +2801,7 @@
          }
  
          Ok(left)
-@@ -256,7 +358,8 @@
+@@ -256,7 +381,8 @@
      }
  
      /// Parse additive operators: + -
@@ -2694,7 +2811,7 @@
          use crate::types::BinaryOp;
  
          let mut left = self.parse_mult()?;
-@@ -272,22 +375,17 @@
+@@ -272,22 +398,17 @@
  
              let right = self.parse_mult()?;
              let span = left.span.start..right.span.end;
@@ -2722,7 +2839,7 @@
          use crate::types::BinaryOp;
  
          let mut left = self.parse_unary()?;
-@@ -305,22 +403,17 @@
+@@ -305,22 +426,17 @@
  
              let right = self.parse_unary()?;
              let span = left.span.start..right.span.end;
@@ -2750,7 +2867,7 @@
          use crate::types::UnaryOp;
  
          let start = self.peek_span().start;
-@@ -332,41 +425,36 @@
+@@ -332,41 +448,36 @@
                  if s == "9223372036854775808" {
                      let end = span.end;
                      self.advance();
@@ -2805,7 +2922,7 @@
          let mut expr = self.parse_atom()?;
  
          loop {
-@@ -400,38 +488,115 @@
+@@ -400,38 +511,115 @@
  
      /// Parse a function call: expr(args...)
      /// Also handles inline macro expansion using the macro registry.
@@ -2933,7 +3050,7 @@
      }
  
      /// Try to expand a call as a macro using the registry.
-@@ -573,26 +738,32 @@
+@@ -573,26 +761,32 @@
      }
  
      /// Parse an index operation: expr[index] or expr[?index]
@@ -2974,7 +3091,7 @@
          let start = base.span.start;
          self.expect(&Token::Dot)?;
          let optional = self.match_token(&Token::Question);
-@@ -601,29 +772,35 @@
+@@ -601,29 +795,35 @@
              Some((Token::Ident(name), span)) => (name.clone(), span.end),
              Some((Token::Reserved(name), span)) => (name.clone(), span.end),
              other => {
@@ -3023,7 +3140,7 @@
          let start = type_name.span.start;
          self.expect(&Token::LBrace)?;
  
-@@ -640,28 +817,33 @@
+@@ -640,28 +840,33 @@
  
          let end_span = self.expect(&Token::RBrace)?;
  
@@ -3067,7 +3184,7 @@
              }
          };
  
-@@ -670,13 +852,14 @@
+@@ -670,13 +875,14 @@
  
          Ok(StructField {
              name,
@@ -3084,7 +3201,7 @@
          let span = self.peek_span();
  
          // Clone the token to avoid borrowing issues
-@@ -686,57 +869,71 @@
+@@ -686,57 +892,71 @@
              // Literals
              Some(Token::Int(n)) => {
                  self.advance();
@@ -3174,7 +3291,7 @@
  
              // Root identifier: .name
              Some(Token::Dot) => {
-@@ -745,16 +942,14 @@
+@@ -745,16 +965,14 @@
                      Some((Token::Ident(name), end_span)) => {
                          let name = name.clone();
                          let end = end_span.end;
@@ -3196,7 +3313,7 @@
                  }
              }
  
-@@ -773,27 +968,36 @@
+@@ -773,27 +991,36 @@
              Some(Token::LBrace) => self.parse_map(),
  
              // Error cases
@@ -3242,7 +3359,7 @@
          let start = self.peek_span().start;
          self.expect(&Token::LBracket)?;
  
-@@ -810,28 +1014,30 @@
+@@ -810,28 +1037,30 @@
  
          let end_span = self.expect(&Token::RBracket)?;
  
@@ -3281,7 +3398,7 @@
          let start = self.peek_span().start;
          self.expect(&Token::LBrace)?;
  
-@@ -849,10 +1055,10 @@
+@@ -849,10 +1078,10 @@
  
          let end_span = self.expect(&Token::RBrace)?;
  
@@ -3295,7 +3412,7 @@
          ))
      }
  }
-@@ -880,18 +1086,18 @@
+@@ -880,18 +1109,18 @@
              let macro_calls = parser.take_macro_calls();
              let mut errors = parser.take_macro_errors();
              if parser.at_end() {
@@ -3317,7 +3434,7 @@
              (None, errors, MacroCalls::new())
          }
      }
-@@ -922,21 +1128,75 @@
+@@ -922,21 +1151,75 @@
              let macro_calls = parser.take_macro_calls();
              let mut errors = parser.take_macro_errors();
              if parser.at_end() {
@@ -3396,7 +3513,53 @@
  }
  
  #[cfg(test)]
-@@ -1487,3 +1747,48 @@
+@@ -1000,6 +1283,45 @@
+         } else {
+             panic!("expected map");
+         }
++    }
++
++    #[test]
++    fn parse_coalesce_binds_between_or_and_ternary() {
++        let Expr::Binary { op, left, right } = parse_expr_node("a || b ?? c") else {
++            panic!("expected coalesce");
++        };
++        assert_eq!(op, BinaryOp::Coalesce);
++        assert!(matches!(
++            left.node,
++            Expr::Binary {
++                op: BinaryOp::Or,
++                ..
++            }
++        ));
++        assert_eq!(right.node, Expr::Ident("c".into()));
++        let Expr::Ternary { cond, .. } = parse_expr_node("a ?? b ? 1 : 2") else {
++            panic!("expected ternary");
++        };
++        assert!(matches!(
++            cond.node,
++            Expr::Binary {
++                op: BinaryOp::Coalesce,
++                ..
++            }
++        ));
++        let Expr::Binary { op, left, .. } = parse_expr_node("a ?? b ?? c") else {
++            panic!("expected coalesce");
++        };
++        assert_eq!(op, BinaryOp::Coalesce);
++        assert!(matches!(
++            left.node,
++            Expr::Binary {
++                op: BinaryOp::Coalesce,
++                ..
++            }
++        ));
++        // A lone `?` is still the conditional.
++        assert!(matches!(parse_expr_node("a ? b : c"), Expr::Ternary { .. }));
+     }
+ 
+     #[test]
+@@ -1487,3 +1809,48 @@
          }
      }
  }
@@ -3445,6 +3608,50 @@
 +        );
 +    }
 +}
+--- a/src/types/ast.rs
++++ b/src/types/ast.rs
+@@ -208,4 +208,7 @@
+     // Logical
+     And,
+     Or,
+-}
++
++    // Default for a missing or null value: `a ?? b`
++    Coalesce,
++}
+--- a/src/unparser.rs
++++ b/src/unparser.rs
+@@ -30,6 +30,7 @@
+ /// Returns the precedence of a binary operator (higher = binds tighter).
+ fn precedence(op: BinaryOp) -> u8 {
+     match op {
++        BinaryOp::Coalesce => 0,
+         BinaryOp::Or => 1,
+         BinaryOp::And => 2,
+         BinaryOp::Eq
+@@ -61,6 +62,7 @@
+         BinaryOp::In => "in",
+         BinaryOp::And => "&&",
+         BinaryOp::Or => "||",
++        BinaryOp::Coalesce => "??",
+     }
+ }
+ 
+@@ -521,6 +523,14 @@
+     }
+ 
+     #[test]
++    fn test_coalesce() {
++        assert_eq!(roundtrip("a ?? b"), "a ?? b");
++        assert_eq!(roundtrip("a ?? b || c"), "a ?? b || c");
++        assert_eq!(roundtrip("(a ?? b) || c"), "(a ?? b) || c");
++        assert_eq!(roundtrip("a ?? b ?? c"), "a ?? b ?? c");
++    }
++
++    #[test]
+     fn test_unary() {
+         assert_eq!(roundtrip("-x"), "-x");
+         assert_eq!(roundtrip("!x"), "!x");
 --- /dev/null
 +++ b/tests/bounded_observer.rs
 @@ -0,0 +1,826 @@

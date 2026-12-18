@@ -9,7 +9,7 @@ import { DiffView } from '../../ui/lists/DiffView';
 import { Button } from '../../ui/primitives';
 import { useOrgContext } from '../context/OrgContext';
 import { useDirectoryNames } from '../context/names';
-import { FunctionReviewDetails } from './PublishReview';
+import { FunctionReviewDetails, staleReason } from './PublishReview';
 import { functionError } from './api';
 import { publishApi, publishKeys, reachLabels } from './publishApi';
 
@@ -163,6 +163,8 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
   if (!item) return <p role="alert">{functionError(query.error)}</p>;
   const failed =
     decision.error instanceof ApiError && decision.error.code === 'publish.proposal_stale';
+  const staleCode =
+    decision.error instanceof ApiError ? decision.error.body.reason_code : undefined;
   return (
     <article className="grid gap-5 rounded-lg border border-border bg-surface p-6">
       <header className="grid gap-1">
@@ -182,18 +184,24 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
           <p className="text-xs text-fg-muted">Decided by {names.nameOf(item.approver)}</p>
         )}
       </header>
-      <FunctionReviewDetails review={item.review} />
       {item.review.after_source === null ? (
         <p className="text-sm text-fg-muted">Source and artifacts have expired.</p>
       ) : (
         <section className="grid gap-2">
-          <h3 className="text-sm font-semibold">Runbook source diff</h3>
+          <h3 className="text-sm font-semibold">Source changes</h3>
           <DiffView before={item.review.before_source ?? ''} after={item.review.after_source} />
         </section>
       )}
+      <section className="grid gap-2" aria-label="Function changes">
+        <h3 className="text-sm font-semibold">Function changes</h3>
+        <FunctionReviewDetails review={item.review} />
+      </section>
       {decision.isError && !failed && <p role="alert">{functionError(decision.error)}</p>}
       {(item.status === 'stale' || failed) && (
-        <p role="status">This review is stale. Prepare a new proposal for the current draft.</p>
+        <p role="status">
+          This review is stale.
+          {failed && ` ${staleReason(staleCode)}`} Prepare a new proposal for the current draft.
+        </p>
       )}
       {item.status === 'open' && !failed && sessionStore.isCookieSession() && (
         <div className="flex flex-wrap gap-2">

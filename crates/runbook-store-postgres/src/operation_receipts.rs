@@ -294,7 +294,7 @@ impl OperationReceiptStore for PostgresExecutionStore {
         &self,
         request: &OperationReservation,
         mut batch: ExecutionCommit,
-        attempt_limit_reached: bool,
+        claim_limit_reached: bool,
     ) -> Result<ClaimReservation, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
             lock_project_catalog(c, &self.scope).await?;
@@ -318,11 +318,11 @@ impl OperationReceiptStore for PostgresExecutionStore {
                 None => false,
             };
             let outcome = reserve(self, c, &self.scope, request, now_ms).await?;
-            if attempt_limit_reached
+            if claim_limit_reached
                 && !replay_authorized
                 && matches!(outcome, ReservationOutcome::Execute(_))
             {
-                return Err(StoreError::InvalidBatch("function.attempt_limit"));
+                return Err(StoreError::InvalidBatch("function.claim_limit"));
             }
             if replay_authorized || matches!(outcome, ReservationOutcome::RecoverReadOnly(_)) {
                 request.exempt_recovery_claim(&mut batch);

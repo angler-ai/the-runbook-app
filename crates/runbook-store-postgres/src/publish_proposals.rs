@@ -17,7 +17,7 @@ const COLUMNS: &str = "proposal_id,status,created_at_ms,expires_at_ms,decided_at
 
 pub(crate) async fn policy(c: &Client, scope: &TenantScope) -> Result<PublishPolicy, StoreError> {
     let row = c.query_opt(
-        "SELECT agent_publish,revision,changed_by,changed_at_ms FROM runbook.project_publish_policy
+        "SELECT agent_publish,revision,changed_by,changed_at_ms,independent_review FROM runbook.project_publish_policy
          WHERE org_id=$1 AND project_id=$2",
         &[&scope.org_id.as_str(), &scope.project_id.as_str()],
     ).await.map_err(db)?;
@@ -29,6 +29,7 @@ pub(crate) async fn policy(c: &Client, scope: &TenantScope) -> Result<PublishPol
         revision: uint(row.get(1))?,
         changed_by: parse_optional(Some(row.get(2)))?,
         changed_at_ms: Some(row.get(3)),
+        independent_review: row.get(4),
     })
 }
 
@@ -224,6 +225,7 @@ pub(crate) async fn commit(
         PublishCommand::SetPolicy {
             expected,
             mode,
+            independent_review,
             user,
             actor_credential,
         } => {
@@ -236,16 +238,18 @@ pub(crate) async fn commit(
                 revision: expected + 1,
                 changed_by: Some(user),
                 changed_at_ms: Some(now),
+                independent_review,
             };
             let label = json!(mode);
             c.execute(
-                "INSERT INTO runbook.project_publish_policy(org_id,project_id,agent_publish,revision,changed_by,changed_at_ms)
-                 VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,project_id) DO UPDATE
-                 SET agent_publish=excluded.agent_publish,revision=excluded.revision,changed_by=excluded.changed_by,changed_at_ms=excluded.changed_at_ms",
-                &[&org, &project, &label.as_str(), &int(next.revision)?, &next.changed_by.as_ref().map(|id| id.as_str()), &now],
+                "INSERT INTO runbook.project_publish_policy(org_id,project_id,agent_publish,revision,changed_by,changed_at_ms,independent_review)
+                 VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(org_id,project_id) DO UPDATE
+                 SET agent_publish=excluded.agent_publish,revision=excluded.revision,changed_by=excluded.changed_by,changed_at_ms=excluded.changed_at_ms,independent_review=excluded.independent_review",
+                &[&org, &project, &label.as_str(), &int(next.revision)?, &next.changed_by.as_ref().map(|id| id.as_str()), &now, &independent_review],
             ).await.map_err(db)?;
             audit(c, scope, now, "project.publish_policy_changed", json!({
                 "before": previous.agent_publish, "after": mode, "revision": next.revision,
+                "independent_review": {"before": previous.independent_review, "after": independent_review},
                 "actor": {"kind":"human","user_id":next.changed_by,"credential":actor_credential},
             })).await?;
             Ok(StoredResponse {

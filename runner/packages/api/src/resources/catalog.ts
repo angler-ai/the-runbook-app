@@ -8,6 +8,7 @@ import type { Config } from '@runbook/runner-shared/config';
 import { LABELS, type UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { CREDENTIAL_TYPES } from '@runbook/runner-shared/credential-types';
 import { withTransaction } from '@runbook/runner-shared/db';
+import { validFunctionLimits } from '@runbook/runner-shared/contracts/function';
 import { HttpError } from '@runbook/runner-shared/http';
 import { createLogger } from '@runbook/runner-shared/log';
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
@@ -21,16 +22,16 @@ import { pinnedTools, toolDrift, toolSummaries } from './catalog-tools.ts';
 import { vaultUrlKey } from './anthropic-vaults.ts';
 
 const catalogs = {
-  groups: { table: 'groups', id: 'group_id', fields: ['name', 'projects', 'concurrency', 'cost_per_day_usd', 'cost_per_month_usd', 'alert_threshold_percent', 'sandbox', 'compute_rate'] },
+  groups: { table: 'groups', id: 'group_id', fields: ['name', 'projects', 'concurrency', 'cost_per_day_usd', 'cost_per_month_usd', 'alert_threshold_percent', 'sandbox', 'compute_rate', 'function_limits'] },
   providers: { table: 'providers', id: 'id', fields: ['name', 'type', 'auth', 'credential_id', 'endpoint', 'region', 'project_id', 'workspace_id', 'confirm_binding', 'models', 'sharing'] },
   profiles: { table: 'profiles', id: 'id', fields: ['name', 'provider_id', 'model', 'options', 'sharing'] },
   'mcp-servers': { table: 'mcp_servers', id: 'id', fields: ['name', 'url', 'transport', 'credential_id', 'tool_labels', 'never_allowed', 'sharing', 'storage'] },
   policy: { table: 'policy', id: 'id', fields: ['org_concurrency', 'org_cost_per_day_usd', 'org_cost_per_month_usd', 'agent_concurrency',
     'agent_max_cost_usd', 'default_egress', 'credential_max_age_days', 'time_zone', 'project_limits', 'run_max_cost_usd', 'alert_threshold_percent',
-    'anthropic_web_tools', 'anthropic_cloud_unrestricted_network'] },
+    'anthropic_web_tools', 'anthropic_cloud_unrestricted_network', 'function_limits'] },
 } as const;
 
-const jsonColumns = new Set(['projects', 'sandbox', 'compute_rate', 'models', 'sharing', 'options', 'tool_labels', 'never_allowed',
+const jsonColumns = new Set(['projects', 'function_limits', 'sandbox', 'compute_rate', 'models', 'sharing', 'options', 'tool_labels', 'never_allowed',
   'default_egress', 'project_limits']);
 const mcpPresets = [
   { name: 'linear-readonly', url: 'https://mcp.linear.app/mcp/readonly', transport: 'streamable-http',
@@ -257,6 +258,7 @@ async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, cu
     if (key === 'alert_threshold_percent' && value !== null && !budgetThreshold(value)) invalid();
     if (key.endsWith('_usd') && !cost(value) &&
         !(value === null && key !== 'agent_max_cost_usd')) invalid();
+    if (key === 'function_limits' && !validFunctionLimits(value)) invalid();
   }
   if (catalog === 'groups') {
     if ('projects' in change && !identifiers(change.projects)) invalid();

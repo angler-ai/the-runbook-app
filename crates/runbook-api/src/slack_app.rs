@@ -7,18 +7,26 @@
 //!    `team_id`, and not `is_stranger`), and is matched to a Runbook user by
 //!    email (`users.info`, scope `users:read.email`), who must be an active
 //!    member of the organization the message came from.
-//! 3. The vote is cast through the ordinary decision route, with a
+//! 3. The organization's Slack setting must allow the decision:
+//!    `none` refuses every one; `non_destructive` (the default) refuses an
+//!    approval that leads to a destructive step; `all` allows it unless the
+//!    person would have to verify MFA to decide it in the app (the
+//!    organization requires MFA of their role, or they enrolled a factor).
+//!    A refusal links to the run.
+//! 4. The vote is cast through the ordinary decision route, with a
 //!    one-minute token of that person's own (revoked right after), so
-//!    every eligibility rule applies exactly as in the app.
-//! 4. The person gets an ephemeral reply saying what happened.
-use crate::{Credential, Request, backends::Backends, problem::Response};
+//!    every eligibility rule applies exactly as in the app. The vote
+//!    records that it was cast in Slack.
+//! 5. The person gets an ephemeral reply saying what happened.
+use crate::{Credential, Request, actors::ActorBackend, backends::Backends, problem::Response};
 use runbook_core::{
     credentials::*,
-    directory::DirectoryStore,
+    directory::{DirectoryStore, SlackDecisions},
     slack::{DECIDE_ACTION, DecisionButton, verify_signature},
 };
 use runbook_model::{
-    OrganizationId, SLACK_INTERACTIONS, SlackInteractionEnvelope, TokenId, UserId,
+    ExecutionId, OrganizationId, SLACK_INTERACTIONS, SlackInteractionEnvelope, TokenId, UserId,
+    VoteAuthMethod,
 };
 use serde_json::{Value, json};
 
@@ -143,9 +151,14 @@ async fn decide<B: Backends>(
         .snapshot(&org)
         .await
         .map_err(|_| "The Runbook is unavailable. Try again.")?;
-    if !snapshot.users.get(&user).is_some_and(|u| u.active) {
+    let Some(role) = snapshot
+        .users
+        .get(&user)
+        .filter(|u| u.active)
+        .map(|u| u.role)
+    else {
         return Err("Your Runbook account is not an active member of this organization.".into());
-    }
+    };
 
     let step = button
         .sr
@@ -154,15 +167,39 @@ async fn decide<B: Backends>(
     let actor = crate::actor_store::StoreActorBackend {
         backends: backends.clone(),
     };
+    const UNAVAILABLE: &str = "The Runbook is unavailable. Decide in the app.";
+    let open_run =
+        |execution: &ExecutionId| format!("<{}/x/{execution}|Open the run>", backends.origin());
+    let setting = snapshot.security.slack_decisions;
+    if setting == SlackDecisions::None {
+        let link = actor
+            .step_run_execution(&org, &step)
+            .await
+            .map_err(|_| UNAVAILABLE)?
+            .map(|(execution, _)| format!(" {}.", open_run(&execution)))
+            .unwrap_or_default();
+        return Err(format!(
+            "Your organization decides approvals in The Runbook, not in Slack.{link}"
+        ));
+    }
     if let Some(execution) = actor
         .destructive_approval(&org, &step)
         .await
-        .map_err(|_| "The Runbook is unavailable. Decide in the app.")?
+        .map_err(|_| UNAVAILABLE)?
     {
-        return Err(format!(
-            "This approval requires verification in The Runbook. <{}/x/{execution}|Open the run>.",
-            backends.origin(),
-        ));
+        // In the app this decision needs a fresh MFA check when the
+        // organization requires MFA of the person's role or they enrolled
+        // a factor; Slack can't give one. Unknown enrollment counts as
+        // enrolled.
+        let needs_verification = setting != SlackDecisions::All
+            || snapshot.security.require_mfa.applies_to(role)
+            || mfa_enrolled(backends, &user).await != Some(false);
+        if needs_verification {
+            return Err(format!(
+                "This approval requires verification in The Runbook. {}.",
+                open_run(&execution),
+            ));
+        }
     }
 
     // A one-minute token of the person's own, used for this one call.
@@ -215,7 +252,7 @@ async fn decide<B: Backends>(
         },
         evidence_schemes: vec![],
     }
-    .handle(vote)
+    .handle_via(vote, Some(VoteAuthMethod::Slack))
     .await;
     let _ = credentials.revoke(&org, &token_id, now_ms).await;
     let option = &button.option;
@@ -235,4 +272,20 @@ async fn decide<B: Backends>(
             "Your vote was not recorded ({code}). Decide in The Runbook."
         )),
     }
+}
+
+/// Whether any of the person's sign-in identities has an MFA factor; none
+/// when the sign-in service can't say.
+async fn mfa_enrolled<B: Backends>(backends: &B, user: &UserId) -> Option<bool> {
+    use runbook_core::auth_links::AuthLinkStore;
+    let identities = backends.directory().auth_users_of(user).await.ok()?;
+    if identities.is_empty() {
+        return Some(false);
+    }
+    backends
+        .auth_internal("mfa/enrollment", json!({ "auth_user_ids": identities }))
+        .await
+        .ok()
+        .flatten()?["enrolled"]
+        .as_bool()
 }

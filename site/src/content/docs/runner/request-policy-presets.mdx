@@ -1,0 +1,556 @@
+---
+title: Request policy presets
+description: Maintained request policies for BigQuery queries, Slack messages and GitHub issue comments, ready to review and bind.
+sidebar:
+  order: 14
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A preset is a maintained [request policy](/runner/request-policy/) for a
+common provider call. You generate it with your own values, review the JSON,
+and bind it as the connection's `request_policy` like any hand-written
+policy. The binding stores the expanded policy, so its fingerprint covers
+every rule. A later release that changes a preset never widens a connection
+you already bound.
+
+Every preset is request policy v2. Write presets declare a receipt rule, so
+a [keyed write](/language/functions/#keyed-writes-with-keyed_write) records
+its receipt without code.
+
+## Generate a preset
+
+From a checkout, in `runner/`:
+
+```bash
+npm run --silent request-policy-preset -- slack-thread-reply '{"channels": ["C0123ABCD"], "max_blocks": 8}'
+```
+
+The command prints the policy. Put it under `request_policy` in the
+connection config. The examples below show each preset with the options in
+its heading.
+
+| Preset | Call | Effect | Receipt |
+| --- | --- | --- | --- |
+| `bigquery-query` | BigQuery `jobs.query` and result polling | `read`, or `write` with a fixed statement | `project:location:jobId`, with the DML affected-row count |
+| `slack-post-message` | Slack `chat.postMessage` to a channel | `write` | `channel:ts`, only when Slack answers `ok: true` |
+| `slack-thread-reply` | Slack `chat.postMessage` in a thread | `write` | `channel:ts`, only when Slack answers `ok: true` |
+| `github-issue-comment` | GitHub REST comment on an issue or pull request | `write` | The comment's `html_url` |
+
+## BigQuery query
+
+Options: `project`, `location`, `max_bytes_billed` (a decimal Int64 string),
+and optionally `effect` (`read` or `write`), `query`, `max_parameters`
+(default 16), `max_results` (default 100), `labels` and `max_requests`
+(default 16).
+
+The caller sends `query_parameters`, a list of up to `max_parameters`
+objects with `name`, `type` (a BigQuery scalar type such as `STRING` or
+`INT64`) and `value` (as a string). The gateway maps each one to a BigQuery
+named parameter and keeps the byte cap in the body. Result polling works
+only for jobs that the same connection started in the same attempt.
+
+The read preset lets the caller send query text. The gateway cannot tell a
+`SELECT` from DML, so bind it to an identity with read-only access (BigQuery
+Data Viewer on the datasets and Job User on the project).
+
+{/* preset: bigquery-query {"project":"my-project","location":"US","max_bytes_billed":"10737418240"} */}
+
+```json
+{
+  "version": 2,
+  "max_requests": 16,
+  "routes": [
+    {
+      "id": "query",
+      "method": "POST",
+      "path": "/bigquery/v2/projects/my-project/queries",
+      "effect": "read",
+      "parameters": {
+        "query": {
+          "type": "string",
+          "max_length": 65536
+        },
+        "query_parameters": {
+          "type": "array",
+          "max_items": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "max_length": 128
+              },
+              "type": {
+                "type": "string",
+                "max_length": 16,
+                "enum": [
+                  "STRING",
+                  "INT64",
+                  "FLOAT64",
+                  "NUMERIC",
+                  "BIGNUMERIC",
+                  "BOOL",
+                  "DATE",
+                  "DATETIME",
+                  "TIME",
+                  "TIMESTAMP",
+                  "BYTES",
+                  "JSON"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "max_length": 4096
+              }
+            }
+          }
+        },
+        "max_results": {
+          "type": "integer",
+          "min": 1,
+          "max": 100
+        }
+      },
+      "body": {
+        "query": {
+          "$parameter": "query"
+        },
+        "useLegacySql": false,
+        "location": "US",
+        "parameterMode": "NAMED",
+        "queryParameters": {
+          "$each": "query_parameters",
+          "as": {
+            "name": {
+              "$item": "name"
+            },
+            "parameterType": {
+              "type": {
+                "$item": "type"
+              }
+            },
+            "parameterValue": {
+              "value": {
+                "$item": "value"
+              }
+            }
+          }
+        },
+        "timeoutMs": 10000,
+        "maxResults": {
+          "$parameter": "max_results"
+        },
+        "maximumBytesBilled": "10737418240"
+      },
+      "ceilings": {
+        "/maximumBytesBilled": "10737418240"
+      },
+      "remember": {
+        "job_id": "/jobReference/jobId"
+      }
+    },
+    {
+      "id": "results",
+      "method": "GET",
+      "path": "/bigquery/v2/projects/my-project/queries/{job_id}",
+      "effect": "read",
+      "parameters": {
+        "job_id": {
+          "type": "string",
+          "max_length": 1024
+        },
+        "max_results": {
+          "type": "integer",
+          "min": 1,
+          "max": 100
+        }
+      },
+      "query": {
+        "location": "US",
+        "timeoutMs": "10000",
+        "maxResults": {
+          "$parameter": "max_results"
+        }
+      },
+      "require_observed": [
+        "job_id"
+      ]
+    }
+  ]
+}
+```
+
+For a write, pass the reviewed statement as `query` and set `effect` to
+`write`. The caller sends only `query_parameters`. The receipt records the
+job reference. When the job finishes within the call, it also records
+`numDmlAffectedRows`, so an `UPDATE` that matched nothing shows
+`0 affected rows`. A job still running when the call returns records its
+reference without a count; poll `results` to read the count.
+
+{/* preset: bigquery-query {"project":"my-project","location":"US","max_bytes_billed":"1073741824","effect":"write","query":"UPDATE `my-project.ops.alert_digest` SET analysis_ts = CURRENT_TIMESTAMP() WHERE group_key = @group_key AND resolved_at IS NULL"} */}
+
+```json
+{
+  "version": 2,
+  "max_requests": 16,
+  "routes": [
+    {
+      "id": "query",
+      "method": "POST",
+      "path": "/bigquery/v2/projects/my-project/queries",
+      "effect": "write",
+      "parameters": {
+        "query_parameters": {
+          "type": "array",
+          "max_items": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "max_length": 128
+              },
+              "type": {
+                "type": "string",
+                "max_length": 16,
+                "enum": [
+                  "STRING",
+                  "INT64",
+                  "FLOAT64",
+                  "NUMERIC",
+                  "BIGNUMERIC",
+                  "BOOL",
+                  "DATE",
+                  "DATETIME",
+                  "TIME",
+                  "TIMESTAMP",
+                  "BYTES",
+                  "JSON"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "max_length": 4096
+              }
+            }
+          }
+        }
+      },
+      "body": {
+        "query": "UPDATE `my-project.ops.alert_digest` SET analysis_ts = CURRENT_TIMESTAMP() WHERE group_key = @group_key AND resolved_at IS NULL",
+        "useLegacySql": false,
+        "location": "US",
+        "parameterMode": "NAMED",
+        "queryParameters": {
+          "$each": "query_parameters",
+          "as": {
+            "name": {
+              "$item": "name"
+            },
+            "parameterType": {
+              "type": {
+                "$item": "type"
+              }
+            },
+            "parameterValue": {
+              "value": {
+                "$item": "value"
+              }
+            }
+          }
+        },
+        "timeoutMs": 10000,
+        "maxResults": 1,
+        "maximumBytesBilled": "1073741824"
+      },
+      "ceilings": {
+        "/maximumBytesBilled": "1073741824"
+      },
+      "remember": {
+        "job_id": "/jobReference/jobId"
+      },
+      "receipt": {
+        "provider_ref": [
+          "/jobReference/projectId",
+          "/jobReference/location",
+          "/jobReference/jobId"
+        ],
+        "affected_rows": "/numDmlAffectedRows"
+      }
+    },
+    {
+      "id": "results",
+      "method": "GET",
+      "path": "/bigquery/v2/projects/my-project/queries/{job_id}",
+      "effect": "read",
+      "parameters": {
+        "job_id": {
+          "type": "string",
+          "max_length": 1024
+        },
+        "max_results": {
+          "type": "integer",
+          "min": 1,
+          "max": 100
+        }
+      },
+      "query": {
+        "location": "US",
+        "timeoutMs": "10000",
+        "maxResults": {
+          "$parameter": "max_results"
+        }
+      },
+      "require_observed": [
+        "job_id"
+      ]
+    }
+  ]
+}
+```
+
+## Slack message
+
+Options: `channels` (allowed channel IDs; omit to allow any channel the token
+can post in), `max_blocks` (default 0, plain `text` only, at most 50),
+`max_text_bytes` (default 3,000) and `max_requests` (default 1).
+
+The caller sends `channel` and `text`. A reply also sends `thread_ts` and
+`reply_broadcast`. With `max_blocks`, the caller can also send `blocks`, a
+list of `{"type", "text"}` objects. `type` is `section`, `context`, `header`
+or `divider`; the gateway renders each one as that Block Kit block with
+`text` as its only content. A `divider` ignores its text, so send `""`. Links
+in text still follow Slack's usual formatting. Buttons, images and other
+interactive blocks stay out.
+
+{/* preset: slack-post-message {"channels":["C0123ABCD"]} */}
+
+```json
+{
+  "version": 2,
+  "max_requests": 1,
+  "routes": [
+    {
+      "id": "post",
+      "method": "POST",
+      "path": "/api/chat.postMessage",
+      "effect": "write",
+      "parameters": {
+        "channel": {
+          "type": "string",
+          "max_length": 64,
+          "enum": [
+            "C0123ABCD"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "max_length": 3000
+        }
+      },
+      "body": {
+        "channel": {
+          "$parameter": "channel"
+        },
+        "text": {
+          "$parameter": "text"
+        },
+        "unfurl_links": false,
+        "unfurl_media": false
+      },
+      "receipt": {
+        "provider_ref": [
+          "/channel",
+          "/ts"
+        ],
+        "require": {
+          "/ok": true
+        }
+      }
+    }
+  ]
+}
+```
+
+{/* preset: slack-thread-reply {"channels":["C0123ABCD"],"max_blocks":8} */}
+
+```json
+{
+  "version": 2,
+  "max_requests": 1,
+  "routes": [
+    {
+      "id": "reply",
+      "method": "POST",
+      "path": "/api/chat.postMessage",
+      "effect": "write",
+      "parameters": {
+        "channel": {
+          "type": "string",
+          "max_length": 64,
+          "enum": [
+            "C0123ABCD"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "max_length": 3000
+        },
+        "thread_ts": {
+          "type": "string",
+          "max_length": 32
+        },
+        "reply_broadcast": {
+          "type": "boolean"
+        },
+        "blocks": {
+          "type": "array",
+          "max_items": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "max_length": 16,
+                "enum": [
+                  "section",
+                  "context",
+                  "header",
+                  "divider"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "max_length": 3000
+              }
+            }
+          }
+        }
+      },
+      "body": {
+        "channel": {
+          "$parameter": "channel"
+        },
+        "text": {
+          "$parameter": "text"
+        },
+        "thread_ts": {
+          "$parameter": "thread_ts"
+        },
+        "reply_broadcast": {
+          "$parameter": "reply_broadcast"
+        },
+        "unfurl_links": false,
+        "unfurl_media": false,
+        "blocks": {
+          "$each": "blocks",
+          "by": "type",
+          "as": {
+            "section": {
+              "type": "section",
+              "text": {
+                "type": "mrkdwn",
+                "text": {
+                  "$item": "text"
+                }
+              }
+            },
+            "context": {
+              "type": "context",
+              "elements": [
+                {
+                  "type": "mrkdwn",
+                  "text": {
+                    "$item": "text"
+                  }
+                }
+              ]
+            },
+            "header": {
+              "type": "header",
+              "text": {
+                "type": "plain_text",
+                "text": {
+                  "$item": "text"
+                }
+              }
+            },
+            "divider": {
+              "type": "divider"
+            }
+          }
+        }
+      },
+      "receipt": {
+        "provider_ref": [
+          "/channel",
+          "/ts"
+        ],
+        "require": {
+          "/ok": true
+        }
+      }
+    }
+  ]
+}
+```
+
+<Aside type="note" title="Mentions">
+A policy limits shape and size, not words. If a message must never mention
+`@channel` or a user group, check the text in the function before it sends.
+</Aside>
+
+## GitHub issue comment
+
+Options: `owner`, `repo`, `max_body_bytes` (default 65,536) and
+`max_requests` (default 1).
+
+The caller posts to
+`https://api.github.com/repos/OWNER/REPO/issues/NUMBER/comments` with
+`{"body": "..."}`. GitHub rejects requests without a `User-Agent` header, so
+send one, and `Accept: application/vnd.github+json`.
+
+{/* preset: github-issue-comment {"owner":"my-org","repo":"my-repo"} */}
+
+```json
+{
+  "version": 2,
+  "max_requests": 1,
+  "routes": [
+    {
+      "id": "comment",
+      "method": "POST",
+      "path": "/repos/my-org/my-repo/issues/{issue_number}/comments",
+      "effect": "write",
+      "parameters": {
+        "issue_number": {
+          "type": "integer",
+          "min": 1,
+          "max": 2147483647
+        },
+        "body": {
+          "type": "string",
+          "max_length": 65536
+        }
+      },
+      "body": {
+        "body": {
+          "$parameter": "body"
+        }
+      },
+      "receipt": {
+        "provider_ref": [
+          "/html_url"
+        ]
+      }
+    }
+  ]
+}
+```
+
+## Next
+
+- [Request policy](/runner/request-policy/) explains every field.
+- [Functions](/language/functions/#keyed-writes-with-keyed_write) shows the
+  keyed-write helper that uses these receipt rules.

@@ -124,7 +124,7 @@ impl OperationReceiptStore for MemoryExecutionStore {
         &self,
         request: &OperationReservation,
         mut batch: ExecutionCommit,
-        attempt_limit_reached: bool,
+        claim_limit_reached: bool,
     ) -> Result<ClaimReservation, StoreError> {
         self.transaction(|db| {
             let scope = &self.scope;
@@ -151,11 +151,11 @@ impl OperationReceiptStore for MemoryExecutionStore {
                 .and_then(|id| read(db, scope, &id))
                 .is_some_and(|r| r.state == ReceiptState::ResolvedNoEffect);
             let outcome = reserve(db, scope, request, now)?;
-            if attempt_limit_reached
+            if claim_limit_reached
                 && !replay_authorized
                 && matches!(outcome, ReservationOutcome::Execute(_))
             {
-                return Err(StoreError::InvalidBatch("function.attempt_limit"));
+                return Err(StoreError::InvalidBatch("function.claim_limit"));
             }
             if replay_authorized || matches!(outcome, ReservationOutcome::RecoverReadOnly(_)) {
                 request.exempt_recovery_claim(&mut batch);
