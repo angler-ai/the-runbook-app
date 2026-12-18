@@ -28,6 +28,13 @@ function useNow(ms: number, active: boolean): number {
   return now;
 }
 
+/** Why a step needs a person, for the run header's attention list. */
+export function needsAttentionBecause(reason: 'outcome_unknown' | 'unclaimed'): string {
+  return reason === 'outcome_unknown'
+    ? 'a write may or may not have happened; check it, then resolve the step'
+    : 'no agent or runner has claimed it';
+}
+
 /** Who started the run and through what, as words. */
 /** Why a run ended, in words; nothing when the status says it all. */
 export function stoppedBecause(reason: string | null | undefined): string | null {
@@ -240,6 +247,24 @@ export function RunHeader({ header, names, live, terminal, actions }: RunHeaderP
           </a>
         ) : null}
       </div>
+      {header.attention_steps?.length ? (
+        <div
+          className="rounded-md border border-warning px-3 py-2 text-sm"
+          role="status"
+          aria-label="Steps needing attention"
+        >
+          <p className="font-medium">Needs attention</p>
+          <ul className="mt-1 grid gap-1 text-fg-muted">
+            {header.attention_steps.map((step) => (
+              <li key={step.step_run_id}>
+                {step.title} ·{' '}
+                {needsAttentionBecause(step.reason)}{' '}
+                · since {clock(step.since_at_ms)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {header.overdue_steps?.length ? (
         <div className="rounded-md border border-border px-3 py-2 text-sm" aria-label="Overdue steps">
           <p className="font-medium">Overdue steps</p>

@@ -146,6 +146,31 @@ pub fn notification_for(
                 "due_at_ms": due_at_ms,
             }));
         }
+        // Stuck runs: a write whose outcome is unknown, or a step no agent
+        // or runner claimed, needs a person.
+        Event::FunctionOutcomeUnknown { step_run_id }
+        | Event::StepUnclaimed { step_run_id, .. } => {
+            let step = state
+                .steps
+                .iter()
+                .find(|step| step.id.as_ref() == Some(step_run_id))?;
+            let attention = step.attention?;
+            intent.kind = "step.needs_attention".into();
+            intent.step_run_ids.push(step_run_id.clone());
+            intent.recipients = crate::followup::owner_recipients(state);
+            for recipient in crate::followup::reminder_recipients(state, step) {
+                if !intent.recipients.contains(&recipient) {
+                    intent.recipients.push(recipient);
+                }
+            }
+            intent.reason = Some(attention.reason.as_str().into());
+            intent.detail = Some(serde_json::json!({
+                "path": step.step_id,
+                "step_title": crate::step_title(state, step),
+                "reason": attention.reason.as_str(),
+                "since_at_ms": attention.since_ms,
+            }));
+        }
         Event::StepReminded { step_run_id, .. } => {
             intent.kind = "step.reminder".into();
             intent.step_run_ids.push(step_run_id.clone());
@@ -275,6 +300,9 @@ fn terminal_error_message(reason: Option<&str>) -> Option<String> {
         crate::OUTPUTS_TOO_LARGE => "The execution outputs exceeded the size limit.",
         crate::RUN_SIZE_EXCEEDED => "The execution exceeded its storage limit.",
         crate::QUIESCE_FAULT => "The execution could not finish safely.",
+        code if code.starts_with("expression.") => {
+            "An expression in the runbook could not be evaluated."
+        }
         _ => return None,
     };
     Some(message.into())

@@ -93,19 +93,22 @@ export async function reserveInTransaction(client: pg.PoolClient, context: Budge
     // can introduce a narrower run budget, but cannot reopen existing room.
     const previous = row.cap_usd === null ? null : micros(row.cap_usd);
     const spent = micros(row.spent_usd) + micros(row.overrun_usd ?? '0');
+    // Provisional spend still uses up room, but only final spend shows that a
+    // shared period is exhausted for good: reconciliation can lower the rest.
+    const final = spent - micros(row.pending_usd ?? '0');
     const shared = bucket.level === 'agent' || bucket.level === 'environment';
     const closed = row.closed_cap_usd == null ? Infinity : micros(row.closed_cap_usd);
     // The old cap covers previously closed periods and, for runs, keeps the
     // lowest ceiling of all their admitted steps.
-    const retained = previous !== null && (bucket.level === 'run' || (shared && spent >= previous)) ? previous : Infinity;
+    const retained = previous !== null && (bucket.level === 'run' || (shared && final >= previous)) ? previous : Infinity;
     const allowed = Math.min(configured, retained, closed);
     const cap = Number.isFinite(allowed) ? allowed : null;
     const ceiling = Math.min(allowed, pinned);
     if (Number.isFinite(ceiling)) {
       const available = ceiling - micros(row.reserved_usd) - spent - protectedRoom;
-      const close = shared && cap !== null && spent >= cap ? { id: row.id, capUsd: dollars(cap) } : undefined;
+      const close = shared && cap !== null && final >= cap ? { id: row.id, capUsd: dollars(cap) } : undefined;
       if (available < floor || (closed < Infinity && requested > 0 && floor > 0))
-        throw new CapExceeded(bucket.level, bucket.period, bucket.key, ceiling / 1_000_000, close);
+        throw new CapExceeded(bucket.level, bucket.period, bucket.label, ceiling / 1_000_000, close);
       requested = Math.min(requested, closed < Infinity ? 0 : available);
     }
     const capUsd = cap === null ? null : dollars(cap);

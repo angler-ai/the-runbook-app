@@ -51,8 +51,8 @@ it.skipIf(!hasTestDatabase)('transcript_redacted_before_write', async () => {
 });
 
 it('excerpt_evidence_under_8kb_with_link', () => {
-  const evidence = transcriptEvidence('https://core.example', 'install', 'step', '🦆'.repeat(3000), undefined);
-  expect(evidence.evidence).toEqual(['https://core.example/v1/runners/install/proxy/runner/v1/transcripts/step']);
+  const evidence = transcriptEvidence('https://core.example', 'prj_1', 'step', '🦆'.repeat(3000), undefined);
+  expect(evidence.evidence).toEqual(['https://core.example/runner/agents/prj_1/transcripts/step']);
   expect(Buffer.byteLength(evidence.logs.join(''))).toBeLessThan(8192);
   expect(evidence.logs[0]).not.toContain('\uFFFD');
 });
@@ -77,8 +77,8 @@ it('clips tool results and keeps the excerpt limited to final output', async () 
 // Release gate 2026-11-21: the core accepts only https evidence links, so a
 // core on plain http (RUNNER_INSECURE_CORE_HTTP) got a link it refused.
 it('links the transcript only when the core is on https', () => {
-  expect(transcriptEvidence('http://runbook.localhost:8080', 'install', 'step', 'excerpt', undefined))
+  expect(transcriptEvidence('http://runbook.localhost:8080', 'prj_1', 'step', 'excerpt', undefined))
     .toEqual({ logs: ['excerpt'], evidence: [] });
-  expect(transcriptEvidence('https://core.example', 'install', 'step', '', undefined).evidence)
-    .toEqual(['https://core.example/v1/runners/install/proxy/runner/v1/transcripts/step']);
+  expect(transcriptEvidence('https://core.example/', 'project/a', 'step #1', '', undefined).evidence)
+    .toEqual(['https://core.example/runner/agents/project%2Fa/transcripts/step%20%231']);
 });

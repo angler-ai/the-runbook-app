@@ -281,6 +281,7 @@ async fn token<B: Backends>(backends: &B, r: &Request) -> Response {
         created_by: Some(grant.user_id.clone()),
         owner: None,
         fresh_mfa_at_issue: grant.fresh_mfa_at_issue,
+        trigger: None,
     };
     if backends
         .token_insert_issued(&record, &metadata)

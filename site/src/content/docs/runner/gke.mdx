@@ -75,6 +75,7 @@ Service.
 | `runner_secret_versions` | Map each of the five processes to its own versioned Secret Manager resource `projects/PROJECT/secrets/SECRET/versions/NUMBER`. Add `anthropic` and `anthropic-sandbox` when `runner_anthropic.enabled` is true. |
 | `runner_database_bootstrap_ready` | `false` for the infrastructure apply. Set `true` after the one-time database preparation. |
 | `runner_max_sandbox_pods`, `runner_worker_capacity` | Default 20 and 1. Capacity must fit the sandbox quota. |
+| `runner_drain_grace_seconds` | Default 60. On restart, running steps get this many seconds to finish before they are released to run again, without using their retry budget. The worker, sandbox-ctl and gateway pods get this plus 90 seconds to terminate. Their Deployments use `Recreate`, so no step is claimed until the old pods stop. A function step must start within 5 minutes of becoming ready, on top of its `timeout`, so keep this plus 90 well under 300. During an upgrade, old pods can serve their running steps for up to this plus 90 seconds while the runner API, vault and core already run the new release. |
 | `runner_dns_ip` | Default `169.254.20.10`. Set to the cluster's NodeLocal DNS IPv4 address when it differs. |
 | `runner_kek_rotation_period` | Vault key rotation interval. |
 | `runner_anthropic` | Optional. Adds the [Anthropic Runner](/runner/anthropic/). Leave `enabled = false` (the default) to keep it off. See [Run the Anthropic Runner on GKE](#run-the-anthropic-runner-on-gke). |
@@ -249,11 +250,12 @@ The vault encrypts its identity key under its Cloud KMS key.
 Autopilot starts gVisor nodes on demand. The controller checks the admitted
 pod's runtime class and a gVisor marker inside the pod, then checks that the
 listener authenticates and direct or proxied metadata connections fail.
-The first sandbox on a cold cluster can wait up to five minutes, within
-the step's own deadline. An evicted sandbox fails the attempt and uses the
-step's retry policy. The three writable mounts use bounded `emptyDir`
-volumes. The Docker PID limit and `noexec` on `/tmp` and
-`/runbook-results` have no pod equivalents here.
+The first sandbox on a cold cluster can wait up to five minutes for a node.
+That wait doesn't count against a function step's `timeout`: the step's
+deadline allows five minutes for it on top of the timeout. An evicted
+sandbox fails the attempt and uses the step's retry policy. The three
+writable mounts use bounded `emptyDir` volumes. The Docker PID limit and
+`noexec` on `/tmp` and `/runbook-results` have no pod equivalents here.
 
 The gateway has one replica. Its restart discards listeners, and the
 controller reaps attempts that lose their listener. Live release material

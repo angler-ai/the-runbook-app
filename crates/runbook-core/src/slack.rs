@@ -15,7 +15,11 @@ use std::future::Future;
 /// The events a project channel hears about.
 pub fn slack_worthy(intent: &NotificationIntent) -> bool {
     match intent.kind.as_str() {
-        "approval.requested" | "step.blocked" | "step.reminder" | "step.overdue"
+        "approval.requested"
+        | "step.blocked"
+        | "step.reminder"
+        | "step.overdue"
+        | "step.needs_attention"
         | "step.escalated" => true,
         "execution.completed" => {
             intent
@@ -89,6 +93,12 @@ pub fn slack_text(
             format!("Step overdue: {step} in {run} has yet to open")
         }
         "step.overdue" => format!("Step overdue: {step} in {run} is still open"),
+        "step.needs_attention" if intent.reason.as_deref() == Some("outcome_unknown") => {
+            format!("Step needs attention: {step} in {run} has a write with an unknown outcome")
+        }
+        "step.needs_attention" => {
+            format!("Step needs attention: no agent or runner has claimed {step} in {run}")
+        }
         "execution.started" => format!("Run started: {run} (by {})", run_starter(intent)),
         "execution.completed" => format!("Run failed: {run}"),
         other => format!("{other}: {run}"),

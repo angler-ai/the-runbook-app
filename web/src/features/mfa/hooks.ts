@@ -32,12 +32,15 @@ export interface MfaSecurityView {
 }
 
 export type RequireMfa = 'off' | 'admins' | 'everyone';
+export type SlackDecisions = 'none' | 'non_destructive' | 'all';
 
 export interface OrgSecurityPolicy {
   require_mfa: RequireMfa;
   allow_passkeys: boolean;
   allow_authenticator: boolean;
   fresh_minutes: number;
+  /** Absent from older servers; a save without it keeps the current value. */
+  slack_decisions?: SlackDecisions;
 }
 
 /** The `/v1/me` answer a partial session gets instead of MeView. */

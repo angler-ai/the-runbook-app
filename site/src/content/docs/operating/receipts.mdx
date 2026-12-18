@@ -58,13 +58,23 @@ send fence, no mutation was attempted. After the fence, a lost transport,
 lost owner, or missing confirmation yields **Outcome unknown**. An HTTP
 status alone cannot prove whether a write happened.
 
-After you check the provider response, call `record_receipt` from the SDK
-before you do more work. See [Connections and the
-SDK](/language/functions/#connections-and-the-sdk). The gateway authenticates
-the exchange to core and matches it to a response on that claim. Pass a
-bounded provider reference of at most 512 bytes, with no raw response. A
-confirmed receipt marks the operation applied even if the step report later
-fails.
+Use `keyed_write` from the SDK to send, confirm, and replay in one call.
+See [Keyed writes with
+`keyed_write`](/language/functions/#keyed-writes-with-keyed_write). When the
+connection's request policy declares a [receipt
+rule](/runner/request-policy/#receipt-rules), the gateway reads the provider
+reference from the response and confirms it before the function sees the
+response. Otherwise check the provider response and call `record_receipt`
+before you do more work. The gateway authenticates the exchange to core and
+matches it to a response on that claim. Pass a bounded provider reference of
+at most 512 bytes, with no raw response. A confirmed receipt marks the
+operation applied even if the step report later fails.
+
+A confirmed write is not always a changed one. An `UPDATE` that matched no
+rows still runs, and its receipt still blocks a second write for the same
+key. When the receipt rule names `affected_rows`, `keyed_write` returns the
+count and writes it to the step log, for example `0 affected rows`. Put it
+in an output when later steps or readers need it.
 
 A send without confirmation cannot complete, even when the script returns
 valid outputs. A successful keyed read-only task can complete straight from

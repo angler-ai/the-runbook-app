@@ -176,8 +176,10 @@ fn stop(install: &Install) -> Result<(), String> {
     let containers = running_project(install)?;
     let stopped = writers(&containers);
     if !stopped.is_empty() {
+        // Each container's own stop grace applies, so the runner's worker,
+        // sandbox controller and gateway can drain (compose.yml).
         output(
-            docker().args(["stop", "--time", "30"]).args(stopped),
+            docker().arg("stop").args(stopped),
             "Could not stop ingress and the serving stack.",
         )?;
     }

@@ -137,8 +137,14 @@ fn rerun_does_not_copy_the_absolute_hard_deadline() {
     original.context.limits = runbook_engine::ExecutionLimits {
         max_step_runs: Some(50),
         hard_deadline_at_ms: Some(2_000_000),
+        default_timeout_ms: Some(86_400_000),
+        unclaimed_after_ms: Some(1_800_000),
     };
     let context = rerun_context(&original, &build(V1_INPUTS, V1_FIELDS), invocation()).unwrap();
     assert_eq!(context.limits.hard_deadline_at_ms, None);
     assert_eq!(context.limits.max_step_runs, Some(50));
+    // Stuck runs: a trigger's default timeout belongs to the trigger's
+    // start; the rerun's own start decides. The claim threshold carries.
+    assert_eq!(context.limits.default_timeout_ms, None);
+    assert_eq!(context.limits.unclaimed_after_ms, Some(1_800_000));
 }

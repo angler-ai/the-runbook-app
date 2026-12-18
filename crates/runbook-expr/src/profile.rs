@@ -41,6 +41,15 @@ pub(crate) fn declarations() -> Vec<FunctionDecl> {
             t.clone(),
             true,
         ),
+        // runbook-cel extension: `a ?? b`, the right value when the left one
+        // is null or missing. Not an upstream standard-library overload.
+        (
+            "_??_",
+            "coalesce",
+            vec![t.clone(), t.clone()],
+            t.clone(),
+            true,
+        ),
         (
             "_[_]",
             "index_list",
@@ -183,6 +192,7 @@ pub(crate) fn validate_parsed(root: &SpannedExpr) -> Result<Vec<&SpannedExpr>, E
                         | BinaryOp::Ge
                         | BinaryOp::And
                         | BinaryOp::Or
+                        | BinaryOp::Coalesce
                 ) {
                     return Err(unsupported(node));
                 }
@@ -393,16 +403,42 @@ pub(crate) fn validate_checked(
             .get_type(node.id)
             .and_then(|ty| result_type(ty, env, &nullable_records))
             .is_some_and(|ty| matches!(ty, ResultType::Null | ResultType::Nullable(_)));
-        let branch_nullable = matches!(&node.node, Expr::Ternary { then_expr, else_expr, .. }
-            if nullable_values.contains(&then_expr.id) || nullable_values.contains(&else_expr.id));
-        if declared_nullable || branch_nullable {
+        let nullable = match &node.node {
+            Expr::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                declared_nullable
+                    || nullable_values.contains(&then_expr.id)
+                    || nullable_values.contains(&else_expr.id)
+            }
+            // `a ?? b` is null only when its default can be: the checker
+            // unifies both sides, so its own type keeps `a`'s nullability.
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                right,
+                ..
+            } => nullable_values.contains(&right.id),
+            _ => declared_nullable,
+        };
+        if nullable {
             nullable_values.insert(node.id);
         }
     }
-    if nullable_values.contains(&nodes[0].id)
-        && !matches!(result, ResultType::Null | ResultType::Nullable(_))
+    if nullable_values.contains(&nodes[0].id) {
+        if !matches!(result, ResultType::Null | ResultType::Nullable(_)) {
+            result = ResultType::Nullable(Box::new(result));
+        }
+    } else if matches!(
+        &nodes[0].node,
+        Expr::Binary {
+            op: BinaryOp::Coalesce,
+            ..
+        }
+    ) && let ResultType::Nullable(inner) = result
     {
-        result = ResultType::Nullable(Box::new(result));
+        result = *inner;
     }
     Ok(result)
 }
@@ -472,18 +508,19 @@ mod tests {
     #[test]
     fn declarations_match_exact_audited_upstream_signatures() {
         let declarations = declarations();
-        assert_eq!(declarations.len(), 14);
+        assert_eq!(declarations.len(), 15);
         assert_eq!(
             declarations
                 .iter()
                 .map(|d| d.overloads.len())
                 .sum::<usize>(),
-            31
+            32
         );
         let mut expected = BTreeSet::from([
             "equals".to_string(),
             "not_equals".into(),
             "conditional".into(),
+            "coalesce".into(),
             "index_list".into(),
             "logical_not".into(),
             "logical_and".into(),
@@ -509,6 +546,13 @@ mod tests {
                     assert_eq!(declaration.name, "now");
                     assert!(overload.params.is_empty() && overload.type_params.is_empty());
                     assert_eq!(overload.result, CelType::Timestamp);
+                } else if overload.id == "coalesce" {
+                    assert_eq!(declaration.name, "_??_");
+                    let t = CelType::type_param("T");
+                    assert_eq!(overload.params, vec![t.clone(), t.clone()]);
+                    assert_eq!(overload.result, t);
+                    assert_eq!(overload.type_params, vec!["T".to_string()]);
+                    assert!(!upstream.functions().contains_key("_??_"));
                 } else {
                     let original = upstream.functions()[&declaration.name]
                         .overloads

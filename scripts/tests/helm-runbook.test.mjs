@@ -221,6 +221,7 @@ const assignments = (source) => [...source.matchAll(/(?:^\s+|\{ )([A-Z][A-Z_]+)\
 const sorted = (names) => [...new Set(names)].sort();
 const roles = ['api', 'worker', 'sandbox-ctl', 'vault', 'gateway', 'anthropic', 'anthropic-sandbox'];
 const registryRoles = ['api', 'vault', 'gateway', 'sandbox-ctl'];
+const drainRoles = ['worker', 'sandbox-ctl', 'gateway'];
 
 function gkePeers(anthropic) {
   const workloads = gke('runner-workloads');
@@ -282,7 +283,9 @@ test('Helm and GKE retain the same directed peer graph and per-role env-name set
       const expected = new Set([...common, ...roleBlocks[role], ...trace, 'RUNNER_ROLE', 'RUNNER_SECRET_ENV_FILE',
         'RUNNER_CORE_PUBLIC_URL', ...callees.map((target) => urls[target]),
         // GKE appends this after the released env sequence (sandbox_ctl_appended_env).
-        ...(role === 'sandbox-ctl' ? ['RUNNER_SANDBOX_PRIORITY_CLASS'] : [])]);
+        ...(role === 'sandbox-ctl' ? ['RUNNER_SANDBOX_PRIORITY_CLASS'] : []),
+        // GKE appends this after the released env sequence (runner_drain_env).
+        ...(drainRoles.includes(role) ? ['RUNNER_DRAIN_GRACE_SECONDS'] : [])]);
       for (const name of gkeOnlyOptions[role] ?? []) assert.ok(expected.delete(name), name);
       // Explicit differences: GKE has a sampling knob, Helm uses the SDK default.
       assert.ok(expected.delete('RUNBOOK_TRACE_SAMPLE_RATIO'));
@@ -311,6 +314,37 @@ test('Helm and GKE retain the same directed peer graph and per-role env-name set
       assert.deepEqual(sorted(chartNames), sorted(expected), role);
     }
   }
+});
+
+test('draining runner roles get a grace period, a longer pod termination and routable Services', { skip }, () => {
+  const values = structuredClone(native);
+  const docs = render(values);
+  for (const role of ['api', 'worker', 'sandbox-ctl', 'vault', 'gateway']) {
+    const pod = resource(docs, 'Deployment', `pilot-runbook-${role}`).spec.template.spec;
+    const grace = pod.containers[0].env.find(({ name }) => name === 'RUNNER_DRAIN_GRACE_SECONDS');
+    assert.equal(grace?.value, drainRoles.includes(role) ? '60' : undefined, role);
+    assert.equal(pod.terminationGracePeriodSeconds, drainRoles.includes(role) ? 150 : undefined, role);
+    assert.equal(resource(docs, 'Service', `pilot-runbook-${role}`).spec.publishNotReadyAddresses,
+      ['sandbox-ctl', 'gateway'].includes(role) ? true : undefined, role);
+  }
+  // Values stored by an older release (helm upgrade --reuse-values) have no
+  // drainGraceSeconds; null removes the chart default the same way.
+  values.runner.drainGraceSeconds = null;
+  const reused = resource(render(values), 'Deployment', 'pilot-runbook-gateway').spec.template.spec;
+  assert.equal(reused.terminationGracePeriodSeconds, 150);
+  assert.equal(reused.containers[0].env.find(({ name }) => name === 'RUNNER_DRAIN_GRACE_SECONDS').value, '60');
+  values.runner.drainGraceSeconds = 0;
+  const off = resource(render(values), 'Deployment', 'pilot-runbook-worker').spec.template.spec;
+  assert.equal(off.terminationGracePeriodSeconds, 90);
+  assert.equal(off.containers[0].env.find(({ name }) => name === 'RUNNER_DRAIN_GRACE_SECONDS').value, '0');
+  for (const invalid of [-1, 3601, 1.5]) {
+    values.runner.drainGraceSeconds = invalid;
+    assert.throws(() => helm(values), String(invalid));
+  }
+  const workloads = gke('runner-workloads');
+  assert.match(workloads, /runner_drain_roles = toset\(\["worker", "sandbox-ctl", "gateway"\]\)/);
+  assert.match(workloads, /terminationGracePeriodSeconds = var\.runner_drain_grace_seconds \+ 90/);
+  assert.match(workloads, /publish_not_ready_addresses = contains\(\["sandbox-ctl", "gateway"\], each\.key\)/);
 });
 
 test('Helm admission and GKE agree on shared sandbox resources and the template shape', { skip }, (t) => {

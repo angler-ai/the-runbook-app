@@ -230,17 +230,24 @@ pub(crate) async fn apply(
                 occurred_at_ms,
             } => {
                 policy.validate()?;
-                let encoded = serde_json::to_string(&policy)
-                    .map_err(|_| DirectoryError::Backend("postgres.invalid_security_policy"))?;
+                let invalid = || DirectoryError::Backend("postgres.invalid_security_policy");
+                let audited = serde_json::to_string(&policy).map_err(|_| invalid())?;
+                // `security` keeps the fields the previous release reads (it
+                // refuses unknown ones); Slack decisions have their own column.
+                let mut legacy = serde_json::to_value(policy).map_err(|_| invalid())?;
+                legacy
+                    .as_object_mut()
+                    .ok_or_else(invalid)?
+                    .remove("slack_decisions");
                 c.execute(
-                    "UPDATE runbook.organization SET security = $2 WHERE org_id = $1",
-                    &[&org, &encoded],
+                    "UPDATE runbook.organization SET security = $2, slack_decisions = $3 WHERE org_id = $1",
+                    &[&org, &legacy.to_string(), &policy.slack_decisions.as_str()],
                 )
                 .await
                 .map_err(db)?;
                 c.execute(
                     "INSERT INTO runbook.org_security_audit (org_id, actor, policy, occurred_at_ms) VALUES ($1, $2, $3, $4)",
-                    &[&org, &actor.as_str(), &encoded, &occurred_at_ms],
+                    &[&org, &actor.as_str(), &audited, &occurred_at_ms],
                 ).await.map_err(db)?;
             }
             DirectoryMutation::CreateUser(u) => {
@@ -525,15 +532,18 @@ pub(crate) async fn snapshot_in(
     let org = org_id.as_str();
     let organization = c
         .query_opt(
-            "SELECT title, security FROM runbook.organization WHERE org_id = $1",
+            "SELECT title, security, slack_decisions FROM runbook.organization WHERE org_id = $1",
             &[&org],
         )
         .await
         .map_err(db)?
         .ok_or(DirectoryError::NotFound)?;
     let title = organization.get(0);
-    let security = serde_json::from_str(organization.get(1))
-        .map_err(|_| DirectoryError::Backend("postgres.invalid_security_policy"))?;
+    let invalid = || DirectoryError::Backend("postgres.invalid_security_policy");
+    let mut security: runbook_core::directory::OrgSecurity =
+        serde_json::from_str(organization.get(1)).map_err(|_| invalid())?;
+    security.slack_decisions =
+        runbook_core::directory::SlackDecisions::parse(organization.get(2)).ok_or_else(invalid)?;
     let revision = uint(
         c.query_one(
             "SELECT revision FROM runbook.directory_revision WHERE org_id = $1",

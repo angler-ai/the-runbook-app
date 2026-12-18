@@ -145,6 +145,7 @@ fn state(store: &MemoryExecutionStore, directory: &MemoryDirectory) -> Execution
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
         overdue_steps: vec![],
+        attention_steps: vec![],
         url: String::new(),
         web_url: String::new(),
         schema_revision: NonZeroU32::MIN,
@@ -432,12 +433,14 @@ fn markdown_export_names_people() {
                 membership_revision: NonZeroU64::MIN,
                 option: "keep".into(),
                 comment: None,
+                auth_method: None,
             },
             DecisionRecord::Human {
                 user_id: ghost.clone(),
                 membership_revision: NonZeroU64::MIN,
                 option: "keep".into(),
                 comment: None,
+                auth_method: None,
             },
         ],
     });

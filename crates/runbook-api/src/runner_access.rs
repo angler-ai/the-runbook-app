@@ -54,6 +54,11 @@ pub const ALLOWED: &[(RunnerPurpose, &str, &str)] = &[
     ),
     (
         RunnerPurpose::Directory,
+        "POST",
+        "/v1/runner-installs/{ri}/cost-adjustments",
+    ),
+    (
+        RunnerPurpose::Directory,
         "GET",
         "/v1/runner-installs/{ri}/groups",
     ),
@@ -309,6 +314,9 @@ async fn route<B: Backends>(
         }
         "/v1/runner-installs/{ri}/waiting" => grants::waiting(backends, r, principal).await,
         "/v1/runner-installs/{ri}/events" => grants::events(backends, r, principal).await,
+        "/v1/runner-installs/{ri}/cost-adjustments" => {
+            grants::cost_adjustments(backends, r, principal).await
+        }
         "/v1/runner-installs/{ri}/groups" => {
             let registry = backends
                 .runners()

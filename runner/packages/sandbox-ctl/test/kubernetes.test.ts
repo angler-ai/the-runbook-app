@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import { KubernetesApi } from '../src/kubernetes-api.ts';
 import { KubernetesSandboxBackend } from '../src/kubernetes.ts';
+import { strandedSandboxes } from '../src/reconcile.ts';
 
 import { podTemplate } from '../src/kubernetes-template.ts';
 
@@ -393,6 +394,17 @@ describe('Kubernetes sandbox against the API', () => {
     await start();
     expect(await backend.removeOrphans((candidate, uid) => candidate === id && uid !== 'owned-uid')).toEqual([]);
     expect(deleteCount).toBe(1);
+  });
+
+  it('finds a sandbox whose pod vanished before the controller recorded its stop', async () => {
+    await start();
+    expect(await backend.inventory()).toEqual(new Set([id]));
+    // The pod is deleted and the controller restarts before recording the stop:
+    // orphan cleanup has nothing to remove, so only reconciliation frees the slot.
+    pod = undefined;
+    expect(await backend.removeOrphans()).toEqual([]);
+    expect(await backend.inventory()).toEqual(new Set());
+    await expect(strandedSandboxes(async () => [id], () => backend.inventory(), () => false)).resolves.toEqual([id]);
   });
 
   it('reaps annotated orphan pods and leaves currently owned pods alone', async () => {

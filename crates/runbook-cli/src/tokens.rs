@@ -84,6 +84,12 @@ pub struct TokenCreateArgs {
         help = "Must be you: the server never issues tokens for another user (usr_…)"
     )]
     pub user: Option<String>,
+    #[arg(
+        long,
+        value_name = "RUNBOOK/TRIGGER",
+        help = "Service tokens only: limit the token to starting this one webhook trigger (needs --scope executions:start alone)"
+    )]
+    pub trigger: Option<String>,
     #[arg(long = "idempotency-key", help = "Idempotency key")]
     pub idempotency_key: Option<String>,
     #[arg(long, help = "Output the response (with the secret) as JSON")]
@@ -219,6 +225,19 @@ fn create(env: &Env, a: TokenCreateArgs) -> Exit<i32> {
     }
     if let Some(user) = &a.user {
         body.insert("user_id".into(), json!(parse_id::<UserId>(user, "user")?));
+    }
+    if let Some(target) = &a.trigger {
+        if a.kind.as_deref() != Some("service") {
+            return Err(usage("--trigger is only valid with --kind service"));
+        }
+        let (runbook, trigger) = target
+            .split_once('/')
+            .filter(|(r, t)| !r.is_empty() && !t.is_empty() && !t.contains('/'))
+            .ok_or_else(|| usage(format!("invalid --trigger '{target}'; use RUNBOOK/TRIGGER")))?;
+        body.insert(
+            "trigger".into(),
+            json!({"runbook": runbook, "trigger": trigger}),
+        );
     }
     let client = client(env)?;
     let key = idempotency_key(&a.idempotency_key)?;

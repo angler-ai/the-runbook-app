@@ -1,10 +1,12 @@
 //! Compare immutable function authority as recorded in compiled snapshots.
-use runbook_model::function::FunctionConnectionPrivilege;
+use runbook_model::function::{FunctionConnectionPrivilege, FunctionEnvironmentPin};
 use runbook_spec::{functions::FunctionSource, ir::NormalizedRunbook};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CLASSIFIER_VERSION: u32 = 1;
+/// Bumped when a reason or classification changes meaning, so proposals
+/// prepared under the old rules are rebuilt before approval.
+pub const CLASSIFIER_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,7 +119,7 @@ pub fn classify(
         };
         if a.group_id != b.group_id
             || a.environment_name != b.environment_name
-            || a.environment != b.environment
+            || !same_environment(&a.environment, &b.environment)
         {
             record(
                 Widening,
@@ -125,6 +127,14 @@ pub fn classify(
                 format!("{path}/run"),
                 Some("pinned"),
                 Some("different"),
+            );
+        } else if a.environment != b.environment {
+            record(
+                NonWidening,
+                "function.environment_updated",
+                format!("{path}/run"),
+                Some("pinned"),
+                Some("updated"),
             );
         }
         for (name, binding) in &b.connections {
@@ -166,6 +176,18 @@ pub fn classify(
         }
     }
     (classification, reasons)
+}
+
+/// A built-in Environment is the platform's own image for a runtime. Each
+/// runner release publishes a new version of it, so republishing unchanged
+/// code after an upgrade moves the pin without changing what the author or
+/// an admin chose. Project Environments are admin-built images: any new
+/// version of one still counts as a different execution.
+fn same_environment(a: &FunctionEnvironmentPin, b: &FunctionEnvironmentPin) -> bool {
+    a == b
+        || (a.environment_id.starts_with("builtin:")
+            && a.environment_id == b.environment_id
+            && a.profile == b.profile)
 }
 
 #[cfg(test)]
@@ -345,6 +367,65 @@ mod tests {
         let mut no_functions = before.clone();
         no_functions.finally.clear();
         assert_class(&before, &no_functions, NonWidening, None);
+    }
+
+    /// The known false positive: the same runbook and byte-identical library
+    /// code republished after a runner release moved the built-in image.
+    #[test]
+    fn builtin_environment_upgrade_with_identical_code_is_not_widening() {
+        use Classification::*;
+        let mut before = fixture();
+        execution(&mut before).environment.environment_id = "builtin:node@26".into();
+        let mut upgraded = before.clone();
+        let environment = &mut execution(&mut upgraded).environment;
+        environment.environment_version += 1;
+        environment.release = "26.9.0".into();
+        environment.image_digest = format!("sha256:{}", "9".repeat(64));
+        let (class, reasons) = classify(Some(&before), &upgraded, false);
+        assert_eq!(class, NonWidening, "{reasons:?}");
+        assert_eq!(
+            reasons,
+            [ReachReason {
+                code: "function.environment_updated".into(),
+                path: "/spec/finally/0/run".into(),
+                before: Some("pinned"),
+                after: Some("updated"),
+            }]
+        );
+        // Moving to another built-in Environment, another runtime, a project
+        // Environment or another group is still a different execution.
+        let mut other = upgraded.clone();
+        execution(&mut other).environment.environment_id = "builtin:node@24".into();
+        assert_class(
+            &before,
+            &other,
+            Widening,
+            Some("function.execution_changed"),
+        );
+        let mut profile = upgraded.clone();
+        execution(&mut profile).environment.profile = RuntimeProfile::Python312;
+        assert_class(
+            &before,
+            &profile,
+            Widening,
+            Some("function.execution_changed"),
+        );
+        let mut custom = upgraded.clone();
+        execution(&mut custom).environment.environment_id = "env_tools".into();
+        assert_class(
+            &before,
+            &custom,
+            Widening,
+            Some("function.execution_changed"),
+        );
+        let mut group = upgraded;
+        execution(&mut group).group_id = "other".into();
+        assert_class(
+            &before,
+            &group,
+            Widening,
+            Some("function.execution_changed"),
+        );
     }
 
     #[test]

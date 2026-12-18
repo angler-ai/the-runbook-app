@@ -17,9 +17,9 @@ export function evidenceReference(id: string): string {
 }
 
 /** The report's transcript evidence: the output excerpt and the transcript link (moved from the worker). */
-export function transcriptEvidence(coreUrl: string, install: string, step: string, excerpt: string,
+export function transcriptEvidence(coreUrl: string, project: string, step: string, excerpt: string,
   policy: components['schemas']['StepEvidencePolicy'] | null | undefined) {
-  const url = `${coreUrl}/v1/runners/${encodeURIComponent(install)}/proxy/runner/v1/transcripts/${encodeURIComponent(step)}`;
+  const url = `${coreUrl.replace(/\/$/, '')}/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(step)}`;
   const allowed = (kind: string) => !policy?.accepted || policy.accepted.includes(kind);
   return {
     logs: allowed('log') && excerpt ? [clipUtf8(excerpt, EXCERPT_MAX_BYTES)] : [],

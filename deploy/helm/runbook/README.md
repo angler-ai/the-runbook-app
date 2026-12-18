@@ -43,3 +43,18 @@ sandbox class even with this opt-out. Admission requires the exact class
 selected by sandbox-ctl and otherwise rejects any stamped class. Upgrade
 sandbox-ctl and the admission policy together.
 Changing priority or policy rolls Deployments. Allow downtime for singletons.
+
+## Runner restarts
+
+On SIGTERM the runner worker stops claiming and running steps finish for
+`runner.drainGraceSeconds` (default 60). Steps still running are then
+released to run again on the next runner, without using their retry budget.
+The worker, sandbox-ctl and gateway pods get `terminationGracePeriodSeconds`
+of that value plus 90, and the runner Deployments use `Recreate`, so no step
+is claimed until the old pods stop and the new ones start (up to 150 seconds
+plus pod start time by default). A function step must be claimed and get its
+sandbox within 5 minutes of becoming ready, on top of its `timeout`; a grace
+near or above 200 seconds can make steps that become ready during a rollout
+time out unclaimed. Set it to 0 to release running steps at once.
+A release installed from chart 0.3.2 or earlier has no stored value, so
+`helm upgrade --reuse-values` uses 60.

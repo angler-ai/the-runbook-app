@@ -71,21 +71,31 @@ export async function budgetsOverview(db: pg.Pool, claims: UserAssertionClaims) 
       FROM agents a JOIN agent_versions v ON v.id=a.current_version_id CROSS JOIN settings p
       WHERE a.status <> 'archived' AND ($1 IS NULL OR a.project_id=ANY($1))
     ), attempt_keys AS (
-      SELECT DISTINCT k.scope,k.id,s.project_id FROM slots s
-      CROSS JOIN LATERAL (VALUES ('step',s.step_run_id),('run',s.execution_id)) k(scope,id)
-      WHERE k.id IS NOT NULL AND ($1 IS NULL OR s.project_id=ANY($1))
-        AND (s.released_at IS NULL OR s.created_at >= now() - interval '31 days')
-      UNION
-      SELECT w.scope,w.budget_key,w.project_id FROM active_waits w WHERE w.scope IN ('run','step')
+      -- A step's bucket is keyed by its attempt (step_run_id/slot_id), so a
+      -- step row shows its latest attempt. Steps admitted before per-attempt
+      -- caps keep the bare step_run_id key, tried second below.
+      SELECT DISTINCT ON (scope,id,project_id) scope,id,project_id,bucket_key FROM (
+        SELECT k.scope,k.id,s.project_id,k.bucket_key,s.created_at FROM slots s
+        CROSS JOIN LATERAL (VALUES ('step',s.step_run_id,s.step_run_id || '/' || s.id),
+          ('run',s.execution_id,s.execution_id)) k(scope,id,bucket_key)
+        WHERE k.id IS NOT NULL AND ($1 IS NULL OR s.project_id=ANY($1))
+          AND (s.released_at IS NULL OR s.created_at >= now() - interval '31 days')
+        UNION ALL
+        SELECT w.scope,w.budget_key,w.project_id,w.budget_key,NULL FROM active_waits w WHERE w.scope IN ('run','step')
+      ) a ORDER BY scope,id,project_id,created_at DESC NULLS LAST
     ), budgets AS (
-      SELECT s.scope,s.id,s.name,s.project_id,b.period,b.cap,
+      SELECT s.scope,s.id,s.id AS bucket_key,s.name,s.project_id,b.period,b.cap,
         CASE WHEN b.period <> 'concurrency' THEN s.threshold END AS alert_threshold_percent
       FROM sources s CROSS JOIN LATERAL (VALUES ('day',s.day_cap),('month',s.month_cap),('concurrency',s.concurrency)) b(period,cap)
       WHERE b.cap IS NOT NULL
       UNION ALL
-      SELECT k.scope,k.id,k.id,k.project_id,k.scope,LEAST(b.cap_usd, w.cap),b.alert_threshold_percent
+      SELECT k.scope,k.id,COALESCE(b.key,k.bucket_key),k.id,k.project_id,k.scope,LEAST(b.cap_usd, w.cap),b.alert_threshold_percent
       FROM attempt_keys k
-      LEFT JOIN ledger_buckets b ON b.level=k.scope AND b.key=k.id AND b.period=k.scope
+      LEFT JOIN LATERAL (
+        SELECT key,cap_usd,alert_threshold_percent FROM ledger_buckets
+        WHERE level=k.scope AND period=k.scope AND key IN (k.bucket_key,k.id)
+        ORDER BY key=k.bucket_key DESC LIMIT 1
+      ) b ON true
       LEFT JOIN LATERAL (
         SELECT min(cap) AS cap FROM active_waits WHERE scope=k.scope AND budget_key=k.id AND project_id=k.project_id
       ) w ON true
@@ -101,7 +111,7 @@ export async function budgetsOverview(db: pg.Pool, claims: UserAssertionClaims) 
     )
     SELECT s.scope,s.id,s.name,s.project_id,s.period,p.time_zone,
       LEAST(s.cap,current.closed_cap_usd,
-        CASE WHEN s.scope IN ('agent','environment') AND current.spent_usd + current.overrun_usd >= current.cap_usd
+        CASE WHEN s.scope IN ('agent','environment') AND current.spent_usd + current.overrun_usd - current.pending_usd >= current.cap_usd
           THEN current.cap_usd END) AS cap,
       s.alert_threshold_percent,
       CASE WHEN s.period='concurrency' THEN (
@@ -119,7 +129,7 @@ export async function budgetsOverview(db: pg.Pool, claims: UserAssertionClaims) 
         )
       END AS execution_id
     FROM selected s CROSS JOIN settings p
-    LEFT JOIN ledger_buckets current ON current.level=s.scope AND current.key=s.id AND current.period=s.period
+    LEFT JOIN ledger_buckets current ON current.level=s.scope AND current.key=s.bucket_key AND current.period=s.period
       AND current.period_start IS NOT DISTINCT FROM
         CASE s.period WHEN 'day' THEN p.today WHEN 'month' THEN date_trunc('month',p.today::timestamp)::date END
     CROSS JOIN LATERAL (

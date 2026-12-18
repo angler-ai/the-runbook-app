@@ -1005,6 +1005,22 @@ describe('the Document view', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/x/exe_CHILD'));
   });
 
+  it('says when a vote was cast in Slack', async () => {
+    const doc = waitingOnApproval();
+    const cab = doc.sections.find((s) => s.path === 'cab_review')!;
+    cab.approval!.quorum = 2;
+    cab.approval!.decisions = [
+      { by: 'human', user_id: 'usr_1', membership_revision: 1, option: 'ship', auth_method: 'slack' },
+      { by: 'human', user_id: 'usr_2', membership_revision: 1, option: 'ship', auth_method: 'web' },
+    ];
+    renderRun(`/x/${RUN_ID}?view=document`, () => doc);
+    const article = await screen.findByRole('article', { name: /as a document/i });
+    const votes = [...article.querySelectorAll('[data-slot="doc-approval"] li')].map((li) =>
+      li.textContent?.replace(/^.* chose/, 'chose'),
+    );
+    expect(votes).toEqual(['chose ship in Slack', 'chose ship']);
+  });
+
   it('shows approvals as callouts and the open run’s progress', async () => {
     renderRun(`/x/${RUN_ID}?view=document`, waitingOnApproval);
     const article = await screen.findByRole('article', { name: /as a document/i });

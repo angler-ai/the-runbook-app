@@ -63,3 +63,22 @@ export interface FunctionRunnerCapability {
   catalog?: FunctionCatalogEntry[];
   bindings?: Record<string, Record<string, ReviewedFunctionBinding>>;
 }
+
+/** Per-project daily function quotas and per-step egress limits on managed connections. */
+export interface FunctionLimits {
+  starts_per_day: number;
+  vcpu_seconds_per_day: number;
+  egress_requests: number;
+  egress_request_timeout_s: number;
+  egress_response_bytes: number;
+  egress_step_bytes: number;
+}
+export const FUNCTION_LIMIT_DEFAULTS: FunctionLimits = {
+  starts_per_day: 1000, vcpu_seconds_per_day: 5000, egress_requests: 32, egress_request_timeout_s: 15,
+  egress_response_bytes: 1024 * 1024, egress_step_bytes: 4 * 1024 * 1024,
+};
+// The response and timeout ceilings match what the gateway allows unmanaged traffic.
+export const FUNCTION_LIMIT_CEILINGS: FunctionLimits = {
+  starts_per_day: 100_000, vcpu_seconds_per_day: 1_000_000, egress_requests: 1024, egress_request_timeout_s: 30,
+  egress_response_bytes: 8 * 1024 * 1024, egress_step_bytes: 64 * 1024 * 1024,
+};

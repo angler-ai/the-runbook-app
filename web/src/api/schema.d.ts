@@ -1803,6 +1803,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{p}/runbooks/{rb}/triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the webhook triggers of the runbook's latest published version, the path to call each (by ID, as signed calls need), and whether each has a signing secret. Views never include secret material.
+         * @description List the webhook triggers of the runbook's latest published version, the path to call each (by ID, as signed calls need), and whether each has a signing secret. Views never include secret material. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.
+         */
+        get: operations["get_v1_projects__p__runbooks__rb__triggers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{p}/runbooks/{rb}/triggers/{trigger}": {
         parameters: {
             query?: never;
@@ -1814,10 +1834,34 @@ export interface paths {
         put?: never;
         /**
          * Call a webhook trigger
-         * @description LANG9b: starts a run of the runbook's latest published version from this webhook trigger (`spec.triggers.webhook`). The body is the caller's own JSON payload: fields the trigger's `payload` schema doesn't declare are ignored, the rest are checked (422 trigger.invalid_payload names each field), `when` decides whether to start (200, started false, reason when), and `inputs` maps the payload to the runbook's inputs. The run records webhook:<id> as who started it. A call whose `dedupe` value (else Idempotency-Key, else none) matches an earlier call returns that run (200, duplicate true). Needs executions:start on the project, as a token in Authorization or, for senders that can't set headers, in ?token= (use a service token limited to this project). Unknown runbook or trigger is 404.
+         * @description LANG9b: starts a run of the runbook's latest published version from this webhook trigger (`spec.triggers.webhook`). The body is the caller's own JSON payload: fields the trigger's `payload` schema doesn't declare are ignored, the rest are checked (422 trigger.invalid_payload names each field), `when` decides whether to start (200, started false, reason when), and `inputs` maps the payload to the runbook's inputs. The run records webhook:<id> as who started it. A call whose `dedupe` value (else, for a token call, its Idempotency-Key) matches an earlier call returns that run (200, duplicate true). Authenticate in one of three ways. (1) Signed: Runbook-Timestamp (unix seconds) and Runbook-Signature: v1=<hex HMAC-SHA256 of "{timestamp}.{raw body}"> keyed by the trigger's whsec_ signing secret; address the project by ID; calls more than 300 seconds old are 401 trigger.signature_expired and a wrong signature is 401 trigger.invalid_signature; during a rotation the previous secret also verifies for 24 hours; without dedupe, the same timestamp and body start one run, and Idempotency-Key is ignored because the signature does not cover it. Until the signature verifies, an unknown project, runbook or trigger, or a trigger without a signing secret, answers exactly like a wrong signature (401 trigger.invalid_signature, or trigger.signature_expired for an old timestamp), so an unsigned caller cannot tell which IDs exist; once it verifies, an archived project or a trigger no longer in the latest published version is 404. (2) A token in Authorization with executions:start on the project, or one limited to this trigger alone. (3) ?token=, only when the project's trigger policy allows URL tokens (off for projects created from this release; 403 trigger.url_token_refused otherwise); each use is logged as a warning. For a token call, an unknown runbook or trigger is 404.
          */
         post: operations["post_v1_projects__p__runbooks__rb__triggers__trigger_"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/runbooks/{rb}/triggers/{trigger}/signing-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a signing secret for the trigger (whsec_…), returned once. Issuing again rotates it: the previous secret also verifies for 24 hours. A replay of the same key answers 409 webhooks.secret_already_issued. Unknown trigger is 404 trigger.not_found.
+         * @description Issue a signing secret for the trigger (whsec_…), returned once. Issuing again rotates it: the previous secret also verifies for 24 hours. A replay of the same key answers 409 webhooks.secret_already_issued. Unknown trigger is 404 trigger.not_found. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.
+         */
+        post: operations["post_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret"];
+        /**
+         * Remove the trigger's signing secret. Signed calls to it then fail; token calls are unaffected.
+         * @description Remove the trigger's signing secret. Signed calls to it then fail; token calls are unaffected. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.
+         */
+        delete: operations["delete_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1929,6 +1973,30 @@ export interface paths {
          * @description Dry runs validate and require runbooks:read. Real pushes require runbooks:publish. Validated changes stage a review under required or publish under off. An unchanged folder under required records a receipt without staging. A known push replays its current disposition.
          */
         post: operations["post_v1_projects__p__sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/trigger-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the project's webhook trigger policy: whether trigger calls may carry a token in the URL (?token=), who last changed it, and when a URL token was last accepted.
+         * @description Read the project's webhook trigger policy: whether trigger calls may carry a token in the URL (?token=), who last changed it, and when a URL token was last accepted. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.
+         */
+        get: operations["get_v1_projects__p__trigger_policy"];
+        /**
+         * Allow or refuse tokens in trigger URLs (?token=). A compatibility setting for senders that can't set headers or sign: off for projects created from this release, on for projects that existed before it. Prefer a signing secret or an Authorization header; a URL token ends up in proxy and server logs.
+         * @description Allow or refuse tokens in trigger URLs (?token=). A compatibility setting for senders that can't set headers or sign: off for projects created from this release, on for projects that existed before it. Prefer a signing secret or an Authorization header; a URL token ends up in proxy and server logs. Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404.
+         */
+        put: operations["put_v1_projects__p__trigger_policy"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2594,6 +2662,26 @@ export interface paths {
          * @description Remove an agent from the directory; its name is free again.
          */
         delete: operations["delete_v1_runner_installs__ri__agents__agent_id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runner-installs/{ri}/cost-adjustments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A versioned correction of one claim's runner cost after its report (B8). The core keeps the highest version per claim and applies its total_usd; a version at or below the recorded one, or a run recorded before engine 9, is refused with 409 so the runner stops retrying.
+         * @description A versioned correction of one claim's runner cost after its report (B8). The core keeps the highest version per claim and applies its total_usd; a version at or below the recorded one, or a run recorded before engine 9, is refused with 409 so the runner stops retrying.
+         */
+        post: operations["post_v1_runner_installs__ri__cost_adjustments"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3681,6 +3769,25 @@ export interface components {
         /** @enum {string} */
         AttemptOutcome: "delivered" | "retry" | "failed";
         /**
+         * @description `outcome_unknown`: a keyed write may or may not have happened; check,
+         *     then resolve the step. `unclaimed`: no agent or runner has claimed the
+         *     ready step.
+         * @enum {string}
+         */
+        AttentionReasonView: "outcome_unknown" | "unclaimed";
+        /** @description A step that needs a person's attention, and why. */
+        AttentionStepView: {
+            path: string;
+            reason: components["schemas"]["AttentionReasonView"];
+            /**
+             * Format: int64
+             * @description When the condition began, in epoch milliseconds.
+             */
+            since_at_ms: number;
+            step_run_id: components["schemas"]["StepRunId"];
+            title: string;
+        };
+        /**
          * @description The `auth` block of `/.well-known/runbook`. Empty `methods` and a null
          *     endpoint mean sign-in is not configured (D48): the bootstrap PAT still works.
          */
@@ -3904,6 +4011,12 @@ export interface components {
              */
             scopes: string[] | null;
             /**
+             * @description Service tokens only: the token may start only this
+             *     webhook trigger of the token's project, and nothing else. Its scopes
+             *     must be exactly `executions:start`, its role one that runs.
+             */
+            trigger?: components["schemas"]["TokenTriggerRequest"] | null;
+            /**
              * @description Must be the caller when present: the API never issues tokens for
              *     another user (local bootstrap is not an API feature).
              * @default null
@@ -3938,6 +4051,11 @@ export interface components {
             lease_id: components["schemas"]["ClaimId"];
         };
         DecisionRecord: {
+            /**
+             * @description How the person was signed in when they voted. Absent
+             *     on votes recorded before it was kept.
+             */
+            auth_method?: components["schemas"]["VoteAuthMethod"] | null;
             /** @constant */
             by: "human";
             comment?: string | null;
@@ -4378,6 +4496,12 @@ export interface components {
             admission?: components["schemas"]["ExecutionAdmissionView"] | null;
             amended: boolean;
             amendments: components["schemas"]["Amendment"][];
+            /**
+             * @description Steps no one is making progress on: a write whose outcome is
+             *     unknown, or a step routed to an agent or runner that stayed ready,
+             *     unclaimed, past the run's threshold. The run needs a person.
+             */
+            attention_steps?: components["schemas"]["AttentionStepView"][];
             /** Format: int64 */
             completed_at_ms?: number | null;
             /**
@@ -5341,6 +5465,7 @@ export interface components {
             agent_publish: components["schemas"]["AgentPublish"];
             changed_at_ms: number | null;
             changed_by: string | null;
+            independent_review: boolean;
             revision: number;
         };
         ProjectRole: ("viewer" | "operator" | "admin") | "editor";
@@ -5719,6 +5844,40 @@ export interface components {
             expires_at: number;
             token: string;
         };
+        /**
+         * @description `POST /v1/runner-installs/{ri}/cost-adjustments`: the runner's ledger
+         *     changed a claim's cost after the claim reported it (B8). The core keeps
+         *     the highest `version` per claim and applies `total_usd`; `delta_usd` is
+         *     informational. See docs/architecture/runner-cost-adjustments.md.
+         */
+        RunnerCostAdjustmentRequest: {
+            /** @description The task claim, or for a decision the lease ID. */
+            claim_id: components["schemas"]["ClaimId"];
+            claim_kind: components["schemas"]["RunnerCostClaimKind"];
+            /**
+             * @description How much this change moved the claim's total: a signed decimal
+             *     string with at most six places.
+             */
+            delta_usd: string;
+            /** @description The ledger reservation whose charge changed. */
+            reservation_id: string;
+            runner_id: components["schemas"]["RunnerId"];
+            /** @description The step run (`sr_…`) whose claim's cost changed. */
+            step_run_id: string;
+            /** @description The claim's corrected model-plus-compute total, a decimal string. */
+            total_usd: string;
+            /**
+             * Format: uint32
+             * @description Increases by one with each correction to the claim; 0 is the
+             *     claim's original cost report.
+             */
+            version: number;
+        };
+        /**
+         * @description `task` for a step claim, `decision` for an approval's decision lease.
+         * @enum {string}
+         */
+        RunnerCostClaimKind: "task" | "decision";
         RunnerDecideRequest: {
             comment: string;
             /** @description Legacy input. Decision costs come from the runner ledger. */
@@ -6615,6 +6774,21 @@ export interface components {
             secret: string;
             token: components["schemas"]["TokenView"];
         };
+        /** @description The trigger a service token is limited to. */
+        TokenTriggerRequest: {
+            /**
+             * @description Runbook ID or slug, in the token's project, with a published version
+             *     that declares the trigger.
+             */
+            runbook: string;
+            /** @description The webhook trigger's `id`. */
+            trigger: string;
+        };
+        /** @description The one trigger a service token may start. */
+        TokenTriggerView: {
+            runbook_id: components["schemas"]["RunbookId"];
+            trigger: string;
+        };
         /** @description Token metadata. Never the secret or its hash. */
         TokenView: {
             /** @description Personal tokens: `human` or `agent` (D26). */
@@ -6647,8 +6821,28 @@ export interface components {
             projects?: components["schemas"]["ProjectId"][] | null;
             role?: components["schemas"]["ProjectRole"] | null;
             scopes: string[];
+            /** @description Service tokens limited to starting one webhook trigger. */
+            trigger?: components["schemas"]["TokenTriggerView"] | null;
             /** @description Personal tokens: the owning user. */
             user_id?: components["schemas"]["UserId"] | null;
+        };
+        TriggerPolicyView: {
+            /** Format: int64 */
+            changed_at_ms?: number | null;
+            /** @description Who changed it last (`human:usr_…`, `service:tok_…`). */
+            changed_by?: string | null;
+            /**
+             * Format: int64
+             * @description When a trigger last accepted a token from its URL (to within five
+             *     minutes).
+             */
+            url_token_used_at_ms?: number | null;
+            /**
+             * @description Whether the project's triggers accept a token in their URL
+             *     (`?token=`). A compatibility setting: proxies and load balancers log
+             *     URLs. Off for projects created from 0.3.3 on.
+             */
+            url_tokens: boolean;
         };
         /**
          * @description LANG9b: what a webhook trigger's call did. `started` with the run; or not
@@ -6660,6 +6854,23 @@ export interface components {
             execution?: components["schemas"]["ExecutionView"] | null;
             reason?: string | null;
             started: boolean;
+        };
+        /** @description The issue response: the only time the raw secret is shown. */
+        TriggerSigningSecretView: {
+            /** @description `whsec_` signing secret, returned exactly once. */
+            secret: string;
+            trigger: components["schemas"]["WebhookTriggerView"];
+        };
+        TriggerSigningView: {
+            /**
+             * Format: int64
+             * @description While set, the previous secret is also accepted.
+             */
+            previous_secret_expires_at_ms?: number | null;
+            /** Format: int64 */
+            rotated_at_ms: number;
+            /** @description Who issued the current secret (`human:usr_…`, `service:tok_…`). */
+            rotated_by: string;
         };
         /**
          * @description A human event (`approval.requested|escalated|expired`, `step.blocked`)
@@ -6772,6 +6983,9 @@ export interface components {
             default_agent?: string | null;
             /** @description Display name (1 to 100 characters). */
             title?: string | null;
+        };
+        UpdateTriggerPolicyRequest: {
+            url_tokens: boolean;
         };
         UpdateUserRequest: {
             active: boolean;
@@ -6946,6 +7160,8 @@ export interface components {
             runbook_version?: number | null;
             runbook_version_id: components["schemas"]["VersionId"];
         };
+        /** @description How a person was signed in when they cast a vote. */
+        VoteAuthMethod: "web" | "slack" | "oauth" | "token";
         WebhookId: string;
         /**
          * @description A durable notice for project admins (PRD section 9: a subscription that
@@ -7066,6 +7282,22 @@ export interface components {
             /** Format: int64 */
             updated_at_ms: number;
             version: components["schemas"]["FunctionVersionPin"];
+        };
+        WebhookTriggerPage: {
+            items: components["schemas"]["WebhookTriggerView"][];
+            runbook_id: components["schemas"]["RunbookId"];
+            /**
+             * Format: uint32
+             * @description The published version whose triggers these are.
+             */
+            version: number;
+        };
+        WebhookTriggerView: {
+            id: string;
+            /** @description The trigger's API path, to POST the payload to. */
+            path: string;
+            /** @description Set when callers may sign their requests instead of sending a token. */
+            signing?: components["schemas"]["TriggerSigningView"] | null;
         };
         WebhookView: {
             /**
@@ -12243,6 +12475,12 @@ export interface operations {
                         fresh_minutes: number;
                         /** @enum {unknown} */
                         require_mfa: "off" | "admins" | "everyone";
+                        /**
+                         * @description Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.
+                         * @default non_destructive
+                         * @enum {unknown}
+                         */
+                        slack_decisions: "none" | "non_destructive" | "all";
                     };
                 };
             };
@@ -12304,6 +12542,12 @@ export interface operations {
                     fresh_minutes: number;
                     /** @enum {unknown} */
                     require_mfa: "off" | "admins" | "everyone";
+                    /**
+                     * @description Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.
+                     * @default non_destructive
+                     * @enum {unknown}
+                     */
+                    slack_decisions?: "none" | "non_destructive" | "all";
                 };
             };
         };
@@ -12320,6 +12564,12 @@ export interface operations {
                         fresh_minutes: number;
                         /** @enum {unknown} */
                         require_mfa: "off" | "admins" | "everyone";
+                        /**
+                         * @description Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.
+                         * @default non_destructive
+                         * @enum {unknown}
+                         */
+                        slack_decisions: "none" | "non_destructive" | "all";
                     } | {
                         /** @description Members who could not finish signing in and could not enroll an allowed factor themselves. */
                         affected: {
@@ -12340,6 +12590,12 @@ export interface operations {
                             fresh_minutes: number;
                             /** @enum {unknown} */
                             require_mfa: "off" | "admins" | "everyone";
+                            /**
+                             * @description Which approvals members may decide from a Slack message: none; non_destructive (approvals that lead to no destructive step); or all, except a destructive approval whose decider must verify MFA (the organization requires it of their role, or they enrolled a factor), which links to the app. Omitted on PUT: unchanged.
+                             * @default non_destructive
+                             * @enum {unknown}
+                             */
+                            slack_decisions: "none" | "non_destructive" | "all";
                         };
                     };
                 };
@@ -17207,6 +17463,8 @@ export interface operations {
             content: {
                 "application/json": {
                     agent_publish: components["schemas"]["AgentPublish"];
+                    /** @description A proposal that isn't non-widening needs an approver other than its proposer, the proposing agent's sponsor, and the proposing token's creator and owner. Omitted: unchanged. */
+                    independent_review?: boolean;
                 };
             };
         };
@@ -18248,11 +18506,83 @@ export interface operations {
             };
         };
     };
+    get_v1_projects__p__runbooks__rb__triggers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                rb: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookTriggerPage"];
+                };
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_v1_projects__p__runbooks__rb__triggers__trigger_: {
         parameters: {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Unix seconds the caller signed, for a signed call. */
+                "Runbook-Timestamp"?: string;
+                /** @description v1=<hex>; comma-separated values are each tried. */
+                "Runbook-Signature"?: string;
             };
             path: {
                 p: string;
@@ -18290,7 +18620,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Stable problem details and X-Request-ID. */
+            /** @description No credential, an unknown token, or a signature that doesn't verify. A signed call to an unknown project, runbook or trigger is refused the same way. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -18299,7 +18629,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Stable problem details and X-Request-ID. */
+            /** @description The token can't start this trigger, or the project refuses URL tokens. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18308,7 +18638,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Unknown runbook, no published version, or unknown trigger. */
+            /** @description Unknown runbook, no published version, or unknown trigger (a token call); an archived project or unpublished trigger (a signed call whose signature verifies). */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -18359,6 +18689,162 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    post_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                p: string;
+                rb: string;
+                trigger: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerSigningSecretView"];
+                };
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                rb: string;
+                trigger: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };
@@ -19202,6 +19688,153 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_v1_projects__p__trigger_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerPolicyView"];
+                };
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_projects__p__trigger_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTriggerPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerPolicyView"];
+                };
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };
@@ -23938,6 +24571,84 @@ export interface operations {
             };
             /** @description Stable problem details. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_runner_installs__ri__cost_adjustments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ri: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerCostAdjustmentRequest"];
+            };
+        };
+        responses: {
+            /** @description No content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

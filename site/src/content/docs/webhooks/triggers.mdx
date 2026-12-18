@@ -1,0 +1,110 @@
+---
+title: Securing webhook triggers
+description: Sign calls to a runbook's webhook triggers, limit a token to one trigger, and turn off tokens in URLs.
+sidebar:
+  order: 5
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+A [webhook trigger](/reference/keys/#spectriggerswebhook) starts a run when
+something calls
+`POST /v1/projects/{project}/runbooks/{runbook}/triggers/{id}`. The pages
+before this one are about the opposite direction: events The Runbook sends
+out. A trigger call can prove who sent it in three ways, strongest first.
+
+| How | Use it when |
+| --- | --- |
+| A **signature** made with the trigger's signing secret | The sender can compute an HMAC: your own services, CI, most alerting tools |
+| A **token** in `Authorization: Bearer` | The sender can set a header but not sign |
+| A **token in the URL** (`?token=`) | The sender can set neither; only where the project allows it |
+
+## Sign calls
+
+<Steps>
+
+1. **Issue the trigger a signing secret.** On the runbook's page open
+   **Triggers** and choose **Create signing secret**, or run
+   `runbook trigger rotate-secret <trigger> --project <project> --runbook <runbook>`.
+   The `whsec_…` secret is shown once. Only the latest published version's
+   triggers can have one.
+
+2. **Sign every request** the way The Runbook signs its own webhooks (see
+   [Verifying signatures](/webhooks/signatures/)):
+
+   ```text
+   Runbook-Timestamp: 1763458212
+   Runbook-Signature: v1=<hex HMAC-SHA256 of "{timestamp}.{body}", keyed by the whole secret>
+   ```
+
+   The body is signed byte for byte as sent. The timestamp must be within
+   5 minutes of the server's clock.
+
+3. **Name the project by its ID** (`prj_…`) in the URL. A signed call
+   carries no token, so a project slug can't be resolved.
+
+</Steps>
+
+A valid signature is the whole credential: send no `Authorization` header.
+A signed call that is replayed within its 5 minutes starts nothing new: it
+returns the run the first call started. A trigger's `dedupe` takes
+precedence. An `Idempotency-Key` header is ignored on a signed call, because
+the signature doesn't cover it and anyone holding a copy of the request
+could change it. To make a re-signed retry (a new timestamp) return the
+same run, give the trigger a `dedupe` that reads an ID from the body.
+
+To change the secret, issue a new one. The previous secret keeps working for
+24 hours so you can update the sender. **Remove secret** (or
+`runbook trigger remove-secret`) ends signed calls to that trigger at once.
+
+| Answer | Why |
+| --- | --- |
+| `401 trigger.invalid_signature` | No secret matches, or the URL doesn't lead to a trigger with a secret: the project is named by slug, or the project, runbook or trigger doesn't exist |
+| `401 trigger.signature_expired` | The timestamp is more than 5 minutes from the server's clock |
+| `404 resource.not_found` | The signature is valid but the project is archived |
+| `404 trigger.not_found` | The signature is valid but the latest published version no longer has the trigger |
+
+Until a signature verifies, a missing project, runbook or trigger gets the
+same answer as a wrong signature, so a caller without the secret can't
+find out which IDs exist. Check the URL against the trigger's path under
+**Triggers** if a call you believe is signed correctly gets
+`trigger.invalid_signature`.
+
+## A token for one trigger
+
+A service token can be limited to starting one trigger and nothing else:
+
+```sh
+runbook token create --kind service --project <prj_…> --scope executions:start \
+  --name alerts --trigger <runbook>/<trigger>
+```
+
+In the app, fill in **Only start one webhook trigger** when you create a
+service token. The token must have `executions:start` alone and a role that
+may run. It can't read runs, start the runbook any other way, or call any
+other route. A trigger the published version doesn't declare is
+`422 tokens.trigger_not_found`.
+
+Servers older than this release refuse these tokens everywhere, so
+downgrading never widens them.
+
+## Tokens in URLs
+
+Proxies, load balancers and access logs record URLs, so a token in `?token=`
+leaks easily. Projects created from this release on refuse it
+(`403 trigger.url_token_refused`); projects that existed before keep
+accepting it until you turn it off.
+
+- See and change the setting under the runbook's **Triggers**, or with
+  `runbook trigger policy --project <project> [--url-tokens on|off]`.
+- While it is on, the app warns and shows when a trigger last accepted a
+  URL token. Each such call is also logged as a warning on the server.
+- Move each sender to a signature or an `Authorization` header, then turn
+  it off.
+
+<Aside type="note">
+Changing a trigger's secret or the URL token setting needs `webhooks:manage`
+and the project admin role (or organization owner or admin), the same as
+outgoing webhooks. The setting and each secret record who changed them
+last.
+</Aside>

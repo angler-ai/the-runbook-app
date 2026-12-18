@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { Download, ExternalLink, FileText } from 'lucide-react';
 import type { Schemas } from '../../../api/client';
 import {
@@ -15,18 +16,37 @@ import { formatBytes } from './upload';
 export interface EvidenceListProps {
   evidence: string[];
   executionId?: string;
+  projectId?: string | null;
   items?: Schemas['EvidenceView'][];
 }
 
-function isHttps(value: string): boolean {
+// Older reports stored the API proxy URL. Browser navigation must go through
+// the transcript page, which makes the authenticated request itself.
+export function transcriptLink(value: string, projectId?: string | null) {
+  if (!projectId) return null;
   try {
-    return new URL(value).protocol === 'https:';
+    const url = new URL(value);
+    if (url.origin !== window.location.origin) return null;
+    const legacy = /^\/v1\/runners\/[^/]+\/proxy\/runner\/v1\/transcripts\/([^/]+)$/;
+    const page = /^\/runner\/agents\/[^/]+\/transcripts\/([^/]+)$/;
+    const step = (legacy.exec(url.pathname) ?? page.exec(url.pathname))?.[1];
+    if (!step) return null;
+    return (
+      <Link
+        to="/runner/agents/$project/transcripts/$step"
+        params={{ project: projectId, step: decodeURIComponent(step) }}
+        search={{ claim_id: url.searchParams.get('claim_id') ?? undefined }}
+        className="text-accent underline-offset-2 hover:underline"
+      >
+        View transcript
+      </Link>
+    );
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function EvidenceList({ evidence, executionId, items }: EvidenceListProps) {
+export function EvidenceList({ evidence, executionId, projectId, items }: EvidenceListProps) {
   const [selectedImage, setSelectedImage] = useState<Schemas['EvidenceView'] | null>(null);
 
   // If items are not directly passed, query the execution evidence
@@ -50,7 +70,9 @@ export function EvidenceList({ evidence, executionId, items }: EvidenceListProps
     <>
       <ul data-slot="evidence-list" className="grid gap-2 text-xs">
         {evidence.map((item) => {
-          if (isHttps(item)) {
+          const transcript = transcriptLink(item, projectId);
+          if (transcript) return <li key={item}>{transcript}</li>;
+          if (URL.canParse(item) && new URL(item).protocol === 'https:') {
             return (
               <li key={item} className="min-w-0 truncate">
                 <a

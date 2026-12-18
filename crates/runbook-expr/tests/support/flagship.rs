@@ -488,11 +488,12 @@ pub fn scenario_fixture(scenario: Scenario, scope: Scope) -> ScenarioFixture {
         }),
     );
     if matches!(scenario, Scenario::MissingOutput) {
+        // The first region's rate is missing, but the second region's rate
+        // already makes `exists` true: the missing read cannot change the
+        // result, so it is not a fault.
         expected.insert(
             "/spec/steps/2/if".into(),
-            ExpectedResult::MissingValue {
-                path: "steps.regions.items[0].error_rate.outputs.rate".into(),
-            },
+            ExpectedResult::Value(json!(true)),
         );
     }
     // Only expectations executable in this snapshot's lexical scope belong here.

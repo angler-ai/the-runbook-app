@@ -238,6 +238,16 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         if (released) options.wakeAlerts?.();
         return { status: released ? 204 : 404 };
       } },
+    { method: 'GET', path: '/internal/slots/sandboxes', callers: ['sandbox-ctl'],
+      async handle() {
+        // Open slots holding capacity for a sandbox that started and never
+        // recorded a stop. The controller releases those it cannot find.
+        const { rows } = await db.query<{ sandbox_id: string }>(
+          `SELECT sandbox_id FROM slots WHERE released_at IS NULL AND sandbox_id IS NOT NULL
+             AND sandbox_started_at IS NOT NULL AND sandbox_stopped_at IS NULL
+           ORDER BY sandbox_started_at LIMIT 1000`);
+        return { body: { unstopped: rows.map(({ sandbox_id }) => sandbox_id) } };
+      } },
     { method: 'POST', path: '/internal/slots/sandbox/{sandbox_id}/release', callers: ['sandbox-ctl'],
       async handle({ params }) {
         const sandbox = params.sandbox_id ?? '';

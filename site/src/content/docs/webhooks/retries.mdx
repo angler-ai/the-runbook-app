@@ -80,9 +80,11 @@ is unaffected.
 
 ## Function deliveries
 
-Function deliveries share the 24-hour retry window. A successful function exits
-with valid outputs. Transient errors can retry. A fenced write whose outcome is
-unknown stops and requires an operator to resolve its receipt.
+Function deliveries share the 24-hour retry window. Each attempt may wait up
+to 5 minutes for its sandbox to start and then runs for at most 30 seconds.
+A successful function exits with valid outputs. Transient errors can retry. A
+fenced write whose outcome is unknown stops and requires an operator to resolve
+its receipt.
 
 Open the invocation from its delivery row to inspect attempts, compute, and
 available receipt evidence. See [Operation receipts](/operating/receipts/).

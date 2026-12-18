@@ -194,6 +194,7 @@ fn runner_browser_write(method: &str, path: &str, body: &Value, agent: bool) -> 
             "run_max_cost_usd",
             "time_zone",
             "alert_threshold_percent",
+            "function_limits",
         ]
         .iter()
         .any(|field| body.get(field).is_some()))
@@ -205,6 +206,7 @@ fn runner_browser_write(method: &str, path: &str, body: &Value, agent: bool) -> 
                     "cost_per_month_usd",
                     "alert_threshold_percent",
                     "compute_rate",
+                    "function_limits",
                 ]
                 .iter()
                 .any(|field| body.get(field).is_some())))
@@ -632,6 +634,16 @@ mod tests {
                 "PATCH",
                 "/runner/v1/groups/{group_id}",
                 serde_json::json!({"cost_per_day_usd": 0}),
+            ),
+            (
+                "PUT",
+                "/runner/v1/policy",
+                serde_json::json!({"function_limits": {"starts_per_day": 2000}}),
+            ),
+            (
+                "PATCH",
+                "/runner/v1/groups/{group_id}",
+                serde_json::json!({"function_limits": {}}),
             ),
             (
                 "PATCH",

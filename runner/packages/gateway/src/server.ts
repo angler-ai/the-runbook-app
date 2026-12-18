@@ -80,7 +80,9 @@ export function createGatewayServer(options: Omit<ServerOptions, 'routes'>, stor
       {
         method: 'DELETE', path: '/internal/material/{id}', callers: ['vault'],
         async handle({ params }) {
-          return { status: store.delete(params.id ?? '') ? 204 : 404 };
+          // 404 still fences the ID: the push it withdraws may arrive later.
+          if (!id(params.id)) throw new HttpError(400, 'material.invalid', 'invalid release ID');
+          return { status: store.cancel(params.id) ? 204 : 404 };
         },
       },
       {

@@ -612,7 +612,8 @@ export class OAuthConnection {
   }
 
   async disconnect(id: string, claims: UserAssertionClaims) {
-    requireAdmin(claims);
+    // The full check (org admin, or the admin of a project-scoped credential's project) runs under the lock.
+    if (claims.principal !== 'human' || !claims.scopes.includes('runner:admin')) throw new VaultError(403, 'auth.denied', 'OAuth operation refused');
     return withRefreshLock(this.d.pool, id, (db) => this.revokeConnection(db, id, claims));
   }
 
@@ -620,7 +621,7 @@ export class OAuthConnection {
     const { d } = this;
     const pending = await inTransaction(db, async () => {
       await locked(db, id);
-      const credential = await oauthCredential(d.secrets, db, id);
+      const credential = await oauthCredential(d.secrets, db, id, claims);
       const row = await getConnection(db, id);
       if (!row) return undefined;
       if (row.purge_until) {

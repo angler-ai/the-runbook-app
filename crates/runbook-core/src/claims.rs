@@ -837,6 +837,119 @@ pub async fn record_task_cost<S: SessionStore>(
     }
 }
 
+/// Which claim a runner's cost correction is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostClaimKind {
+    /// A task step's claim.
+    Task,
+    /// An approval's decision lease (`claim_id` is the lease ID).
+    Decision,
+}
+
+/// Runner cost corrections (B8): a versioned change to one claim's cost,
+/// sent after the claim reported it. `total_micro_usd` is the claim's
+/// corrected model-plus-compute total.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostAdjustment {
+    pub kind: CostClaimKind,
+    pub claim_id: ClaimId,
+    pub reservation_id: String,
+    pub total_micro_usd: u64,
+    pub version: u32,
+}
+
+/// The version and total the record holds for a claim, if any.
+pub fn recorded_claim_cost(
+    state: &runbook_engine::ExecutionState,
+    step_run_id: &StepRunId,
+    claim_id: &ClaimId,
+) -> Option<runbook_engine::ClaimCost> {
+    state
+        .steps
+        .iter()
+        .find(|step| step.id.as_ref() == Some(step_run_id))?
+        .runner
+        .claim_costs
+        .get(claim_id)
+        .copied()
+}
+
+/// Record a runner's correction to a claim's cost (B8). Idempotent: a
+/// version at or below the one recorded is refused with
+/// `cost.version_stale`, which the runner treats as delivered. A correction
+/// may arrive before the claim's own report; the report then adds only its
+/// tokens. Runs recorded before engine 9 refuse corrections with
+/// `cost.adjustment_unsupported`.
+pub async fn record_cost_adjustment<S: SessionStore>(
+    mut work: ActorWork<S>,
+    step_run_id: &StepRunId,
+    runner_id: &runbook_model::RunnerId,
+    adjustment: &CostAdjustment,
+) -> Result<(), ActorError> {
+    if work.runtime.state.engine_version < runbook_engine::COST_ADJUSTMENTS {
+        return Err(ActorError::rejected("cost.adjustment_unsupported"));
+    }
+    let principal = crate::grants::runner_key(runner_id);
+    let claim = &adjustment.claim_id;
+    let actor = work
+        .snapshot
+        .events
+        .iter()
+        .find_map(|envelope| {
+            let ours = match (&envelope.event, adjustment.kind) {
+                (
+                    Event::StepClaimed {
+                        step_run_id: step,
+                        claim_id: Some(id),
+                        ..
+                    },
+                    CostClaimKind::Task,
+                )
+                | (
+                    Event::FunctionRecoveryClaimed {
+                        step_run_id: step,
+                        claim_id: id,
+                        ..
+                    },
+                    CostClaimKind::Task,
+                ) => step == step_run_id && id == claim,
+                (
+                    Event::DecisionLeaseClaimed {
+                        step_run_id: step,
+                        lease,
+                        ..
+                    },
+                    CostClaimKind::Decision,
+                ) => step == step_run_id && lease.lease_id == *claim,
+                _ => false,
+            };
+            ours.then_some(&envelope.actor)
+        })
+        .filter(|actor| matches!(actor, ActorRef::Agent { principal_id, .. } if *principal_id == principal))
+        .cloned()
+        .ok_or(ActorError::rejected("claim.not_found"))?;
+    if recorded_claim_cost(&work.runtime.state, step_run_id, claim)
+        .is_some_and(|recorded| recorded.version >= adjustment.version)
+    {
+        return Err(ActorError::rejected("cost.version_stale"));
+    }
+    work.append(
+        Event::StepCostAdjusted {
+            step_run_id: step_run_id.clone(),
+            claim_id: claim.clone(),
+            reservation_id: adjustment.reservation_id.clone(),
+            version: adjustment.version,
+            total_micro_usd: adjustment.total_micro_usd,
+        },
+        actor,
+    )?;
+    match work.commit(vec![]).await? {
+        crate::CommitResult::Committed(_) => Ok(()),
+        // Another write won the race: the runner retries.
+        crate::CommitResult::Conflict => Err(ActorError::rejected("cost.conflict")),
+    }
+}
+
 pub async fn update_checklist<S: SessionStore>(
     mut work: ActorWork<S>,
     principal: &ActorPrincipal,
@@ -961,3 +1074,7 @@ mod tests {
         assert!(report_logs_fit(&[]));
     }
 }
+
+#[cfg(test)]
+#[path = "claims_cost_tests.rs"]
+mod cost_tests;

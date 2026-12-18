@@ -60,6 +60,7 @@ pub mod authoring;
 pub mod executions;
 pub mod field_caps;
 pub mod search;
+pub mod trigger_calls;
 pub mod triggers;
 
 pub mod actor_requests;
@@ -141,6 +142,23 @@ impl CredentialFailure {
     }
 }
 
+/// The stored PAT or service token a bearer secret names: found by its
+/// hash, of the kind its prefix names. Validity and authorization stay with
+/// the caller.
+pub async fn bearer_record<C: runbook_core::credentials::CredentialStore>(
+    secret: &str,
+    store: &C,
+) -> Result<runbook_core::credentials::CredentialRecord, CredentialFailure> {
+    use runbook_core::credentials::{parse_secret, secret_hash};
+    let (kind, _) = parse_secret(secret).map_err(|_| CredentialFailure::Invalid)?;
+    store
+        .find_by_hash(&secret_hash(secret))
+        .await
+        .map_err(|_| CredentialFailure::Unavailable)?
+        .filter(|record| record.kind == kind)
+        .ok_or(CredentialFailure::Invalid)
+}
+
 impl Request {
     /// The bearer secret, if the caller presented one. Session callers have
     /// none, so every bearer-only route treats them as unauthenticated.
@@ -172,18 +190,9 @@ impl Request {
         &self,
         store: &C,
     ) -> Result<runbook_core::credentials::CredentialRecord, CredentialFailure> {
-        use runbook_core::credentials::{parse_secret, secret_hash};
         match &self.credential {
             None => Err(CredentialFailure::Required),
-            Some(Credential::Bearer(secret)) => {
-                let (kind, _) = parse_secret(secret).map_err(|_| CredentialFailure::Invalid)?;
-                store
-                    .find_by_hash(&secret_hash(secret))
-                    .await
-                    .map_err(|_| CredentialFailure::Unavailable)?
-                    .filter(|record| record.kind == kind)
-                    .ok_or(CredentialFailure::Invalid)
-            }
+            Some(Credential::Bearer(secret)) => bearer_record(secret, store).await,
             Some(Credential::ResolvedBearer(_, record)) => Ok(record.as_ref().clone()),
             Some(Credential::Session(session)) => session
                 .principal

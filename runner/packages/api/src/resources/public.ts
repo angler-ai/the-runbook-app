@@ -6,6 +6,7 @@ import { HttpError } from '@runbook/runner-shared/http';
 import { authorize } from '../authorize.ts';
 import type { PublicRequest } from '../server.ts';
 import { agentResources, type SkillDirectory } from './agent-routes.ts';
+import { setupProgress } from './setup-progress.ts';
 import { agentActivity } from './activity.ts';
 import { credentialResources } from './credentials.ts';
 import { catalogPresets, catalogResources, isCatalog } from './catalog.ts';
@@ -116,6 +117,9 @@ export function publicResources(pool: pg.Pool, config: Config, sync: () => Promi
     if (!claims.scopes.includes(route.scope)) denied();
     if (method === 'GET' && url.pathname === '/runner/v1/presets') return { body: { items: config.connectionPresets ?? [] } };
     if (method === 'GET' && url.pathname === '/runner/v1/budgets') return { body: await budgetsOverview(pool, claims) };
+    if (method === 'GET' && url.pathname === '/runner/v1/setup-progress') {
+      return { body: await setupProgress(pool, claims, url.searchParams) };
+    }
     if (method === 'GET' && url.pathname === '/runner/v1/usage') {
       const admin = claims.org_role === 'owner' || claims.org_role === 'admin';
       const window = usageWindow(url.searchParams.get('level') ?? 'project', url.searchParams.get('period') ?? 'day',

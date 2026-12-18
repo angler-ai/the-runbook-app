@@ -85,6 +85,7 @@ pub(crate) fn prepare(
                 step_id: step.step_id.clone(),
                 code: WAIT_EXCEEDED.into(),
                 step_run_id: step.id.clone(),
+                expression: None,
             },
         }]);
     }

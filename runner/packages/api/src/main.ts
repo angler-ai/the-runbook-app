@@ -9,6 +9,7 @@ import { AssertionVerifier } from './auth.ts';
 import { seedRunners, syncDirectory, syncGroupProjects } from './directory-sync.ts';
 import { heartbeatRunners, RunnerStates, startInstallationHeartbeat } from './installation-heartbeat.ts';
 import { deliverBudgetAlerts } from './ledger/alerts.ts';
+import { finalizePendingUsage } from './ledger/settle.ts';
 import { stepCostRoute } from './ledger/step-cost.ts';
 import { ledgerRoutes } from './ledger/routes.ts';
 import { checkCoreContract } from './registration.ts';
@@ -50,7 +51,7 @@ export async function main(): Promise<void> {
   const verifier = new CapabilityVerifier({ coreUrl, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: runners.map(({ id }) => id) });
   let alertDelivery: Promise<void> | undefined;
   const flushAlerts = () => {
-    alertDelivery ??= deliverBudgetAlerts(ledger, { coreUrl, installId, token })
+    alertDelivery ??= deliverBudgetAlerts(ledger, { coreUrl, installId, token, log })
       .catch(() => log.error('budget event delivery failed'))
       .finally(() => { alertDelivery = undefined; });
   };
@@ -108,9 +109,17 @@ export async function main(): Promise<void> {
       .catch((error) => log.error('runner retention failed', errorFields(error)))
       .finally(() => { archival = undefined; });
   };
+  let finalizing: Promise<void> | undefined;
+  const finalize = () => {
+    finalizing ??= finalizePendingUsage(ledger)
+      .then((count) => { if (count) { log.info('provisional model charges finalized', { count }); flushAlerts(); } })
+      .catch((error) => log.error('provisional charge finalization failed', errorFields(error)))
+      .finally(() => { finalizing = undefined; });
+  };
   const timer = setInterval(() => {
     archive();
     sweep();
+    finalize();
     flushAlerts();
     void db.query("DELETE FROM assertion_replays WHERE expires_at < now() - interval '1 minute'")
       .catch(() => log.error('assertion replay cleanup failed'));

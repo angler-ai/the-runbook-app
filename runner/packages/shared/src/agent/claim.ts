@@ -35,6 +35,8 @@ export interface ClaimDependencies {
   report(step: string, claim: Claim, outcome: Outcome, signal: AbortSignal, idempotencyKey: string): Promise<void>;
   finishDecision?(step: string, claim: Claim, outcome: Outcome, signal: AbortSignal, idempotencyKey: string): Promise<void>;
   abandon(step: string, claim: Claim): Promise<void>;
+  /** Appends lines to the step's log under the claim; used to say why a claim is handed back. */
+  logs?(step: string, claim: Claim, logs: string[], signal: AbortSignal): Promise<void>;
   execute(ctx: ExecutionContext): Promise<Outcome>;
   heartbeatMs?: number;
   endClaim?(capability: string): Promise<void>;
@@ -45,6 +47,11 @@ export interface ClaimDependencies {
 function staleClaim(error: unknown) {
   const { code } = (error ?? {}) as { code?: string };
   return ['claim.stale_generation', 'claim.not_found', 'grant.claim_moved', 'grant.lease_expired', 'function.invocation_stale'].includes(code ?? '');
+}
+
+function shutdownReason(reason: unknown): string | undefined {
+  const { code, message } = (reason ?? {}) as { code?: unknown; message?: unknown };
+  return code === 'runner.shutdown' && typeof message === 'string' ? `${code}: ${message}` : undefined;
 }
 
 export async function runClaim(item: Admission, deps: ClaimDependencies, shutdown: AbortSignal): Promise<boolean> {
@@ -108,15 +115,15 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
       await deps.heartbeat(step, held, tick);
       await refresh(tick);
     }, staleClaim, () => { lost = true; lease.abort(); });
-    const outcome = await whileActive(signal, async () => {
-      const result = await deps.execute({
-        stepRunId: step, kind: item.kind, claim: held, signal, capability: () => capability!,
-        registerSandbox(id) { signal.throwIfAborted(); sandbox = id; },
-        sandboxStarted() { signal.throwIfAborted(); sandboxReady = true; },
-      });
-      executed = true;
-      return result;
-    });
+    // `executed` means this attempt has an outcome to report. An executor
+    // that returns after the signal aborted (shutdown) produced none, so its
+    // claim is handed back below instead of waiting for the lease to lapse.
+    const outcome = await whileActive(signal, () => deps.execute({
+      stepRunId: step, kind: item.kind, claim: held, signal, capability: () => capability!,
+      registerSandbox(id) { signal.throwIfAborted(); sandbox = id; },
+      sandboxStarted() { signal.throwIfAborted(); sandboxReady = true; },
+    }));
+    executed = true;
     const destroyed = await destroy();
     const cost = item.kind !== 'decision' && destroyed && capability && deps.cost
       ? await deps.cost(slot, capability, lease.signal).catch(() => undefined) : undefined;
@@ -180,6 +187,12 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
     // still be valid. For an ambiguous write, release only after teardown
     // so the step can wait for an operator without an active dispatcher.
     if (claim && !lost && (!executed || (sandboxLost && !reported) || (outcomeUnknown && sandboxStopped))) {
+      // Say why the step went back to the queue. A shutdown release does
+      // not use an author retry: the step is simply Ready again.
+      const reason = shutdown.aborted && !reported ? shutdownReason(shutdown.reason) : undefined;
+      if (reason && deps.logs && item.kind !== 'decision' && !step.startsWith('inv_')) {
+        await deps.logs(step, claim, [reason], AbortSignal.timeout(5_000)).catch(() => undefined);
+      }
       await deps.abandon(step, claim).catch(() => undefined);
     }
     if (sandboxStopped) {

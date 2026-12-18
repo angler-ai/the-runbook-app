@@ -228,7 +228,7 @@ export function redactValue(value: unknown, redact: (text: string) => string, de
     return '[TRUNCATED]';
   }
   if (typeof value === 'string') return redact(value);
-  if (typeof value === 'number' || typeof value === 'boolean') {
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
     if (strict && typeof value === 'number' && !Number.isFinite(value)) throw new Error('invalid JSON number');
     const text = String(value);
     const masked = redact(text);

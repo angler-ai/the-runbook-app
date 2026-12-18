@@ -1,3 +1,4 @@
+import { parseExact } from './exact-json.ts';
 import { traceFetch } from './telemetry.ts';
 // The core server's contract as seen from the runner: types generated from
 // api/openapi.draft.json (`npm run gen:core`, same openapi-typescript version
@@ -45,6 +46,8 @@ export interface CoreFetchOptions {
   maxResponseBytes?: number;
   signal?: AbortSignal;
   idempotencyKey?: string;
+  /** Parse the response keeping integers past 2^53 exact (exact-json.ts). */
+  exactIntegers?: boolean;
 }
 
 /** POST or GET JSON to the core with a runner token; throws CoreError on non-2xx. */
@@ -98,5 +101,5 @@ export async function coreJson<T>(
     }
     throw new CoreError(res.status, code);
   }
-  return (text === '' ? undefined : JSON.parse(text)) as T;
+  return (text === '' ? undefined : options.exactIntegers ? parseExact(text) : JSON.parse(text)) as T;
 }

@@ -73,6 +73,7 @@ fn check(
         return Err(EngineError::new("approval.automatic_pending"));
     }
     if !matches!(step.status, StepStatus::Waiting | StepStatus::Expired)
+        || crate::approval::closed_by_expiry(state, step)
         || record.decision.is_some()
         || record.agent_decision.is_some()
         || record.automatic_decision.is_some()

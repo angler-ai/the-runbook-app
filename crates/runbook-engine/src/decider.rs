@@ -83,7 +83,14 @@ pub fn decide(state: &ExecutionState) -> Result<Vec<Command>, EngineError> {
         if crate::cleanup::needed(state)? {
             return crate::begin_cleanup(state, crate::TerminalCause::Succeeded, state.at_ms);
         }
-        let outputs = crate::evaluate_outputs(state)?;
+        let outputs = match crate::evaluate_outputs(state) {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                return crate::expression_fault::for_outputs(state, &error)
+                    .map(|fault| vec![fault])
+                    .ok_or(error);
+            }
+        };
         if crate::data::outputs_too_large(state, &outputs) {
             // CF13: the run fails instead; its close nulls what does not fit.
             return Ok(vec![Command::BeginCleanup {
@@ -163,6 +170,18 @@ fn advance_node(
     state: &ExecutionState,
     step: &crate::StepState,
 ) -> Result<Vec<Command>, EngineError> {
+    match advance_node_unfaulted(state, step) {
+        Err(error) => match crate::expression_fault::for_node(state, step, &error)? {
+            Some(fault) => Ok(vec![fault]),
+            None => Err(error),
+        },
+        decided => decided,
+    }
+}
+fn advance_node_unfaulted(
+    state: &ExecutionState,
+    step: &crate::StepState,
+) -> Result<Vec<Command>, EngineError> {
     let node = state
         .node(&step.step_id)
         .ok_or(EngineError::new("step.not_found"))?;
@@ -180,6 +199,7 @@ fn advance_node(
                                     step_id: step.step_id.clone(),
                                     code: error.code().into(),
                                     step_run_id: None,
+                                    expression: None,
                                 },
                             }]);
                         }

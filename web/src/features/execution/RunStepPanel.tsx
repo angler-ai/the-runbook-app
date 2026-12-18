@@ -22,6 +22,7 @@ import { StepActions } from './StepActions';
 import { EvidenceList } from './evidence/EvidenceViewer';
 import { strictAssigneeLabel, takenOverText } from './takeOver';
 import type { DirectoryNames } from '../context/names';
+import { voteVia } from './voteVia';
 
 export interface RunStepPanelProps {
   executionId: string;
@@ -86,6 +87,7 @@ const FAILURE_TYPES: Record<string, string> = {
 
 function RunDetails({
   executionId,
+  projectId,
   children,
   record,
   run,
@@ -227,7 +229,11 @@ function RunDetails({
       {section.evidence.length > 0 ? (
         <>
           <Heading>Evidence</Heading>
-          <EvidenceList evidence={section.evidence} executionId={executionId} />
+          <EvidenceList
+            evidence={section.evidence}
+            executionId={executionId}
+            projectId={projectId}
+          />
         </>
       ) : null}
       {checklist.length > 0 ? (
@@ -268,6 +274,7 @@ function RunDetails({
                       ? `Agent ${d.agent_name}`
                       : `System policy (${d.policy})`}{' '}
                   chose <strong className="font-semibold">{d.option}</strong>
+                  {voteVia(d)}
                   {'comment' in d && d.comment ? `: ${d.comment}` : ''}
                 </li>
               ))}

@@ -14,6 +14,7 @@ use runbook_cli::selector::{
 };
 use runbook_cli::sse::extract_sse_frame;
 use runbook_cli::tokens;
+use runbook_cli::triggers;
 use runbook_cli::validate::validate_source;
 use runbook_cli::webhooks;
 use runbook_cli::{docs, memory};
@@ -93,6 +94,11 @@ pub enum Commands {
     Apps(apps::AppsCommands),
     #[command(subcommand, about = "Manage webhook subscriptions and deliveries")]
     Webhook(webhooks::WebhookCommands),
+    #[command(
+        subcommand,
+        about = "Manage webhook trigger signing secrets and the URL token policy"
+    )]
+    Trigger(triggers::TriggerCommands),
     #[command(about = "Manage the organization's runner")]
     Runner(runbook_cli::runner::RunnerArgs),
     #[command(about = "Manage runner agents")]
@@ -202,6 +208,7 @@ impl Commands {
                 webhooks::WebhookCommands::Redeliver(args) => args.json,
                 webhooks::WebhookCommands::RotateSecret(args) => args.json,
             },
+            Commands::Trigger(cmd) => cmd.json(),
             Commands::Memory(mem_cmd) => match mem_cmd {
                 memory::MemoryCommands::Search(args) => args.json,
                 memory::MemoryCommands::Save(args) => args.json,
@@ -1735,6 +1742,7 @@ fn run() -> i32 {
             runbook_cli::runner::handle_agents(env, args)
         }),
         Commands::Webhook(cmd) => with_env(&cli_env, |env| webhooks::handle_webhook(env, cmd)),
+        Commands::Trigger(cmd) => with_env(&cli_env, |env| triggers::handle_trigger(env, cmd)),
         // Memory resolves its own credentials: a save prefers the stored
         // execution pair over the login (`memory.rs`).
         Commands::Memory(cmd) => match agent_env(

@@ -2,6 +2,520 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.4.0
+
+Released 2026-12-18.
+
+### Before you upgrade
+
+- Upgrade the core and every runner process together. Core migration 0068
+  and runner migrations 0048 to 0051 run first.
+- Set `RUNBOOK_WEBHOOK_SECRET_KEY` on the core if it isn't set already.
+  Signing secrets for webhook triggers are sealed with it, as outgoing
+  webhooks are.
+- Runner drain now defaults to 60 seconds, and runner pods get 150 seconds
+  to stop. See *Runner restarts drain instead of failing running steps*.
+- A rollback to 0.3.2 has extra steps: runs started on 0.4.0 (engine
+  version 9) can't be loaded, runbooks that use `??` must be republished
+  without it, and pending runner cost adjustments must be deleted. See
+  *Rolling back* at the end of this section.
+
+### Runner restarts and sandboxes
+
+- **Runner restarts drain instead of failing running steps.** On SIGTERM the
+  worker stops claiming and lets running steps finish for
+  `RUNNER_DRAIN_GRACE_SECONDS` (default 60, at most 3600). Steps still
+  running after that are released back to the queue with a
+  `runner.shutdown` step log and run again on the next runner. A release
+  doesn't use the step's retry budget. The sandbox controller and gateway
+  keep serving until their sandboxes and listeners finish, then tear down
+  what is left. Set the grace with Helm `runner.drainGraceSeconds` or
+  Terraform `runner_drain_grace_seconds`. The worker, sandbox-ctl and
+  gateway pods get `terminationGracePeriodSeconds` of the grace plus 90
+  seconds, and the sandbox-ctl and gateway Services publish not-ready
+  addresses so a draining pod stays reachable. The single-replica runner
+  Deployments keep `Recreate`, so no step is claimed until the old pods
+  stop. A function step must be claimed and get its sandbox within 5
+  minutes of becoming ready, on top of its `timeout`, so keep the grace
+  plus 90 seconds well under that. During an upgrade, old runner pods can
+  serve their running steps for up to the grace plus 90 seconds (150
+  seconds by default) against the upgraded runner API, vault and core. Set
+  the grace to 0 to release running steps at once. On Compose,
+  `RUNNER_STOP_GRACE_PERIOD` (default `150s`) sets `stop_grace_period` for
+  the same three services; keep it at least 90 seconds longer than
+  `RUNNER_DRAIN_GRACE_SECONDS`. The single-server install gives them 150
+  seconds too, and `runbook server update` now lets them drain instead of
+  stopping them after 30 seconds. `helm upgrade --reuse-values` from chart
+  0.3.2, which has no stored `drainGraceSeconds`, uses the 60-second
+  default.
+- **A sandbox controller crash no longer blocks a project's slots.** A slot
+  whose sandbox started but whose stop was never recorded was never
+  expired, so a crash between removing a sandbox and recording its stop
+  held the project's capacity for good. At startup and every minute the
+  sandbox controller now compares the API's open sandbox slots (new
+  internal route `GET /internal/slots/sandboxes`) with the pods or
+  containers that exist, and releases slots whose sandbox is gone. This
+  assumes one sandbox controller per runner API database, as the Helm
+  chart, Terraform module and Compose file deploy it.
+- **A brief runner API outage no longer kills running functions.** The
+  sandbox controller tore down a function sandbox when its environment
+  check failed for any reason, including a timeout or 503. It now stops a
+  sandbox only for a retired environment or a Docker image that is missing
+  or declares volumes. Otherwise the sandbox runs until its lease ends.
+- **Sandbox provisioning has its own time limit.** The runner no longer
+  counts the wait for a function sandbox (a cold GKE node can take minutes)
+  against the step's `timeout`. The timeout now starts when the sandbox
+  starts on a node, the same moment metering starts. The wait for the
+  sandbox is capped at 5 minutes and fails with `sandbox.provision_timeout`.
+  The core's signed step deadline still caps the total; see the next item.
+- **A function step's deadline allows for a slow sandbox start.** The core
+  now gives each function attempt a deadline of its `timeout` plus 5
+  minutes (the runner's sandbox provisioning limit) from when the attempt
+  becomes ready, and signs that deadline for the runner. A step with
+  `timeout: 1m` can wait for a cold node and still get its full minute of
+  run time, so timeouts raised to cover slow starts can come back down. The
+  run's `execution.timeout` still caps every step, and agent and human
+  steps are unchanged. This is engine version 9: runs started on an earlier
+  release keep a deadline of exactly `timeout`. Webhook function
+  invocations get the same allowance on each 30-second attempt. Draft test
+  runs from the editor are unchanged: 30 seconds from their claim, within
+  the test's 2-minute window.
+- **Steps starting together after an idle hour no longer fail.** When a
+  runner had been idle for more than an hour, two function steps starting
+  at the same moment could fail with `sandbox_unavailable`. One step
+  refreshed the core's signing keys while the other checked its valid step
+  token against the old, expired keys and rejected it. Every runner
+  service now waits for a refresh that is already under way. Once the keys
+  are older than `RUNNER_JWKS_MAX_AGE_SECONDS` (default an hour), a runner
+  also tries to fetch them again before it rejects a token, even if the
+  last try failed moments ago.
+
+### Keyed writes and request policies
+
+- **Keyed writes in one call.** The function SDKs add `keyed_write`
+  (Python) and `keyedWrite` (TypeScript). One call sends a keyed step's
+  write, confirms its receipt, and on a retry after confirmation returns the
+  recorded receipt without sending. It raises `ReceiptError` when the write
+  cannot be confirmed. `request` and `record_receipt` keep working, and
+  repeating `record_receipt` with the same reference is now safe even while
+  the first confirmation is in flight.
+- **Request policy version 2.** A policy with `"version": 2` can declare
+  bounded array parameters (up to 100 items of one scalar type or of closed
+  objects), string `enum` values, `{"$each"}` templates that render one block
+  per item (for example BigQuery named parameters or Slack blocks), and a
+  `receipt` rule on a write route. With a receipt rule the gateway reads the
+  provider reference (and an optional affected-row count) from a matching
+  2xx response and records the receipt itself, so a function needs no
+  receipt code. Version 1 policies are unchanged, including their
+  fingerprints.
+- **Request policy presets.** Maintained presets for BigQuery `jobs.query`
+  (read, or a fixed DML statement with its affected-row count), Slack
+  `chat.postMessage` to a channel or in a thread, and GitHub issue comments.
+  Generate one with `npm run --silent request-policy-preset -- NAME
+  'OPTIONS'` in `runner/`, review it, and bind it as the connection's
+  `request_policy`. See *Request policy presets* in the runner docs.
+- **Confirmed but unchanged writes are visible.** When a receipt rule names
+  `affected_rows`, `keyed_write` returns the count and writes
+  `runbook: receipt recorded for CONNECTION: REF, N affected rows` to the
+  step log, so an `UPDATE` that matched nothing shows `0 affected rows`.
+- **Rollout: update every runner before binding a v2 policy.** Earlier
+  runners refuse v2 policies, and their heartbeat then stops publishing
+  function connections for the whole runner group. Remove v2 policies
+  before rolling a runner back below this release. From this release on, a
+  runner leaves out only a connection whose policy it cannot read.
+
+### Credentials and egress
+
+- **Credential releases are recorded before delivery.** The vault records a
+  release as pending before it pushes material to the gateway. If the push's
+  answer is lost, the vault withdraws the release by id, and the gateway
+  refuses a later push for a withdrawn release. A pending row the vault finds
+  at startup is withdrawn and audited as `credential.release_failed` with
+  reason `delivery_uncertain`. Runner migration
+  `0048_release_lifecycle.sql` adds nullable `delivery_state`,
+  `removal_state`, `removal_requested_at` and `removal_settled_at` columns to
+  `releases`. Existing rows read as delivered, and older vaults ignore the
+  columns, so a rollback needs no schema change.
+- **Revocation retries until the gateway confirms it.** When a release ends,
+  the vault records a pending removal first. It then retries the gateway
+  delete until the gateway acknowledges it, or until the material has
+  certainly expired there (10 min 45 s). The audit log shows
+  `credential.revoked` (acknowledged at once) or
+  `credential.revocation_requested`, followed by
+  `credential.removal_acknowledged` or `credential.removal_expired`. If the
+  vault can't write the end of a release, it keeps tracking the release and
+  tries again on the next pass. Revoking a credential ends its releases even
+  when the gateway's credential fence call fails.
+- **A restart keeps live releases through transient lookup errors.** A failed
+  credential lookup at startup no longer drops a live release; renewal
+  retries it. The vault logs `live releases picked up` with `loaded`,
+  `skipped`, `failed` and `withdrawn` counts, as a warning when `failed` is
+  not zero.
+- **Streamed model output is checked for retired credential values.**
+  Streaming model calls now block a credential value that was retired during
+  the step, as non-streaming calls already did.
+- **Project admins can revoke a project-scoped MCP OAuth connection.** A
+  project admin may now disconnect an `mcp-oauth` credential scoped to their
+  own project. The permission check runs before the provider is contacted.
+  Org-wide credentials still need an org owner or admin.
+- **Egress errors say what went wrong.** Instead of a blanket 403, the egress
+  proxy now answers with a reason in the `runbook-egress-error` header and
+  the reply body: `policy_denied`, `access_ended` (403), `dns_failure`,
+  `upstream_unreachable`, `gateway_error` (502), `upstream_timeout` (504),
+  `response_too_large` (502) or `limit_exceeded` (413). Function SDK errors
+  keep their existing codes (`policy_denied`, `transport`, `limit_exceeded`).
+  Each reason now has its own fixed message, and the reply carries a
+  `reason` field. Messages never include a secret or upstream detail. See the sandbox egress table in the agents guide.
+- **Vault denials log a reason code.** Every `release.not_allowed` refusal
+  now carries a fixed, non-secret reason (for example `agent_inactive`,
+  `group_not_allowed`, `vertex_endpoint_changed`) in the vault log. Release,
+  provider-key and renewal audit entries also record it (`reason` or
+  `denial_reason`). HTTP responses are unchanged.
+
+### Budgets and model costs
+
+- **Archiving no longer stalls runner budgets.** Runner retention used the
+  same PostgreSQL advisory lock key (7419004) as budget transactions and held
+  it across compression and the archive upload, so a slow archive store stalled
+  every admission and model or compute hold. Retention now has its own key
+  (7419005). During a rolling update an old and a new replica can both run a
+  retention pass; archive keys are content-addressed and the final write
+  barrier revalidates, so this is safe.
+
+- **Each attempt of a step gets its own step budget.** The runner's step cap
+  (default $1) was one bucket shared by every attempt and re-claim, so a retry
+  after a timeout started with whatever the failed attempt left. The step
+  bucket is now keyed by the admission slot, one per claim. Run, agent,
+  project, environment, group and org caps still accumulate across attempts.
+  Spend booked before the upgrade stays in the old per-step bucket, so a step
+  that is running during the upgrade can spend at most one extra step cap.
+
+- **Budget refusals name the cap that stopped the step.** A refusal from an
+  environment budget reached the step as `limit:unknown`, and daily and
+  monthly caps lost their period. The ledger now returns the cap's level and
+  period, and agent steps fail with `limit:step`, `limit:run` or
+  `limit:<level>:<day|month>` (for example `limit:environment:day`).
+
+- **Model reservations are realistic.** The gateway counted request bytes as
+  tokens, priced them all at the cache-write rate, and kept room for a final
+  turn of 96K tokens on top, so a Sonnet agent under the default $1 step cap
+  was refused `limit:step` after a few cents of real spend. It now estimates
+  about three ASCII characters a token (one token per byte of other text). It
+  prices a request's cached prefix at the cache-read rate and only the new
+  suffix at the write rate. It sizes the final-turn room from the next turn's
+  real need: this prompt re-read from cache, plus this turn's output and one
+  batch of tool results (96 KiB, about 32K tokens) written. The ledger still
+  holds the worst case (a cold cache and full output) when the budget has room
+  for it. A call needs only its estimated input and a few output tokens, and
+  the hold caps its output.
+
+- **Cut-off model calls are charged what they used.** A call interrupted after
+  dispatch (a step timeout, a disconnect, a response cut at its size limit)
+  was charged its whole hold. It is now charged the input the provider
+  reported plus the output the gateway received, provisionally; only a call
+  the provider reported nothing for keeps its hold. A finished call whose
+  usage report lacks its input or output count is no longer charged as
+  complete. The missing side is filled in conservatively and the charge is
+  provisional.
+
+- **Provisional charges no longer close shared budgets, and they are
+  reconciled automatically.** A provisional model charge is one booked at its
+  hold because a slot closed with the call in flight, or one for a call whose
+  usage the provider never reported. Such a charge used to close an agent's or
+  environment's budget for the rest of its period, even after a
+  reconciliation lowered it. Only final spend closes a period now. A
+  reconciliation that lowers final spend below a closed cap reopens it, and a
+  period that final spend exhausted stays closed. The call's own late
+  settlement now replaces the provisional charge, where it used to be refused
+  as `ledger.already_settled`. The API process finalizes any provisional
+  charge still pending after 30 minutes, which unblocks retention of that
+  step. Migration 0049 adds `ledger_buckets.pending_usd`,
+  `slots.cost_version` and the `adjust_pending_usage` function. Provisional
+  charges booked before the upgrade count as final until they are reconciled
+  or finalized.
+
+- **A replayed settlement must match.** A repeated settlement with the same
+  dollar total but different token counts, compute seconds or provisional
+  flag was accepted as a replay. It is now refused with 409
+  `ledger.already_settled`.
+
+- **The core is told about cost corrections.** When a step's model cost
+  changes after its claim reported cost, the runner sends a versioned
+  correction to `POST /v1/runner-installs/{install}/cost-adjustments`. Until
+  the core serves that endpoint, the runner logs a warning and retries with
+  backoff. The shape is in `docs/architecture/runner-cost-adjustments.md`.
+
+- **A retried function start no longer fails as over quota.** When the
+  sandbox controller retried a function's compute hold after a crash or a
+  lost response, the ledger refused the retry as `function_quota`, so the
+  function reported a daily quota that was not exhausted. The same capability
+  now gets its existing hold back. A claim whose hold was already settled, or
+  a different capability for that claim, gets 409 `ledger.compute_hold_used`.
+
+- **A failed function sandbox can be retried.** When a function's sandbox
+  failed before it started (for example a failed image pull), the worker's
+  retry was refused because the claim had used its one compute hold.
+  sandbox-ctl now releases a hold whose sandbox never started, so the retry
+  gets a fresh one, and the released hold doesn't count toward the daily
+  function starts quota. A claim whose hold was already used gets
+  `sandbox.compute_hold_used`, which the worker does not retry.
+- **Step budgets show on the budgets page.** Step budgets are kept per
+  attempt, and the budgets overview couldn't find them, so step rows were
+  missing. Each step row now shows its latest attempt's cap and spend.
+- **A late model settlement can no longer lose a cost correction.** A model
+  call's settlement that arrived while its step was closing could leave the
+  core with the step's old cost. Settlement now waits for the step close, or
+  the close waits for it.
+- **Model calls with a cold prompt cache are capped by their hold.** A
+  claim's first call, and any call more than five minutes after the
+  previous one, is sized from the cold-cache input cost, so its output fits
+  the hold. Calls within five minutes keep warm-cache sizing.
+- **Provisional charges from before the upgrade no longer shrink other
+  holds.** Replacing a provisional charge booked before migration 0049
+  subtracted an amount the budgets never held, which made a shared cap look
+  emptier than it was. Migration 0051 adds
+  `ledger_reservations.pending_uncounted` to mark those charges. An older
+  runner ignores the column.
+- **Cost adjustments the core can't take are dropped.** A cost adjustment
+  for a claim the core no longer has (404 `claim.not_found`,
+  `execution.not_found` or `step.not_found`, or 410) is deleted with a
+  warning and a `runner.cost_adjustment_dropped` audit record. Any
+  adjustment still refused after 100 tries, about four days, is dropped the
+  same way.
+- **Function quotas and egress limits are runner settings.** The daily
+  function quotas (1,000 starts and 5,000 vCPU-seconds per project) and the
+  function egress limits on managed connections (32 requests, 15 seconds per
+  request, 1 MiB per response, 4 MiB per attempt) were fixed. They are now the
+  defaults of a new `function_limits` object on the runner policy and on runner
+  groups; a group overrides the policy. Each value has a ceiling, and changing
+  one from the app requires an interactive session. Migration 0050 adds the
+  `function_limits` columns. The gateway reads a function step's limits from
+  the API's egress policy. An older gateway ignores them and keeps the
+  defaults until it is upgraded.
+
+### Function retries and outputs
+
+- **Function retries keep their deadline.** A function step retried after a
+  `backoff` lost its step deadline, so the retry ran without its `timeout`,
+  and in a run with no run timeout it was refused its capability and never
+  started. Each attempt now gets the step's full `timeout` from when it
+  becomes ready, and the backoff no longer has to end inside the failed
+  attempt's deadline. This applies to runs started on this release (engine
+  version 9); runs already in progress keep the earlier rule.
+- **A lost function claim is offered again.** A function step whose claim was
+  released or expired before it reported (a restarted worker, a lost sandbox,
+  a missed lease) was refused every later claim with
+  `function.attempt_limit` and failed only at its deadline, as a timeout.
+  Claims are now counted per attempt: the step is offered again, and after
+  three claims in one attempt it fails at once with `function.claim_limit`
+  and a summary saying why. A keyed write that was dispatched is still
+  recovered through its receipt, never re-sent.
+- **Platform failures are retried by the platform.** The worker retries a
+  core, vault or sandbox controller failure before the function's code
+  starts (up to three tries within the step deadline) without using the
+  step's `retry` budget. A failure that outlasts them reports
+  `artifact_unavailable`, `vault_unavailable` or `sandbox_unavailable`; a
+  sandbox lost while the code ran reports `sandbox_lost`. These replace the
+  `transient` the worker used to report for a vault outage or artifact
+  error, which a run step never retried. `transient` now comes only from the
+  function's own exit 75. Webhook invocations retry the new codes.
+- **Function outputs.** An output that redaction changed (it contained a
+  credential released to the step) now fails the step with
+  `output_redacted`, as agent steps do, instead of succeeding with
+  `[REDACTED]` text. Integers past 2^53 keep every digit through the runner,
+  in inputs and outputs.
+- **Function outputs redacted by sandbox-ctl fail the step.** A function
+  whose output held a value matching a credential pattern succeeded, with
+  redaction text in its output for later steps. It now fails with
+  `output_redacted`, as it already did for released credentials.
+- **Exit 128.** The launcher reports 128 only when the gateway refused an
+  SDK request (`policy_denied`). A function that exits 124 to 128 itself is
+  reported as exit 1 (`process_exit`). This takes effect with the new
+  sandbox helper in the runner image.
+- **Upgrade.** Upgrade the core and runner together. An older core reads the
+  new failure codes as unknown and does not retry them for webhook
+  invocations. Compute holds should be idempotent for the worker's sandbox
+  retry (see the ledger change in this release).
+
+### Runs, approvals and stuck work
+
+- **Engine version 9. A rollback can't load new runs.** Runs started on this
+  release record engine version 9. An older release refuses to load them
+  (`execution.unsupported_engine_version`), so roll back only when no v9 run
+  is open. Runs recorded under older versions replay unchanged.
+- **A step's report survives a later expression fault.** If an
+  expression a node consumes can't be evaluated, the run no longer refuses
+  the commit with a 422 and loses a valid report that was already accepted.
+  This covers a guard, switch, `set`, `end`, wait target, call input, loop
+  condition or the run's outputs. The report is kept and the node fails with
+  `ExecutionFaulted`, naming the expression's path and a short server-written
+  diagnostic. `catch` and `on_failure` apply as for any failure. A
+  run-output fault fails the run with the expression's code as its
+  `terminal_reason`. Retryable storage errors stay retryable.
+- **An approval past its final deadline can't be decided by a late
+  vote.** For an `on_expired: fail` gate, votes at or after the final
+  deadline are refused with `approval.deadline_exceeded`. The final
+  deadline is `timeout`, plus `escalation_timeout` when it escalates. The
+  gate stays expired whichever commits first, the vote or the timer. A
+  gate that pauses on expiry still takes a late decision.
+- **Stuck runs are flagged.** A step whose keyed write has
+  an unknown outcome is marked as needing attention. So is a step routed to
+  an agent or runner that stays ready and unclaimed for 30 minutes. Either
+  sends the new `step.needs_attention` event to the runbook's owners and the
+  step's people. The event is a **People** event: webhooks, email and Slack
+  carry it. Subscribe to it on existing webhooks if you filter by type. The
+  run view lists these steps in `attention_steps`, and the run page shows
+  them under **Needs attention**.
+- **Trigger-started runs time out after 24 hours by default.** A run started
+  by a webhook trigger or a schedule, of a runbook with no
+  `execution.timeout`, now times out after 24 hours. Set `execution.timeout`
+  on a runbook that needs longer. Runs started by people, and reruns, are
+  unchanged.
+- **The core takes runner cost corrections.** It now serves
+  `POST /v1/runner-installs/{ri}/cost-adjustments`. A runner's versioned
+  correction replaces a claim's reported cost, idempotently and in any
+  order, and the step's and run's cost totals follow. A correction that can
+  never apply (an older run, a function invocation) answers 409, so the
+  runner stops retrying it. See `docs/architecture/core-cost-adjustments.md`.
+
+### Authoring and publishing
+
+- **Optional run outputs and a `??` default.** A run output may be written
+  `{ value: "${{ … }}", required: false }`; it is null when it reads the
+  outputs of a step that didn't run, and a parent's `call` sees it as
+  absent. Required outputs keep the old rule. Expressions gain `a ?? b`,
+  which is `b` when `a` is missing or null. An expression now fails with
+  `expression.missing_value` only when its result depends on the missing
+  value, whatever the order of its parts (`steps.x.outputs.ok && false` is
+  `false`). Runbooks that use either form can't be read by 0.3.2, so publish
+  them only after upgrading and don't roll back past this release while they
+  are published.
+- **Publish warnings.** Publishing and `runbook sync push` (including
+  `--dry-run`, which now prints them) warn, without blocking, when a step
+  input or a required run output reads a step that may be skipped with no
+  `??` default or matching guard (`spec.skippable_output_read`), and when
+  an agent step declares an output named `summary`
+  (`spec.output_named_summary`).
+- **`payload: inputs` for webhook triggers.** A trigger can take the
+  runbook's inputs as its payload schema instead of repeating it; inputs it
+  doesn't map read the payload field of the same name. It compiles to the
+  written-out form, so versions and hashes are unchanged. Webhook payload
+  errors now name the field as `payload.<field>`.
+- **Publish review no longer flags runner upgrades.** A runner release that
+  moves a built-in function Environment to a new version is now the
+  non-widening reason `function.environment_updated` instead of a widening
+  `function.execution_changed`, so republishing unchanged functions after an
+  upgrade doesn't need approval under `non_widening`. Project Environments
+  are unchanged. The reach classifier is now version 2: an open publication
+  proposal prepared before the upgrade goes stale at approval
+  (`publish.classifier_changed`); submit it again.
+- **Stale proposals say why.** Approving a proposal whose review no longer
+  matches returns a `reason_code` naming what changed (`publish.base_changed`,
+  `function.head_changed`, `function.environment_changed`,
+  `function.binding_changed`, `publish.reach_changed`,
+  `publish.snapshot_changed`), and the review page groups code and runtime,
+  connection privilege and connection policy changes apart from the source
+  diff.
+
+### Webhook triggers and access
+
+- **Signed webhook trigger calls.** A project admin can give
+  each webhook trigger of a published runbook a `whsec_` signing secret
+  (runbook page → **Triggers**, or `runbook trigger rotate-secret`). The
+  sender signs like The Runbook's own webhooks: `Runbook-Timestamp` and
+  `Runbook-Signature: v1=<hex HMAC-SHA256 of "{timestamp}.{body}">`,
+  within 5 minutes, with the project ID (not its slug) in the URL. A
+  rotation keeps the old secret valid for 24 hours. A signed call replayed
+  within its window returns the run the first call started. Bearer tokens
+  keep working. New errors: `401 trigger.invalid_signature`,
+  `401 trigger.signature_expired`. See the docs page *Securing webhook
+  triggers*.
+- **Tokens in trigger URLs are off for new projects.** `?token=` is
+  refused with `403 trigger.url_token_refused` unless the project allows
+  it (`runbook trigger policy --url-tokens on`, or the runbook page's
+  **Triggers**). The migration turns it on for every existing project, so
+  current senders keep working; the app warns while it is on and shows
+  when a trigger last accepted one, and each use is logged as a warning.
+  Move senders to a signature or an `Authorization` header, then turn it
+  off.
+- **Service tokens for one trigger.** `runbook token create --kind service
+  --scope executions:start --trigger RUNBOOK/TRIGGER` (or **Only start one
+  webhook trigger** in the app) makes a token that can start that trigger
+  and nothing else. A trigger the published version lacks is
+  `422 tokens.trigger_not_found`.
+- **Slack approvals follow an organization setting.**
+  **Organization settings › Security › Deciding approvals in Slack**:
+  **Never**, **Except destructive approvals** (the default, as before) or
+  **All approvals**. Even with **All**, a destructive approval goes to the
+  web for anyone who would need a second-factor check there. Each human
+  vote now records how it was cast (`auth_method`: `web`, `slack`, `oauth`
+  or `token`; absent on older votes), and the run shows Slack votes as
+  such. `PUT /v1/orgs/{org}/security` accepts `slack_decisions`; leaving
+  it out keeps the current value.
+- **Independent publish review.** With **Require an independent
+  reviewer** on (`independent_review` in `PUT
+  /v1/projects/{p}/publish-policy`; omitted keeps the current value), a
+  queued publication beyond approved reach can't be approved by its
+  proposer, the sponsor of the agent that proposed it, or the person who
+  made the proposing token: `403 publish.independent_review_required`.
+- **A signed call can't be replayed by changing a header.** Signed calls
+  ignore the `Idempotency-Key` header, which the signature doesn't cover.
+  Without a trigger `dedupe`, a signed call is keyed by its signed timestamp
+  and body, so a replay within 5 minutes returns the first run. To make a
+  re-signed retry return the same run, give the trigger a `dedupe` that
+  reads an ID from the body.
+- **Signed calls don't reveal which IDs exist.** Until a signature
+  verifies, a signed call to an unknown project, runbook or trigger (or a
+  project named by slug) gets 401 `trigger.invalid_signature` (or
+  `trigger.signature_expired`) instead of 404. After it verifies, an
+  archived project or a trigger removed from the latest version is still
+  404.
+- **Rotating a signing secret is atomic.** Two rotations at the same time no
+  longer drop the first one's new secret from the 24-hour overlap.
+- **API and CLI.** New routes: `GET|PUT /v1/projects/{p}/trigger-policy`,
+  `GET /v1/projects/{p}/runbooks/{rb}/triggers` and `POST|DELETE
+  /v1/projects/{p}/runbooks/{rb}/triggers/{trigger}/signing-secret` (under
+  `webhooks:manage` and the project admin role). New commands: `runbook
+  trigger list|policy|rotate-secret|remove-secret` and `runbook token
+  create --trigger`.
+
+### Runner archive storage
+
+- **The GKE runner archive bucket keeps versions for a short window.**
+  Compliance scanners require GCS buckets to have object versioning or a
+  retention policy. A retention policy would block the deletes that erase
+  step detail, so the runner archive bucket now turns versioning on and adds
+  a lifecycle rule that deletes noncurrent versions after
+  `runner_archive_noncurrent_version_days` (default 7, from 1 to 365). An
+  object that the archive window or runner-api deletes stays recoverable
+  for at most that many days, then is gone. Soft delete stays off. On apply,
+  Terraform updates the existing bucket in place to turn versioning on and
+  add the rule. No data moves.
+
+### Upgrade and rollback
+
+**Upgrade.** Migration `0068_trigger_security` only adds:
+`project_trigger_policy` (filled with URL tokens allowed for existing
+projects), `webhook_trigger_signing`, `organization.slack_decisions`
+(default `non_destructive`) and `project_publish_policy.independent_review`
+(default false). Trigger signing secrets are sealed with the webhook secret
+key: issuing one needs `RUNBOOK_WEBHOOK_SECRET_KEY`, as outgoing webhooks
+do (`503 webhooks.not_configured` without it).
+
+**Rolling back** to 0.3.2 ignores the new tables and columns, with three
+exceptions. Runs started on engine version 9 can't be loaded (see above).
+A runbook version published with `??` can't be read: before rolling back,
+publish a version of each such runbook without `??` and let runs of the
+older version finish. And delete the runner outbox rows of kind
+`runner.cost_adjustment` (`DELETE FROM budget_event_outbox WHERE kind =
+'runner.cost_adjustment'`), which a 0.3.2 runner API would otherwise post to
+the core's events endpoint without end.
+While rolled back, signed trigger calls fail (send a bearer token
+instead), URL tokens are accepted in every project again, Slack decides
+non-destructive approvals whatever the setting, the independent reviewer
+rule is not applied, and trigger-bound service tokens are refused
+everywhere (they carry no project access an older server understands).
+
 ## 0.3.2
 
 Released 2026-12-13.

@@ -45,6 +45,7 @@ import {
 } from './hooks';
 import { statusWords, useStatusAnnouncements } from './announce';
 import { useLiveExecution } from './live';
+import { transcriptLink } from './evidence/EvidenceViewer';
 import { StepActions } from './StepActions';
 import { tabClaims } from './session';
 import { RunnerStep } from './RunnerStep';
@@ -223,6 +224,7 @@ function SectionWithLogs({
     <div>
       <StepSection
         section={section}
+        renderEvidence={(item) => transcriptLink(item, projectId)}
         stepNumber={index + 1}
         isCurrent={isCurrent}
         checklist={formShown ? [] : (step?.checklist ?? [])}

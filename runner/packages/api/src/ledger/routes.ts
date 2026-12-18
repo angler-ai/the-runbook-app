@@ -1,11 +1,11 @@
-import { FUNCTION_LIMITS } from '@runbook/runner-shared/contracts/function';
+import { FUNCTION_LIMITS, functionLimits } from '@runbook/runner-shared/contracts/function';
 import { inSpan, setLabels } from '@runbook/runner-shared/telemetry';
 import { createHash, randomUUID } from 'node:crypto';
 import type { EnvironmentBudgets } from '@runbook/runner-shared/contracts/environments';
 import type pg from 'pg';
 import type { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
-import type { ReserveRequest, SettleRequest } from '@runbook/runner-shared/contracts/internal';
+import type { ReserveRefused, ReserveRequest, SettleRequest } from '@runbook/runner-shared/contracts/internal';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { budgetBlock } from '../scheduler/admission.ts';
 import { CapExceeded, tryReserve } from './reserve.ts';
@@ -24,6 +24,8 @@ interface ContextRow extends BudgetPolicy {
   environment_name: string | null;
   environment_id: string | null;
   environment_budgets: EnvironmentBudgets | null;
+  policy_function_limits: unknown;
+  group_function_limits: unknown;
 }
 
 export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId: string,
@@ -58,6 +60,7 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
           throw new HttpError(400, 'ledger.invalid_request', 'invalid function compute allowance');
         }
         if (!claims.function) await attributeLegacySlots(pool, orgId, requireDefaultEnvironment);
+        const capabilityHash = createHash('sha256').update(request.capability).digest();
         let budgetContext: Parameters<typeof budgetBlock>[0] | undefined;
         try {
           const result = await withTransaction(pool, async (client) => {
@@ -67,7 +70,8 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
                  p.project_limits, p.run_max_cost_usd, current_version.config->'limits' AS agent_limits, v.config->'limits' AS pinned_agent_limits,
                  COALESCE(fn_pin.config->'budgets',pinned.config->'budgets') AS pinned_environment_budgets, e.name AS environment_name,
                  g.cost_per_day_usd, g.cost_per_month_usd,s.environment_id,ev.config->'budgets' AS environment_budgets,
-                 p.alert_threshold_percent AS org_alert_threshold,g.alert_threshold_percent AS group_alert_threshold
+                 p.alert_threshold_percent AS org_alert_threshold,g.alert_threshold_percent AS group_alert_threshold,
+                 p.function_limits AS policy_function_limits,g.function_limits AS group_function_limits
                FROM slots s JOIN groups g ON g.group_id = s.group_id
                LEFT JOIN agent_versions v ON v.id = $6 AND v.agent_id = s.agent_id
                LEFT JOIN agents a ON a.id = s.agent_id LEFT JOIN agent_versions current_version ON current_version.id = a.current_version_id
@@ -93,24 +97,37 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
             }
             if (claims.function) {
               // Serialized with other budget reservations. A claim generation
-              // has one compute hold, even if create is retried after a crash.
-              const { rows: [usage] } = await client.query<{ starts: number; seconds: number; duplicate: boolean }>(
+              // has one compute hold, even if create is retried after a crash:
+              // the same capability gets that hold back, anything else a conflict.
+              // A hold sandbox-ctl released because its sandbox never started
+              // does not count, so a retried creation takes a fresh one.
+              const { rows: [existing] } = await client.query<{ id: string; status: string; capability_hash: Buffer | null }>(
+                `SELECT id, status, capability_hash FROM ledger_reservations
+                 WHERE slot_id=$1 AND kind='compute' AND status <> 'released' ORDER BY created_at, id LIMIT 1`, [context.slot_id]);
+              if (existing) {
+                if (existing.status === 'reserved' && existing.capability_hash?.equals(capabilityHash)) {
+                  return { reservation_id: existing.id };
+                }
+                throw new HttpError(409, 'ledger.compute_hold_used', 'this claim already used its compute hold');
+              }
+              const { rows: [usage] } = await client.query<{ starts: number; seconds: number }>(
                 `SELECT count(*)::int AS starts,
                    coalesce(sum(CASE WHEN u.vcpu_seconds > 0 THEN u.vcpu_seconds
-                     WHEN r.status='reserved' THEN r.function_vcpu_seconds ELSE 0 END),0)::double precision AS seconds,
-                   coalesce(bool_or(r.slot_id=$2),false) AS duplicate
+                     WHEN r.status='reserved' THEN r.function_vcpu_seconds ELSE 0 END),0)::double precision AS seconds
                  FROM ledger_reservations r JOIN slots s ON s.id=r.slot_id
                  LEFT JOIN usage_events u ON u.reservation_id=r.id
-                 WHERE s.project_id=$1 AND s.agent_id='function' AND r.kind='compute'
-                   AND (r.created_at >= date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR r.slot_id=$2)`,
-                [claims.project_id, context.slot_id]);
-              if (usage!.duplicate || usage!.starts >= 1000 || usage!.seconds + fnHold!.vcpu_seconds > 5000) {
+                 WHERE s.project_id=$1 AND s.agent_id='function' AND r.kind='compute' AND r.status <> 'released'
+                   AND r.created_at >= date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+                [claims.project_id]);
+              const quota = functionLimits(context.policy_function_limits, context.group_function_limits);
+              if (usage!.starts >= quota.starts_per_day || usage!.seconds + fnHold!.vcpu_seconds > quota.vcpu_seconds_per_day) {
                 return { level: 'function_quota' } as const;
               }
             }
             budgetContext = {
               orgId, groupId: claims.group_id, projectId: claims.project_id, agentId: claims.agent_id,
-              runnerId: claims.runner_id, runId: context.execution_id, stepId: claims.sub, timeZone: context.time_zone,
+              runnerId: claims.runner_id, runId: context.execution_id, stepId: claims.sub, attemptId: context.slot_id,
+              timeZone: context.time_zone,
               environmentId: context.environment_id ?? undefined,
               names: { environment: context.environment_name ?? undefined },
               pinnedCaps: configuredCaps(context, claims.project_id, context.pinned_agent_limits ?? undefined,
@@ -125,7 +142,7 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
             if (reservation instanceof CapExceeded) return reservation;
             await client.query(`UPDATE ledger_reservations SET capability_hash = $2, decision_lease_id = $3, slot_id = $4,
               function_vcpu_seconds = $5, function_gib_seconds = $6 WHERE id = $1`,
-              [reservation.reservation_id, createHash('sha256').update(request.capability).digest(),
+              [reservation.reservation_id, capabilityHash,
                 claims.reach === 'read' ? claims.claim_id : null, context.slot_id, fnHold?.vcpu_seconds ?? null, fnHold?.gib_seconds ?? null]);
             return reservation;
           });
@@ -136,7 +153,8 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
           if (error instanceof CapExceeded) {
             const budget = request.kind === 'compute' && budgetContext
               ? budgetBlock(budgetContext, error.level, error.key, error.period, error.cap) : undefined;
-            return { status: 402, body: { level: error.level, ...(budget && { budget }) } };
+            const refused: ReserveRefused = { level: error.level, period: error.period };
+            return { status: 402, body: { ...refused, ...(budget && { budget }) } };
           }
           throw error;
         }

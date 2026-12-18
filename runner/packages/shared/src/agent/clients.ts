@@ -2,7 +2,7 @@ import { traceFetch } from '../telemetry.ts';
 import { FUNCTION_PROTOCOL } from '../contracts/function.ts';
 import { DECISION_CONTRACT } from '../contracts/core.ts';
 import type { Config } from '../config.ts';
-import type { AdmissionResponse, CapabilityResponse } from '../contracts/internal.ts';
+import { budgetScope, type AdmissionResponse, type CapabilityResponse } from '../contracts/internal.ts';
 import { coreJson, type components } from '../core-client.ts';
 import { coreClient } from './core-client.ts';
 import { type ClaimDependencies } from './claim.ts';
@@ -49,9 +49,10 @@ export function workerClients(config: Config, fetcher = fetch, functionSupport =
     if (response.status === 204 || (ignoreMissing && response.status === 404)) return undefined as T;
     if (!response.ok) {
       const result = await response.json().catch(() => null) as {
-        level?: unknown; budget?: { detail?: unknown }; error?: { code?: unknown; message?: unknown };
+        level?: unknown; period?: unknown; budget?: { detail?: unknown }; error?: { code?: unknown; message?: unknown };
       } | null;
-      const level = result?.level;
+      // A ledger refusal names its cap's period, so a daily environment cap reads `environment:day`.
+      const level = response.status === 402 ? budgetScope(result) ?? result?.level : result?.level;
       const code = result?.error?.code;
       const detail = result?.budget?.detail;
       const printable = (text: unknown, max: number): text is string => typeof text === 'string' && text.length <= max &&

@@ -17,6 +17,25 @@ Set the organization defaults on a runner's **Policy** page. They apply to all r
 | Run | | Optional per-run cap |
 | Step | Wall-clock, idle, turn, and token limits | Per-step cap |
 
-The gateway reserves the maximum estimated cost before sending a model call and settles the reservation against the actual cost afterward. A working turn also keeps room for the step's final answer: about the cost of sending the turn's maximum output plus 96K tokens of context again, and 4,096 output tokens. If a step's budget can't cover that, the agent gets no working turn. It starts on its final turn and usually reports blocked. At Claude Sonnet 5.5 prices that room is about $0.35, so keep step budgets for Sonnet at $0.50 or more, and higher for larger models. Lower an agent's `max_tokens` to make each turn's reservation smaller. Metered sandbox compute can count toward the same budgets. If a budget blocks work, the run page shows a waiting or stop reason. Calendar budgets use the policy's time zone.
+The gateway estimates a model call before sending it, at about three characters per token for ASCII text and one token per byte of any other text. When the request marks cache breakpoints, as Claude agents do, the prefix an earlier turn cached is priced at the cache-read rate and only the new part at the cache-write rate. The gateway asks the ledger to hold the worst case: the whole prompt written to a fresh cache entry, plus the turn's full `max_tokens` of output. The ledger holds as much of that as the budget allows. A call needs room for at least its estimated input and a few output tokens, and the hold caps its output. After the call, the reservation settles at the cost the provider reports.
+
+A working turn also keeps room for the step's final answer. The next turn re-reads this prompt from cache and writes this turn's output and one batch of tool results (up to 96 KiB, about 32K tokens). It then answers in up to 4,096 tokens. At Claude Sonnet 5.5 prices, with 8,192 output tokens per turn, that room is about $0.30. If a step's budget can't cover it, the agent gets no working turn. It starts on its final turn and usually reports blocked. Lower an agent's `max_tokens` to make each turn's reservation smaller. Each attempt of a step (a retry, or a new claim after a lost lease) has its own step budget, and the run and calendar budgets count every attempt. Metered sandbox compute can count toward the same budgets. If a budget blocks work, the run page shows a waiting or stop reason. Calendar budgets use the policy's time zone.
+
+Some charges are provisional. A call might end before the provider reports its usage, or the step's slot might close while a call is in flight. Then the ledger charges the measured usage, or the hold if nothing was measured, and marks the charge provisional. A provisional charge uses up budget like any other. It does not close an agent or environment budget for the rest of its period, though. When the call's own report arrives, or an operator runs `runner ledger-reconcile apply`, the charge is replaced, and any room it overstated comes back. A provisional charge that nothing replaces within 30 minutes becomes final at its current amount. If a charge changes after the step's cost was reported, the runner sends the core a correction.
 
 Sandboxes are created for individual steps and reclaimed when they finish, are canceled, or lose the lease. Idle steps stop after the configured timeout, freeing the slot and sandbox. Use the Runner overview for registration, capacity, and organization spend. Use the agent Activity tab for available usage data and the run page for reported model and compute cost per step.
+
+## Function limits
+
+Function steps have their own daily quotas and egress limits. Set `function_limits` in the runner policy (`PUT /runner/v1/policy`) to change them for the organization, or on a runner group to change them for that group's steps. A group value overrides the policy, and keys you leave out keep their defaults. Raising one requires a signed-in session in the app, as budget changes do.
+
+| Key | Default | Ceiling | Applies to |
+| --- | --- | --- | --- |
+| `starts_per_day` | 1,000 | 100,000 | Function compute holds per project per UTC day |
+| `vcpu_seconds_per_day` | 5,000 | 1,000,000 | Allocated vCPU-seconds per project per UTC day |
+| `egress_requests` | 32 | 1,024 | Requests through managed connections per attempt |
+| `egress_request_timeout_s` | 15 | 30 | Seconds per managed request |
+| `egress_response_bytes` | 1,048,576 | 8,388,608 | Bytes per managed response |
+| `egress_step_bytes` | 4,194,304 | 67,108,864 | Bytes sent and received through managed connections per attempt |
+
+For example, `{"function_limits": {"starts_per_day": 5000, "egress_requests": 64}}` allows 5,000 starts a day and 64 requests an attempt. Each value must be a whole number from 1 up to its ceiling. Agent steps keep the default egress limits.

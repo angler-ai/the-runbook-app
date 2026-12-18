@@ -196,6 +196,24 @@ export class KubernetesSandboxBackend {
     await this.removeAndConfirm(identity);
   }
 
+  /** Sandbox IDs of every labeled pod in the namespace, including pods still terminating. */
+  async inventory(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    let token = '';
+    do {
+      const query = new URLSearchParams({ labelSelector: `${SANDBOX_LABEL}=true`, limit: '100' });
+      if (token) query.set('continue', token);
+      const { items, metadata } = await this.api.json<{ items: KubernetesPod[]; metadata?: { continue?: string } }>(
+        'GET', '', undefined, query).catch(() => { throw unavailable(); });
+      for (const { metadata: { annotations } } of items) {
+        const id = annotations?.['runbook.dev/sandbox-id'];
+        if (id) ids.add(id);
+      }
+      token = metadata?.continue ?? '';
+    } while (token);
+    return ids;
+  }
+
   async removeOrphans(isOwned: (id: string, uid?: string) => boolean = () => false): Promise<string[]> {
     const ids = new Set<string>();
     let token = '';

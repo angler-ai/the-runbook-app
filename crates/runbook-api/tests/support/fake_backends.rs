@@ -57,6 +57,9 @@ pub struct Fake {
     pub slack: Rc<std::cell::RefCell<FakeSlack>>,
     /// What `published_versions` answers (schedule passes).
     pub published: Rc<std::cell::RefCell<Vec<runbook_core::triggers::PublishedVersion>>>,
+    pub executions: FakeExecutions,
+    /// Whether the webhook host can seal secrets (off: `webhooks.not_configured`).
+    pub sealing: Rc<Cell<bool>>,
 }
 
 #[derive(Default)]
@@ -102,6 +105,8 @@ impl Fake {
             apps: Rc::default(),
             slack: Rc::default(),
             published: Rc::default(),
+            executions: FakeExecutions::default(),
+            sealing: Rc::default(),
         }
     }
 }
@@ -198,8 +203,20 @@ pub fn router(sign_in: bool) -> Router<Fake> {
     )
 }
 
-#[derive(Clone)]
-pub struct FakeExecutions;
+/// Answers `fake.executions` for everything, unless a test sets `triggers`:
+/// then `published_triggers` answers them for that runbook, and a trigger
+/// call that gets as far as starting a run is recorded in `started` and
+/// answered `599 fake.started` (`599 fake.duplicate` when its start key was
+/// seen before).
+#[derive(Clone, Default)]
+pub struct FakeExecutions {
+    pub triggers: Rc<RefCell<Option<FakeTriggers>>>,
+    pub started: Rc<RefCell<Vec<StartIdentity>>>,
+}
+pub type FakeTriggers = (
+    runbook_core::triggers::PublishedVersion,
+    Rc<runbook_spec::ir::Triggers>,
+);
 impl ExecutionBackend for FakeExecutions {
     async fn search(
         &self,
@@ -233,16 +250,26 @@ impl ExecutionBackend for FakeExecutions {
     async fn find_replay(
         &self,
         _: &TenantScope,
-        _: &StartIdentity,
+        identity: &StartIdentity,
     ) -> Result<Option<ExecutionView>, ExecutionApiError> {
-        Err(fake("fake.executions"))
+        if self.triggers.borrow().is_none() {
+            return Err(fake("fake.executions"));
+        }
+        if self.started.borrow().iter().any(|s| s.key == identity.key) {
+            return Err(fake("fake.duplicate"));
+        }
+        Ok(None)
     }
     async fn start(
         &self,
         _: &TenantScope,
-        _: StartInvocation,
+        invocation: StartInvocation,
     ) -> Result<ExecutionView, ExecutionApiError> {
-        Err(fake("fake.executions"))
+        if self.triggers.borrow().is_none() {
+            return Err(fake("fake.executions"));
+        }
+        self.started.borrow_mut().push(invocation.identity);
+        Err(fake("fake.started"))
     }
     async fn read(
         &self,
@@ -253,8 +280,8 @@ impl ExecutionBackend for FakeExecutions {
     }
     async fn published_triggers(
         &self,
-        _: &TenantScope,
-        _: &str,
+        scope: &TenantScope,
+        runbook: &str,
     ) -> Result<
         Option<(
             runbook_core::triggers::PublishedVersion,
@@ -262,7 +289,12 @@ impl ExecutionBackend for FakeExecutions {
         )>,
         ExecutionApiError,
     > {
-        Err(fake("fake.executions"))
+        match &*self.triggers.borrow() {
+            None => Err(fake("fake.executions")),
+            Some((published, triggers)) => Ok((published.scope == *scope
+                && published.runbook_id.as_str() == runbook)
+                .then(|| (published.clone(), triggers.clone()))),
+        }
     }
     async fn rerun(
         &self,
@@ -363,23 +395,33 @@ impl ArchiveBackend for FakeArchives {
     }
 }
 
+/// Seals reversibly, bound to its context.
 pub struct FakeSealer;
 impl SecretSealer for FakeSealer {
-    fn seal(&self, _: &str, _: &str) -> Result<SealedSecret, StoreError> {
-        Err(StoreError::Backend("fake.sealer"))
+    fn seal(&self, context: &str, secret: &str) -> Result<SealedSecret, StoreError> {
+        Ok(SealedSecret(format!("sealed:{context}:{secret}")))
     }
-    fn open(&self, _: &str, _: &SealedSecret) -> Result<String, StoreError> {
-        Err(StoreError::Backend("fake.sealer"))
+    fn open(&self, context: &str, sealed: &SealedSecret) -> Result<String, StoreError> {
+        sealed
+            .0
+            .strip_prefix(&format!("sealed:{context}:"))
+            .map(str::to_owned)
+            .ok_or(StoreError::Backend("fake.sealer"))
     }
 }
-pub struct FakeHost;
+pub struct FakeHost {
+    sealer: Option<FakeSealer>,
+    random: Rc<Cell<u8>>,
+}
 impl WebhookHost for FakeHost {
     type Sealer = FakeSealer;
     fn sealer(&self) -> Option<&FakeSealer> {
-        None
+        self.sealer.as_ref()
     }
     fn random32(&self) -> Option<[u8; 32]> {
-        None
+        self.sealer.as_ref()?;
+        self.random.set(self.random.get().wrapping_add(1));
+        Some([self.random.get(); 32])
     }
     fn target_policy(&self) -> TargetPolicy {
         TargetPolicy::default()
@@ -419,7 +461,7 @@ impl Backends for Fake {
         self.notify.clone()
     }
     fn executions(&self) -> FakeExecutions {
-        FakeExecutions
+        self.executions.clone()
     }
     fn authoring(&self) -> FakeAuthoring {
         FakeAuthoring(self.store.clone())
@@ -448,7 +490,10 @@ impl Backends for Fake {
         Ok(apps.1.clone())
     }
     fn webhook_host(&self) -> FakeHost {
-        FakeHost
+        FakeHost {
+            sealer: self.sealing.get().then_some(FakeSealer),
+            random: self.random.clone(),
+        }
     }
     fn images(&self) {}
     fn try_image_slot(&self) -> Option<()> {

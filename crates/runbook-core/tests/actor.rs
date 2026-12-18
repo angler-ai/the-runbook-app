@@ -1152,3 +1152,147 @@ fn credential_release_can_reload_after_an_execution_conflict() {
     ready(record_release(load(), &step, &request("two"))).unwrap();
     assert_eq!(load().runtime.state.steps[0].runner.releases.len(), 2);
 }
+
+fn gate_vote(store: &MemoryExecutionStore, directory: &MemoryDirectory) -> Result<(), String> {
+    let w = ready(begin_actor(store, directory, scope(), &exe())).unwrap();
+    let gate = w
+        .runtime
+        .state
+        .steps
+        .iter()
+        .find(|s| s.step_id == "gate")
+        .and_then(|s| s.id.clone())
+        .unwrap();
+    ready(vote(
+        w,
+        &human(1),
+        &gate,
+        &DecisionRequest {
+            option: "keep".into(),
+            comment: None,
+            session_id: None,
+            actor: None,
+        },
+        None,
+    ))
+    .map(|_| ())
+    .map_err(|e| e.code().to_owned())
+}
+
+const GATE_FAIL: &str = "apiVersion: therunbook.app/v1\nkind: Runbook\n\
+    metadata: {id: gate-check, title: Gate check}\n\
+    spec:\n  steps:\n    \
+    - id: gate\n      approval: {prompt: \"Go?\", options: [keep], approvers: {teams: [oncall]}, min: 1, timeout: 1m, on_timeout: escalate, escalate_to: [\"team:oncall\"], escalation_timeout: 1m, on_expired: fail}\n    \
+    - id: after\n      title: After\n";
+
+/// The gate opens at 1,000 and expires at 121,000. A vote
+/// at that instant loses to the expiry whichever is committed first.
+#[test]
+fn a_late_vote_cannot_pass_an_expired_fail_gate_in_either_order() {
+    use runbook_core::ExecutionStore;
+    // Vote first: the timers have not been drained.
+    let (store, directory) = setup(GATE_FAIL);
+    store.set_time(121_000);
+    assert_eq!(
+        gate_vote(&store, &directory).unwrap_err(),
+        "approval.deadline_exceeded"
+    );
+    ready(tick(
+        ready(begin_actor(&store, &directory, scope(), &exe())).unwrap(),
+    ))
+    .unwrap();
+    let run = ready(store.load(&exe())).unwrap();
+    assert_eq!(
+        run.projection.status,
+        runbook_model::ExecutionStatus::Failed
+    );
+    // Timer first.
+    let (store, directory) = setup(GATE_FAIL);
+    store.set_time(121_000);
+    ready(tick(
+        ready(begin_actor(&store, &directory, scope(), &exe())).unwrap(),
+    ))
+    .unwrap();
+    assert!(gate_vote(&store, &directory).is_err());
+    let run = ready(store.load(&exe())).unwrap();
+    assert_eq!(
+        run.projection.status,
+        runbook_model::ExecutionStatus::Failed
+    );
+    // A millisecond earlier the vote decides.
+    let (store, directory) = setup(GATE_FAIL);
+    store.set_time(120_999);
+    gate_vote(&store, &directory).unwrap();
+    let run = ready(store.load(&exe())).unwrap();
+    assert!(
+        run.events
+            .iter()
+            .any(|e| e.event.name() == "ApprovalDecided")
+    );
+}
+
+/// A valid report whose outputs a later guard cannot
+/// evaluate is accepted. The report is stored and the guarded step fails
+/// with the fault, instead of the report being refused.
+#[test]
+fn a_valid_report_survives_a_later_expression_fault() {
+    use runbook_core::{
+        ExecutionStore,
+        claims::{claim_step, report_step},
+    };
+    use runbook_model::{ClaimRequest, ReportRequest, ReportStatus};
+    let source = "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: gate-check, title: Task}\nspec:\n  steps:\n    - {id: count, title: Count, actor: any, outputs: {items: {type: list, items: {type: string}, required: true}}}\n    - {id: first, title: First, if: '${{ steps.count.outputs.items[0] == \"x\" }}'}\n";
+    let (store, directory) = setup(source);
+    let principal = human(1);
+    let work = ready(begin_actor(&store, &directory, scope(), &exe())).unwrap();
+    let step = work.runtime.state.steps[0].id.clone().unwrap();
+    let claim = ready(claim_step(
+        work,
+        &principal,
+        &step,
+        &ClaimRequest {
+            take_over: false,
+            session_id: "s1".into(),
+            actor: None,
+        },
+        "clm_00000000000000000000000001".parse().unwrap(),
+        None,
+    ))
+    .unwrap();
+    let work = ready(begin_actor(&store, &directory, scope(), &exe())).unwrap();
+    ready(report_step(
+        work,
+        &principal,
+        &ReportRequest {
+            step_run_id: step,
+            claim,
+            status: ReportStatus::Succeeded,
+            verdict: None,
+            outputs: [("items".to_owned(), serde_json::json!([]))].into(),
+            summary: Some("nothing found".into()),
+            evidence: vec![],
+            logs: vec!["checked".into()],
+            cost: None,
+        },
+        None,
+    ))
+    .unwrap();
+    let run = ready(store.load(&exe())).unwrap();
+    assert_eq!(
+        run.projection.status,
+        runbook_model::ExecutionStatus::Failed
+    );
+    let names: Vec<_> = run.events.iter().map(|e| e.event.name()).collect();
+    assert!(names.contains(&"StepReported"), "{names:?}");
+    let fault = run
+        .events
+        .iter()
+        .find_map(|e| match &e.event {
+            runbook_engine::Event::ExecutionFaulted { fault } => Some(fault.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(fault.step_id, "first");
+    assert_eq!(fault.code, "expression.index_out_of_bounds");
+    assert_eq!(fault.expression.unwrap().path, "/spec/steps/1/if");
+}

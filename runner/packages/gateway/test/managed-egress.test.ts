@@ -12,9 +12,13 @@ import type { IncomingMessage } from 'node:http';
 import { expect, test, vi } from 'vitest';
 import { bindingHash } from '@runbook/runner-shared/binding';
 import type { GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
+import { FUNCTION_LIMIT_DEFAULTS, type FunctionLimits } from '@runbook/runner-shared/contracts/function';
 import { MaterialStore } from '../src/material.ts';
 import { sandboxListener } from '../src/egress/listener.ts';
+import { describeEgressFailure, upstreamFailure } from '../src/egress/failure.ts';
+import { pinnedAddress } from '../src/egress/rules.ts';
 import type { ReceiptFence } from '../src/egress/receipts.ts';
+import { bigQueryQueryPolicy, slackThreadReplyPolicy } from '@runbook/runner-shared/request-policy-presets';
 
 const host = 'bigquery.googleapis.com';
 const credentialId = 'managed-credential';
@@ -25,7 +29,7 @@ function upstream(body: string, headers: Record<string, string> = {}) {
 }
 
 async function fixture(options: { function?: 'published' | 'draft_test' | 'invocation'; effect?: Label; label?: Label;
-  provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; groupMaxLength?: number; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead'] } = {}) {
+  provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; groupMaxLength?: number; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead']; connectionName?: string; resolve?: Parameters<typeof sandboxListener>[0]['resolve']; functionLimits?: Partial<FunctionLimits> } = {}) {
   const { effect = 'read', label = effect, function: purpose, google = false, generation = 1 } = options;
   const headerBinding = {
     hosts: [host], header_name: 'authorization', header_format: 'Bearer {}', ...(google && { type: 'google-identity' }),
@@ -40,7 +44,7 @@ async function fixture(options: { function?: 'published' | 'draft_test' | 'invoc
   };
   const provider = options.provider;
   const destination = provider === 'pagerduty' ? 'events.pagerduty.com' : provider === 'slack' ? 'slack.com' : host;
-  const connection = provider === 'pagerduty' ? 'pagerduty-events' : provider === 'slack' ? 'slack-run-alerts' : 'query';
+  const connection = options.connectionName ?? (provider === 'pagerduty' ? 'pagerduty-events' : provider === 'slack' ? 'slack-run-alerts' : 'query');
   const binding = options.providerBinding ?? (options.bodyAuth ? {
     hosts: [host],
     auth_placement: { kind: 'json_body', origin: `https://${host}`, method: 'POST', path: '/projects/billing/queries',
@@ -78,9 +82,10 @@ async function fixture(options: { function?: 'published' | 'draft_test' | 'invoc
     claims, store, layers, policy: async () => ({
       credentialLabels: { [credentialId]: label }, bindingHashes: { [credentialId]: fingerprint },
       destructive: claims.destructive, layers,
+      ...(options.functionLimits && { functionLimits: { ...FUNCTION_LIMIT_DEFAULTS, ...options.functionLimits } }),
     }),
     receiptFence: options.fence, live: async () => {}, googleToken: mint, sourceRead: options.sourceRead, controlPlaneHosts: options.controlPlaneHosts,
-    listenHost: '127.0.0.1', publicHost: '127.0.0.1', resolve: async () => ({ address: '8.8.8.8', family: 4 }), send,
+    listenHost: '127.0.0.1', publicHost: '127.0.0.1', resolve: options.resolve ?? (async () => ({ address: '8.8.8.8', family: 4 })), send,
   });
   const authorization = `Basic ${Buffer.from(`runbook:${listener.listener_secret}`).toString('base64')}`;
   const sdk = (path: string, input: unknown) => fetch(listener.proxy_url + path, {
@@ -154,6 +159,23 @@ test('function SDK uses the same fixed SQL and byte cap as the agent proxy', asy
       query: 'SELECT count(*) WHERE group_key = @group', maximumBytesBilled: '1024', group: 'sales',
     });
   } finally { attempt.close(); }
+});
+
+test('applies the request count and response size limits configured for a function step', async () => {
+  const counted = await fixture({ function: 'published', google: true, functionLimits: { egress_requests: 1 } });
+  try {
+    expect((await counted.query()).status).toBe(200);
+    expect((await counted.query()).status).toBe(413);
+  } finally { counted.close(); }
+  const small = await fixture({ function: 'published', google: true, functionLimits: { egress_response_bytes: 16 } });
+  try {
+    expect((await small.query()).status).toBe(413);
+  } finally { small.close(); }
+  const defaults = await fixture({ function: 'published', google: true });
+  try {
+    expect((await defaults.query()).status).toBe(200);
+    expect((await defaults.query()).status).toBe(200);
+  } finally { defaults.close(); }
 });
 
 test('function request policy renders a full 64 KiB UTF-8 parameter', async () => {
@@ -449,3 +471,293 @@ test.each([
     await rm(scratch, { recursive: true, force: true });
   }
 }, 15_000);
+
+const slackReply = {
+  hosts: ['slack.com'], header_name: 'authorization', header_format: 'Bearer {}',
+  request_policy: { version: 2, max_requests: 2, routes: [{
+    id: 'reply', method: 'POST', path: '/api/chat.postMessage', effect: 'write',
+    parameters: { channel: { type: 'string', max_length: 64 }, thread_ts: { type: 'string', max_length: 32 },
+      text: { type: 'string', max_length: 400 } },
+    body: { channel: { $parameter: 'channel' }, thread_ts: { $parameter: 'thread_ts' }, text: { $parameter: 'text' } },
+    receipt: { provider_ref: ['/channel', '/ts'], require: { '/ok': true } },
+  }] },
+};
+
+async function keyedWriteFixture(reply: string, confirm: ReceiptFence['confirm']) {
+  const attempt = await fixture({ function: 'published', provider: 'slack', providerBinding: slackReply, effect: 'write',
+    fence: { begin: async () => 'send-id', confirm }, send: async () => upstream(reply) });
+  const scratch = await mkdtemp(join(tmpdir(), 'rb-keyed-'));
+  const socketPath = join(scratch, 'sdk.sock');
+  const relay = sdkRelay(() => attempt);
+  await new Promise<void>((resolve) => relay.listen(socketPath, resolve));
+  const env = { ...process.env, RUNBOOK_FUNCTION_SOCKET: socketPath,
+    PYTHONPATH: fileURLToPath(new URL('../../../bin/function', import.meta.url)) };
+  const python = (operation: unknown) => promisify(execFile)('python3', ['-B', '-c', [
+    'import json, sys, runbook_http',
+    `operation = json.loads(${JSON.stringify(JSON.stringify(operation))})`,
+    'try:',
+    '    r = runbook_http.keyed_write(operation, "slack-run-alerts", "POST", "https://slack.com/api/chat.postMessage",',
+    '        {"json": {"channel": "C1", "thread_ts": "1.1", "text": "hello"}})',
+    '    print(json.dumps({"ref": r.provider_ref, "rows": r.affected_rows, "replayed": r.replayed}))',
+    'except runbook_http.ReceiptError as error:',
+    '    print(json.dumps({"error": str(error)}))',
+  ].join('\n')], { env });
+  const node = (operation: unknown) => promisify(execFile)(process.execPath, ['--input-type=module', '-e', [
+    `import { keyedWrite, ReceiptError } from ${JSON.stringify(new URL('../../../bin/function/runbook-http.mjs', import.meta.url).href)};`,
+    'try {',
+    `  const r = await keyedWrite(${JSON.stringify(operation)}, "slack-run-alerts", "POST", "https://slack.com/api/chat.postMessage",`,
+    '    { json: { channel: "C1", thread_ts: "1.1", text: "hello" } });',
+    '  console.log(JSON.stringify({ ref: r.provider_ref, rows: r.affected_rows ?? null, replayed: r.replayed }));',
+    '} catch (error) {',
+    '  if (!(error instanceof ReceiptError)) throw error;',
+    '  console.log(JSON.stringify({ error: error.message }));',
+    '}',
+  ].join('\n')], { env });
+  return { attempt, python, node, async close() {
+    attempt.close();
+    await new Promise<void>((resolve) => relay.close(() => resolve()));
+    await rm(scratch, { recursive: true, force: true });
+  } };
+}
+
+test('a declared receipt rule lets the gateway confirm a function write from the response it returns', async () => {
+  const confirm = vi.fn(async () => {});
+  const keyed = await keyedWriteFixture('{"ok":true,"channel":"C1","ts":"1700000000.000200"}', confirm);
+  try {
+    const { stdout, stderr } = await keyed.python({ reference: 'operation' });
+    expect(JSON.parse(stdout)).toEqual({ ref: 'C1:1700000000.000200', rows: null, replayed: false });
+    expect(stderr).toContain('runbook: receipt recorded for slack-run-alerts: C1:1700000000.000200');
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('send-id', 'C1:1700000000.000200');
+    expect(keyed.attempt.send).toHaveBeenCalledTimes(1);
+    // The helper's own retry of the same reference is idempotent; another reference is refused.
+    expect((await keyed.attempt.sdk('/v1/record_receipt', { exchange_id: 'send-id', provider_ref: 'C1:1700000000.000200' })).status).toBe(204);
+    expect((await keyed.attempt.sdk('/v1/record_receipt', { exchange_id: 'send-id', provider_ref: 'C1:other' })).status).toBe(403);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  } finally { await keyed.close(); }
+});
+
+test('keyed write helpers replay a recorded receipt without sending', async () => {
+  const keyed = await keyedWriteFixture('{"ok":true,"channel":"C1","ts":"1"}', vi.fn(async () => {}));
+  try {
+    const operation = { reference: 'operation', provider_ref: 'C1:recorded' };
+    expect(JSON.parse((await keyed.python(operation)).stdout)).toEqual({ ref: 'C1:recorded', rows: null, replayed: true });
+    expect(JSON.parse((await keyed.node(operation)).stdout)).toEqual({ ref: 'C1:recorded', rows: null, replayed: true });
+    expect(JSON.parse((await keyed.python(null)).stdout).error).toMatch(/idempotency_key/);
+    expect(keyed.attempt.send).not.toHaveBeenCalled();
+  } finally { await keyed.close(); }
+});
+
+test('a response that misses the receipt rule is not confirmed and the helper reports an unknown outcome', async () => {
+  const confirm = vi.fn(async () => {});
+  const keyed = await keyedWriteFixture('{"ok":false,"error":"channel_not_found"}', confirm);
+  try {
+    const result = JSON.parse((await keyed.node({ reference: 'operation' })).stdout) as { error: string };
+    expect(result.error).toMatch(/does not match the request policy's receipt rule; the write's outcome is unknown/);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(keyed.attempt.send).toHaveBeenCalledTimes(1);
+  } finally { await keyed.close(); }
+});
+
+test('a failed gateway confirmation returns the reference and the helper confirms it', async () => {
+  const confirm = vi.fn().mockRejectedValueOnce(new Error('core unavailable')).mockResolvedValue(undefined);
+  const keyed = await keyedWriteFixture('{"ok":true,"channel":"C1","ts":"9"}', confirm);
+  try {
+    const raw = await keyed.attempt.sdk('/v1/request', { connection: 'slack-run-alerts', method: 'POST',
+      url: 'https://slack.com/api/chat.postMessage', headers: { 'content-type': ['application/json'] },
+      body_base64: Buffer.from('{"channel":"C1","thread_ts":"1.1","text":"hi"}').toString('base64') });
+    await expect(raw.json()).resolves.toMatchObject({ exchange_id: 'send-id', receipt: { confirmed: false, provider_ref: 'C1:9' } });
+    expect((await keyed.attempt.sdk('/v1/record_receipt', { exchange_id: 'send-id', provider_ref: 'C1:9' })).status).toBe(204);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally { await keyed.close(); }
+});
+
+test('the Python helper retries a confirmation the gateway could not record', async () => {
+  const confirm = vi.fn().mockRejectedValueOnce(new Error('core unavailable')).mockResolvedValue(undefined);
+  const keyed = await keyedWriteFixture('{"ok":true,"channel":"C1","ts":"9"}', confirm);
+  try {
+    expect(JSON.parse((await keyed.python({ reference: 'operation' })).stdout)).toEqual({ ref: 'C1:9', rows: null, replayed: false });
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally { await keyed.close(); }
+});
+
+test('without a receipt rule the helper needs provider_ref, and records what it returns', async () => {
+  const run = async (callback: string) => {
+    const confirm = vi.fn(async () => {});
+    const attempt = await fixture({ function: 'published', effect: 'write', fence: { begin: async () => 'send-id', confirm } });
+    const scratch = await mkdtemp(join(tmpdir(), 'rb-keyed-'));
+    const socketPath = join(scratch, 'sdk.sock');
+    const relay = sdkRelay(() => attempt);
+    await new Promise<void>((resolve) => relay.listen(socketPath, resolve));
+    try {
+      const { stdout } = await promisify(execFile)('python3', ['-B', '-c', [
+        'import json, runbook_http',
+        'try:',
+        `    r = runbook_http.keyed_write({"reference": "operation"}, "query", "POST", "https://${host}/projects/billing/queries",`,
+        `        {"json": {"group": "sales"}}${callback})`,
+        '    print(json.dumps({"ref": r.provider_ref}))',
+        'except runbook_http.ReceiptError as error:',
+        '    print(json.dumps({"error": str(error)}))',
+      ].join('\n')], { env: { ...process.env, RUNBOOK_FUNCTION_SOCKET: socketPath,
+        PYTHONPATH: fileURLToPath(new URL('../../../bin/function', import.meta.url)) } });
+      return { result: JSON.parse(stdout) as Record<string, string>, confirm };
+    } finally {
+      attempt.close();
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
+      await rm(scratch, { recursive: true, force: true });
+    }
+  };
+  const missing = await run('');
+  expect(missing.result.error).toMatch(/declares no receipt rule for this route: pass provider_ref/);
+  expect(missing.confirm).not.toHaveBeenCalled();
+  const supplied = await run(', provider_ref=lambda response: "job:" + response.json()["jobReference"]["jobId"]');
+  expect(supplied.result).toEqual({ ref: 'job:job_a' });
+  expect(supplied.confirm).toHaveBeenCalledExactlyOnceWith('send-id', 'job:job_a');
+});
+
+async function runFunction(attempt: Awaited<ReturnType<typeof fixture>>, source: string, stdin: unknown) {
+  const scratch = await mkdtemp(join(tmpdir(), 'rb-docs-'));
+  const socketPath = join(scratch, 'sdk.sock');
+  const relay = sdkRelay(() => attempt);
+  await new Promise<void>((resolve) => relay.listen(socketPath, resolve));
+  try {
+    const child = execFile('python3', ['-B', '-c', source], { env: { ...process.env, RUNBOOK_FUNCTION_SOCKET: socketPath,
+      PYTHONPATH: fileURLToPath(new URL('../../../bin/function', import.meta.url)) } });
+    child.stdin!.end(JSON.stringify(stdin));
+    let stdout = '';
+    let stderr = '';
+    child.stdout!.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+    child.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+    return { code, stdout, stderr };
+  } finally {
+    await new Promise<void>((resolve) => relay.close(() => resolve()));
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+test('the documented Slack thread reply function sends one reply through the preset and replays it on retry', async () => {
+  const page = await readFile(new URL('../../../../site/src/content/docs/language/functions.mdx', import.meta.url), 'utf8');
+  const source = /## Worked example: a Slack thread reply[\s\S]*?```python\n([\s\S]*?)\n```/.exec(page)![1]!;
+  const binding = { hosts: ['slack.com'], header_name: 'authorization', header_format: 'Bearer {}',
+    request_policy: slackThreadReplyPolicy({ max_blocks: 4 }) };
+  const confirm = vi.fn(async () => {});
+  const attempt = await fixture({ function: 'published', provider: 'slack', providerBinding: binding, effect: 'write',
+    connectionName: 'slack-bot', fence: { begin: async () => 'send-id', confirm },
+    send: async () => upstream('{"ok":true,"channel":"C0OPS","ts":"1700000000.000300"}') });
+  const summary = ['*Summary* volume dropped', '*What the data shows* 40% fewer rows', '*Likely cause* upstream lag',
+    '*Suggested next step* check the loader'].join('\n');
+  const inputs = { ops_channel: 'C0OPS', ops_ts: '1700000000.000100', summary };
+  try {
+    const first = await runFunction(attempt, source, { inputs, operation: { reference: 'operation' } });
+    expect(first.stderr).toContain('runbook: receipt recorded for slack-bot: C0OPS:1700000000.000300');
+    expect(first.code).toBe(0);
+    expect(JSON.parse(first.stdout)).toEqual({ outputs: { message_ref: 'C0OPS:1700000000.000300' } });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('send-id', 'C0OPS:1700000000.000300');
+    const sent = JSON.parse(attempt.send.mock.calls[0]![5].toString()) as { blocks: unknown[]; thread_ts: string };
+    expect(sent.thread_ts).toBe('1700000000.000100');
+    expect(sent.blocks).toEqual([
+      { type: 'section', text: { type: 'mrkdwn', text: '<!channel> :mag: *Automated analysis* (Claude)' } },
+      { type: 'divider' },
+      { type: 'section', text: { type: 'mrkdwn', text: summary } },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: ':robot_face: auto-generated first pass. Verify before acting.' }] },
+    ]);
+    const retry = await runFunction(attempt, source, { inputs, operation: { reference: 'operation', provider_ref: 'C0OPS:1700000000.000300' } });
+    expect(JSON.parse(retry.stdout)).toEqual({ outputs: { message_ref: 'C0OPS:1700000000.000300' } });
+    expect(attempt.send).toHaveBeenCalledTimes(1);
+  } finally { attempt.close(); }
+});
+
+test('a BigQuery write preset surfaces a confirmed zero-row update through the helper', async () => {
+  const binding = { hosts: [host], header_name: 'authorization', header_format: 'Bearer {}', type: 'google-identity',
+    request_policy: bigQueryQueryPolicy({ project: 'billing', location: 'US', max_bytes_billed: '1024', effect: 'write',
+      query: 'UPDATE d.digest SET seen = TRUE WHERE group_key = @group_key' }) };
+  const confirm = vi.fn(async () => {});
+  const attempt = await fixture({ function: 'published', google: true, providerBinding: binding, effect: 'write',
+    connectionName: 'digest-write', fence: { begin: async () => 'send-id', confirm },
+    send: async () => upstream(JSON.stringify({ jobReference: { projectId: 'billing', location: 'US', jobId: 'job_7' },
+      jobComplete: true, numDmlAffectedRows: '0' })) });
+  try {
+    const result = await runFunction(attempt, [
+      'import json, sys, runbook_http',
+      'request = json.load(sys.stdin)',
+      'receipt = runbook_http.keyed_write(request["operation"], "digest-write", "POST",',
+      `    "https://${host}/bigquery/v2/projects/billing/queries",`,
+      '    {"json": {"query_parameters": [{"name": "group_key", "type": "STRING", "value": "g1"}]}})',
+      'print(json.dumps({"outputs": {"job_ref": receipt.provider_ref, "rows": receipt.affected_rows}}))',
+    ].join('\n'), { inputs: {}, operation: { reference: 'operation' } });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ outputs: { job_ref: 'billing:US:job_7', rows: 0 } });
+    expect(result.stderr).toContain('runbook: receipt recorded for digest-write: billing:US:job_7, 0 affected rows');
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('send-id', 'billing:US:job_7');
+    expect(JSON.parse(attempt.send.mock.calls[0]![5].toString()).query).toBe('UPDATE d.digest SET seen = TRUE WHERE group_key = @group_key');
+  } finally { attempt.close(); }
+});
+
+test('repeating a confirmed receipt still succeeds after the renewal that confirmed it', async () => {
+  const confirm = vi.fn(async () => {});
+  const keyed = await keyedWriteFixture('{"ok":true,"channel":"C1","ts":"5"}', confirm);
+  try {
+    expect(JSON.parse((await keyed.python({ reference: 'operation' })).stdout)).toEqual({ ref: 'C1:5', rows: null, replayed: false });
+    expect(keyed.attempt.renew({ ...keyed.attempt.claims, operation: { reference: 'operation', provider_ref: 'C1:5' } } as GrantClaims)).toBe(true);
+    expect((await keyed.attempt.sdk('/v1/record_receipt', { exchange_id: 'send-id', provider_ref: 'C1:5' })).status).toBe(204);
+    expect((await keyed.attempt.sdk('/v1/record_receipt', { exchange_id: 'send-id', provider_ref: 'C1:6' })).status).toBe(403);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  } finally { await keyed.close(); }
+});
+
+test('egress failures tell a policy denial, DNS failure, unreachable upstream and oversized response apart', async () => {
+  const unresolvable = async (name: string) => pinnedAddress(name, async () => { throw new Error('getaddrinfo ENOTFOUND'); });
+  // The agent's proxy: a CONNECT to a host that does not resolve, and one the policy refuses.
+  const dns = await fixture({ google: true, resolve: unresolvable });
+  try {
+    const answer = await dns.proxy('/projects/billing/queries/job_a');
+    expect(answer).toMatch(/^HTTP\/1.1 502 Bad Gateway\r\n/);
+    expect(answer).toContain('runbook-egress-error: dns_failure');
+    expect(answer).toContain('the destination host name could not be resolved (dns_failure)');
+  } finally { dns.close(); }
+  const agent = await fixture({ google: true });
+  try {
+    const denied = await agent.proxy('/projects/billing/jobs', '{"group":"sales"}');
+    expect(denied).toMatch(/^HTTP\/1.1 403 Forbidden\r\n/);
+    expect(denied).toContain('runbook-egress-error: policy_denied');
+  } finally { agent.close(); }
+
+  // A function's SDK reply keeps the codes older SDKs read, with the specific reason beside them.
+  const refused = Object.assign(new Error('connect ECONNREFUSED 8.8.8.8:443 test-api-key-value'), { code: 'ECONNREFUSED' });
+  const unreachable = await fixture({ function: 'published', send: async () => { throw refused; } });
+  try {
+    const result = await unreachable.query();
+    expect(result.status).toBe(502);
+    const body = await result.text();
+    expect(JSON.parse(body)).toEqual({ code: 'transport', reason: 'upstream_unreachable',
+      message: 'Runbook egress failed: could not connect to the destination (connection refused or reset, or TLS failed)' });
+    expect(body).not.toContain('test-api-key-value');
+  } finally { unreachable.close(); }
+  const large = await fixture({ function: 'published', send: async () => upstream('x'.repeat(1024 * 1024 + 1)) });
+  try {
+    const result = await large.query();
+    expect(result.status).toBe(413);
+    expect(await result.json()).toMatchObject({ code: 'limit_exceeded', reason: 'response_too_large' });
+  } finally { large.close(); }
+  const policy = await fixture({ function: 'published' });
+  try {
+    const result = await policy.query('{"group":"sales","query":"DELETE FROM t"}');
+    expect(result.status).toBe(403);
+    expect(await result.json()).toMatchObject({ code: 'policy_denied', reason: 'policy_denied' });
+  } finally { policy.close(); }
+});
+
+test('an upstream failure is a timeout only when the request deadline fired', async () => {
+  const timedOut = AbortSignal.timeout(1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(describeEgressFailure(upstreamFailure(new Error('aborted'), timedOut))).toMatchObject({
+    reason: 'upstream_timeout', status: 504, code: 'transport' });
+  const ended = new AbortController();
+  ended.abort();
+  expect(describeEgressFailure(upstreamFailure(new Error('aborted'), ended.signal))).toMatchObject({
+    reason: 'access_ended', status: 403, code: 'policy_denied' });
+  expect(describeEgressFailure(upstreamFailure(new Error('socket hang up'), new AbortController().signal))).toMatchObject({
+    reason: 'upstream_unreachable', status: 502 });
+  expect(describeEgressFailure(new SyntaxError('bad JSON'))).toMatchObject({ reason: 'policy_denied' });
+  expect(describeEgressFailure(new Error('unexpected'))).toMatchObject({ reason: 'gateway_error', code: 'transport' });
+});

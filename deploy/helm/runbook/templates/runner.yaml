@@ -59,6 +59,11 @@ metadata:
   labels:
     {{- $selector | nindent 4 }}
 spec:
+  {{- if has $role (list "sandbox-ctl" "gateway") }}
+  {{- /* A draining controller or gateway still serves running sandboxes; with
+  one Recreate replica no endpoint is ready then, so keep it routable. */}}
+  publishNotReadyAddresses: true
+  {{- end }}
   selector:
     {{- $selector | nindent 4 }}
     runbook.dev/serve: "true"

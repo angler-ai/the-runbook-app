@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { components } from '../../api/schema';
 import { Button } from '../primitives/button';
 import { cn } from '../primitives/cn';
@@ -20,6 +20,7 @@ export type ChecklistTick = components['schemas']['ChecklistTick'];
 export interface StepSectionProps {
   section: StepSectionType;
   stepNumber?: number | string;
+  renderEvidence?: (value: string) => ReactNode;
   isCurrent?: boolean;
   checklist?: ChecklistTick[];
   logLines?: string[];
@@ -76,6 +77,7 @@ function isValidHttps(url: string): boolean {
 export function StepSection({
   section,
   stepNumber,
+  renderEvidence,
   isCurrent = false,
   checklist = [],
   logLines = [],
@@ -201,6 +203,8 @@ export function StepSection({
           </span>
           <ul className="flex flex-col gap-1">
             {evidenceList.map((item, idx) => {
+              const link = renderEvidence?.(item);
+              if (link) return <li key={idx}>{link}</li>;
               const isHttps = isValidHttps(item);
               return (
                 <li key={idx} className="truncate">

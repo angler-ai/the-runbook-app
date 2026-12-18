@@ -26,7 +26,7 @@ import { checklistTool } from '@runbook/runner-shared/agent/runbook-tools';
 
 export function claimExecutor(config: Config, clients: ReturnType<typeof workerClients>,
   verifier: Pick<CapabilityVerifier, 'verifyCapability'>, image: string,
-  observability: { redaction: Redaction; installId: string }) {
+  observability: { redaction: Redaction }) {
   const harness = process.env.RUNNER_HARNESS ?? 'v2';
   if (harness !== 'v1' && harness !== 'v2') throw new Error('RUNNER_HARNESS must be v1 or v2');
   return async (ctx: ExecutionContext): Promise<Outcome> => {
@@ -239,7 +239,7 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
         return failed('redaction_failed');
       }
       if (step.output_schema != null && !isDeepStrictEqual(outcome.outputs, safe.outputs)) return failed('output_redacted');
-      const evidence = transcriptEvidence(config.coreUrl!, observability.installId, ctx.stepRunId, transcript.excerpt(), step.evidence);
+      const evidence = transcriptEvidence(config.corePublicUrl ?? config.coreUrl!, claims.project_id, ctx.stepRunId, transcript.excerpt(), step.evidence);
       const required = step.evidence?.required ?? [];
       if (outcome.status === 'succeeded' && required.some((kind) =>
         kind === 'log' ? !evidence.logs.length : kind === 'link' ? !evidence.evidence.length : true)) {

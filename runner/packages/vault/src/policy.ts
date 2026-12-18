@@ -25,9 +25,18 @@ export class ReleaseDenied extends VaultError {
     super(403, 'release.not_allowed', message);
     this.reason = reason;
   }
+  /** Set once a caller has logged this denial, so the HTTP layer doesn't log it again. */
+  logged = false;
 }
 
 export const notAllowed = (reason = 'policy_denied') => new ReleaseDenied(reason);
+
+/** The fixed reason a request was refused, for logs and audit: the failed check's name, else the error code. */
+export function denialReason(error: unknown): string {
+  if (error instanceof ReleaseDenied) return error.reason;
+  if (error instanceof VaultError) return error.code;
+  return 'internal';
+}
 
 /** Sharing defaults to none: a project sees only what is shared with it. */
 export function sharedWith(sharing: unknown, projectId: string): boolean {

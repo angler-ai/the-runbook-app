@@ -10,17 +10,19 @@ mod status;
 mod version;
 pub use decider::decide;
 pub use event::{
-    Command, Event, EventEnvelope, QUIESCE_FAULT, RUN_SIZE_EXCEEDED, RuntimeFault, TerminalCause,
+    Command, Event, EventEnvelope, ExpressionFault, MAX_FAULT_TEXT_BYTES, QUIESCE_FAULT,
+    RUN_SIZE_EXCEEDED, RuntimeFault, TerminalCause,
 };
+mod expression_fault;
 pub use reducer::apply;
 pub use state::{ExecutionState, ParentLink, StepState, Supersession};
 pub use status::reported_status;
-pub use version::{ENGINE_VERSION, LEGACY_ENGINE_VERSION, legacy_engine_version};
+pub use version::{COST_ADJUSTMENTS, ENGINE_VERSION, LEGACY_ENGINE_VERSION, legacy_engine_version};
 // R0-4: runner agent steps in the record.
 mod runner;
 pub use runner::{
-    AgentTargetRef, CredentialRelease, ExternalTarget, RecordedCost, RunnerStepState,
-    admit_decision, decision_open, evaluate_model_profile, person_approved,
+    AgentTargetRef, ClaimCost, CredentialRelease, ExternalTarget, MAX_COST_MICRO_USD, RecordedCost,
+    RunnerStepState, admit_decision, decision_open, evaluate_model_profile, person_approved,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +125,8 @@ pub use wait::{SignalDelivery, WaitInput, WaitStart, WaitState, WaitTarget, adva
 mod call;
 pub use call::{CallOutcome, CallRequest, CallStart, CallState, awaits_outcome, awaits_start};
 
+mod attention;
+pub use attention::{AttentionReason, StepAttention};
 mod deadline;
 mod followup;
 /// Whether the run is open (running or paused) and can still change.
@@ -130,8 +134,9 @@ pub fn deadline_open(state: &ExecutionState) -> bool {
     deadline::open(state)
 }
 pub use deadline::{
-    ApprovalNotice, ApprovalNoticeKind, EscalationRequest, EscalationSnapshot, PauseReason,
-    advance_time, authorize_at_deadline, next_wakeup,
+    ApprovalNotice, ApprovalNoticeKind, EscalationRequest, EscalationSnapshot,
+    FUNCTION_PROVISION_MS, PauseReason, advance_time, authorize_at_deadline, function_deadline,
+    next_wakeup,
 };
 
 mod automatic;

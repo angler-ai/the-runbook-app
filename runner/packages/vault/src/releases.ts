@@ -40,11 +40,11 @@ import { AUDIT_UNAVAILABLE, audit } from './audit.ts';
 import type { CoreGrants } from './core.ts';
 import { VaultError } from './errors.ts';
 import type { GatewayClient } from './gateway.ts';
-import { checkRunnerPolicy, notAllowed, ReleaseDenied, sharedWithNoProject } from './policy.ts';
+import { checkRunnerPolicy, denialReason, notAllowed, ReleaseDenied, sharedWithNoProject } from './policy.ts';
 import { Renewer } from './renewer.ts';
 import type { OAuthAccess, OAuthAccessService } from './oauth/access.ts';
 import { getConnection, unavailable } from './oauth/state.ts';
-import type { SecretStore } from './secrets.ts';
+import type { CredentialRow, SecretStore } from './secrets.ts';
 import { canonicalGroups, groupAllowed, typeImpl } from './types/index.ts';
 import { ATTACHED_VERTEX_FIELD, checkVertexPolicy, type VertexIdentity } from './vertex-identity.ts';
 
@@ -157,6 +157,8 @@ export class ReleaseService {
       const fields = errorFields(error);
       const reason = error instanceof ReleaseDenied ? error.reason : String(fields.code ?? 'unknown');
       const key = JSON.stringify([step, reason]);
+      // Counted as logged even when rate limited: repeats are dropped on purpose.
+      if (error instanceof ReleaseDenied) error.logged = true;
       for (const [code, until] of this.dispatchWarnings) if (until <= now) this.dispatchWarnings.delete(code);
       if (!this.dispatchWarnings.has(key) && this.dispatchWarnings.size < DISPATCH_WARNING_LIMIT) {
         this.dispatchWarnings.set(key, now + 30_000);
@@ -178,7 +180,7 @@ export class ReleaseService {
   async sourceExecution(input: { capability?: unknown; action?: unknown; continuation?: unknown } | undefined) {
     const claim = await this.checkDispatch(input?.capability);
     if (claim.function?.purpose.kind !== 'invocation' || (input?.action !== 'detail' && input?.action !== 'report') ||
-        (input.continuation !== undefined && (typeof input.continuation !== 'string' || input.continuation.length > SOURCE_READ_CURSOR_BYTES))) throw notAllowed();
+        (input.continuation !== undefined && (typeof input.continuation !== 'string' || input.continuation.length > SOURCE_READ_CURSOR_BYTES))) throw notAllowed('source_read_not_allowed');
     try {
       return await this.d.core.sourceExecution(claim, input.action, input.continuation);
     } catch (error) {
@@ -200,7 +202,7 @@ export class ReleaseService {
     const context = gatewayClaim(cap);
     if (!context.keyed || (context.readOnly &&
         (action === 'send' || context.operation?.provider_ref === undefined ||
-         context.function?.purpose.kind === 'draft_test'))) throw notAllowed();
+         context.function?.purpose.kind === 'draft_test'))) throw notAllowed(context.keyed ? 'exchange_read_only' : 'exchange_not_keyed');
     if (action === 'confirm') {
       if (!exchangeId(input?.exchange_id) || !providerRef(input.provider_ref)) bad('receipt');
       await this.d.core.exchange(cap, action, { exchange_id: input.exchange_id, provider_ref: input.provider_ref });
@@ -214,15 +216,16 @@ export class ReleaseService {
   async googleToken(input: { capability?: unknown; release_id?: unknown } | undefined) {
     const claims = await this.checkDispatch(input?.capability);
     const release = input?.release_id;
-    if (typeof release !== 'string' || !ID.test(release) || !this.d.google) throw notAllowed();
+    if (!this.d.google) throw notAllowed('google_identity_unconfigured');
+    if (typeof release !== 'string' || !ID.test(release)) throw notAllowed('release_invalid');
     const { rows: [row] } = await this.d.pool.query<{ credential_id: string; expires_at: Date; delivery: Delivery }>(
       `SELECT credential_id, expires_at, delivery FROM releases WHERE id = $1 AND step_run_id = $2
        AND claim_id = $3 AND generation = $4 AND runner_id = $5 AND status = 'live' AND field = $6 AND expires_at > now()`,
       [release, claims.sub, claims.claim_id, claims.generation, claims.runner_id, GOOGLE_FIELD]);
-    if (!row) throw notAllowed();
+    if (!row) throw notAllowed('release_not_live');
     const verify = async () => {
       const credential = await this.d.secrets.credential(row.credential_id);
-      if (credential.type !== GOOGLE_IDENTITY) throw notAllowed();
+      if (credential.type !== GOOGLE_IDENTITY) throw notAllowed('credential_type_changed');
       await checkRunnerPolicy(this.d.pool, claims, credential, row.delivery);
       return this.d.secrets.binding(credential);
     };
@@ -230,7 +233,7 @@ export class ReleaseService {
     const result = await this.d.google.mint(claims, binding, row.delivery,
       Math.min(claims.exp * 1000, row.expires_at.getTime(), claims.step_deadline_ms ?? Infinity));
     const current = await verify();
-    if (!current.hash.equals(hash)) throw notAllowed();
+    if (!current.hash.equals(hash)) throw notAllowed('binding_changed');
     return { ...result, binding_fingerprint: hash.toString('hex') };
   }
 
@@ -246,23 +249,31 @@ export class ReleaseService {
     });
   }
 
+  /** Who may revoke (or, with `destroy`, delete) this credential. Checked before any OAuth disconnect and again under the lock. */
+  private revokeAllowed(credential: CredentialRow, destroy: boolean, claims: UserAssertionClaims): boolean {
+    const orgAdmin = (!destroy || claims.principal === 'human') && (claims.org_role === 'owner' || claims.org_role === 'admin');
+    const projectAdmin = !destroy && credential.project_id && Object.hasOwn(claims.project_roles, credential.project_id) &&
+      claims.project_roles[credential.project_id] === 'admin';
+    // Same browser-session project-admin checks as enabling it; the row is
+    // org-scoped, so its sole shared project stands in for `project_id`.
+    const unrestrictedAdmin = canRevokeUnrestricted(claims, {
+      type: credential.type, storage: credential.storage ?? '', config: credential.config, sharing: credential.sharing,
+    });
+    return claims.scopes.includes('runner:admin') &&
+      Boolean(orgAdmin || projectAdmin || unrestrictedAdmin || canAdministerGoogle(claims, credential.type, credential.sharing));
+  }
+
   async revoke(credentialId: string, destroy: boolean, claims: UserAssertionClaims): Promise<void> {
     const current = await this.d.secrets.credential(credentialId);
     if (current.type === 'mcp-oauth' && current.status !== 'revoked' && current.storage !== 'anthropic_vault' && this.d.oauth) {
+      // The disconnect revokes the provider grant: refuse a caller who may not revoke before it runs.
+      if (!this.revokeAllowed(current, destroy, claims)) throw notAllowed('revoke_not_permitted');
       await this.d.oauth.disconnect(credentialId, claims);
     }
     await withTransaction(this.d.pool, async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 7419006))', [credentialId]);
       const credential = await this.d.secrets.credential(credentialId, client, true);
-      const orgAdmin = (!destroy || claims.principal === 'human') && (claims.org_role === 'owner' || claims.org_role === 'admin');
-      const projectAdmin = !destroy && credential.project_id && Object.hasOwn(claims.project_roles, credential.project_id) &&
-        claims.project_roles[credential.project_id] === 'admin';
-      // Same browser-session project-admin checks as enabling it; the row is
-      // org-scoped, so its sole shared project stands in for `project_id`.
-      const unrestrictedAdmin = canRevokeUnrestricted(claims, {
-        type: credential.type, storage: credential.storage ?? '', config: credential.config, sharing: credential.sharing,
-      });
-      if (!claims.scopes.includes('runner:admin') || (!orgAdmin && !projectAdmin && !unrestrictedAdmin && !canAdministerGoogle(claims, credential.type, credential.sharing))) throw notAllowed();
+      if (!this.revokeAllowed(credential, destroy, claims)) throw notAllowed('revoke_not_permitted');
       if (credential.status !== 'revoked' && credential.storage === 'anthropic_vault') {
         // Design §6.6: archive at Anthropic first (it purges the secret); a failure leaves the credential as it was.
         if (!this.d.anthropicVaults) throw new VaultError(503, 'anthropic.vault_unavailable', 'Anthropic vault storage is unavailable');
@@ -291,15 +302,17 @@ export class ReleaseService {
         resource_type: 'credential', resource_id: credential.id, group_id: null, runner_id: null, detail: {},
       });
     });
-    await this.d.gateway.revokeCredential(credentialId);
+    // End the credential's live releases (durably, with retried removals) even if the gateway's credential fence fails.
+    const fence = await this.d.gateway.revokeCredential(credentialId).then(() => undefined, (error: unknown) => error);
     await this.renewer.runDue();
+    if (fence !== undefined) throw fence;
   }
 
   async oauthRejected(body: unknown, runnerId: string): Promise<void> {
     const input = body as { capability?: unknown; release_id?: unknown; token_version?: unknown } | undefined;
     const claim = await this.verifyCapability(input?.capability);
     if (claim.runner_id !== runnerId || typeof input?.release_id !== 'string' || !ID.test(input.release_id) ||
-        typeof input.token_version !== 'number' || !Number.isSafeInteger(input.token_version) || input.token_version < 1) throw notAllowed();
+        typeof input.token_version !== 'number' || !Number.isSafeInteger(input.token_version) || input.token_version < 1) throw notAllowed('oauth_rejection_invalid');
     await this.renewer.oauthRejected(claim, input.release_id, input.token_version);
   }
 
@@ -334,29 +347,33 @@ export class ReleaseService {
     try {
       const { rows: [provider] } = await this.d.pool.query<{ type: string; credential_id: string | null; endpoint: string | null }>(
         'SELECT type, credential_id, endpoint FROM providers WHERE id = $1', [providerId]);
-      if (provider?.type !== 'anthropic-api' || !provider.credential_id) throw notAllowed();
+      if (provider?.type !== 'anthropic-api' || !provider.credential_id) throw notAllowed('provider_not_anthropic_api');
       credentialId = provider.credential_id;
       endpoint = provider.endpoint;
       const { rows: [kind] } = await this.d.pool.query<{ kind: string }>('SELECT kind FROM groups WHERE group_id = $1', [group]);
-      if (kind?.kind !== 'anthropic') throw notAllowed();
-      const credential = await this.d.secrets.credential(credentialId).catch(() => { throw notAllowed(); });
+      if (kind?.kind !== 'anthropic') throw notAllowed('group_not_anthropic');
+      const credential = await this.d.secrets.credential(credentialId).catch((error: unknown) => {
+        throw notAllowed(error instanceof VaultError && error.code === 'credential.not_found' ? 'credential_missing' : 'credential_lookup_failed');
+      });
       const { rows: [delivery] } = await this.d.pool.query<{ delivery: unknown }>(
         'SELECT delivery FROM credentials WHERE id = $1', [credentialId]);
       if (credential.type !== 'api-key' || credential.status !== 'active' || !sharedWithNoProject(credential.sharing) ||
-          !Array.isArray(delivery?.delivery) || !delivery.delivery.includes('model')) throw notAllowed();
+          !Array.isArray(delivery?.delivery) || !delivery.delivery.includes('model')) throw notAllowed('provider_key_not_eligible');
       let groups;
       try {
         groups = canonicalGroups(credential.groups);
       } catch {
-        throw notAllowed();
+        throw notAllowed('credential_groups_invalid');
       }
       // "All groups" doesn't reach an Anthropic group: only an explicit list naming it.
-      if (groups === 'all' || !groupAllowed(groups, group)) throw notAllowed();
+      if (groups === 'all' || !groupAllowed(groups, group)) throw notAllowed('group_not_allowed');
       opened = await this.d.secrets.openForRelease({ credentialId, field: typeImpl(credential.type).secretFields[0] });
     } catch (e) {
       const code = e instanceof VaultError ? e.code : 'internal';
-      this.d.log.warn('provider key denied', { provider_id: providerId, code });
-      await entry('anthropic.provider_key_denied', credentialId, { code });
+      const reason = denialReason(e);
+      if (e instanceof ReleaseDenied) e.logged = true;
+      this.d.log.warn('provider key denied', { provider_id: providerId, code, reason });
+      await entry('anthropic.provider_key_denied', credentialId, { code, reason });
       throw e;
     }
     let value: string;
@@ -432,6 +449,7 @@ export class ReleaseService {
     } catch (e) {
       const code = e instanceof VaultError ? e.code : 'internal';
       const reason = e instanceof ReleaseDenied ? e.reason : code;
+      if (e instanceof ReleaseDenied) e.logged = true;
       this.d.log.warn('release denied', { step_run_id: cap.sub, credential_id: credentialId, code, reason, ...googleRequest });
       await this.audit('credential.release_denied', credentialId, cap, { step_run_id: cap.sub, delivery, code, reason });
       throw e;
@@ -466,24 +484,31 @@ export class ReleaseService {
 
     // 3. Unwrap against the recomputed binding, push to the gateway and
     // record the release. The core has recorded it; any failure from here is
-    // reported back, and material already pushed is withdrawn (a release that
-    // can't be audited doesn't stand).
+    // reported back, and material that may have reached the gateway is
+    // withdrawn by release ID (a release that can't be audited doesn't stand).
     const releaseId = id('rel');
-    let pushed = false;
+    let recorded = false;
+    // Set once a push was attempted: a failed or unanswered push may still have stored the material.
+    let pushAttempted = false;
     let gatewayEpoch: string | undefined;
     let materialExpiry = claims.exp * 1000;
     let vertex: VertexBinding | undefined;
     try {
-      if (gatewayClaim(cap).function && !isDeepStrictEqual(gatewayClaim(claims).function, gatewayClaim(cap).function)) throw notAllowed();
+      if (gatewayClaim(cap).function && !isDeepStrictEqual(gatewayClaim(claims).function, gatewayClaim(cap).function)) throw notAllowed('function_changed');
       const deliver = async (material: OAuthAccess['material'], binding: Record<string, unknown>, expiry: number, db: pg.Pool | pg.PoolClient) => {
         if (binding.auth_placement !== undefined && (!gatewayClaim(cap).function || delivery !== 'proxy')) {
-          throw notAllowed();
+          throw notAllowed('body_auth_not_allowed');
         }
         materialExpiry = expiry;
-        await db.query(
+        // The delivery intent is committed before the push, outside any
+        // transaction `db` belongs to: if the push's answer is lost, or the
+        // vault stops before it answers the worker, this row lets it (or its
+        // successor) withdraw the material by release ID.
+        await this.d.pool.query(
           `INSERT INTO releases (id, step_run_id, claim_id, generation, group_id, runner_id, project_id, agent_id,
-             agent_version, credential_id, field, credential_version, delivery, grant_jti, status, expires_at, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'live', $15, $16)`,
+             agent_version, credential_id, field, credential_version, delivery, grant_jti, status, expires_at, created_at,
+             delivery_state)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'live', $15, $16, 'pending')`,
           [
             releaseId,
             claims.sub,
@@ -503,36 +528,29 @@ export class ReleaseService {
             this.d.now(),
           ],
         );
-        try {
-          if (attached) {
-            const current = await checkVertexPolicy(this.d.vertex, db, claims, credentialId, delivery);
-            if (current.binding.endpoint !== binding.endpoint) throw notAllowed();
-          } else await checkRunnerPolicy(db, claims, await this.d.secrets.credential(credentialId, db), delivery);
-          gatewayEpoch = await this.d.gateway.push({
-            release_id: releaseId,
-            step_run_id: claims.sub,
-            claim_id: claims.claim_id,
-            generation: claims.generation,
-            runner_id: claims.runner_id,
-            credential_id: credentialId,
-            delivery,
-            ...(credentialType && { credential_type: credentialType }),
-            binding,
-            material,
-            expires_at: new Date(expiry).toISOString(),
-          });
-        } catch (e) {
-          await db.query(`UPDATE releases SET status = 'failed', ended_at = $2, reason = $3 WHERE id = $1`, [
-            releaseId,
-            this.d.now(),
-            'delivery_failed',
-          ]);
-          throw e;
-        }
-        pushed = true;
+        recorded = true;
+        if (attached) {
+          const current = await checkVertexPolicy(this.d.vertex, db, claims, credentialId, delivery);
+          if (current.binding.endpoint !== binding.endpoint) throw notAllowed('vertex_endpoint_changed');
+        } else await checkRunnerPolicy(db, claims, await this.d.secrets.credential(credentialId, db), delivery);
+        pushAttempted = true;
+        gatewayEpoch = await this.d.gateway.push({
+          release_id: releaseId,
+          step_run_id: claims.sub,
+          claim_id: claims.claim_id,
+          generation: claims.generation,
+          runner_id: claims.runner_id,
+          credential_id: credentialId,
+          delivery,
+          ...(credentialType && { credential_type: credentialType }),
+          binding,
+          material,
+          expires_at: new Date(expiry).toISOString(),
+        });
+        await this.d.pool.query(`UPDATE releases SET delivery_state = 'acknowledged' WHERE id = $1`, [releaseId]);
       };
       if (attached) {
-        if (!this.d.vertex) throw notAllowed();
+        if (!this.d.vertex) throw notAllowed('vertex_unconfigured');
         const { binding, serviceAccount } = await checkVertexPolicy(this.d.vertex, this.d.pool, claims, credentialId, delivery);
         const access = await this.d.vertex.access(serviceAccount, materialExpiry);
         vertex = binding;
@@ -560,7 +578,7 @@ export class ReleaseService {
           authorize: (credential) => checkRunnerPolicy(this.d.pool, claims, credential, delivery),
         });
         try {
-          if (!groupAllowed(opened.groups, claims.group_id)) throw notAllowed();
+          if (!groupAllowed(opened.groups, claims.group_id)) throw notAllowed('group_not_allowed');
           await deliver({ fields: { [field]: opened.value.toString('utf8') } }, opened.binding, materialExpiry, this.d.pool);
         } finally {
           opened.value.fill(0);
@@ -577,19 +595,17 @@ export class ReleaseService {
       });
     } catch (e) {
       const reason = e instanceof VaultError && e.code === 'release.gateway_unavailable' ? 'delivery_failed' : e instanceof VaultError ? e.code : 'internal';
-      if (pushed) {
-        await this.d.gateway.remove(releaseId).catch((err: unknown) =>
-          this.d.log.error('could not delete material at the gateway', { release_id: releaseId, ...errorFields(err) }),
-        );
-        await this.d.pool
-          .query(`UPDATE releases SET status = 'failed', ended_at = $2, reason = $3 WHERE id = $1`, [releaseId, this.d.now(), reason])
-          .catch((err: unknown) => this.d.log.error('could not mark the release failed', { release_id: releaseId, ...errorFields(err) }));
-      }
+      const denial = denialReason(e);
+      if (e instanceof ReleaseDenied) e.logged = true;
+      this.d.log.warn('release failed', { step_run_id: claims.sub, credential_id: credentialId, release_id: releaseId,
+        reason, ...(denial !== reason && { denial_reason: denial }), withdrawn: pushAttempted });
+      if (recorded) await this.renewer.withdraw(releaseId, reason, pushAttempted);
       await this.d.core.revoked(claims.sub, credentialId, reason).catch((err: unknown) =>
         this.d.log.error('could not record the revocation in the core', { step_run_id: claims.sub, ...errorFields(err) }),
       );
       if (reason !== AUDIT_UNAVAILABLE) {
-        await this.audit('credential.release_failed', credentialId, cap, { step_run_id: claims.sub, version, delivery, reason });
+        await this.audit('credential.release_failed', credentialId, cap, { step_run_id: claims.sub, version, delivery, reason,
+          ...(denial !== reason && { denial_reason: denial }) });
       }
       throw e;
     }
@@ -652,9 +668,9 @@ export class ReleaseService {
     const googleBinding = google ? this.d.secrets.binding(credential) : undefined;
     const delivery = googleBinding?.binding.url ? 'mcp' : typeImpl(credential.type).deliveries[0] as Delivery;
     const expires = this.d.now().getTime() + 1000 * TEST_RELEASE_SECONDS;
-    const push = async (field: string, version: number, binding: Record<string, unknown>, material: OAuthAccess['material'], expiry: number,
-      db: pg.Pool | pg.PoolClient) => {
-      await db.query(
+    const push = async (field: string, version: number, binding: Record<string, unknown>, material: OAuthAccess['material'], expiry: number) => {
+      // Committed before the push even inside an OAuth transaction, so a removal that fails below stays retried.
+      await this.d.pool.query(
         `INSERT INTO releases (id, step_run_id, credential_id, field, credential_version, delivery, status, expires_at, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, 'test', $7, $8)`,
         [releaseId, stepRunId, credentialId, field, version, delivery, new Date(expiry), this.d.now()],
@@ -668,7 +684,8 @@ export class ReleaseService {
     try {
       if (googleBinding) {
         const { binding, hash } = googleBinding;
-        if (!this.d.google || credential.status !== 'active') throw notAllowed();
+        if (!this.d.google) throw notAllowed('google_identity_unconfigured');
+        if (credential.status !== 'active') throw notAllowed('credential_inactive');
         const at = this.d.now().getTime();
         for (const [key, until] of this.testRates) if (until <= at) this.testRates.delete(key);
         if (this.testRates.has(credentialId) || this.testRates.size >= 128) {
@@ -685,32 +702,34 @@ export class ReleaseService {
         const scope = rows.find((row) => {
           try { this.d.google!.target(row, binding, delivery); return true; } catch { return false; }
         });
-        if (!scope) throw notAllowed();
+        if (!scope) throw notAllowed('google_target_not_shared');
         const minted = await this.d.google.mint(scope, binding, delivery, expires);
         const current = await this.d.secrets.credential(credentialId);
         if (current.status !== 'active' || !isDeepStrictEqual(current.sharing, credential.sharing) ||
-            !hash.equals(this.d.secrets.binding(current).hash)) throw notAllowed();
-        return await action(await push(GOOGLE_FIELD, 1, binding, { fields: { token: minted.token } }, minted.expiresAt, this.d.pool));
+            !hash.equals(this.d.secrets.binding(current).hash)) throw notAllowed('credential_changed');
+        return await action(await push(GOOGLE_FIELD, 1, binding, { fields: { token: minted.token } }, minted.expiresAt));
       }
       if (oauth) {
         if (!this.d.oauth) throw unavailable();
         if (refresh) await this.d.oauth.ensureAccess(credentialId, 'test');
-        const access = await this.d.oauth.withAccess(credentialId, expires, (access, db) =>
-          push('access_token', access.version, access.binding, access.material, access.expiresAt, db));
+        const access = await this.d.oauth.withAccess(credentialId, expires, (access) =>
+          push('access_token', access.version, access.binding, access.material, access.expiresAt));
         return await action(access);
       }
       const opened = await this.d.secrets.openForRelease({ credentialId });
       try {
         return await action(await push(opened.field, opened.version, opened.binding,
-          { fields: { [opened.field]: opened.value.toString('utf8') } }, expires, this.d.pool));
+          { fields: { [opened.field]: opened.value.toString('utf8') } }, expires));
       } finally {
         opened.value.fill(0);
       }
     } finally {
-      await this.d.gateway.remove(releaseId).catch((e: unknown) =>
-        this.d.log.error('could not delete test material at the gateway', { release_id: releaseId, ...errorFields(e) }),
-      );
-      await this.d.pool.query('UPDATE releases SET ended_at = COALESCE(ended_at, $2) WHERE id = $1', [releaseId, this.d.now()]);
+      const removed = await this.renewer.removeAtGateway(releaseId);
+      // An unacknowledged delete stays `requested`: the renewal passes retry it.
+      await this.d.pool.query(
+        `UPDATE releases SET ended_at = COALESCE(ended_at, $2), removal_state = $3, removal_requested_at = $2,
+           removal_settled_at = CASE WHEN $3 = 'acknowledged' THEN $2::timestamptz END WHERE id = $1`,
+        [releaseId, this.d.now(), removed ? 'acknowledged' : 'requested']);
     }
   }
 

@@ -200,6 +200,20 @@ afterEach(() => {
   for (const id of Object.keys(tabClaims.all())) tabClaims.clear(id);
 });
 
+it('routes legacy transcript evidence through the app in the Steps view', async () => {
+  const doc = runningDoc((view) => {
+    view.sections[0]!.evidence = [
+      `${window.location.origin}/v1/runners/ri_1/proxy/runner/v1/transcripts/sr_1`,
+    ];
+  });
+  server.use(...baseHandlers(doc));
+  renderDoc();
+  expect(await screen.findByRole('link', { name: 'View transcript' })).toHaveAttribute(
+    'href',
+    '/runner/agents/prj_1/transcripts/sr_1',
+  );
+});
+
 it('builds the Cloud Trace link using the authenticated run report', async () => {
   const traceId = '1234567890abcdef1234567890abcdef';
   const doc = runningDoc((view) => {

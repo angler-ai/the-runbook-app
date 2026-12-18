@@ -186,7 +186,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
       oauthRejected: (releaseId, tokenVersion, rejectSignal) => request('vault', '/internal/oauth/rejected', {
         signal: rejectSignal, timeoutMs: 20_000,
         body: { capability: ctx.capability(), release_id: releaseId, token_version: tokenVersion } }),
-      evidence: (excerpt, policy) => transcriptEvidence(deps.coreUrl, deps.install.installId, ctx.stepRunId, excerpt, policy),
+      evidence: (excerpt, policy) => transcriptEvidence(deps.coreUrl, claims.project_id, ctx.stepRunId, excerpt, policy),
       prepare: (view, prepareSignal) => prepare(ctx, state, claims, view, prepareSignal, transcript),
       ...deps.session,
     };
@@ -552,7 +552,7 @@ export async function main(): Promise<void> {
     platform: providerPlatforms(clients.request, { policy: platformPolicy() }), redaction: await loadRedaction(),
     install: { orgId: required(process.env.RUNNER_ORG_ID, 'RUNNER_ORG_ID'),
       installId: required(process.env.RUNNER_INSTALL_ID, 'RUNNER_INSTALL_ID') },
-    coreUrl, gateway: { url: required(config.urls.gateway, 'GATEWAY_URL'), token: required(config.outboundTokens.gateway, 'gateway token') },
+    coreUrl: config.corePublicUrl ?? coreUrl, gateway: { url: required(config.urls.gateway, 'GATEWAY_URL'), token: required(config.outboundTokens.gateway, 'gateway token') },
     sandboxImage: required(process.env.RUNNER_SANDBOX_IMAGE, 'RUNNER_SANDBOX_IMAGE'),
     kubernetes: process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes',
   });

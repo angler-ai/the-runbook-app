@@ -66,6 +66,10 @@ pub struct StepState {
     pub opened_at_ms: Option<i64>,
     pub(crate) due_after_ms: Option<u64>,
     pub overdue_since_ms: Option<i64>,
+    /// Stuck runs: when this step last became ready, and its attention mark
+    /// (an unknown write outcome, or ready too long without a claim).
+    pub ready_since_ms: Option<i64>,
+    pub attention: Option<crate::StepAttention>,
     pub reminders_sent: u32,
     pub followup_escalation: Option<crate::EscalationSnapshot>,
     pub revision: u64,
@@ -261,6 +265,8 @@ impl StepState {
             opened_at_ms: None,
             due_after_ms: node.due_after.map(|due| due.millis),
             overdue_since_ms: None,
+            ready_since_ms: None,
+            attention: None,
             reminders_sent: 0,
             followup_escalation: None,
             revision: 0,

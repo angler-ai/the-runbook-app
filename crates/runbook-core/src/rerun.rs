@@ -60,8 +60,10 @@ pub fn rerun_context(
     Ok(StartContext {
         // An absolute deadline belongs to the original's start; the host
         // sets a fresh one for the rerun (F22).
+        // So does a trigger's default timeout: the rerun's starter decides.
         limits: runbook_engine::ExecutionLimits {
             hard_deadline_at_ms: None,
+            default_timeout_ms: None,
             ..original.context.limits
         },
         inputs,

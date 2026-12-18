@@ -80,7 +80,7 @@ export class GoogleIdentity {
   async mint(claims: Scope, binding: Record<string, unknown>, delivery: Delivery, releaseExpiry: number) {
     const target = this.target(claims, binding, delivery);
     const started = this.now().getTime();
-    if (!Number.isFinite(releaseExpiry) || releaseExpiry <= started) throw notAllowed();
+    if (!Number.isFinite(releaseExpiry) || releaseExpiry <= started) throw notAllowed('release_expired');
     const access = target.mode === 'access_token';
     const action = access ? 'generateAccessToken' : 'generateIdToken';
     let result: { token?: unknown; accessToken?: unknown; expireTime?: unknown };

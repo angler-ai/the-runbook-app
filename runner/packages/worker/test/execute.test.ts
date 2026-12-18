@@ -11,6 +11,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
   const bearer = 't'.repeat(32);
   const config = loadConfig('worker', {
     RUNNER_ROLE: 'worker', RUNNER_ID: 'r', RUNNER_GROUP_ID: 'g', CORE_URL: 'https://core.fixture',
+    RUNNER_CORE_PUBLIC_URL: 'https://web.fixture',
     CORE_CLAIM_TOKEN: bearer, RUNNER_DATABASE_URL: 'postgres://localhost/runbook',
     API_URL: 'https://api.fixture', VAULT_URL: 'https://vault.fixture', GATEWAY_URL: 'https://gateway.fixture',
     SANDBOX_CTL_URL: 'https://sandbox.fixture', RUNNER_TOKEN_API_WORKER: bearer, RUNNER_TOKEN_WORKER_API: bearer,
@@ -102,7 +103,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
   vi.stubEnv('RUNNER_HARNESS', version);
   try {
     const execute = claimExecutor(config, clients, { verifyCapability: async () => claims }, 'image',
-      { redaction: await loadRedaction(), installId: 'install' });
+      { redaction: await loadRedaction() });
     const result = await execute({ stepRunId: 'step', claim: { id: 'claim', generation: 1 },
       signal: new AbortController().signal, capability: () => 'capability', registerSandbox: () => undefined,
       sandboxStarted: () => undefined });
@@ -122,6 +123,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
       : resultKind === 'typed'
         ? { status: 'failed', outputs: {}, summary: 'output_redacted' }
         : { status: 'succeeded', outputs: { ok: '[REDACTED]' }, summary: 'summary contains [REDACTED]' });
+    if (resultKind === 'safe') expect(result.evidence).toEqual(['https://web.fixture/runner/agents/p/transcripts/step']);
     expect(requests).toEqual([{ capability: 'capability', credential_id: 'model-key', delivery: 'model' }]);
     expect(model).toHaveBeenCalledTimes(2);
     expect(Object.fromEntries(contextCalls[0]!.searchParams)).toEqual({

@@ -172,7 +172,12 @@ impl PostgresWebhooks {
             if active.get::<_, i64>(0) >= 2 || active.get::<_, i64>(1) >= 1 {
                 return Err(StoreError::InvalidBatch("function.invocation_capacity"));
             }
-            let deadline = now.saturating_add(ATTEMPT_MS).min(invocation.deadline_at_ms);
+            // The attempt's run time is ATTEMPT_MS; its deadline also allows
+            // for the runner waiting on a cold node to start the sandbox.
+            let deadline = now
+                .saturating_add(ATTEMPT_MS)
+                .saturating_add(runbook_engine::FUNCTION_PROVISION_MS)
+                .min(invocation.deadline_at_ms);
             let lease = now.saturating_add(INVOCATION_LEASE_MS).min(deadline);
             let row = c.query_opt("UPDATE runbook.function_invocation i SET claim_generation=claim_generation+1,
                 runner_id=$4,claim_id=$5,started_at_ms=$6,lease_until_ms=$7,attempt_deadline_ms=$8

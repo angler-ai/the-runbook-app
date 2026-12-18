@@ -99,10 +99,17 @@ export class JwksCache {
 
   async key(kid: string): Promise<KeyObject | undefined> {
     const now = this.now();
-    const due = now - this.attemptedAt >= this.minRefreshMs;
+    // A refresh already in flight counts as due, so this call joins it rather
+    // than deciding from the state it is about to replace. Otherwise a second
+    // caller arriving while the first refreshes (say, after an idle hour past
+    // the hard max age) skipped the refresh and threw "too old" for a valid key.
+    const due = this.inflight !== undefined || now - this.attemptedAt >= this.minRefreshMs;
+    // Past the hard max age, always try (or join) a refresh before failing, even
+    // inside the rate limit: a failed fetch moments ago must not fail every caller.
+    const expired = now - this.fetchedAt >= this.hardMaxAgeMs;
     if (this.fetchedAt === 0) {
       await this.refresh();
-    } else if (now - this.fetchedAt >= this.maxAgeMs && due) {
+    } else if (now - this.fetchedAt >= this.maxAgeMs && (due || expired)) {
       try {
         await this.refresh();
       } catch (e) {

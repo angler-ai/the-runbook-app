@@ -30,6 +30,7 @@ pub fn ast_to_string(expr: &SpannedExpr) -> String {
 /// Returns the precedence of a binary operator (higher = binds tighter).
 fn precedence(op: BinaryOp) -> u8 {
     match op {
+        BinaryOp::Coalesce => 0,
         BinaryOp::Or => 1,
         BinaryOp::And => 2,
         BinaryOp::Eq
@@ -61,6 +62,7 @@ fn binary_op_symbol(op: BinaryOp) -> &'static str {
         BinaryOp::In => "in",
         BinaryOp::And => "&&",
         BinaryOp::Or => "||",
+        BinaryOp::Coalesce => "??",
     }
 }
 
@@ -518,6 +520,14 @@ mod tests {
         assert_eq!(roundtrip("[1, 2, 3]"), "[1, 2, 3]");
         assert_eq!(roundtrip("{}"), "{}");
         assert_eq!(roundtrip("{\"a\": 1, \"b\": 2}"), "{\"a\": 1, \"b\": 2}");
+    }
+
+    #[test]
+    fn test_coalesce() {
+        assert_eq!(roundtrip("a ?? b"), "a ?? b");
+        assert_eq!(roundtrip("a ?? b || c"), "a ?? b || c");
+        assert_eq!(roundtrip("(a ?? b) || c"), "(a ?? b) || c");
+        assert_eq!(roundtrip("a ?? b ?? c"), "a ?? b ?? c");
     }
 
     #[test]

@@ -51,6 +51,54 @@ pub(crate) fn add(at: i64, millis: u64) -> Result<i64, EngineError> {
     at.checked_add(i64::try_from(millis).map_err(|_| EngineError::new("deadline.overflow"))?)
         .ok_or(EngineError::new("deadline.overflow"))
 }
+/// How long a function may wait for its sandbox to start, on top of its
+/// `timeout`. A cold node can take minutes to schedule a sandbox; the runner
+/// bounds that wait by this allowance and counts `timeout` as run time from
+/// when the sandbox starts. Engine version 9 adds it to a function step's
+/// task deadline, which is the deadline the core signs for the runner, and
+/// webhook function invocations add it to each attempt's deadline. Keep it
+/// equal to the runner's `FUNCTION_LIMITS.provisionMs`
+/// (`runner/packages/shared/src/contracts/function.ts`).
+pub const FUNCTION_PROVISION_MS: i64 = 300_000;
+/// The task deadline for an attempt of `step_id` that becomes ready at
+/// `at_ms`: its `timeout` after `at_ms`, plus [`FUNCTION_PROVISION_MS`] for
+/// a function step in a run recorded under engine version 9 or later. None
+/// for a step without a timeout or that is not a task. The run's own
+/// deadline still caps the step separately.
+pub(crate) fn task_deadline(
+    state: &ExecutionState,
+    step_id: &str,
+    at_ms: i64,
+) -> Result<Option<i64>, EngineError> {
+    let Some(node) = state.node(step_id) else {
+        return Ok(None);
+    };
+    let (NodeKind::Task(task), Some(timeout)) = (&node.kind, node.timeout.as_ref()) else {
+        return Ok(None);
+    };
+    let deadline = add(at_ms, timeout.millis)?;
+    if task.function.is_some()
+        && state.engine_version >= crate::version::FUNCTION_PROVISION_ALLOWANCE
+    {
+        return deadline
+            .checked_add(FUNCTION_PROVISION_MS)
+            .map(Some)
+            .ok_or(EngineError::new("deadline.overflow"));
+    }
+    Ok(Some(deadline))
+}
+/// The deadline the core signs for a claimed function attempt: the step's
+/// task deadline (held aside while a send is in flight), capped by the run's
+/// deadline. None when neither applies.
+pub fn function_deadline(state: &ExecutionState, step: &StepState) -> Option<i64> {
+    [
+        step.deadline_at_ms.or(step.function_send_deadline_at_ms),
+        state.execution_deadline_at_ms,
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
 pub fn authorize_at_deadline(state: &ExecutionState, at_ms: i64) -> Result<(), EngineError> {
     if state.phase == crate::ExecutionPhase::Cleanup && open(state) {
         let cleanup = state
@@ -189,6 +237,7 @@ pub fn advance_time(state: &ExecutionState, at_ms: i64) -> Result<Vec<Command>, 
         Reminder,
         Overdue,
         Escalation,
+        Unclaimed,
     }
     let mut candidates: Vec<(i64, u8, usize, Due)> = vec![];
     if let Some(at) = state
@@ -239,6 +288,9 @@ pub fn advance_time(state: &ExecutionState, at_ms: i64) -> Result<Vec<Command>, 
         }
         if let Some(at) = crate::followup::escalation_due(state, step)?.filter(|at| *at <= at_ms) {
             candidates.push((at, 5, index, Due::Escalation));
+        }
+        if let Some(at) = crate::attention::unclaimed_due(state, step)?.filter(|at| *at <= at_ms) {
+            candidates.push((at, 7, index, Due::Unclaimed));
         }
     }
     candidates.sort_by_key(|(at, priority, index, _)| (*at, *priority, *index));
@@ -299,6 +351,10 @@ pub fn advance_time(state: &ExecutionState, at_ms: i64) -> Result<Vec<Command>, 
         },
         Due::Escalation => Command::ResolveStepEscalation {
             request: crate::followup::escalation_request(state, step, at)?,
+        },
+        Due::Unclaimed => Command::FlagUnclaimedStep {
+            step_run_id: id,
+            due_at_ms: at,
         },
         Due::Execution | Due::Overdue => {
             return Err(EngineError::invariant("deadline was not handled"));
@@ -532,6 +588,7 @@ pub fn next_wakeup(state: &ExecutionState) -> Result<Option<i64>, EngineError> {
         consider(crate::followup::overdue_due(state, step)?);
         consider(crate::followup::reminder_due(state, step)?);
         consider(crate::followup::escalation_due(state, step)?);
+        consider(crate::attention::unclaimed_due(state, step)?);
     }
     Ok(next)
 }

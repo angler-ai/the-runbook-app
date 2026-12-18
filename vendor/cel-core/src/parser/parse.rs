@@ -258,7 +258,7 @@ impl<'a> Parser<'a> {
     /// Parse ternary conditional: expr ? expr : expr
     fn parse_ternary(&mut self) -> Result<Box<SpannedExpr>, Box<ParseError>> {
         let _frame = self.enter()?;
-        let cond = self.parse_or()?;
+        let cond = self.parse_coalesce()?;
 
         if self.match_token(&Token::Question) {
             let then_expr = self.parse_expr()?;
@@ -278,6 +278,29 @@ impl<'a> Parser<'a> {
         } else {
             Ok(cond)
         }
+    }
+
+    /// Parse a default: expr ?? expr. It binds looser than `||` and tighter
+    /// than `?:`. Defaults are associative, so a chain groups to the left
+    /// like `||`, without another recursion frame.
+    fn parse_coalesce(&mut self) -> Result<Box<SpannedExpr>, Box<ParseError>> {
+        use crate::types::BinaryOp;
+
+        let mut left = self.parse_or()?;
+
+        while self.match_token(&Token::QuestionQuestion) {
+            let right = self.parse_or()?;
+            let span = left.span.start..right.span.end;
+            left = Self::node(self.next_id([&*left, &*right])?, span, move || {
+                Expr::Binary {
+                    op: BinaryOp::Coalesce,
+                    left,
+                    right,
+                }
+            });
+        }
+
+        Ok(left)
     }
 
     /// Parse logical OR: expr || expr
@@ -1260,6 +1283,45 @@ mod tests {
         } else {
             panic!("expected map");
         }
+    }
+
+    #[test]
+    fn parse_coalesce_binds_between_or_and_ternary() {
+        let Expr::Binary { op, left, right } = parse_expr_node("a || b ?? c") else {
+            panic!("expected coalesce");
+        };
+        assert_eq!(op, BinaryOp::Coalesce);
+        assert!(matches!(
+            left.node,
+            Expr::Binary {
+                op: BinaryOp::Or,
+                ..
+            }
+        ));
+        assert_eq!(right.node, Expr::Ident("c".into()));
+        let Expr::Ternary { cond, .. } = parse_expr_node("a ?? b ? 1 : 2") else {
+            panic!("expected ternary");
+        };
+        assert!(matches!(
+            cond.node,
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                ..
+            }
+        ));
+        let Expr::Binary { op, left, .. } = parse_expr_node("a ?? b ?? c") else {
+            panic!("expected coalesce");
+        };
+        assert_eq!(op, BinaryOp::Coalesce);
+        assert!(matches!(
+            left.node,
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                ..
+            }
+        ));
+        // A lone `?` is still the conditional.
+        assert!(matches!(parse_expr_node("a ? b : c"), Expr::Ternary { .. }));
     }
 
     #[test]

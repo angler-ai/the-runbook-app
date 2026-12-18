@@ -82,8 +82,19 @@ Update it with `PUT /v1/projects/{p}/slack` and a body such as
 - The person who clicked is looked up in Slack and matched to a Runbook
   account **by email**. That account must be an active member of the
   organization.
-- If a decision can lead to a destructive step, Slack links back to the
-  run so the person can decide there.
+- The organization's **Deciding approvals in Slack** setting
+  (**Organization settings › Security**) says which decisions Slack may
+  take:
+
+  | Setting | Slack decides |
+  | --- | --- |
+  | **Never** | Nothing: every click gets a link to the run |
+  | **Except destructive approvals** (default) | Approvals that can't lead to a destructive step |
+  | **All approvals** | Every approval, except a destructive one for a person who would need a second-factor check in the app: the organization requires one of their role, or they set one up |
+
+  A refused click gets a reply with a link to the run, to decide there.
+- Each vote records how it was cast (web, Slack, OAuth app or token), and
+  the run shows "in Slack" next to a Slack vote.
 - Other decisions go through the normal decision route with that person's
   own permissions: approver rules, minimums and one vote per person apply
   exactly as in the app. The credential used lasts one minute and is revoked

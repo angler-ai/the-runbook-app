@@ -38,6 +38,19 @@ The model profile, its provider and the provider credential must all be shared w
 
 Sandbox HTTPS goes through the runner gateway on port 443. A host must be permitted by the organization defaults, the agent allow-list and any step network restriction. The step also needs exactly one eligible released proxy credential bound to the host. The gateway denies access when zero or multiple proxy credentials qualify. A read rule permits GET, HEAD and OPTIONS.
 
+When the gateway can't complete a request, it answers with a fixed message and a `Runbook-Egress-Error` header naming the reason. The message never includes upstream text.
+
+| Reason | Status | What happened |
+| --- | --- | --- |
+| `policy_denied` | 403 | The host, method, credential or request policy doesn't allow the request. |
+| `access_ended` | 403 | The step's claim or credential ended while the request was in flight. |
+| `dns_failure` | 502 | The destination host name could not be resolved. |
+| `upstream_unreachable` | 502 | The connection was refused or reset, or TLS failed. |
+| `upstream_timeout` | 504 | The destination didn't respond before the request's deadline. |
+| `response_too_large` | 502 | The response exceeded the gateway's limit (8 MiB, or 1 MiB for a request-policy connection). |
+| `limit_exceeded` | 413 or 429 | The request was too large, or the step exceeded its call, transfer or concurrency limit. |
+| `gateway_error` | 502 | The gateway failed for another reason. |
+
 ## Target an agent
 
 Use the agent name on a step with `actor: agent`. For example, this task targets a project agent named `status-checker`.

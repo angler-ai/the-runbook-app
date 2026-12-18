@@ -13,7 +13,9 @@ import { archiveStore, type ArchiveStore } from '../src/retention/storage.ts';
 import { publicResources } from '../src/resources/public.ts';
 import { loadUsageMetrics, readUsage, usageWindow } from '../src/resources/usage.ts';
 import { budgetsOverview } from '../src/ledger/overview.ts';
-import { reserve } from '../src/ledger/reserve.ts';
+import { reserve, reserveInTransaction } from '../src/ledger/reserve.ts';
+import { lockBudgetSettings } from '../src/ledger/limits.ts';
+import { withTransaction } from '@runbook/runner-shared/db';
 import { settle } from '../src/ledger/settle.ts';
 
 const org = 'org';
@@ -116,6 +118,45 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     }
     expect((await admin.query("SELECT 1 FROM transcripts WHERE step_run_id='recent'")).rowCount).toBe(1);
     expect((await admin.query('SELECT seq, hash FROM audit_log')).rows).toEqual(audit);
+  });
+
+  it('keeps admitting and holding budget while an archive upload stalls, and archives while the ledger is busy', async () => {
+    await addTranscript();
+    let unstall!: () => void;
+    let uploading!: () => void;
+    const started = new Promise<void>((resolve) => { uploading = resolve; });
+    const resume = new Promise<void>((resolve) => { unstall = resolve; });
+    const stalled: ArchiveStore = { ...store, async put(key, data) {
+      uploading();
+      await resume;
+      await store.put(key, data);
+    } };
+    const archival = runRetention(db.pool('api'), stalled, org, config, now);
+    await started;
+    const scheduler = db.pool('scheduler');
+    // A second connection: the retention leader holds its session lock throughout the upload.
+    expect((await scheduler.query('SELECT pg_try_advisory_xact_lock($1) AS free', [retentionLeaderLock])).rows)
+      .toEqual([{ free: false }]);
+    await expect(withTransaction(scheduler, async (client) => {
+      await client.query("SET LOCAL lock_timeout = '2s'");
+      await lockBudgetSettings(client);
+      return reserveInTransaction(client, { orgId: org, groupId: 'group', projectId: 'project', agentId: 'agent',
+        runnerId: 'runner', runId: 'run', stepId: 'stalled-archive', timeZone: 'UTC', caps: { step: 1 } }, 0.25, 'model', new Date());
+    })).resolves.toHaveProperty('reservation_id');
+    unstall();
+    expect(await archival).toBe(1);
+
+    // Conversely, a ledger transaction in progress does not make retention skip its pass.
+    await addTranscript('second');
+    const busy = await scheduler.connect();
+    try {
+      await busy.query('BEGIN');
+      await lockBudgetSettings(busy);
+      expect(await runRetention(db.pool('api'), store, org, config, tomorrow)).toBe(1);
+    } finally {
+      await busy.query('ROLLBACK');
+      busy.release();
+    }
   });
 
   it('retries a crash after publish across midnight without losing or duplicating detail', async () => {

@@ -153,6 +153,9 @@ fn admin(
 #[serde(deny_unknown_fields)]
 struct PolicyChange {
     agent_publish: AgentPublish,
+    /// Omitted: unchanged.
+    #[serde(default)]
+    independent_review: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +221,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             let command = PublishCommand::SetPolicy {
                 expected: policy.revision,
                 mode: change.agent_publish,
+                independent_review: change
+                    .independent_review
+                    .unwrap_or(policy.independent_review),
                 user,
                 actor_credential: credential(r, &record)?,
             };
@@ -379,6 +385,24 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             if decision.review_digest != proposal.intent.review_digest {
                 return Err(error(r, 409, "publish.proposal_stale"));
             }
+            // The store refuses the approval if the policy changed since
+            // the proposal, so reading it here is enough.
+            let policy = store
+                .publish_policy()
+                .await
+                .map_err(|e| store_error(r, e))?;
+            let token = match &proposal.intent.credential {
+                SubmitterCredential::Token { id } if policy.independent_review => Some(
+                    backends
+                        .token_metadata(&directory.org_id, id)
+                        .await
+                        .map_err(|_| error(r, 503, "storage.unavailable"))?,
+                ),
+                _ => None,
+            };
+            if policy.refuses_reviewer(&proposal.intent, &user, token.as_ref()) {
+                return Err(error(r, 403, "publish.independent_review_required"));
+            }
             Box::pin(self.revalidate_proposal(
                 backends,
                 r,
@@ -386,6 +410,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 &scope,
                 &store,
                 &proposal.intent,
+                &proposal.review,
                 now,
             ))
             .await?
@@ -417,16 +442,19 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         scope: &TenantScope,
         store: &F::Store,
         intent: &PublishIntent,
+        review: &Value,
         now: i64,
     ) -> Result<ProposalDecision, Error> {
         let stale = |code: &str| Ok(ProposalDecision::Stale { code: code.into() });
-        if intent.classifier_version != CLASSIFIER_VERSION
-            || store
-                .publish_policy()
-                .await
-                .map_err(|e| store_error(r, e))?
-                .revision
-                != intent.publish_policy_revision
+        if intent.classifier_version != CLASSIFIER_VERSION {
+            return stale("publish.classifier_changed");
+        }
+        if store
+            .publish_policy()
+            .await
+            .map_err(|e| store_error(r, e))?
+            .revision
+            != intent.publish_policy_revision
         {
             return stale("publish.policy_changed");
         }
@@ -545,7 +573,12 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     _ => Err(problem),
                 }
             }
-            Ok(Ok(_)) => stale("function.review_stale"),
+            Ok(Ok(rebuilt)) => stale(invalidated_by(
+                intent,
+                review,
+                &rebuilt.intent,
+                &rebuilt.review,
+            )),
             Err(err)
                 if matches!(
                     err.body["code"].as_str(),

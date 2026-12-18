@@ -111,6 +111,14 @@ The project's **Headless function publishing** setting controls the outcome:
 - **Publish classifiable changes** allows widening and destructive reach
   and queues changes when historical facts are missing.
 
+Turn on **Require an independent reviewer** to stop a proposal being
+approved by the person who proposed it, by the sponsor of the agent that
+proposed it, or by the person who made the token that proposed it. It applies to every queued change that is
+not within approved reach. Such an approval is refused with
+`publish.independent_review_required`. Set it with
+`PUT /v1/projects/{p}/publish-policy` and `"independent_review": true`;
+leaving the field out keeps the current value.
+
 Use `runbook publish <runbook> --project <project> --review-only` to inspect
 the reach and disposition. Run without `--review-only` to confirm, or use
 `publish_runbook` in MCP. **Approval requested** includes a link and leaves

@@ -47,8 +47,16 @@ strings inside the expression: `"${{ inputs.env == 'prod' }}"`.
 | `iteration` | Inside a `loop`: the iteration, from 0 | `iteration > 0` |
 | `payload.<name>` | In a webhook trigger: the declared payload fields | `payload.status` |
 
-A step's record is available once the step has run; a value that may be
-missing (a skipped step's outputs, an optional output) is `null`.
+A step's record is available once the step has run. Its outputs are
+missing when it was skipped or didn't report them. An expression whose
+result depends on a missing value fails the run
+(`expression.missing_value`); one that doesn't need it succeeds whatever
+the order of the parts, so `steps.notify.outputs.ok && false` is `false`
+just as `false && steps.notify.outputs.ok` is. Give a read a default with
+`??` when the step may not run:
+`"${{ steps.reply.outputs.ts ?? '' }}"`. Publishing warns about a step
+input or a required run output that reads a step which may be skipped
+without one (`spec.skippable_output_read`).
 
 ## Operators
 
@@ -57,10 +65,22 @@ missing (a skipped step's outputs, an optional output) is `null`.
 | Compare | `==`, `!=`, `<`, `<=`, `>`, `>=` on numbers, strings, booleans and timestamps |
 | Combine | `&&`, `\|\|`, `!` |
 | Choose | `cond ? a : b` |
+| Default | `a ?? b`: `a`, or `b` when `a` is missing or `null` |
 | Index | `list[0]`, `object.property` |
 | Negate | `-x` for numbers |
 | Time | `now()`, and `timestamp('2026-12-01T09:00:00Z')` for a literal time |
 | Search | `list.exists(x, x.status == 'failed')`, once per expression |
+
+`??` binds more loosely than `||` and more tightly than `? :`, so
+`a ?? b || c` is `a ?? (b || c)`. Both sides must have the same type, and
+the result is nullable only when `b` is.
+
+<Aside type="caution" title="Rolling back after using ??">
+`??` is new in 0.4.0. A server on 0.3.2 or earlier can't parse an
+expression that uses it, so a runbook version published with `??` can't be
+read by it after a rollback. Before rolling back, publish a version of each
+such runbook without `??` and let runs of the older version finish.
+</Aside>
 
 That is the whole profile. There is no arithmetic, no string functions,
 and no list or map literals (`expression.unsupported`). When you need a

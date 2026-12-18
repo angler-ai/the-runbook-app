@@ -263,7 +263,7 @@ pub(crate) async fn step_operation<B: Backends>(
                 backends
                     .fill_random(&mut dedup_secret)
                     .map_err(|_| (503, "server.entropy"))?;
-                let claimed = runbook_core::grants::claim_function(
+                let claimed = match runbook_core::grants::claim_function(
                     work,
                     runner,
                     &actor,
@@ -277,7 +277,27 @@ pub(crate) async fn step_operation<B: Backends>(
                     backends.receipt_detail_retention_ms(&target.scope.project_id),
                 )
                 .await
-                .map_err(crate::function_runner::function_actor_error)?;
+                .map_err(crate::function_runner::function_actor_error)
+                {
+                    Ok(claimed) => claimed,
+                    Err(problem @ (_, "function.claim_limit")) => {
+                        // The attempt's claims kept being lost before any
+                        // write was dispatched: fail the step now rather
+                        // than leave it ready until its deadline.
+                        let (_, work) =
+                            self::work(backends, &target.scope, &target.execution_id).await?;
+                        // A competing claim or report wins; the refusal stands.
+                        match runbook_core::grants::fail_lost_function(work, &sr)
+                            .await
+                            .map_err(crate::function_runner::function_actor_error)
+                        {
+                            Ok(()) | Err((_, "step.not_claimable" | "claim.conflict")) => {}
+                            Err(other) => return Err(other),
+                        }
+                        return Err(problem);
+                    }
+                    Err(problem) => return Err(problem),
+                };
                 match claimed {
                     runbook_core::grants::FunctionClaimResult::Claimed(binding) => {
                         return Ok((
@@ -607,6 +627,120 @@ pub(crate) async fn waiting<B: Backends>(
             .map_err(|e| api(actor_error(e)))?;
     }
     Ok((204, Value::Null))
+}
+
+/// A decimal dollar string (at most 13 integer digits and 6 places) as
+/// whole micro-dollars; `None` when malformed. Exact: no float on the way.
+fn micro_usd(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || whole.len() > 13
+        || fraction.len() > 6
+        || (digits.contains('.') && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let micros = whole
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(1_000_000)?
+        .checked_add(format!("{fraction:0<6}").parse::<i64>().ok()?)?;
+    Some(if negative { -micros } else { micros })
+}
+
+/// `POST /v1/runner-installs/{ri}/cost-adjustments` (directory token): a
+/// versioned correction of one claim's runner cost (B8), as
+/// docs/architecture/runner-cost-adjustments.md describes. 409 tells the
+/// runner the correction is settled (held already, or never applicable).
+pub(crate) async fn cost_adjustments<B: Backends>(
+    backends: &B,
+    r: &Request,
+    runner: &RunnerPrincipal,
+) -> Result<(u16, Value), Error> {
+    let request: RunnerCostAdjustmentRequest = crate::runners::decode(r)?;
+    let total = micro_usd(&request.total_usd)
+        .and_then(|total| u64::try_from(total).ok())
+        .filter(|total| *total <= runbook_engine::MAX_COST_MICRO_USD);
+    let valid = request.version > 0
+        && micro_usd(&request.delta_usd).is_some()
+        && !request.reservation_id.is_empty()
+        && request.reservation_id.len() <= 128
+        && !request.reservation_id.chars().any(char::is_control);
+    let (Some(total), true) = (total, valid) else {
+        return Err((422, "request.invalid"));
+    };
+    if backends
+        .runners()
+        .runner_group(&runner.install_id, &request.runner_id)
+        .await
+        .map_err(runner_error)?
+        .is_none()
+    {
+        return Err((404, "claim.not_found"));
+    }
+    // A native function invocation keeps its cost on the invocation, not
+    // on a run: its corrections are not recorded yet.
+    if request.step_run_id.starts_with("inv_") {
+        return Err((409, "cost.adjustment_unsupported"));
+    }
+    let (sr, scope, execution) = step_scope(backends, runner, &request.step_run_id).await?;
+    let (_, work) = work(backends, &scope, &execution).await?;
+    runbook_core::claims::record_cost_adjustment(
+        work,
+        &sr,
+        &request.runner_id,
+        &runbook_core::claims::CostAdjustment {
+            kind: match request.claim_kind {
+                RunnerCostClaimKind::Task => runbook_core::claims::CostClaimKind::Task,
+                RunnerCostClaimKind::Decision => runbook_core::claims::CostClaimKind::Decision,
+            },
+            claim_id: request.claim_id.clone(),
+            reservation_id: request.reservation_id.clone(),
+            total_micro_usd: total,
+            version: request.version,
+        },
+    )
+    .await
+    .map_err(|e| api(actor_error(e)))?;
+    Ok((204, Value::Null))
+}
+
+#[cfg(test)]
+mod cost_adjustment_tests {
+    use super::micro_usd;
+
+    #[test]
+    fn dollar_strings_parse_exactly_to_micro_dollars() {
+        assert_eq!(micro_usd("0.200000"), Some(200_000));
+        assert_eq!(micro_usd("-0.300000"), Some(-300_000));
+        assert_eq!(micro_usd("12"), Some(12_000_000));
+        assert_eq!(micro_usd("1.5"), Some(1_500_000));
+        assert_eq!(micro_usd("1000000000000"), Some(1_000_000_000_000_000_000));
+        // Past what micro-dollars hold: refused, never wrapped.
+        assert_eq!(micro_usd("9999999999999.999999"), None);
+        for bad in [
+            "",
+            "-",
+            ".5",
+            "1.",
+            "1.0000001",
+            "1e3",
+            "+1",
+            "0x1",
+            "1 ",
+            "12345678901234",
+        ] {
+            assert_eq!(micro_usd(bad), None, "{bad}");
+        }
+    }
 }
 
 /// `POST /v1/runner-installs/{ri}/events` (directory token): one org

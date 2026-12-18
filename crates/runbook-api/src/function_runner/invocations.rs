@@ -368,6 +368,12 @@ pub(crate) async fn handle<B: Backends>(
                         | "transient"
                         | "quota_exhausted"
                         | "sandbox_unavailable"
+                        // A platform outage outlasted the worker's retries,
+                        // or the sandbox was lost mid-run (keyed writes stay
+                        // fenced by their receipt).
+                        | "artifact_unavailable"
+                        | "vault_unavailable"
+                        | "sandbox_lost"
                 )
             });
             backends

@@ -1059,7 +1059,8 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 "inputs":{"request_id":{"type":"string","default":"normal"}},
                 "triggers":{"webhook":[{"id":"alert","payload":{"request_id":{"type":"string","required":true}},
                     "inputs":{"request_id":"${{ payload.request_id }}"},"dedupe":"${{ payload.request_id }}"}]},
-                "steps":[{"id":"measure","environment":"tools","run":{"runtime":"node@26","script":"console.log(JSON.stringify({outputs:{}}));"}},
+                "steps":[{"id":"measure","environment":"tools","retry":{"max_attempts":3,"backoff":"1s","on":["transient"]},
+                    "run":{"runtime":"node@26","script":"console.log(JSON.stringify({outputs:{}}));"}},
                 {"id":"investigate","actor":"agent","agent":{"name":"deploy-checker","max_cost_usd":0.5}},
                 {"id":"gate","approval":{"prompt":"Apply the change?","options":["ship","hold"],
                 "approves":["ship"],"approvers":{"users":[f.user]}}},
@@ -1646,13 +1647,51 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             let reply = f.call("POST", &format!("/v1/step-runs/{step}/release"), &reg.claim, json!({"claim":claim})).await;
             assert_eq!(reply.status,200,"{}",reply.body);
         };
-        let capped_exe = webhook("attempt-limit").await;
+        // A claim lost before any send is retaken, up to the per-attempt
+        // bound; the next claim then fails the step at once.
+        let capped_exe = webhook("claim-limit").await;
         let capped_step = choose(&capped_exe, "ship").await;
-        let capped = native_claim(&capped_step, "capped").await;
-        assert_eq!(capped.status, 200, "{}", capped.body);
-        release(&capped_step, &capped.body).await;
-        let blocked = native_claim(&capped_step, "attempt-limit").await;
-        assert_eq!(blocked.code(), "function.attempt_limit", "{}", blocked.body);
+        for n in 0..runbook_core::grants::FUNCTION_CLAIMS_PER_ATTEMPT {
+            let lost = native_claim(&capped_step, &format!("lost-{n}")).await;
+            assert_eq!(lost.status, 200, "{}", lost.body);
+            release(&capped_step, &lost.body).await;
+        }
+        let blocked = native_claim(&capped_step, "claim-limit").await;
+        assert_eq!(blocked.code(), "function.claim_limit", "{}", blocked.body);
+        let capped_view = execution(f, &capped_exe).await;
+        assert_eq!(capped_view["steps"][3]["status"], "failed", "{capped_view}");
+        assert!(capped_view["steps"][3]["summary"].as_str().unwrap()
+            .starts_with("function.claim_limit: "), "{capped_view}");
+
+        // Exit 75 crosses the API as FunctionTransientReported: the step is
+        // retried after its backoff, and the new attempt has a deadline its
+        // capability is granted against. A transient failure the
+        // worker reports without exit 75 is not the author's and is final.
+        let transient_exe = webhook("transient").await;
+        let measure = find_step(execution(f, &transient_exe).await, "measure");
+        let transient_report = |claim: &Value, function: Value| json!({"step_run_id":measure,"claim":claim,
+            "status":"failed","summary":"try later","outputs":{},"logs":[],"evidence":[],"function":function});
+        let first = native_claim(&measure, "transient-1").await;
+        assert_eq!(first.status, 200, "{}", first.body);
+        let reported = f.call("POST", &format!("/v1/step-runs/{measure}/report"), &reg.claim, transient_report(&first.body,
+            json!({"protocol_version":1,"failure":"transient","exit_code":75}))).await;
+        assert_eq!(reported.status, 200, "{}", reported.body);
+        assert_eq!(execution(f, &transient_exe).await["steps"][0]["status"], "waiting");
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        f.drain().await;
+        let retried = &execution(f, &transient_exe).await["steps"][0];
+        assert_eq!((&retried["status"], &retried["attempt"]), (&json!("ready"), &json!(2)), "{retried}");
+        let second = native_claim(&measure, "transient-2").await;
+        assert_eq!(second.status, 200, "{}", second.body);
+        let granted = f.call("POST", &format!("/v1/step-runs/{measure}/grants"), &reg.release,
+            json!({"kind":"capability","claim_id":second.body["id"],"generation":second.body["generation"],
+                "runner_id":reg.runner})).await;
+        assert_eq!(granted.status, 200, "{}", granted.body);
+        let platform = f.call("POST", &format!("/v1/step-runs/{measure}/report"), &reg.claim, transient_report(&second.body,
+            json!({"protocol_version":1,"failure":"transient"}))).await;
+        assert_eq!(platform.status, 200, "{}", platform.body);
+        let ended = &execution(f, &transient_exe).await["steps"][0];
+        assert_eq!((&ended["status"], &ended["attempt"]), (&json!("failed"), &json!(2)), "{ended}");
         let send = async |step: &str, claim: &Value| {
             f.call("POST", &format!("/v1/step-runs/{step}/function-receipt/send"), &reg.release,
                 json!({"claim":claim,"connection":"mutate","route":"destructive",

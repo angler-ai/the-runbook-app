@@ -18,6 +18,11 @@ export class FakeGateway {
   /** Simulate a network failure class for tests. */
   testOutcome: 'unreachable' | 'tls' | undefined;
   failPushes = false;
+  /** Store each push, then drop the connection before answering: the vault cannot tell it arrived. */
+  losePushAnswers = false;
+  /** Refuse deletes of single releases (503); `deleteAttempts` still records them. */
+  failDeletes = false;
+  readonly deleteAttempts: string[] = [];
   /**
    * MCP discovery: the tools each server URL lists, or `fail` for a refusal. A
    * discovery with a release must find its material (it records the value used,
@@ -70,6 +75,10 @@ export class FakeGateway {
       const push = JSON.parse(text) as MaterialPush;
       this.pushes.push(push);
       this.material.set(push.release_id, push);
+      if (this.losePushAnswers) {
+        res.socket?.destroy();
+        return;
+      }
       return send(204);
     }
     if (req.method === 'POST' && path === '/internal/material/end-claim') {
@@ -90,6 +99,8 @@ export class FakeGateway {
     const del = /^\/internal\/material\/([^/]+)$/.exec(path);
     if (req.method === 'DELETE' && del) {
       const id = decodeURIComponent(del[1] ?? '');
+      this.deleteAttempts.push(id);
+      if (this.failDeletes) return send(503, { error: { code: 'unavailable' } });
       this.deletes.push(id);
       this.material.delete(id);
       return send(204);

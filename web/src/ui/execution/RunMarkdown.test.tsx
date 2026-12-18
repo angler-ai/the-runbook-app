@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { RunMarkdown } from './RunMarkdown';
 
@@ -10,14 +10,25 @@ async function renderMarkdown(text: string) {
 }
 
 describe('RunMarkdown', () => {
-  it('falls back to literal text when deep blockquotes overflow the parser', async () => {
+  it('renders deep blockquotes literally without parsing them', async () => {
+    // This used to wait (with the default one-second timeout) for the lazily
+    // loaded parser to overflow the stack, which flaked on a busy machine.
     const onCaughtError = vi.fn();
     const text = '>'.repeat(4000) + ' Result';
     const { container } = render(<RunMarkdown text={text} />, { onCaughtError });
-    await waitFor(() =>
-      expect(onCaughtError).toHaveBeenCalledWith(expect.any(RangeError), expect.anything()),
-    );
+    // Let the parser chunk load and any pending render settle.
+    await act(async () => {
+      await import('./RunMarkdownContent');
+    });
     expect(container.querySelector('.whitespace-pre-wrap')?.textContent).toBe(text);
+    expect(onCaughtError).not.toHaveBeenCalled();
+  });
+
+  it('still renders ordinary nested blockquotes as markdown', async () => {
+    const text = '> > > Result\n\n' + '> '.repeat(32) + 'Deepest allowed';
+    const { root } = await renderMarkdown(text);
+    expect(root.querySelectorAll('blockquote')).toHaveLength(35);
+    expect(root.querySelector('.whitespace-pre-wrap')).toBeNull();
   });
 
   it('renders oversized markdown literally even with the parser loaded', async () => {

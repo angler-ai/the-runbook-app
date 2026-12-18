@@ -8,13 +8,14 @@ Before `Env::check`, the portable wrapper must establish a unique-ID tree with a
 
 The immutable TypeEnv must validate all types, including unreachable nodes: at most 1,024 type nodes, 4,096 fields, 256 fields per record, 256 roots, depth 16, valid bounded names and IDs, and no cycles or dynamic/type-parameter declarations. Records lower to opaque `Message` names; scalar nullability uses `Wrapper`; collection nullability is rejected. No user-supplied resolver/callback/AST is admitted. The resolver's message and field tables are bounded, lookups return precomputed CEL types, unknown messages cannot enter root/field declarations, enum/extension/qualified-type resolution returns no result. Namespace and abbreviations are empty.
 
-Use `Env::new`, not `Env::with_standard_library`. The following **entire** declaration table is required, including candidates considered for rejected inputs. Every overload is standalone. `T` is the sole type parameter where shown; all other declarations have none. There are 14 functions and 31 overloads. The tests compare every upstream signature below against the actual upstream declaration, not just an overload-count cap.
+Use `Env::new`, not `Env::with_standard_library`. The following **entire** declaration table is required, including candidates considered for rejected inputs. Every overload is standalone. `T` is the sole type parameter where shown; all other declarations have none. There are 15 functions and 32 overloads. The tests compare every upstream signature below against the actual upstream declaration, not just an overload-count cap.
 
 | Function | Overload ID | Parameter types → result |
 | --- | --- | --- |
 | `_==_` | `equals` | `T, T → Bool` |
 | `_!=_` | `not_equals` | `T, T → Bool` |
 | `_?_:_` | `conditional` | `Bool, T, T → T` |
+| `_??_` | `coalesce` | `T, T → T` |
 | `_[_]` | `index_list` | `List(T), Int → T` |
 | `!_` | `logical_not` | `Bool → Bool` |
 | `_&&_` | `logical_and` | `Bool, Bool → Bool` |
@@ -27,7 +28,7 @@ Use `Env::new`, not `Env::with_standard_library`. The following **entire** decla
 | `timestamp` | `string_to_timestamp` | `String → Timestamp` |
 | `now` | `runbook_now` | `() → Timestamp` |
 
-In each relational row the exact five `(suffix, S)` pairs are `(bool, Bool)`, `(int64, Int)`, `(double, Double)`, `(string, String)`, `(timestamp, Timestamp)`, in that order. No uint, bytes, duration, map-index, conversion, member, or extra error-recovery candidates are present. Canonical upstream `exists` uses unary `!` and binary `||`; it needs no `@not_strictly_false` declaration. `now` is the only repository declaration in this table. This selection is agreed with the Task 5 owner; its production construction and tests must stay synchronized with this audit.
+In each relational row the exact five `(suffix, S)` pairs are `(bool, Bool)`, `(int64, Int)`, `(double, Double)`, `(string, String)`, `(timestamp, Timestamp)`, in that order. No uint, bytes, duration, map-index, conversion, member, or extra error-recovery candidates are present. Canonical upstream `exists` uses unary `!` and binary `||`; it needs no `@not_strictly_false` declaration. `now` and `_??_` (the `??` default operator, added 2026-12-16 with the fork's `BinaryOp::Coalesce`) are the only repository declarations in this table; `_??_` has the same single-parameter generic shape as `conditional`, so the bounds below are unchanged in form. This selection is agreed with the Task 5 owner; its production construction and tests must stay synchronized with this audit.
 
 ## Type-shape invariant and persistent substitutions
 
@@ -37,7 +38,7 @@ Induct on `check_expr` (`checker/check.rs:193`): literals, root types and resolv
 
 In `overload.rs:190`, scoping renames the sole declaration parameter to `T#<u64>` (at most 22 bytes). In `is_assignable` (`:224`), the initial binding is an existing parameter-free argument (or Dyn if a TypeVar were present). Compatibility/widening only replaces it with another parameter-free argument or Dyn. No binding can contain a TypeParam, so `substitute_type` (`:387`) follows at most **one substitution edge**, then a type chain of H nodes. It cannot recurse through a parameter cycle. This also covers an index candidate that binds T before failing its second argument.
 
-`resolve_overload` (`:50`) clones the persistent map once per arity-matching candidate, commits the clone on success and discards it on failure. The comment “only keep non-scoped bindings” at the commit is misleading: there is no filtering operation. The bound must count retained scoped bindings. Only equality, inequality, conditional and list-index are generic, and each has exactly **one candidate with one parameter**. All other candidates insert zero entries, including when Error/Dyn matches all five relational candidates. Every checked operation resolves at most once; there are at most N such operations. Therefore:
+`resolve_overload` (`:50`) clones the persistent map once per arity-matching candidate, commits the clone on success and discards it on failure. The comment “only keep non-scoped bindings” at the commit is misleading: there is no filtering operation. The bound must count retained scoped bindings. Only equality, inequality, conditional, coalesce and list-index are generic, and each has exactly **one candidate with one parameter**. All other candidates insert zero entries, including when Error/Dyn matches all five relational candidates. Every checked operation resolves at most once; there are at most N such operations. Therefore:
 
 - Persistent entries ≤ N = **256**, and any live candidate map ≤ N + 1 = **257** (a conservative bound allowing the current unsuccessful binding).
 - Candidate attempts/map clones ≤ 5N = **1,280**.

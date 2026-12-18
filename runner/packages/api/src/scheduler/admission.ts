@@ -217,7 +217,7 @@ export async function admit(pool: pg.Pool, item: ReadyItem, input: BudgetContext
     }
     const id = randomUUID();
     const stepCap = Math.min(context.caps.step ?? defaultLimits.stepUsd, context.pinnedCaps?.step ?? Infinity);
-    const reservation = await tryReserve(client, context, item.kind === 'function' ? 0 : admissionAmount(stepCap), 'admission', now);
+    const reservation = await tryReserve(client, { ...context, attemptId: id }, item.kind === 'function' ? 0 : admissionAmount(stepCap), 'admission', now);
     if (reservation instanceof CapExceeded)
       return { reason: `limit:${reservation.level}`, budget: budgetBlock(context, reservation.level, reservation.key, reservation.period, reservation.cap) };
     await client.query(

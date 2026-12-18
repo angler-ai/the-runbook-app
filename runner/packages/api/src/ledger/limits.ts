@@ -48,6 +48,10 @@ export function configuredAlerts(policy: BudgetPolicy, projectId: string, agent?
     environment: environment?.alert_threshold_percent, step: agent?.alert_threshold_percent, run: agent?.alert_threshold_percent };
 }
 
+// Also taken by the settings write triggers of migration 0034. Never reuse
+// this key for a lock held across slow work (see `retentionLeaderLock`).
+export const budgetSettingsLock = 7419004;
+
 export async function lockBudgetSettings(client: pg.PoolClient) {
-  await client.query('SELECT pg_advisory_xact_lock(7419004)');
+  await client.query('SELECT pg_advisory_xact_lock($1)', [budgetSettingsLock]);
 }

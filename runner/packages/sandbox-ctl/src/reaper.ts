@@ -67,6 +67,36 @@ export async function gatewayListenerAlive(config: Config, entry: RunningSandbox
   return response.status !== 410;
 }
 
+/**
+ * Whether a function sandbox's pinned Environment still allows it to run. Only
+ * a definite answer stops it: the API says the Environment is retired, or the
+ * Docker host lacks the approved image. A timeout or 5xx from the API, or an
+ * unreachable Docker daemon, throws instead, and the reaper keeps the sandbox.
+ * That cannot outlast the lease: the reaper still stops a sandbox when its
+ * grant expires, and only the core can renew the grant. A keyed write in
+ * progress therefore finishes or fails on its own terms rather than being cut
+ * off by a monitoring blip.
+ */
+export async function functionEnvironmentLive(environment: () => Promise<{ image: string }>,
+  requireImage?: (image: string) => Promise<unknown>): Promise<boolean> {
+  const code = (error: unknown) => (error as { code?: unknown } | undefined)?.code;
+  let image: string;
+  try {
+    ({ image } = await environment());
+  } catch (error) {
+    if (code(error) === 'sandbox.function_environment_retired') return false;
+    throw error;
+  }
+  if (!requireImage) return true;
+  try {
+    await requireImage(image);
+    return true;
+  } catch (error) {
+    if (code(error) === 'sandbox.image_missing' || code(error) === 'sandbox.image_volumes_denied') return false;
+    throw error;
+  }
+}
+
 export function liveGrant(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>) {
   // Liveness only: the entry's claims advance on /renew, never here, so a renewal
   // with a capability minted just before confirmation is still accepted.

@@ -663,6 +663,20 @@ where
     Err(StoreError::Backend("call.cancel_contended").into())
 }
 
+/// The outputs a child reports to its parent. A null optional output
+/// (`required: false`, which read a skipped step) is left out, so the
+/// parent's `call.outputs` sees it as missing rather than as a null that no
+/// declared type accepts.
+fn reported_outputs(child: &ExecutionState) -> Data {
+    let optional = &child.compiled().ir().optional_outputs;
+    child
+        .outputs
+        .iter()
+        .filter(|(name, value)| !(value.is_null() && optional.contains(*name)))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
 /// The child's terminal outcome, to its parent. `false` when the parent
 /// kept changing (the lease is retried).
 async fn report_to_parent<S, D>(
@@ -687,7 +701,7 @@ where
             child_execution_id: child.id.clone(),
             status: child.status,
             verdict: run_verdict(child),
-            outputs: child.outputs.clone(),
+            outputs: reported_outputs(child),
             error: None,
         }),
     };
@@ -784,6 +798,31 @@ pub async fn resolve_call_targets<C: CatalogStore + BlobStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_optional_outputs_are_not_reported_to_the_parent() {
+        let spec = runbook_spec::parse(
+            "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: t, title: T}\nspec:\n  steps:\n    - {id: a, title: A}\n  outputs:\n    kept: {value: '${{ steps.a.status }}', required: false}\n    dropped: {value: '${{ steps.a.status }}', required: false}\n    required: '${{ steps.a.status }}'\n",
+        )
+        .unwrap();
+        let compiled = runbook_spec::compile(&spec, &Default::default()).unwrap();
+        let mut child = ExecutionState::new(
+            "exe_00000000000000000000000001".parse().unwrap(),
+            std::rc::Rc::new(compiled),
+        );
+        child.outputs = Data::from([
+            ("kept".into(), serde_json::json!("succeeded")),
+            ("dropped".into(), serde_json::Value::Null),
+            ("required".into(), serde_json::Value::Null),
+        ]);
+        assert_eq!(
+            reported_outputs(&child),
+            Data::from([
+                ("kept".into(), serde_json::json!("succeeded")),
+                ("required".into(), serde_json::Value::Null),
+            ])
+        );
+    }
 
     #[test]
     fn child_ids_are_stable_and_distinct() {

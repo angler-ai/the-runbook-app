@@ -300,6 +300,8 @@ fn compile_inner(
         .into_iter()
         .map(locate)
         .collect();
+    let authoring = crate::warnings::authoring_warnings(&compiled);
+    compiled.warnings.extend(authoring.into_iter().map(locate));
     Ok(compiled)
 }
 fn decode_snapshot(bytes: &[u8]) -> Result<crate::snapshot::UnvalidatedSnapshot, Vec<Diagnostic>> {

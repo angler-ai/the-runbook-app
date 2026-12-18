@@ -448,6 +448,10 @@ pub fn known_test_failure(code: &str) -> bool {
             | "quota_exhausted"
             | "connection_unavailable"
             | "sandbox_unavailable"
+            | "artifact_unavailable"
+            | "vault_unavailable"
+            | "sandbox_lost"
+            | "output_redacted"
     )
 }
 
@@ -460,6 +464,14 @@ mod tests {
     fn draft_failures_distinguish_connection_and_sandbox_errors() {
         assert!(known_test_failure("connection_unavailable"));
         assert!(known_test_failure("sandbox_unavailable"));
+        for code in [
+            "artifact_unavailable",
+            "vault_unavailable",
+            "sandbox_lost",
+            "output_redacted",
+        ] {
+            assert!(known_test_failure(code), "{code}");
+        }
         assert!(!known_test_failure(
             "connection_unavailable: arbitrary response"
         ));

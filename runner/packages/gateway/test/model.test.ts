@@ -39,9 +39,19 @@ it('reserves_before_call_and_settles_after', async () => {
 });
 it('refuses_call_when_ledger_returns_402', async () => {
   const { deps } = setup();
-  const blocked = { ...deps, reserve: async () => ({ level: 'project' }) };
+  const blocked = { ...deps, reserve: async () => ({ level: 'project' as const }) };
   await expect(generateModel(blocked, input)).rejects.toMatchObject({ status: 402, message: 'budget reached: project' });
   expect(deps.invoke).not.toHaveBeenCalled();
+});
+it.each([
+  [{ level: 'environment', period: 'day' }, 'environment:day'],
+  [{ level: 'agent', period: 'month' }, 'agent:month'],
+  [{ level: 'step', period: 'step' }, 'step'],
+  [{ level: 'secret-shaped value' }, 'unknown'],
+] as const)('names the limiting scope %j of a refusal', async (refusal, scope) => {
+  const { deps } = setup();
+  const blocked = { ...deps, reserve: async () => refusal as never };
+  await expect(generateModel(blocked, input)).rejects.toMatchObject({ status: 402, message: `budget reached: ${scope}` });
 });
 it('provider_key_never_reaches_worker', async () => {
   const { deps } = setup();
@@ -179,6 +189,110 @@ it('reserves the full prompt through release renewal and scans only substantial 
   }
 });
 
+it('blocks streamed model output that contains a credential value whose release ended earlier in the step', async () => {
+  const { modelRoute } = await import('../src/model/routes.ts');
+  const { MaterialStore } = await import('../src/material.ts');
+  const { loadRedaction } = await import('@runbook/runner-shared/redact');
+  const providers = await import('../src/model/providers.ts');
+  const now = Date.now();
+  const claims = { kind: 'capability', sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner',
+    exp: Math.floor(now / 1000) + 60, model_profile: 'default' } as Awaited<ReturnType<Parameters<typeof modelRoute>[1]['verifyCapability']>>;
+  const store = new MaterialStore();
+  const model = { claim_id: claims.claim_id, generation: claims.generation, runner_id: claims.runner_id,
+    release_id: 'model', step_run_id: claims.sub, credential_id: profile.credentialId, delivery: 'model' as const,
+    binding: { endpoint: profile.endpoint, provider: profile.provider },
+    material: { fields: { api_key: secret } }, expires_at: new Date(now + 60_000).toISOString() };
+  const retired = 'retired-proxy-secret-fixture';
+  store.put(model);
+  // A write release the vault ended once its keyed write was confirmed: its value is retired, not live.
+  store.put({ ...model, release_id: 'write', credential_id: 'write', delivery: 'proxy', material: { fields: { key: retired } } });
+  store.delete('write');
+  const route = modelRoute({ role: 'gateway', listen: { host: '', port: 0 }, urls: { api: 'http://fixture' },
+    inboundTokens: {}, outboundTokens: {} }, { verifyCapability: async () => claims }, store, await loadRedaction(), true);
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/model/profile')) return Response.json(profile);
+    if (url.endsWith('/ledger/reserve')) return Response.json({ reservation_id: 'hold', amount_usd: JSON.parse(String(init.body)).amount_usd });
+    return new Response(null, { status: 204 });
+  }));
+  const upstream = vi.spyOn(providers, 'providerModel').mockImplementation(() => ({
+    specificationVersion: 'v4', provider: 'fixture', modelId: profile.model, supportedUrls: {},
+    async doGenerate() { throw new Error('Unexpected generate'); },
+    async doStream() {
+      return { stream: new ReadableStream({ start(controller) {
+        controller.enqueue({ type: 'text-delta', id: 't', delta: `The token is ${retired}.` });
+        controller.enqueue({ type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' },
+          usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, reasoning: 0, text: 5 } } });
+        controller.close();
+      } }) };
+    } }));
+  try {
+    const output = await new Response((await route.handle({ params: {}, caller: 'worker', runnerId: 'runner', body: {
+      capability: 'cap', profile: 'default', request: { prompt: [{ role: 'system', content: 'fixture prompt' }], maxOutputTokens: 100 },
+    } })).body as ReadableStream).text();
+    expect(output).toContain('secret_in_model_output');
+    expect(output).not.toContain(retired);
+  } finally {
+    upstream.mockRestore();
+    vi.unstubAllGlobals();
+    store.clear();
+  }
+});
+
+it('treats a claim\'s first streamed call as a cold cache and the next one, soon after, as warm', async () => {
+  const { modelRoute } = await import('../src/model/routes.ts');
+  const { MaterialStore } = await import('../src/material.ts');
+  const { loadRedaction } = await import('@runbook/runner-shared/redact');
+  const providers = await import('../src/model/providers.ts');
+  const now = Date.now();
+  const claims = { kind: 'capability', sub: 'step', claim_id: 'claim', generation: 1, runner_id: 'runner',
+    exp: Math.floor(now / 1000) + 60, model_profile: 'default' } as Awaited<ReturnType<Parameters<typeof modelRoute>[1]['verifyCapability']>>;
+  const cachedProfile = { ...profile, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 12.5 };
+  const store = new MaterialStore();
+  store.put({ claim_id: claims.claim_id, generation: claims.generation, runner_id: claims.runner_id,
+    release_id: 'model', step_run_id: claims.sub, credential_id: profile.credentialId, delivery: 'model' as const,
+    binding: { endpoint: profile.endpoint, provider: profile.provider },
+    material: { fields: { api_key: secret } }, expires_at: new Date(now + 60_000).toISOString() });
+  const route = modelRoute({ role: 'gateway', listen: { host: '', port: 0 }, urls: { api: 'http://fixture' },
+    inboundTokens: {}, outboundTokens: {} }, { verifyCapability: async () => claims }, store, await loadRedaction(), true);
+  const minimums: number[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/model/profile')) return Response.json(cachedProfile);
+    if (url.endsWith('/ledger/reserve')) {
+      const body = JSON.parse(String(init.body));
+      minimums.push(body.minimum_usd);
+      return Response.json({ reservation_id: 'hold', amount_usd: body.amount_usd });
+    }
+    return new Response(null, { status: 204 });
+  }));
+  const upstream = vi.spyOn(providers, 'providerModel').mockImplementation((_profile, _fields, _wrap, dispatched) => ({
+    specificationVersion: 'v4', provider: 'fixture', modelId: profile.model, supportedUrls: {},
+    async doGenerate() { throw new Error('Unexpected generate'); },
+    async doStream() {
+      dispatched?.();
+      return { stream: new ReadableStream({ start(controller) {
+        controller.enqueue({ type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' },
+          usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, reasoning: 0, text: 5 } } });
+        controller.close();
+      } }) };
+    } }));
+  const cache = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+  const call = () => route.handle({ params: {}, caller: 'worker', runnerId: 'runner', body: {
+    capability: 'cap', profile: 'default', request: { maxOutputTokens: 100, prompt: [
+      { role: 'system', content: 's'.repeat(30_000), providerOptions: cache },
+      { role: 'user', content: [{ type: 'text', text: 'u'.repeat(3_000) }], providerOptions: cache },
+    ] } } }).then(async (reply) => new Response(reply.body as ReadableStream).text());
+  try {
+    await call();
+    await call();
+    expect(minimums).toHaveLength(2);
+    expect(minimums[1]).toBeLessThan(minimums[0]! / 2);
+  } finally {
+    upstream.mockRestore();
+    vi.unstubAllGlobals();
+    store.clear();
+  }
+});
+
 it('reserves the maximum input rate and settles Anthropic cache writes', async () => {
   const { deps } = setup();
   const pricedProfile = { ...profile, cacheWriteUsdPerMillion: 25, cacheReadUsdPerMillion: 1 };
@@ -186,7 +300,8 @@ it('reserves the maximum input rate and settles Anthropic cache writes', async (
   const invoke = async () => ({ text: 'answer', inputTokens: 100, outputTokens: 2, cacheWriteTokens: 60, cacheReadTokens: 20 });
   await generateModel({ ...deps, invoke }, input);
   expect(deps.reserve.mock.calls[0]).toEqual([{
-    capability: 'capability', kind: 'model', amount_usd: ((1024 + 11) * 25 + 5 * 20) / 1_000_000,
+    // 'test prompt' is 11 ASCII characters: 4 tokens at 3 characters a token.
+    capability: 'capability', kind: 'model', amount_usd: ((1024 + 4) * 25 + 5 * 20) / 1_000_000,
   }]);
   expect(deps.settle).toHaveBeenCalledWith({
     reservation_id: 'reservation', actual_usd: (20 * 10 + 60 * 25 + 20 * 1 + 2 * 20) / 1_000_000,

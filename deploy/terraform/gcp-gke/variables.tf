@@ -122,7 +122,7 @@ variable "sql_maintenance_window_update_track" {
 
 variable "image" {
   type        = string
-  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.3.2)."
+  description = "Container image to deploy, pinned to an X.Y.Z tag and optionally its digest (e.g. ghcr.io/angler-ai/runbook:0.4.0)."
 
   validation {
     condition     = can(regex("(:(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$", var.image))
@@ -602,6 +602,16 @@ variable "runner_worker_capacity" {
   validation {
     condition     = floor(var.runner_worker_capacity) == var.runner_worker_capacity && var.runner_worker_capacity >= 1 && var.runner_worker_capacity <= var.runner_max_sandbox_pods
     error_message = "Set an integer capacity from 1 to runner_max_sandbox_pods."
+  }
+}
+
+variable "runner_drain_grace_seconds" {
+  type        = number
+  default     = 60
+  description = "On a rollout or eviction, how long the runner worker, sandbox controller and gateway let running steps finish before releasing them to run again (0 to 3600). Their pods get this plus 90 seconds as terminationGracePeriodSeconds. With Recreate, new steps start only after the old pods stop, and a ready function step must start within 5 minutes of becoming ready (plus its timeout), so keep this plus 90 well under 300."
+  validation {
+    condition     = floor(var.runner_drain_grace_seconds) == var.runner_drain_grace_seconds && var.runner_drain_grace_seconds >= 0 && var.runner_drain_grace_seconds <= 3600
+    error_message = "Set a whole number of seconds from 0 to 3600."
   }
 }
 

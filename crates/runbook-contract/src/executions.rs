@@ -78,11 +78,32 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         if route.path == runbook_model::TRIGGER_PATH {
             op["summary"] = json!("Call a webhook trigger");
             op["description"] = json!(
-                "LANG9b: starts a run of the runbook's latest published version from this webhook trigger (`spec.triggers.webhook`). The body is the caller's own JSON payload: fields the trigger's `payload` schema doesn't declare are ignored, the rest are checked (422 trigger.invalid_payload names each field), `when` decides whether to start (200, started false, reason when), and `inputs` maps the payload to the runbook's inputs. The run records webhook:<id> as who started it. A call whose `dedupe` value (else Idempotency-Key, else none) matches an earlier call returns that run (200, duplicate true). Needs executions:start on the project, as a token in Authorization or, for senders that can't set headers, in ?token= (use a service token limited to this project). Unknown runbook or trigger is 404."
+                "LANG9b: starts a run of the runbook's latest published version from this webhook trigger (`spec.triggers.webhook`). The body is the caller's own JSON payload: fields the trigger's `payload` schema doesn't declare are ignored, the rest are checked (422 trigger.invalid_payload names each field), `when` decides whether to start (200, started false, reason when), and `inputs` maps the payload to the runbook's inputs. The run records webhook:<id> as who started it. A call whose `dedupe` value (else, for a token call, its Idempotency-Key) matches an earlier call returns that run (200, duplicate true). Authenticate in one of three ways. (1) Signed: Runbook-Timestamp (unix seconds) and Runbook-Signature: v1=<hex HMAC-SHA256 of \"{timestamp}.{raw body}\"> keyed by the trigger's whsec_ signing secret; address the project by ID; calls more than 300 seconds old are 401 trigger.signature_expired and a wrong signature is 401 trigger.invalid_signature; during a rotation the previous secret also verifies for 24 hours; without dedupe, the same timestamp and body start one run, and Idempotency-Key is ignored because the signature does not cover it. Until the signature verifies, an unknown project, runbook or trigger, or a trigger without a signing secret, answers exactly like a wrong signature (401 trigger.invalid_signature, or trigger.signature_expired for an old timestamp), so an unsigned caller cannot tell which IDs exist; once it verifies, an archived project or a trigger no longer in the latest published version is 404. (2) A token in Authorization with executions:start on the project, or one limited to this trigger alone. (3) ?token=, only when the project's trigger policy allows URL tokens (off for projects created from this release; 403 trigger.url_token_refused otherwise); each use is logged as a warning. For a token call, an unknown runbook or trigger is 404."
+            );
+            op["parameters"].as_array_mut().unwrap().extend([
+                json!({"name":"Runbook-Timestamp","in":"header","required":false,"schema":{"type":"string"},"description":"Unix seconds the caller signed, for a signed call."}),
+                json!({"name":"Runbook-Signature","in":"header","required":false,"schema":{"type":"string"},"description":"v1=<hex>; comma-separated values are each tried."}),
+            ]);
+            op["responses"]["401"] = problem_response(
+                "No credential, an unknown token, or a signature that doesn't verify. A signed call to an unknown project, runbook or trigger is refused the same way.",
+                &[
+                    "auth.required",
+                    "auth.invalid_credential",
+                    "trigger.invalid_signature",
+                    "trigger.signature_expired",
+                ],
+            );
+            op["responses"]["403"] = problem_response(
+                "The token can't start this trigger, or the project refuses URL tokens.",
+                &[
+                    "auth.scope_missing",
+                    "auth.forbidden",
+                    "trigger.url_token_refused",
+                ],
             );
             op["responses"]["200"] = json!({"description":"Not started (when false) or a duplicate of an earlier call","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TriggerResponse"}}}});
             op["responses"]["404"] = problem_response(
-                "Unknown runbook, no published version, or unknown trigger.",
+                "Unknown runbook, no published version, or unknown trigger (a token call); an archived project or unpublished trigger (a signed call whose signature verifies).",
                 &["resource.not_found", "trigger.not_found"],
             );
             op["responses"]["422"] = problem_response(

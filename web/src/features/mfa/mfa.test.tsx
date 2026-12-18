@@ -692,7 +692,7 @@ describe('Step-up prompt for core API refusals', () => {
 
 describe('Settings › Organization › Security', () => {
   function renderTab(
-    policy = {
+    policy: Record<string, unknown> = {
       require_mfa: 'off',
       allow_passkeys: true,
       allow_authenticator: true,
@@ -745,6 +745,41 @@ describe('Settings › Organization › Security', () => {
     );
     expect(await screen.findByText('Security settings saved.')).toBeInTheDocument();
     await expectNoAxeViolations(container);
+  });
+
+  it('saves the Slack approval setting when the server offers it', async () => {
+    const { puts, container } = renderTab({
+      require_mfa: 'off',
+      allow_passkeys: true,
+      allow_authenticator: true,
+      fresh_minutes: 10,
+      slack_decisions: 'non_destructive',
+    });
+    const user = userEvent.setup();
+    const group = await screen.findByRole('group', { name: 'Deciding approvals in Slack' });
+    expect(
+      within(group).getByRole('radio', { name: 'Except destructive approvals' }),
+    ).toBeChecked();
+    await user.click(within(group).getByRole('radio', { name: 'Never' }));
+    await user.click(screen.getByRole('button', { name: 'Save security settings' }));
+    await waitFor(() =>
+      expect(puts).toEqual([
+        {
+          require_mfa: 'off',
+          allow_passkeys: true,
+          allow_authenticator: true,
+          fresh_minutes: 10,
+          slack_decisions: 'none',
+        },
+      ]),
+    );
+    await expectNoAxeViolations(container);
+  });
+
+  it('hides the Slack approval setting from servers that do not have it', async () => {
+    renderTab();
+    await screen.findByRole('radio', { name: 'Everyone' });
+    expect(screen.queryByRole('group', { name: 'Deciding approvals in Slack' })).toBeNull();
   });
 
   it('lists the members a policy would lock out and saves only after confirmation', async () => {

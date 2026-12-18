@@ -277,6 +277,10 @@ fn read_invocation(
                         "  connection_unavailable (vault release failed)",
                     Some("sandbox_unavailable") =>
                         "  sandbox_unavailable (sandbox controller failed)",
+                    Some("vault_unavailable") => "  vault_unavailable (vault did not answer)",
+                    Some("artifact_unavailable") =>
+                        "  artifact_unavailable (function source fetch failed)",
+                    Some("sandbox_lost") => "  sandbox_lost (sandbox stopped during the run)",
                     _ => "",
                 }
             )

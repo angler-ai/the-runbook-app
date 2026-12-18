@@ -1,9 +1,16 @@
 import { CalendarClock, Check, ChevronRight, Copy, Webhook } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/primitives/button';
 import { MonoRef } from '../../ui/status/MonoRef';
 import { describeCron } from './schedule';
 import { webhookTriggerUrl, type RunbookTriggersView, type WebhookTriggerView } from './triggers';
+import {
+  ManagedTriggerSecurity,
+  TriggerPolicyControl,
+  TriggerSigningControl,
+  type TriggerPolicyView,
+  type TriggerSigningView,
+} from './TriggerSecurity';
 
 export interface TriggersPanelProps {
   triggers: RunbookTriggersView;
@@ -12,9 +19,23 @@ export interface TriggersPanelProps {
   publishedVersion: number | null;
   /** Defaults to the page origin; component tests pass a fixed origin. */
   origin?: string;
+  /**
+   * For someone who may manage webhooks (project admin with
+   * `webhooks:manage`): the IDs to manage signing secrets and the URL token
+   * policy with. Signed calls must name the project by ID.
+   */
+  manage?: { projectId: string; runbookId: string };
 }
 
-function WebhookTriggerRow({ trigger, url }: { trigger: WebhookTriggerView; url: string }) {
+function WebhookTriggerRow({
+  trigger,
+  url,
+  children,
+}: {
+  trigger: WebhookTriggerView;
+  url: string;
+  children?: ReactNode;
+}) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
 
@@ -67,6 +88,7 @@ function WebhookTriggerRow({ trigger, url }: { trigger: WebhookTriggerView; url:
       {trigger.inputNames.length > 0 ? (
         <p className="text-xs text-fg-muted">Maps inputs: {trigger.inputNames.join(', ')}</p>
       ) : null}
+      {children}
     </li>
   );
 }
@@ -77,8 +99,11 @@ export function TriggersPanel({
   runbookSlug,
   publishedVersion,
   origin = window.location.origin,
+  manage,
 }: TriggersPanelProps) {
   const headingId = useId();
+  // Only a published version's triggers have signing secrets.
+  const managed = publishedVersion != null ? manage : undefined;
   if (triggers.schedule.length === 0 && triggers.webhook.length === 0) return null;
 
   const parts = [
@@ -90,6 +115,49 @@ export function TriggersPanel({
       : null,
   ].filter(Boolean);
   const names = [...triggers.schedule, ...triggers.webhook].map((t) => t.id).join(', ');
+
+  const webhookList = (
+    signing?: Map<string, TriggerSigningView | null>,
+    policy?: TriggerPolicyView,
+  ) => (
+    <>
+      <ul className="divide-y divide-border">
+        {triggers.webhook.map((trigger) => (
+          <WebhookTriggerRow
+            key={trigger.id}
+            trigger={trigger}
+            url={webhookTriggerUrl({
+              origin,
+              project: managed?.projectId ?? projectRef,
+              runbook: runbookSlug,
+              trigger: trigger.id,
+            })}
+          >
+            {managed && signing?.has(trigger.id) ? (
+              <TriggerSigningControl
+                project={managed.projectId}
+                runbook={managed.runbookId}
+                trigger={trigger.id}
+                signing={signing.get(trigger.id) ?? null}
+              />
+            ) : null}
+          </WebhookTriggerRow>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs leading-relaxed text-fg-muted">
+        Sign each call with the trigger&apos;s signing secret (<code>Runbook-Timestamp</code> and{' '}
+        <code>Runbook-Signature: v1=&lt;HMAC-SHA256 of timestamp.body&gt;</code>, with the project
+        ID in the URL), or send a project service token with <code>executions:start</code> as{' '}
+        <code>Authorization: Bearer &lt;token&gt;</code>. A token in the URL (<code>?token=</code>)
+        works only where the project allows it.
+      </p>
+      {managed && policy ? (
+        <div className="mt-3">
+          <TriggerPolicyControl project={managed.projectId} policy={policy} />
+        </div>
+      ) : null}
+    </>
+  );
 
   // A one-line summary that opens to the details: open, it pushed the graph
   // below the fold.
@@ -167,25 +235,13 @@ export function TriggersPanel({
               <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">
                 Webhooks
               </h3>
-              <ul className="divide-y divide-border">
-                {triggers.webhook.map((trigger) => (
-                  <WebhookTriggerRow
-                    key={trigger.id}
-                    trigger={trigger}
-                    url={webhookTriggerUrl({
-                      origin,
-                      project: projectRef,
-                      runbook: runbookSlug,
-                      trigger: trigger.id,
-                    })}
-                  />
-                ))}
-              </ul>
-              <p className="mt-3 text-xs leading-relaxed text-fg-muted">
-                Send a project service token with <code>executions:start</code> as{' '}
-                <code>Authorization: Bearer &lt;token&gt;</code>. Senders that cannot set headers
-                may append <code>?token=&lt;token&gt;</code> to the URL.
-              </p>
+              {managed ? (
+                <ManagedTriggerSecurity manage={managed}>
+                  {(signing, policy) => webhookList(signing, policy)}
+                </ManagedTriggerSecurity>
+              ) : (
+                webhookList()
+              )}
             </div>
           ) : null}
         </div>

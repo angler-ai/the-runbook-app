@@ -686,7 +686,32 @@ pub(crate) fn validate_ir(mut ir: NormalizedRunbook) -> Result<NormalizedRunbook
     spec.insert("inputs".into(), project_source(&ir.inputs)?);
     spec.insert("fields".into(), project_source(&ir.fields)?);
     spec.insert("vars".into(), data(&ir.variables));
-    spec.insert("outputs".into(), data(&ir.outputs));
+    if !ir
+        .optional_outputs
+        .iter()
+        .all(|name| ir.outputs.contains_key(name))
+    {
+        return Err(invalid("spec.invalid_ir"));
+    }
+    // Optional outputs, and values that would read as a declaration, are
+    // written in the declaration form so they normalize back unchanged.
+    let outputs = ir
+        .outputs
+        .iter()
+        .map(|(name, value)| {
+            let optional = ir.optional_outputs.contains(name);
+            let value = if optional || crate::normalize::output_declaration(value).is_some() {
+                let mut declared = object();
+                declared.insert("value".into(), value.clone());
+                declared.insert("required".into(), Value::Bool(!optional));
+                Value::Object(declared)
+            } else {
+                value.clone()
+            };
+            (name.clone(), value)
+        })
+        .collect();
+    spec.insert("outputs".into(), Value::Object(outputs));
     spec.insert(
         "skills".into(),
         Value::Object(

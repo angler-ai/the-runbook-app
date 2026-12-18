@@ -64,7 +64,21 @@ pub struct RunnerStepState {
     pub released_never_reported: bool,
     /// R0-6: what the step's reports said it cost, summed over attempts.
     pub cost: Option<RecordedCost>,
+    /// Runner cost corrections (B8): each claim's dollars as the highest
+    /// version recorded (0: its report), so a correction replaces them.
+    pub claim_costs: std::collections::BTreeMap<runbook_model::ClaimId, ClaimCost>,
 }
+
+/// One claim's model-plus-compute dollars and the version they come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClaimCost {
+    pub version: u32,
+    pub micro_usd: u64,
+}
+
+/// The most a cost may say, in micro-dollars: a trillion dollars, the
+/// bound [`RecordedCost::from_cost`] holds reports to.
+pub const MAX_COST_MICRO_USD: u64 = 1_000_000_000_000_000_000;
 
 /// R0-6: a cost as the record keeps it: dollar amounts in whole
 /// micro-dollars (exact sums, and integers survive the stored event's
@@ -257,14 +271,82 @@ pub(crate) fn cost_reported(
     next: &mut ExecutionState,
     state: &ExecutionState,
     step_run_id: &StepRunId,
+    claim_id: Option<&runbook_model::ClaimId>,
     cost: &RecordedCost,
 ) -> Result<(), EngineError> {
     let i = index(state, step_run_id)?;
-    next.steps[i]
-        .runner
-        .cost
-        .get_or_insert_with(Default::default)
-        .add(cost);
+    let runner = &mut next.steps[i].runner;
+    let mut cost = *cost;
+    if let Some(claim) = claim_id {
+        if runner.claim_costs.get(claim).is_some_and(|c| c.version > 0) {
+            // A correction arrived first and already set the claim's
+            // dollars: the report adds its tokens only.
+            cost.model_micro_usd = 0;
+            cost.compute_micro_usd = 0;
+        } else {
+            runner.claim_costs.insert(
+                claim.clone(),
+                ClaimCost {
+                    version: 0,
+                    micro_usd: cost.model_micro_usd.saturating_add(cost.compute_micro_usd),
+                },
+            );
+        }
+    }
+    runner.cost.get_or_insert_with(Default::default).add(&cost);
+    Ok(())
+}
+
+/// Runner cost corrections (B8): replace a claim's dollars with the
+/// corrected total of a later version. The difference moves the step's
+/// model cost (a decrease larger than it takes the rest from compute), so
+/// the step's total is the sum of its claims' latest totals.
+pub(crate) fn cost_adjusted(
+    next: &mut ExecutionState,
+    state: &ExecutionState,
+    step_run_id: &StepRunId,
+    claim_id: &runbook_model::ClaimId,
+    reservation_id: &str,
+    version: u32,
+    total_micro_usd: u64,
+) -> Result<(), EngineError> {
+    if state.engine_version < crate::COST_ADJUSTMENTS {
+        return Err(EngineError::new("cost.adjustment_unsupported"));
+    }
+    if version == 0
+        || total_micro_usd > MAX_COST_MICRO_USD
+        || reservation_id.is_empty()
+        || reservation_id.len() > 128
+        || reservation_id.chars().any(char::is_control)
+    {
+        return Err(EngineError::new("cost.invalid_adjustment"));
+    }
+    let i = index(state, step_run_id)?;
+    let runner = &mut next.steps[i].runner;
+    let previous = runner.claim_costs.get(claim_id).copied();
+    if previous.is_some_and(|p| p.version >= version) {
+        return Err(EngineError::new("cost.version_stale"));
+    }
+    let before = previous.map_or(0, |p| p.micro_usd);
+    let cost = runner.cost.get_or_insert_with(Default::default);
+    if total_micro_usd >= before {
+        cost.model_micro_usd = cost
+            .model_micro_usd
+            .saturating_add(total_micro_usd - before);
+    } else {
+        let mut less = before - total_micro_usd;
+        let from_model = less.min(cost.model_micro_usd);
+        cost.model_micro_usd -= from_model;
+        less -= from_model;
+        cost.compute_micro_usd = cost.compute_micro_usd.saturating_sub(less);
+    }
+    runner.claim_costs.insert(
+        claim_id.clone(),
+        ClaimCost {
+            version,
+            micro_usd: total_micro_usd,
+        },
+    );
     Ok(())
 }
 

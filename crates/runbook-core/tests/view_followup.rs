@@ -52,6 +52,7 @@ fn escalate(step: &mut StepState) {
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
         overdue_steps: vec![],
+        attention_steps: vec![],
         url: String::new(),
         web_url: String::new(),
         schema_revision: NonZeroU32::MIN,
@@ -186,4 +187,44 @@ fn the_document_and_markdown_show_followup_facts() {
 #[test]
 fn data_is_an_object_smoke_check() {
     let _: Data = Data::new();
+}
+
+/// Stuck runs: a step that needs attention is listed on a running run's
+/// view, with why and since when; a finished run lists none.
+#[test]
+fn steps_needing_attention_are_listed_while_the_run_is_open() {
+    let mut state = state();
+    state.status = runbook_model::ExecutionStatus::Running;
+    let work = state
+        .steps
+        .iter_mut()
+        .find(|s| s.step_id == "work")
+        .unwrap();
+    work.id = Some("sr_00000000000000000000000001".parse().unwrap());
+    work.status = StepStatus::Waiting;
+    work.attention = Some(runbook_engine::StepAttention {
+        reason: runbook_engine::AttentionReason::OutcomeUnknown,
+        since_ms: 5_000,
+    });
+    let mut view = header(&state);
+    runbook_core::execution_document::apply_amendment_facts(&state, &mut view);
+    assert_eq!(
+        view.attention_steps,
+        vec![runbook_model::AttentionStepView {
+            path: "work".into(),
+            title: "Work".into(),
+            reason: runbook_model::AttentionReasonView::OutcomeUnknown,
+            since_at_ms: 5_000,
+            step_run_id: "sr_00000000000000000000000001".parse().unwrap(),
+        }]
+    );
+    assert_eq!(
+        serde_json::to_value(&view.attention_steps).unwrap()[0]["reason"],
+        "outcome_unknown"
+    );
+
+    state.status = runbook_model::ExecutionStatus::Failed;
+    let mut view = header(&state);
+    runbook_core::execution_document::apply_amendment_facts(&state, &mut view);
+    assert!(view.attention_steps.is_empty());
 }

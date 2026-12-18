@@ -29,6 +29,7 @@ pub mod skill;
 pub mod sse;
 pub mod sync;
 pub mod tokens;
+pub mod triggers;
 pub mod validate;
 pub mod version;
 pub mod webhooks;

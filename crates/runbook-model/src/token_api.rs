@@ -56,6 +56,29 @@ pub struct CreateTokenRequest {
     /// another user (local bootstrap is not an API feature).
     #[serde(default)]
     pub user_id: Option<UserId>,
+    /// Service tokens only: the token may start only this
+    /// webhook trigger of the token's project, and nothing else. Its scopes
+    /// must be exactly `executions:start`, its role one that runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<TokenTriggerRequest>,
+}
+
+/// The trigger a service token is limited to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TokenTriggerRequest {
+    /// Runbook ID or slug, in the token's project, with a published version
+    /// that declares the trigger.
+    pub runbook: String,
+    /// The webhook trigger's `id`.
+    pub trigger: String,
+}
+
+/// The one trigger a service token may start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TokenTriggerView {
+    pub runbook_id: RunbookId,
+    pub trigger: String,
 }
 
 /// Token metadata. Never the secret or its hash.
@@ -86,6 +109,9 @@ pub struct TokenView {
     pub created_at_ms: Option<i64>,
     pub expires_at_ms: Option<i64>,
     pub last_used_at_ms: Option<i64>,
+    /// Service tokens limited to starting one webhook trigger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<TokenTriggerView>,
 }
 
 /// The one-time create response.

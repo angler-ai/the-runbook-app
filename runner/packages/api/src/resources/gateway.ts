@@ -9,6 +9,7 @@ import { MAX_TRANSCRIPT_BYTES, TRANSCRIPT_ROLES, type TranscriptRole, type Egres
 import { claudeSettings, type ClaudeEffort } from '@runbook/runner-shared/claude-settings';
 import { vertexBinding } from '@runbook/runner-shared/vertex-binding';
 import { modelCachePricing } from '@runbook/runner-shared/model-pricing';
+import { functionLimits } from '@runbook/runner-shared/contracts/function';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import { environmentCredentialId, isCredentialFile } from '@runbook/runner-shared/credential-source';
 import type { SandboxCredentialVariable, SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
@@ -105,7 +106,10 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
   for (const { id, name, label, fingerprint, binding } of rows) {
     if (seen.has(name)) { bindings.delete(name); continue; }
     seen.add(name);
-    const { routes } = parseRequestPolicy(binding.request_policy);
+    // A policy this release cannot read (one a newer runner wrote before a
+    // rollback) leaves only that connection unpublished, not the whole group.
+    let routes;
+    try { ({ routes } = parseRequestPolicy(binding.request_policy)); } catch { continue; }
     // Do not publish Secret Manager references or secret metadata.
     const { hosts, request_policy, type, mode, service_account, audience, scopes, header_name, header_format, auth_placement } = binding;
     bindings.set(name, {
@@ -344,13 +348,13 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     async handle({ body }) {
       const claims = await capabilityClaims(body);
       const context = gatewayClaim(claims);
-      const { rows: [policy] } = await pool.query<{ default_egress: NonNullable<AgentConfig['egress']> }>(
-        'SELECT default_egress FROM policy',
+      const { rows: [policy] } = await pool.query<{ default_egress: NonNullable<AgentConfig['egress']>; function_limits: unknown }>(
+        'SELECT default_egress, function_limits FROM policy',
       );
       if (!policy) denied();
       if (context.function) {
-        const { rows: [group] } = await pool.query<{ sandbox: { egress?: AgentConfig['egress'] } }>(
-          `SELECT sandbox FROM groups WHERE group_id = $1 AND kind = 'native' AND (all_projects OR projects ? $2)`,
+        const { rows: [group] } = await pool.query<{ sandbox: { egress?: AgentConfig['egress'] }; function_limits: unknown }>(
+          `SELECT sandbox, function_limits FROM groups WHERE group_id = $1 AND kind = 'native' AND (all_projects OR projects ? $2)`,
           [claims.group_id, claims.project_id]);
         if (!group) denied();
         const pins = Object.values(context.function.execution.connections);
@@ -376,6 +380,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         const rules = (items: AgentConfig['egress']) => Object.fromEntries(validateEgress(items)
           .filter(({ label }) => label === 'read' || label === 'write').map(({ host, label }) => [host, label])) as EgressPolicy['layers'][number];
         return { body: { destructive: claims.destructive && !context.readOnly, credentialLabels, bindingHashes,
+          functionLimits: functionLimits(policy.function_limits, group.function_limits),
           layers: [rules(policy.default_egress), group.sandbox.egress ? rules(group.sandbox.egress) : rules(policy.default_egress), declared] } satisfies EgressPolicy };
       }
       const { config } = await pinned(body);

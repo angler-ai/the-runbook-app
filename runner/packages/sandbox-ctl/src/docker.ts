@@ -313,6 +313,22 @@ export class DockerSandboxBackend {
     return output.finish(info.ExitCode);
   }
 
+  /** Sandbox IDs with any container, network or volume left in this ownership namespace. */
+  async inventory(): Promise<Set<string>> {
+    const filters = { label: [`${this.sandboxLabel}=1`] };
+    try {
+      const [containers, networks, volumes] = await Promise.all([
+        this.docker.listContainers({ all: true, filters }),
+        this.docker.listNetworks({ filters }),
+        this.docker.listVolumes({ filters }),
+      ]);
+      return new Set([...(volumes.Volumes ?? []).map(({ Name }) => Name.replace(/-source$/, '')), ...networks.map(({ Name }) => Name),
+        ...containers.flatMap(({ Names }) => Names.map((name) => name.replace(/^\//, '')))]);
+    } catch {
+      throw unavailable();
+    }
+  }
+
   async removeOrphans(): Promise<string[]> {
     const filters = { label: [`${this.sandboxLabel}=1`] };
     try {

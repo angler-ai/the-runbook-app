@@ -153,6 +153,87 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
     }
 }
 
+/// Webhook trigger settings, under `webhooks:manage` like
+/// subscriptions.
+pub(super) fn register_triggers(paths: &mut Map<String, Value>) {
+    for route in TRIGGER_SECURITY_ROUTES {
+        let method = route.method.to_ascii_lowercase();
+        let mut parameters: Vec<Value> = route
+            .path
+            .split('/')
+            .filter_map(|p| p.strip_prefix('{').and_then(|p| p.strip_suffix('}')))
+            .map(|name| json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}))
+            .collect();
+        if route.method == "POST" {
+            parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}));
+        }
+        let description = match (route.method, route.path) {
+            ("GET", TRIGGER_POLICY_PATH) => {
+                "Read the project's webhook trigger policy: whether trigger calls may carry a token in the URL (?token=), who last changed it, and when a URL token was last accepted."
+            }
+            ("PUT", TRIGGER_POLICY_PATH) => {
+                "Allow or refuse tokens in trigger URLs (?token=). A compatibility setting for senders that can't set headers or sign: off for projects created from this release, on for projects that existed before it. Prefer a signing secret or an Authorization header; a URL token ends up in proxy and server logs."
+            }
+            ("GET", _) => {
+                "List the webhook triggers of the runbook's latest published version, the path to call each (by ID, as signed calls need), and whether each has a signing secret. Views never include secret material."
+            }
+            ("POST", _) => {
+                "Issue a signing secret for the trigger (whsec_…), returned once. Issuing again rotates it: the previous secret also verifies for 24 hours. A replay of the same key answers 409 webhooks.secret_already_issued. Unknown trigger is 404 trigger.not_found."
+            }
+            _ => {
+                "Remove the trigger's signing secret. Signed calls to it then fail; token calls are unaffected."
+            }
+        };
+        let mut op = json!({
+            "operationId": format!("{}_{}", method, route.path.trim_start_matches('/').replace(['/', '{', '}', '-'], "_")),
+            "x-implementation": "implemented",
+            "x-required-scopes": ["webhooks:manage"],
+            "x-project-role": "admin",
+            "summary": description,
+            "description": format!("{description} Requires webhooks:manage and the project Manage role (human admin or a service principal of the project). Another organization's project is 404."),
+            "security": [{"bearerAuth": []}],
+            "parameters": parameters,
+            "responses": {}
+        });
+        op["responses"][route.status.to_string()] = match route.response {
+            Some(response) => {
+                json!({"description":"Typed response","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}})
+            }
+            None => json!({"description":"No content"}),
+        };
+        if let Some(request) = route.request {
+            op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});
+        }
+        let mut errors: Vec<(&str, Vec<&str>)> = vec![
+            ("401", vec!["auth.required", "auth.invalid_credential"]),
+            ("403", vec!["auth.scope_missing", "auth.forbidden"]),
+            ("404", vec!["resource.not_found", "trigger.not_found"]),
+            ("405", vec!["request.method_not_allowed"]),
+            (
+                "503",
+                vec!["storage.unavailable", "webhooks.not_configured"],
+            ),
+        ];
+        if route.method == "POST" {
+            errors.push(("428", vec!["request.idempotency_key_required"]));
+            errors.push((
+                "409",
+                vec![
+                    "request.idempotency_key_reused",
+                    "webhooks.secret_already_issued",
+                ],
+            ));
+        }
+        if route.request.is_some() {
+            errors.push(("422", vec!["request.invalid"]));
+        }
+        for (status, codes) in errors {
+            op["responses"][status] = problem_response("Stable problem details.", &codes);
+        }
+        paths.entry(route.path).or_insert_with(|| json!({}))[method.as_str()] = op;
+    }
+}
+
 /// What receivers can rely on (PRD section 9).
 pub(super) fn delivery_contract() -> Value {
     json!({
@@ -181,6 +262,7 @@ fn catalog() -> Value {
         "step.completed",
         "step.reminder",
         "step.overdue",
+        "step.needs_attention",
         "step.escalated",
         "execution.queued",
         "execution.started",

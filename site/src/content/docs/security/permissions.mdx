@@ -88,7 +88,7 @@ runbook token revoke tok_…
 | A webhook launcher | A service token with `executions:read` and `executions:act` |
 | CI that publishes runbooks | A service token, role `editor`, with `runbooks:read` and `runbooks:publish` |
 | CI that mirrors runbooks to Git | A Git sync token covering the mirrored projects (`runbook sync pull` only) |
-| A webhook trigger sender | A token with `executions:start` in that project |
+| A webhook trigger sender | The trigger's signing secret, or a service token limited to that trigger (`--trigger`); see [Securing webhook triggers](/webhooks/triggers/) |
 
 <Aside type="caution" title="Never give an agent a person's token">
 With a person's token, an agent is that person: its writes are recorded as

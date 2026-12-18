@@ -649,6 +649,37 @@ describe.skipIf(!hasTestDatabase)('vault OAuth against the mock authorization se
       .rejects.toMatchObject({ code: 'credential.anthropic_vault_invalid' });
   });
 
+  it('lets the admin of a project-scoped credential\'s project revoke it, disconnecting first; org-scoped stays org-admin only', async () => {
+    const connected = async (code: string) => {
+      const { id, callback } = await prepare(code);
+      expect((await callbackAndConfirm(id, callback)).status).toBe(200);
+      return id;
+    };
+    const revoke = (id: string, claims: Partial<UserAssertionClaims>) =>
+      vault.call('POST', '/internal/revoke', { credential_id: id, destroy: false }, TOKENS.api, claims);
+    const status = async (id: string) => (await vault.vault.secrets.credential(id)).status;
+    const projectAdmin = { org_role: 'member', project_roles: { pr_ops: 'admin' }, session_hash: hash('fixture-session') } as const;
+
+    const owned = await connected('fixture-project-scoped-revoke');
+    await vault.db.admin().query(`UPDATE credentials SET scope = 'project', project_id = 'pr_ops' WHERE id = $1`, [owned]);
+    // Another project's admin is refused before the provider grant is touched.
+    expect((await revoke(owned, { ...projectAdmin, project_roles: { pr_other: 'admin' } })).status).toBe(403);
+    expect(revokedTokens.has('synthetic-refresh-fixture-project-scoped-revoke')).toBe(false);
+    expect(await status(owned)).toBe('active');
+    expect((await revoke(owned, projectAdmin)).status).toBe(204);
+    expect(revokedTokens.has('synthetic-refresh-fixture-project-scoped-revoke')).toBe(true);
+    expect(await status(owned)).toBe('revoked');
+
+    // An org-scoped credential shared with the project still needs an org owner or admin.
+    const shared = await connected('fixture-org-scoped-revoke');
+    await vault.db.admin().query(`UPDATE credentials SET sharing = '{"projects":["pr_ops"]}' WHERE id = $1`, [shared]);
+    expect((await revoke(shared, projectAdmin)).status).toBe(403);
+    expect(revokedTokens.has('synthetic-refresh-fixture-org-scoped-revoke')).toBe(false);
+    expect(await status(shared)).toBe('active');
+    expect((await revoke(shared, {})).status).toBe(204);
+    expect(await status(shared)).toBe('revoked');
+  });
+
   it('holds new grants until the initiating administrator confirms the provider account', async () => {
     const { id, callback, binding_hash } = await prepare('fixture-confirm-provider-account');
     const result = await call(id, 'callback', callback);

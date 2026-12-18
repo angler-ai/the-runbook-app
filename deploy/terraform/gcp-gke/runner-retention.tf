@@ -18,6 +18,16 @@ variable "runner_retention_archive_days" {
   }
 }
 
+variable "runner_archive_noncurrent_version_days" {
+  type        = number
+  default     = 7
+  description = "Days a deleted or overwritten runner archive object stays recoverable before it is removed. Erased step detail is fully gone this many days after the archive window or a runner-api delete removes it."
+  validation {
+    condition     = floor(var.runner_archive_noncurrent_version_days) == var.runner_archive_noncurrent_version_days && var.runner_archive_noncurrent_version_days >= 1 && var.runner_archive_noncurrent_version_days <= 365
+    error_message = "runner_archive_noncurrent_version_days must be a whole number from 1 to 365."
+  }
+}
+
 resource "google_storage_bucket" "runner_archives" {
   count    = var.runner_enabled ? 1 : 0
   project  = var.project_id
@@ -28,8 +38,12 @@ resource "google_storage_bucket" "runner_archives" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
 
+  # Versioning keeps deleted or overwritten archive objects recoverable for
+  # runner_archive_noncurrent_version_days, then the noncurrent rule below
+  # removes them, so the archive window and runner-api deletes still erase
+  # step detail. A retention policy would block those deletes.
   versioning {
-    enabled = false
+    enabled = true
   }
 
   soft_delete_policy {
@@ -45,6 +59,15 @@ resource "google_storage_bucket" "runner_archives" {
       condition {
         age = lifecycle_rule.value
       }
+    }
+  }
+
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      days_since_noncurrent_time = var.runner_archive_noncurrent_version_days
     }
   }
 

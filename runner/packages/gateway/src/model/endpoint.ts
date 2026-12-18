@@ -1,6 +1,6 @@
 import { currentSpan, identifier } from '@runbook/runner-shared/telemetry';
 import { definitiveProviderRejection } from './stream-fetch.ts';
-import type { ReserveRequest, ReserveResponse, SettleRequest } from '@runbook/runner-shared/contracts/internal';
+import { budgetScope, type ReserveRefused, type ReserveRequest, type ReserveResponse, type SettleRequest } from '@runbook/runner-shared/contracts/internal';
 import { isVisibleAsciiToken } from '@runbook/runner-shared/credential-source';
 import type { VertexBinding } from '@runbook/runner-shared/vertex-binding';
 import { HttpError } from '@runbook/runner-shared/http';
@@ -28,7 +28,7 @@ interface ModelUsage {
 interface ModelDependencies {
   resolve(capability: string, profile: string): Promise<ModelProfile | undefined>;
   material(capability: string, credentialId: string): Promise<BoundMaterial | undefined> | BoundMaterial | undefined;
-  reserve(request: ReserveRequest): Promise<ReserveResponse | { level: string }>;
+  reserve(request: ReserveRequest): Promise<ReserveResponse | ReserveRefused>;
   invoke(profile: ModelProfile, request: ModelRequest, fields: Record<string, string>, dispatched: () => void, respond: (status: number) => void): Promise<ModelUsage>;
   settle(request: SettleRequest): Promise<void>;
   redact(value: string, values: string[]): string;
@@ -84,9 +84,7 @@ export async function generateModel(deps: ModelDependencies, input: {
 
   const reservation = await deps.reserve({ capability, amount_usd: amount, kind: 'model' });
   if ('level' in reservation) {
-    const level = /^(step|run|agent|project|group|org)([._:-](day|month))?$/.test(reservation.level)
-      ? reservation.level : 'unknown';
-    throw new HttpError(402, 'model.budget_reached', `budget reached: ${level}`);
+    throw new HttpError(402, 'model.budget_reached', `budget reached: ${budgetScope(reservation) ?? 'unknown'}`);
   }
 
   let result: ModelUsage;

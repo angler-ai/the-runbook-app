@@ -115,7 +115,14 @@ Both languages use JSON over stdin and stdout, with the same exit codes.
 - Exit `0` means success. Exit `75` with the failure envelope
   `{"error":{"code":"transient","message":"..."}}` asks for a retry, subject
   to your retry policy and the receipt check. Every other exit, schema
-  error, or limit breach fails the step.
+  error, or limit breach fails the step. Exit codes 124 to 128 are reserved
+  for the launcher: a function that exits with one of them itself (Git exits
+  128 on a fatal error) is reported as exit 1.
+- JSON integers keep every digit, including 64-bit values past 2^53, in
+  both directions.
+- An output that contains a value the runner redacts, such as a credential
+  released to the step, fails the step with `output_redacted` instead of
+  passing the redacted text on.
 
 This inline example clamps a count to zero or above:
 
@@ -204,34 +211,116 @@ Python imports `runbook_http`. The calls are synchronous:
 
 ```python
 response = runbook_http.request(connection, method, url, options)
+receipt = runbook_http.keyed_write(operation, connection, method, url, options)
 runbook_http.record_receipt(exchange_id, provider_ref)
 ```
 
 TypeScript imports from the trusted path. The calls return promises:
 
 ```typescript
-import { request, record_receipt } from "/runbook-trusted/function/runbook-http.mjs";
+import { request, keyedWrite, record_receipt } from "/runbook-trusted/function/runbook-http.mjs";
 
 const response = await request(connection, method, url, options);
+const receipt = await keyedWrite(operation, connection, method, url, options);
 await record_receipt(exchange_id, provider_ref);
 ```
 
 - `request(connection, method, url, options)` sends a bounded HTTPS request
   through a declared connection. Pass optional allowed headers and a body or
   `json`. It returns the status, safe headers, and bounded body. For an
-  admitted write it also returns an opaque `exchange_id`. It returns non-2xx
+  admitted write it also returns an opaque `exchange_id`, and `receipt` when
+  the route's request policy declares a receipt rule. It returns non-2xx
   responses for you to handle. It raises a typed error for a policy denial or
-  transport failure. It follows no redirects and retries nothing.
-- `record_receipt(exchange_id, provider_ref)` confirms a write after you
-  check the upstream response. Pass a provider reference of at most 512
-  bytes. Wait for confirmation before you return outputs.
+  transport failure. It follows no redirects and retries nothing. The error's
+  code is `policy_denied`, `limit_exceeded` or `transport`; its message says
+  which failure happened (for example a DNS failure, an unreachable host, an
+  upstream timeout or an oversized response). The reasons are listed under
+  [Sandbox egress](/runner/agents/#sandbox-egress).
+- `keyed_write` (`keyedWrite` in TypeScript) sends a keyed step's one write,
+  confirms its receipt, and returns it. On a retry after confirmation it
+  returns the recorded receipt without sending. See [Keyed writes with
+  `keyed_write`](#keyed-writes-with-keyed_write).
+- `record_receipt(exchange_id, provider_ref)` is the low-level confirmation
+  that `keyed_write` uses. Call it after you check the upstream response.
+  Pass a provider reference of at most 512 bytes. Wait for confirmation
+  before you return outputs. Repeating it with the same reference is safe.
+
+### Keyed writes with `keyed_write`
+
+A keyed step sends at most one write. Its code has to handle three cases:
+the first attempt sends and confirms; a retry after confirmation must not
+send again; and a write it cannot confirm must fail rather than guess.
+`keyed_write` does all three:
+
+1. With no `operation` (the step has no `idempotency_key`), it raises
+   `ReceiptError` before sending.
+2. When `operation` already carries a recorded `provider_ref`, it sends
+   nothing and returns that receipt with `replayed` set.
+3. Otherwise it sends the request and confirms the receipt. When the route's
+   [request policy](/runner/request-policy/#receipt-rules) declares a
+   receipt rule, the gateway reads the provider reference from the response
+   and records it itself. Without a rule, pass `provider_ref`: a function
+   that takes the 2xx response and returns the reference.
+
+It returns a receipt with `provider_ref`, `affected_rows` when the provider
+reports a count, `replayed`, and the `response`. It also writes one line to
+stderr, such as `runbook: receipt recorded for digest-write:
+my-project:US:job_1, 0 affected rows`, so the run log shows a write that
+confirmed but changed nothing. It raises `ReceiptError` when the response
+does not match the receipt rule, when the provider answers non-2xx without
+a rule, or when confirmation fails. After a send, that leaves the receipt
+**Outcome unknown** for an operator, as before. This includes a refusal
+such as HTTP 400 or 403: a status code alone does not prove the provider
+made no change, so the operator records **No effect verified** before the
+step can run again. The error's `response` holds the provider's reply.
+
+```python
+receipt = runbook_http.keyed_write(
+    request["operation"], "digest-write", "POST",
+    "https://bigquery.googleapis.com/bigquery/v2/projects/my-project/queries",
+    {"json": {"query_parameters": [{"name": "group_key", "type": "STRING", "value": key}]}},
+)
+if receipt.affected_rows == 0:
+    print("digest already resolved; nothing changed", file=sys.stderr)
+```
+
+A route without a receipt rule passes `provider_ref`:
+
+```python
+receipt = runbook_http.keyed_write(
+    request["operation"], "tickets", "POST", "https://tickets.example.com/v1/tickets",
+    {"json": {"title": title}},
+    provider_ref=lambda response: str(response.json()["id"]),
+)
+```
 
 ### Troubleshooting startup failures
 
+The runner retries a platform failure before your code starts, up to three
+tries within the step's deadline, without using the step's `retry` budget:
+a core, vault or sandbox controller outage, a network error or a 429. If the
+failure outlasts those tries, the step fails with a code that names what
+failed, and a one-sentence summary:
+
+- `artifact_unavailable`: the runner could not fetch the function's source
+  and inputs from the core.
+- `vault_unavailable`: the vault did not answer while releasing a
+  connection.
+- `sandbox_unavailable`: the sandbox controller could not start the sandbox.
+- `sandbox_lost`: the sandbox controller stopped answering while your code
+  ran, so it may have partly run. This one is not retried.
+
+None of these is `transient`, so `retry: {on: [transient]}` does not apply;
+`on_failure` does. Webhook invocations retry them. Only your own exit 75
+reports `transient`.
+
+If the runner loses a step's claim before it reports (a restarted worker, a
+lost sandbox, a missed lease), the step is offered again within the same
+attempt. After three claims in one attempt, the step fails at once with
+`function.claim_limit`.
+
 `connection_unavailable` means the vault refused to release a connection before
-the sandbox started. It is not retried. A vault outage or network error is
-reported as `transient` instead; webhook invocations retry it, while a run
-step fails and follows its `retry` policy like any other failure. Check the summary or redacted logs for the connection ID
+the sandbox started. It is not retried. Check the summary or redacted logs for the connection ID
 and vault code. For `secret.not_set`, set the credential. For `release.not_allowed`,
 check the vault's `credential.release_denied` audit event for the failed policy
 check. For Google identity, compare the service account, host and exact scope
@@ -307,12 +396,24 @@ full lifecycle.
 ```
 
 Automatic retries need an explicit `on: [transient]` and a nonzero retry
-budget. The first execution counts as an attempt. A broad inherited retry
-setting that would retry every failure is refused unless the step narrows
-it.
+budget. The first execution counts as an attempt, and each attempt gets the
+step's full `timeout` from when it becomes ready, after any backoff. A broad
+inherited retry setting that would retry every failure is refused unless the
+step narrows it.
 
-The TypeScript function checks the provider response, then records the
-receipt before it returns outputs:
+A function step's `timeout` is run time. It starts when the sandbox starts
+on a node, not when the step is claimed. Waiting for the sandbox (a cold
+node on GKE can take a few minutes) has its own limit of 5 minutes, and an
+attempt that waits longer fails with `sandbox.provision_timeout`. Each
+attempt's deadline is its `timeout` plus those 5 minutes, counted from when
+the attempt becomes ready, so you don't need to raise `timeout` to cover a
+slow start. The run's `execution.timeout` still caps every step. Runs that
+started on an earlier release keep a deadline of exactly `timeout`.
+
+The TypeScript function sends the reply with `keyedWrite`. The
+`incident-replies` connection uses the
+[`slack-post-message` preset](/runner/request-policy-presets/#slack-message),
+whose receipt rule records `channel:ts` only when Slack answers `ok: true`:
 
 ```typescript
 /* runbook-function:v1
@@ -325,24 +426,85 @@ outputs:
 connections: [digest-records, incident-replies]
 */
 import { readFileSync } from "node:fs";
-import { request, record_receipt } from "/runbook-trusted/function/runbook-http.mjs";
+import { keyedWrite } from "/runbook-trusted/function/runbook-http.mjs";
 
-const { inputs } = JSON.parse(readFileSync(0, "utf8")) as {
-  inputs: { request_id: string; digest_ref: string; summary: string };
-};
-const posted = await request("incident-replies", "POST",
+const { inputs, operation } = JSON.parse(readFileSync(0, "utf8"));
+const receipt = await keyedWrite(operation, "incident-replies", "POST",
   "https://slack.com/api/chat.postMessage",
-  { json: { channel: "incidents", text: inputs.summary } });
-const body = posted.json() as { ok: boolean; ts?: string; channel?: string };
-if (!body.ok || !body.ts || !posted.exchange_id) {
-  throw new Error("reply not confirmed");
-}
-await record_receipt(posted.exchange_id, `${body.channel}:${body.ts}`);
-console.log(JSON.stringify({ outputs: { message_ref: body.ts } }));
+  { json: { channel: "C0123ABCD", text: inputs.summary } });
+console.log(JSON.stringify({ outputs: { message_ref: receipt.provider_ref } }));
 ```
 
 If the response is lost after the send, the receipt stays outcome unknown
 until an operator resolves it. The step does not send again on its own.
+
+## Worked example: a Slack thread reply
+
+This is the thread-reply function of an alert investigator, written with
+`keyed_write`. The `slack-bot` connection binds the
+[`slack-thread-reply` preset](/runner/request-policy-presets/#slack-message)
+with `max_blocks: 4`, so the function builds its own blocks instead of
+filling fixed template slots, and the gateway records the receipt. The
+function keeps its own content checks, because a policy limits shape and
+size but not words.
+
+```python
+"""runbook-function:v1
+inputs:
+  ops_channel: { type: string, required: true }
+  ops_ts: { type: string, required: true }
+  summary: { type: text, required: true, max: 2500 }
+outputs:
+  message_ref: { type: string, required: true }
+connections: [slack-bot]
+"""
+
+import json
+import re
+import sys
+
+import runbook_http
+
+HEADERS = ("Summary", "What the data shows", "Likely cause", "Suggested next step")
+
+
+def blocks(summary):
+    if any(not re.search(rf"(?im)^\s*\*{header}\*(?=\s|:|$)", summary) for header in HEADERS):
+        raise ValueError("investigation summary is missing a required section")
+    if re.search(r"<[!@#]", summary):
+        raise ValueError("investigation summary contains a Slack mention")
+    return [
+        {"type": "section", "text": "<!channel> :mag: *Automated analysis* (Claude)"},
+        {"type": "divider", "text": ""},
+        {"type": "section", "text": summary},
+        {"type": "context", "text": ":robot_face: auto-generated first pass. Verify before acting."},
+    ]
+
+
+def main():
+    request = json.load(sys.stdin)
+    inputs = request["inputs"]
+    receipt = runbook_http.keyed_write(
+        request["operation"], "slack-bot", "POST", "https://slack.com/api/chat.postMessage",
+        {"json": {
+            "channel": inputs["ops_channel"],
+            "thread_ts": inputs["ops_ts"],
+            "text": "<!channel> Automated analysis of this alert",
+            "reply_broadcast": True,
+            "blocks": blocks(inputs["summary"].strip()),
+        }},
+    )
+    print(json.dumps({"outputs": {"message_ref": receipt.provider_ref}}))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Compared with a hand-written version, the function no longer branches on
+`operation["provider_ref"]`, checks `ok`, `channel` and `ts`, or calls
+`record_receipt`. A retry after confirmation returns the recorded reference
+without sending, and a reply Slack refused raises `ReceiptError`.
 
 ## Limits
 
@@ -355,12 +517,14 @@ These are hard ceilings. An operator can lower any value.
 | Aliases per runbook, functions per project | 32, 100 |
 | Stored library bodies per project | 100 MiB |
 | Attempt resources | 1 vCPU, 512 MiB, 32 processes, 32 MiB scratch |
-| Step time | 30 second default sandbox timeout, 5 minutes total with retries, 3 attempts max |
+| Step time | 30 second default timeout, 5 minutes at most, for each attempt, plus up to 5 minutes to start its sandbox; 3 attempts max |
 | Data | 64 KiB stdin, 64 KiB stdout, 32 KiB stored stderr |
-| Egress per attempt | 8 connections, 32 requests, 256 KiB per request, 1 MiB per response, 4 MiB total, 15 seconds per call |
+| Egress per attempt | 8 connections, 32 requests, 256 KiB per request, 1 MiB per response, 4 MiB total, 15 seconds per call (defaults; see below) |
 | Queued draft tests | 2 per project and 8 per organization |
 | Published run concurrency | Runner worker capacity, `runner_max_sandbox_pods` on GKE, and policy limits |
 | Daily compute quota | 1,000 starts and 5,000 allocated vCPU-seconds per project, shared by draft tests and published runs |
+
+A runner operator can change the daily compute quota and the egress request, response, total and per-call limits with `function_limits` in the runner policy or on a runner group. See [Function limits](/runner/limits/#function-limits).
 
 <Aside type="note" title="No runner yet">
 You can write, validate, and review function steps with no runner attached.
@@ -375,4 +539,5 @@ native runner. See [No-runner behavior](/operating/functions/#when-there-is-no-r
 - [Operation receipts](/operating/receipts/) covers keyed writes and operator
   recovery.
 - [Google identity](/runner/google-identity/) and [Request
-  policy](/runner/request-policy/) cover mediated HTTPS.
+  policy](/runner/request-policy/) cover mediated HTTPS, and [Request policy
+  presets](/runner/request-policy-presets/) cover common providers.

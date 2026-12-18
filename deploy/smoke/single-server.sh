@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 : "${RUNNER_TEMP:?Use a disposable CI runner}"
-: "${INSTALL_VERSION:=0.3.2}" "${UPDATE_VERSION:=0.3.3}"
+: "${INSTALL_VERSION:=0.4.0}" "${UPDATE_VERSION:=0.4.1}"
 [[ "$INSTALL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$UPDATE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 work=$(mktemp -d "$RUNNER_TEMP/single-server.XXXXXXXX")
 export SMOKE_PORT=${SMOKE_PORT:-8080}

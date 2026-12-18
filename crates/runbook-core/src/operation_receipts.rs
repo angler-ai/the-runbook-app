@@ -240,7 +240,7 @@ pub trait OperationReceiptStore {
         &self,
         request: &OperationReservation,
         batch: ExecutionCommit,
-        attempt_limit_reached: bool,
+        claim_limit_reached: bool,
     ) -> Result<ClaimReservation, StoreError>;
     async fn advance_operation(
         &self,

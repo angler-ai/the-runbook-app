@@ -204,6 +204,13 @@ impl Runtime {
             Command::MarkStepOverdue { step_id, due_at_ms } => {
                 E::StepOverdue { step_id, due_at_ms }
             }
+            Command::FlagUnclaimedStep {
+                step_run_id,
+                due_at_ms,
+            } => E::StepUnclaimed {
+                step_run_id,
+                due_at_ms,
+            },
             Command::RemindStep {
                 step_run_id,
                 due_at_ms,
@@ -295,6 +302,14 @@ impl Runtime {
                 E::LoopChecked { step_run_id, check }
             }
             Command::RecordFault { fault } => E::ExecutionFaulted { fault },
+            // Engine version 9: a pending node takes a step run ID, so the
+            // failure it records is routed like any step's.
+            Command::RecordExpressionFault { mut fault } => {
+                if fault.step_run_id.is_none() && !fault.step_id.is_empty() {
+                    fault.step_run_id = Some(self.run_id());
+                }
+                E::ExecutionFaulted { fault }
+            }
             Command::StartForeach { step_id, snapshot } => E::ForeachStarted {
                 step_id,
                 snapshot,

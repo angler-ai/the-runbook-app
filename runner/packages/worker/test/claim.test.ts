@@ -2,7 +2,7 @@ import { workerFailure } from '../src/main.ts';
 import { InternalError } from '../src/clients.ts';
 import { CoreError } from '@runbook/runner-shared/core-client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { admissionLoop } from '@runbook/runner-shared/agent/admission';
+import { admissionLoop, RunnerShutdown } from '@runbook/runner-shared/agent/admission';
 import { runClaim } from '@runbook/runner-shared/agent/claim';
 
 afterEach(() => {
@@ -54,6 +54,85 @@ it('coalesces wake requests during an admission outage and backs off with jitter
   } finally {
     await worker.close();
   }
+});
+
+it('drains on close: stops admitting and lets running work finish', async () => {
+  const admit = vi.fn(async () => ({ items: [{ step_run_id: 'step', slot_id: 'slot' }] }));
+  let finish!: () => void;
+  let signal!: AbortSignal;
+  const run = vi.fn((_item: unknown, shutdown: AbortSignal) => {
+    signal = shutdown;
+    return new Promise<boolean>((resolve) => { finish = () => resolve(true); });
+  });
+  const worker = admissionLoop(2, admit, run, () => undefined);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  admit.mockResolvedValue({ items: [] });
+  const closed = worker.close({ graceMs: 60_000 });
+  worker.wake();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(admit).toHaveBeenCalledTimes(1);
+  expect(signal.aborted).toBe(false);
+  expect(worker.running()).toBe(1);
+  finish();
+  await closed;
+  expect(signal.aborted).toBe(true);
+  expect(admit).toHaveBeenCalledTimes(1);
+});
+
+it('stops work that outlives the drain grace with a shutdown reason', async () => {
+  vi.useFakeTimers();
+  const admit = vi.fn(async () => ({ items: [{ step_run_id: 'step', slot_id: 'slot' }] }));
+  let signal!: AbortSignal;
+  const run = vi.fn((_item: unknown, shutdown: AbortSignal) => {
+    signal = shutdown;
+    return new Promise<boolean>((resolve) => shutdown.addEventListener('abort', () => resolve(false), { once: true }));
+  });
+  const expired = vi.fn();
+  const worker = admissionLoop(1, admit, run, () => undefined);
+  await vi.advanceTimersByTimeAsync(0);
+  const closed = worker.close({ graceMs: 5_000, onGraceExpired: expired });
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  await closed;
+  expect(expired).toHaveBeenCalledExactlyOnceWith(1);
+  expect(signal.reason).toBeInstanceOf(RunnerShutdown);
+  expect(signal.reason).toMatchObject({ code: 'runner.shutdown' });
+});
+
+it('hands back a slot admitted while the loop is stopping without starting it', async () => {
+  let answer!: (value: { items: { step_run_id: string; slot_id: string }[] }) => void;
+  const admit = vi.fn(() => new Promise<{ items: { step_run_id: string; slot_id: string }[] }>((resolve) => { answer = resolve; }));
+  const signals: AbortSignal[] = [];
+  const run = vi.fn(async (_item: unknown, shutdown: AbortSignal) => { signals.push(shutdown); return false; });
+  const worker = admissionLoop(1, admit, run, () => undefined);
+  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+  const closed = worker.close({ graceMs: 60_000 });
+  answer({ items: [{ step_run_id: 'late', slot_id: 'late-slot' }] });
+  await closed;
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(signals[0]!.aborted).toBe(true);
+});
+
+it('logs why a claim was handed back when the runner shuts down mid-step', async () => {
+  const f = fixture();
+  const logs = vi.fn(async (_step: string, _claim: unknown, lines: string[]) => { f.calls.push(`core.logs:${lines.join()}`); });
+  const shutdown = new AbortController();
+  const running = runClaim({ step_run_id: 'step', slot_id: 'slot' }, { ...f.deps, logs }, shutdown.signal);
+  await vi.waitFor(() => expect(f.calls).toContain('vault.capability'));
+  shutdown.abort(new RunnerShutdown());
+  await expect(running).resolves.toBe(false);
+  const logged = f.calls.findIndex((call) => call.startsWith('core.logs:runner.shutdown: '));
+  expect(logged).toBeGreaterThan(-1);
+  expect(f.calls.indexOf('core.release')).toBeGreaterThan(logged);
+  expect(f.calls.at(-1)).toBe('slot.release');
+});
+
+it('does not write a shutdown log when a claim ends for another reason', async () => {
+  const f = fixture(true);
+  const logs = vi.fn(async () => undefined);
+  await expect(runClaim({ step_run_id: 'step', slot_id: 'slot' }, { ...f.deps, logs }, new AbortController().signal)).resolves.toBe(false);
+  expect(logs).not.toHaveBeenCalled();
 });
 
 function fixture(refused = false) {

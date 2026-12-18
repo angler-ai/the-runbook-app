@@ -5,6 +5,7 @@ import type http from 'node:http';
 import type { RunnerProcess } from '@runbook/runner-shared/contracts/internal';
 import { createJsonServer, HttpError, type Route, type RouteContext } from '@runbook/runner-shared/http';
 import { VaultError } from './errors.ts';
+import { ReleaseDenied } from './policy.ts';
 import { approveCredentialProposal, canAdministerGoogle, credentialAdmin, writeCredentialMetadata } from './credential-metadata.ts';
 import { handleSeal } from './routes/seal.ts';
 import { anthropicEnvironmentKey } from './routes/anthropic-environment-key.ts';
@@ -282,6 +283,11 @@ export function createVaultServer(vault: Vault, options: VaultServerOptions): ht
     log: vault.log,
     maxBodyBytes: 512 * 1024,
     decisionSupport: true,
-    mapError: (e) => (e instanceof VaultError ? new HttpError(e.status, e.code, e.message) : undefined),
+    mapError: (e) => {
+      if (!(e instanceof VaultError)) return undefined;
+      // The response stays generic; the reason goes only to the log, once.
+      if (e instanceof ReleaseDenied && !e.logged) vault.log.warn('request denied', { code: e.code, reason: e.reason });
+      return new HttpError(e.status, e.code, e.message);
+    },
   });
 }

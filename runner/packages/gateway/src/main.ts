@@ -2,6 +2,7 @@ import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import { HttpError } from '@runbook/runner-shared/http';
 import { loadConfig } from '@runbook/runner-shared/config';
 import { createLogger } from '@runbook/runner-shared/log';
+import { DRAIN_TEARDOWN_MS, drainGraceMs, waitUntilIdle } from '@runbook/runner-shared/drain';
 import { loadRedaction } from '@runbook/runner-shared/redact';
 import { CapabilityVerifier } from './capability.ts';
 import { testConnectionRoute } from './egress/test-connection.ts';
@@ -18,6 +19,7 @@ export async function main(): Promise<void> {
   process.report.reportOnSignal = false;
   process.report.reportOnUncaughtException = false;
   const config = loadConfig('gateway');
+  const graceMs = drainGraceMs();
   const log = createLogger('gateway');
   const store = new MaterialStore();
   const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: (config.runners ?? []).map(({ id }) => id) });
@@ -48,7 +50,20 @@ export async function main(): Promise<void> {
     server.once('error', reject);
     server.listen(config.listen.port, config.listen.host, resolve);
   });
-  const shutdown = () => { sandboxes.close(); server.close(); };
+  // Drain: running steps keep their released material and sandbox listeners
+  // until their claims end, for up to the worker's grace plus its teardown.
+  let closing: Promise<void> | undefined;
+  const shutdown = () => {
+    closing ??= (async () => {
+      const idle = () => store.size === 0 && sandboxes.active() === 0;
+      if (!idle()) log.info('gateway draining', { releases: store.size, listeners: sandboxes.active(), grace_s: graceMs / 1000 });
+      if (!await waitUntilIdle(idle, graceMs + DRAIN_TEARDOWN_MS)) {
+        log.warn('gateway drain grace expired; closing listeners', { releases: store.size, listeners: sandboxes.active() });
+      }
+      sandboxes.close();
+      server.close();
+    })();
+  };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
 }

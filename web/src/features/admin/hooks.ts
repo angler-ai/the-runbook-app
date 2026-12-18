@@ -391,6 +391,8 @@ export interface CreateServiceTokenInput {
   role: ProjectRole;
   scopes: string[];
   expires_at_ms: number | null;
+  /** Limit the token to starting this one webhook trigger. */
+  trigger?: { runbook: string; trigger: string };
 }
 
 export function useCreateServiceToken() {
@@ -413,6 +415,7 @@ export function useCreateServiceToken() {
           expires_at_ms: input.expires_at_ms,
           actor_kind: null,
           user_id: null,
+          ...(input.trigger ? { trigger: input.trigger } : {}),
         },
       });
       return data as TokenSecretView;

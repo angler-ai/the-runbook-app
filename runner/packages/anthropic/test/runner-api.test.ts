@@ -104,3 +104,18 @@ it('claim_environment_maps_409_to_null', async () => {
       body: undefined },
   ]);
 });
+
+it('names the cap period of a ledger refusal, so a session stops with limit:<level>:<period>', async () => {
+  const replies = [
+    Response.json({ level: 'environment', period: 'day' }, { status: 402 }),
+    Response.json({ level: 'step', period: 'step' }, { status: 402 }),
+    Response.json({ level: 'not-a-level', period: 'day' }, { status: 402 }),
+  ];
+  const fetcher = (async () => replies.shift()!) as unknown as typeof fetch;
+  const config = { coreUrl: 'https://core.invalid', coreToken: 'core-token', runnerId: 'rn_anthropic',
+    urls: { api: 'http://api.invalid' }, outboundTokens: { api: 'api-token' } } as unknown as Config;
+  const { request } = workerClients(config, fetcher);
+  for (const level of ['environment:day', 'step', 'not-a-level']) {
+    await expect(request('api', '/internal/ledger/reserve', { body: {} })).rejects.toMatchObject({ status: 402, level });
+  }
+});

@@ -5,9 +5,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { releasedForms } from '@runbook/runner-shared/redact';
 import { createLogger } from '@runbook/runner-shared/log';
 import { HttpError } from '@runbook/runner-shared/http';
-import type { ReserveRequest, ReserveResponse, SettleRequest } from '@runbook/runner-shared/contracts/internal';
+import { budgetScope, type ReserveRefused, type ReserveRequest, type ReserveResponse, type SettleRequest } from '@runbook/runner-shared/contracts/internal';
 import type { ModelProfile } from './endpoint.ts';
-import { priceMultiplier, type ModelPricing } from './pricing.ts';
+import { ASCII_CHARS_PER_TOKEN, estimateTokens, priceMultiplier, type ModelPricing } from './pricing.ts';
+import { TURN_BYTES } from '@runbook/runner-shared/agent/native-results';
 
 export type StreamInput = {
   capability: string;
@@ -104,6 +105,42 @@ export function usageCost(price: ModelPricing, usage: LanguageModelV4Usage) {
     (usage.outputTokens.total ?? 0) * price.outputUsdPerMillion / 1_000_000);
 }
 
+/**
+ * What to charge for a call once its stream ends. A finished call is final
+ * only when the provider reported both input and output; a report missing
+ * either side is charged provisionally, with the missing side filled in
+ * conservatively. A call cut off after dispatch is charged at its
+ * measured usage, the input the provider reported plus the output the
+ * gateway received, provisionally until the ledger finalizes it; only when
+ * the provider reported nothing is the whole hold charged.
+ */
+export function callSettlement(call: {
+  dispatched: boolean; finished: boolean; usage?: LanguageModelV4Usage; receivedOutputTokens: number;
+  price?: ModelPricing; reservedUsd: number; worstInputUsd: number; outputCapTokens: number;
+}): { actualUsd: number; pending: boolean; usage?: LanguageModelV4Usage } {
+  const { usage, price, reservedUsd } = call;
+  const measure = (value: LanguageModelV4Usage) => price ? usageCost(price, value) : 0;
+  if (!call.dispatched) return { actualUsd: usage ? measure(usage) : 0, pending: false, usage };
+  if (!price) return { actualUsd: reservedUsd, pending: true, usage };
+  const inputKnown = usage !== undefined && (usage.inputTokens.total !== undefined || usage.inputTokens.noCache !== undefined);
+  const outputKnown = usage?.outputTokens.total !== undefined;
+  if (call.finished) {
+    if (inputKnown && outputKnown) return { actualUsd: measure(usage), pending: false, usage };
+    if (!inputKnown && !outputKnown) return { actualUsd: reservedUsd, pending: true, usage };
+    const known = measure(usage!);
+    const filled = inputKnown
+      ? measure({ ...usage!, outputTokens: { ...usage!.outputTokens, total: call.outputCapTokens } })
+      : known + call.worstInputUsd;
+    return { actualUsd: Math.max(known, Math.min(reservedUsd, filled)), pending: true, usage };
+  }
+  if (!inputKnown) {
+    return { actualUsd: Math.max(reservedUsd, usage ? measure(usage) : 0), pending: true, usage };
+  }
+  const received = { ...usage, outputTokens: { ...usage.outputTokens,
+    total: Math.max(usage.outputTokens.total ?? 0, call.receivedOutputTokens) } };
+  return { actualUsd: measure(received), pending: true, usage: received };
+}
+
 function mergeUsage(previous: LanguageModelV4Usage | undefined, current: LanguageModelV4Usage): LanguageModelV4Usage {
   if (!previous) return current;
   const input = current.inputTokens;
@@ -124,20 +161,95 @@ function mergeUsage(previous: LanguageModelV4Usage | undefined, current: Languag
   };
 }
 
-function reservationPrice(price: ModelProfile, call: StreamInput['request'], extraTokens = 0) {
-  const tokens = Buffer.byteLength(JSON.stringify(call)) + 64 + extraTokens;
+type Call = StreamInput['request'];
+
+function cacheBreak(options: unknown): boolean {
+  const anthropic = (options as { anthropic?: { cacheControl?: unknown } } | undefined)?.anthropic;
+  return Boolean(anthropic && typeof anthropic === 'object' && anthropic.cacheControl);
+}
+
+/**
+ * Estimated prompt tokens and the end positions of its cache breakpoints, in
+ * the provider's prefix order: tool definitions, then the prompt.
+ */
+export function promptLayout(call: Call): { tokens: number; breaks: number[] } {
+  let position = 0;
+  const breaks: number[] = [];
+  const add = (value: unknown, marked: boolean) => {
+    position += estimateTokens(JSON.stringify(value) ?? '');
+    if (marked) breaks.push(position);
+  };
+  for (const tool of call.tools ?? []) add(tool, tool.type === 'function' && cacheBreak(tool.providerOptions));
+  for (const message of call.prompt) {
+    if (typeof message.content === 'string') {
+      add(message, cacheBreak(message.providerOptions));
+      continue;
+    }
+    for (const part of message.content) {
+      add(part, cacheBreak(part.providerOptions) ||
+        (part.type === 'tool-result' && 'providerOptions' in part.output && cacheBreak(part.output.providerOptions)));
+    }
+    add({ role: message.role }, cacheBreak(message.providerOptions));
+  }
+  // Framing, settings and anything the walk did not see.
+  const tokens = Math.max(position, estimateTokens(JSON.stringify(call))) + 64;
+  // Request-level cache control caches the whole prompt.
+  if (cacheBreak(call.providerOptions)) breaks.push(tokens);
+  return { tokens, breaks };
+}
+
+export interface InputEstimate {
+  /** Every input token written to a fresh cache entry (or uncached): the bound for one call. */
+  worstUsd: number;
+  /**
+   * Input as the provider prices a warm cache: the prefix through the
+   * second-to-last breakpoint was cached by an earlier turn and is read, the
+   * suffix through the last breakpoint is written, and the rest is uncached.
+   */
+  expectedUsd: number;
+  /** Output price per token at this prompt's size. */
+  outputRate: number;
+}
+
+function inputRates(price: ModelPricing, cached: boolean) {
+  const input = price.inputUsdPerMillion / 1_000_000;
+  const read = (price.cacheReadUsdPerMillion ?? price.inputUsdPerMillion) / 1_000_000;
+  const write = cached ? Math.max(input, (price.cacheWriteUsdPerMillion ?? price.inputUsdPerMillion) / 1_000_000) : input;
+  return { input, read, write };
+}
+
+export function estimateInput(price: ModelPricing, call: Call): InputEstimate {
+  const { tokens, breaks } = promptLayout(call);
   const multiplier = priceMultiplier(price, tokens);
-  // The provider may create a fresh cache entry even for a repeated request.
-  const inputRate = Math.max(price.inputUsdPerMillion, price.cacheWriteUsdPerMillion ?? 0,
-    price.cacheReadUsdPerMillion ?? 0);
+  const rates = inputRates(price, breaks.length > 0);
+  const last = breaks.at(-1) ?? 0;
+  const read = breaks.at(-2) ?? 0;
   return {
-    inputUsd: multiplier * tokens * inputRate / 1_000_000,
+    worstUsd: multiplier * tokens * rates.write,
+    expectedUsd: multiplier * (read * rates.read + (last - read) * rates.write + (tokens - last) * rates.input),
     outputRate: multiplier * price.outputUsdPerMillion / 1_000_000,
   };
 }
 
-export function reservationInput(price: ModelProfile, call: StreamInput['request']) {
-  return reservationPrice(price, call).inputUsd;
+/** Kept for callers that size a single call: the worst-case input cost. */
+export function reservationInput(price: ModelPricing, call: Call) {
+  return estimateInput(price, call).worstUsd;
+}
+
+/**
+ * The cost of the turn that must still fit when this call ends: this prompt
+ * (now cached through its last breakpoint), this call's output and one full
+ * batch of tool results (written as the next turn's new suffix), the finish
+ * instruction, and a finish answer of up to 4,096 tokens.
+ */
+export function finishHeadroom(price: ModelPricing & { maxOutputTokens: number }, call: Call, maxOutput: number) {
+  const { tokens, breaks } = promptLayout(call);
+  const next = tokens + maxOutput + Math.ceil(TURN_BYTES / ASCII_CHARS_PER_TOKEN) + 512;
+  const multiplier = priceMultiplier(price, next);
+  const rates = inputRates(price, breaks.length > 0);
+  const cached = breaks.at(-1) ?? 0;
+  return multiplier * (cached * rates.read + (next - cached) * rates.write +
+    Math.min(4096, price.maxOutputTokens) * price.outputUsdPerMillion / 1_000_000);
 }
 
 function statusCode(error: unknown) {
@@ -160,10 +272,41 @@ function retryDelay(error: unknown, attempt: number, status: number | undefined)
   return Math.max(Number.isFinite(retryAfter) ? retryAfter : 0, 150 * 2 ** attempt * (1 + Math.random()));
 }
 
+/** The provider's shortest prompt cache lifetime (Anthropic's default, five minutes). */
+export const PROMPT_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Remembers when each claim last dispatched a model call, to tell whether the
+ * prefix the next call expects to read from the provider's cache can still be
+ * there. The first call of a claim, and one after the cache lifetime, are
+ * treated as cold. Process memory only: after a restart every claim starts cold,
+ * which only makes the next call's hold more conservative.
+ */
+export function promptCacheTracker(ttlMs = PROMPT_CACHE_TTL_MS, now: () => number = Date.now) {
+  const last = new Map<string, number>();
+  return {
+    warm(key: string) {
+      const at = last.get(key);
+      return at !== undefined && now() - at < ttlMs;
+    },
+    dispatched(key: string) {
+      const at = now();
+      if (last.size >= 1024) for (const [entry, when] of last) if (at - when >= ttlMs) last.delete(entry);
+      last.set(key, at);
+    },
+  };
+}
+
 export async function streamModel(input: StreamInput, profile: ModelProfile, deps: {
   signal: AbortSignal;
   availableMs: number;
-  reserve(request: ReserveRequest): Promise<ReserveResponse | { level: string }>;
+  /**
+   * Whether an earlier call of this claim can have left this prompt's prefix
+   * in the provider's cache. Omitted means warm. A cold call is sized from its
+   * worst-case input: every token written to the cache.
+   */
+  cacheWarm?: boolean;
+  reserve(request: ReserveRequest): Promise<ReserveResponse | ReserveRefused>;
   settle(request: SettleRequest): Promise<void>;
   invoke(call: LanguageModelV4CallOptions, activity: () => void, observe: (model: string | undefined, usage: LanguageModelV4Usage) => void, dispatched: () => void, respond: (status: number) => void):
     PromiseLike<{ stream: ReadableStream<LanguageModelV4StreamPart> }>;
@@ -180,23 +323,24 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
   const prices = Array.isArray(fallbacks) ? (profile.servedPrices ?? []).filter((price) =>
     fallbacks.some((entry) => entry && typeof entry === 'object' && 'model' in entry && entry.model === price.model)) : [];
   const candidates = [profile, ...prices.map((price) => ({ ...profile, ...price, longContext: price.longContext }))];
-  const estimates = candidates.map((price) => reservationPrice(price, call));
-  const inputUsd = Math.max(...estimates.map(({ inputUsd }) => inputUsd));
+  const estimates = candidates.map((price) => estimateInput(price, call));
+  const worstInput = Math.max(...estimates.map(({ worstUsd }) => worstUsd));
+  const inputUsd = deps.cacheWarm === false ? worstInput : Math.max(...estimates.map(({ expectedUsd }) => expectedUsd));
   const rate = Math.max(...estimates.map(({ outputRate }) => outputRate));
   const maxOutput = Math.min(call.maxOutputTokens!, profile.maxOutputTokens);
-  // Allow for the assistant turn, a full tool-result batch, and the finish instruction.
-  const finishHeadroom = input.endgame === false ? Math.max(...candidates.map((price) => {
-    const extraTokens = maxOutput + 96 * 1024 + 512;
-    const final = reservationPrice(price, call, extraTokens);
-    return final.inputUsd + Math.min(4096, profile.maxOutputTokens) * final.outputRate;
-  })) : undefined;
+  const headroom = input.endgame === false
+    ? Math.max(...candidates.map((price) => finishHeadroom({ ...price, maxOutputTokens: profile.maxOutputTokens }, call, maxOutput)))
+    : undefined;
+  // Ask for the worst case (a cold cache and full output). The ledger clamps
+  // the hold to the room left, and the call only needs its expected input
+  // (warm-cache prices unless the cache is cold) plus a little output; output
+  // is then limited to what the hold affords after that input.
   const reservation = await deps.reserve({ capability: input.capability, kind: 'model',
-    amount_usd: inputUsd + maxOutput * rate, minimum_usd: inputUsd + Math.min(32, maxOutput) * rate,
-    ...(finishHeadroom !== undefined && { headroom_usd: finishHeadroom }),
+    amount_usd: worstInput + maxOutput * rate, minimum_usd: inputUsd + Math.min(32, maxOutput) * rate,
+    ...(headroom !== undefined && { headroom_usd: headroom }),
   });
   if ('level' in reservation) {
-    const level = /^(step|run|agent|project|group|org)([._:-](day|month))?$/.test(reservation.level) ? reservation.level : 'unknown';
-    throw new HttpError(402, 'model.budget_reached', `budget reached: ${level}`);
+    throw new HttpError(402, 'model.budget_reached', `budget reached: ${budgetScope(reservation) ?? 'unknown'}`);
   }
   const affordable = rate && reservation.amount_usd !== undefined
     ? Math.floor((reservation.amount_usd - inputUsd + 1e-10) / rate) : maxOutput;
@@ -213,31 +357,32 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
       let dispatched = false;
       let responseStatus: number | undefined;
       let emitted = false;
-      let relayedBytes = 0;
-      const relayedInputs = new Map<string, number>();
       let failed = false;
       const send = (event: string, data: unknown) => {
         if (!signal.aborted) controller.enqueue(encode.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
       };
       const relay = (part: LanguageModelV4StreamPart) => {
         if (signal.aborted) return;
-        if (part.type === 'text-delta' || part.type === 'reasoning-delta') relayedBytes += Buffer.byteLength(part.delta);
-        if (part.type === 'tool-input-delta') {
-          const bytes = Buffer.byteLength(part.delta);
-          relayedInputs.set(part.id, (relayedInputs.get(part.id) ?? 0) + bytes);
-          relayedBytes += bytes;
-        }
-        if (part.type === 'tool-call') {
-          relayedBytes += Math.max(0, Buffer.byteLength(part.input) - (relayedInputs.get(part.toolCallId) ?? 0));
-        }
         send('part', part);
       };
       const parts: { data: LanguageModelV4StreamPart; check: string; channel: string }[] = [];
       const closedChannels = new Set<string>();
       let patterns: string[] = [];
       let window = 0;
+      let receivedBytes = 0;
+      const receivedInputs = new Map<string, number>();
       const emit = (part: LanguageModelV4StreamPart) => {
         if (part.type === 'error') throw part.error;
+        // Output the provider generated, whether or not it was relayed yet.
+        if (part.type === 'text-delta' || part.type === 'reasoning-delta') receivedBytes += Buffer.byteLength(part.delta);
+        if (part.type === 'tool-input-delta') {
+          const bytes = Buffer.byteLength(part.delta);
+          receivedInputs.set(part.id, (receivedInputs.get(part.id) ?? 0) + bytes);
+          receivedBytes += bytes;
+        }
+        if (part.type === 'tool-call') {
+          receivedBytes += Math.max(0, Buffer.byteLength(part.input) - (receivedInputs.get(part.toolCallId) ?? 0));
+        }
         if (part.type === 'finish') usage = mergeUsage(usage, part.usage);
         if (part.type === 'finish' && part.finishReason.unified === 'interrupted') throw new Error('incomplete model stream');
         if (part.type === 'response-metadata' && part.modelId) served = reportedModel = part.modelId;
@@ -324,28 +469,22 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
         send('error', code);
       }
       const price = served === profile.model ? profile : profile.servedPrices?.find((item) => item.model === served);
-      if (!finish && usage && relayedBytes) {
-        usage = { ...usage, outputTokens: { ...usage.outputTokens,
-          total: Math.max(usage.outputTokens.total ?? 0, Math.ceil(relayedBytes / 3)) } };
-      }
-      const observed = usage && (usage.inputTokens.total !== undefined || usage.outputTokens.total !== undefined) ? usage : undefined;
-      const reserved = reservation.amount_usd ?? inputUsd + maxOutput * rate;
-      const incomplete = failed && !finish && (responseStatus === undefined || (responseStatus >= 200 && responseStatus < 300));
-      const pending = dispatched && (incomplete ||
-        !observed || !price || (observed.inputTokens.total === undefined && !observed.outputTokens.total));
+      const reserved = reservation.amount_usd ?? worstInput + maxOutput * rate;
+      const { actualUsd, pending, usage: charged } = callSettlement({ dispatched, finished: Boolean(finish), usage,
+        receivedOutputTokens: Math.ceil(receivedBytes / 3), price, reservedUsd: reserved, worstInputUsd: worstInput,
+        outputCapTokens: Math.min(maxOutput, affordable) });
       if (pending) log.warn('Model usage pending reconciliation', { reservation_id: reservation.reservation_id });
-      const measured = observed && price ? usageCost(price, observed) : 0;
       const model = identifier(price?.model ?? profile.model);
       if (model) span.setAttribute('gen_ai.response.model', model);
-      span.setAttribute('gen_ai.usage.input_tokens', observed?.inputTokens.total ?? 0);
-      span.setAttribute('gen_ai.usage.output_tokens', observed?.outputTokens.total ?? 0);
-      span.setAttribute('runbook.model.cost_usd', pending ? Math.max(reserved, measured) : measured);
+      span.setAttribute('gen_ai.usage.input_tokens', charged?.inputTokens.total ?? 0);
+      span.setAttribute('gen_ai.usage.output_tokens', charged?.outputTokens.total ?? 0);
+      span.setAttribute('runbook.model.cost_usd', actualUsd);
       try {
-        await deps.settle({ reservation_id: reservation.reservation_id,
-          actual_usd: pending ? Math.max(reserved, measured) : measured,
+        await deps.settle({ reservation_id: reservation.reservation_id, actual_usd: actualUsd,
           ...(pending && { usage_pending: true }),
-          usage: observed ? { input_tokens: observed.inputTokens.total ?? 0, output_tokens: observed.outputTokens.total ?? 0,
-            cached_tokens: observed.inputTokens.cacheRead ?? 0, cache_write_tokens: observed.inputTokens.cacheWrite ?? 0 } : {},
+          usage: charged && (charged.inputTokens.total !== undefined || charged.outputTokens.total !== undefined)
+            ? { input_tokens: charged.inputTokens.total ?? 0, output_tokens: charged.outputTokens.total ?? 0,
+              cached_tokens: charged.inputTokens.cacheRead ?? 0, cache_write_tokens: charged.inputTokens.cacheWrite ?? 0 } : {},
         });
         if (!failed && finish && !signal.aborted) {
           if (!price) send('error', 'model.unpriced_served_model');

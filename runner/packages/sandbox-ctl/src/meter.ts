@@ -73,6 +73,11 @@ export function computeClient(config: Config) {
       if (reservation.status === 402 && typeof body.level === 'string' && /^[a-z_]{1,30}$/.test(body.level)) {
         return { level: body.level, ...(body.budget && { budget: body.budget }) } as const;
       }
+      // A definite refusal: this claim already used its one compute hold.
+      // Retrying the creation cannot succeed.
+      if (reservation.status === 409) {
+        throw new HttpError(409, 'sandbox.compute_hold_used', 'this claim already used its compute hold');
+      }
       if (!reservation.ok || typeof body.reservation_id !== 'string') throw unavailable();
       const reservationId = body.reservation_id;
       return {
@@ -84,10 +89,33 @@ export function computeClient(config: Config) {
           });
           if (!response.ok) throw unavailable();
         },
+        /** Returns a hold whose sandbox never started, so a retried creation can take a fresh one. */
+        async release() {
+          const response = await post('ledger/settle', {
+            capability, reservation_id: reservationId, actual_usd: 0, usage: { vcpu_seconds: 0, gib_seconds: 0 }, unused: true,
+          });
+          if (!response.ok) throw unavailable();
+        },
       } as const;
     },
     async sandbox(id: string, phase: 'started' | 'ready' | 'stopped', at = Date.now()) {
       if (!(await post(`sandboxes/${id}/meter`, { phase, at })).ok) throw unavailable();
+    },
+    /** Sandbox IDs whose open slots record a start but no stop. */
+    async unstoppedSandboxes(): Promise<string[]> {
+      let reply: Response;
+      try {
+        reply = await fetchWithTrace(`${config.urls.api}/internal/slots/sandboxes`, {
+          method: 'GET', headers: { authorization: `Bearer ${config.outboundTokens.api}` }, redirect: 'error',
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        throw unavailable();
+      }
+      const body = reply.ok ? await reply.json().catch(() => undefined) as { unstopped?: unknown } | undefined : undefined;
+      const ids = body?.unstopped;
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && /^rb-[a-f0-9]{64}$/.test(id))) throw unavailable();
+      return ids as string[];
     },
     async releaseSlot(id: string) {
       if (!(await post(`slots/sandbox/${id}/release`, {})).ok) throw unavailable();

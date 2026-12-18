@@ -1,16 +1,18 @@
 //! C1 webhook store cases shared by the memory and Postgres adapters:
 //! per-project limit, tenant isolation, idempotent fan-out, fenced delivery
-//! claims with atomic health, replay rows and delete cascade.
+//! claims with atomic health, replay rows and delete cascade, and trigger
+//! signing-secret rotation.
 use crate::scope;
 use runbook_core::{
     StoreError,
     catalog::TenantScope,
+    trigger_security::{NewSigningSecret, ROTATION_OVERLAP_MS},
     webhooks::{
-        AttemptCompletion, AttemptRecord, DeliveryRecord, EventRecord, SealedSecret, Subscription,
-        WebhookReplay, WebhookStore, new_delivery,
+        AttemptCompletion, AttemptRecord, DeliveryRecord, EventRecord, PreviousSecret,
+        SealedSecret, Subscription, WebhookReplay, WebhookStore, new_delivery,
     },
 };
-use runbook_model::{AttemptOutcome, DeliveryId, DeliveryState, WebhookId};
+use runbook_model::{AttemptOutcome, DeliveryId, DeliveryState, RunbookId, WebhookId};
 
 pub fn whk(n: u32) -> WebhookId {
     format!("whk_{n:026}").parse().unwrap()
@@ -397,5 +399,56 @@ pub async fn delivery_log_purge_is_bounded_and_keeps_verdicts<W: WebhookStore>(
     assert_eq!(w.delivery(&scope(2), &whd(6)).await?.unwrap().1.len(), 1);
     assert!(w.purge_delivery_log(&scope(2), cutoff, 10).await? > 0);
     assert_eq!(w.delivery(&scope(2), &whd(6)).await?, None);
+    Ok(())
+}
+
+/// The runbook whose `alert` trigger the signing cases use. A database
+/// with foreign keys needs `scope(1)` and this runbook to exist.
+pub fn signing_runbook() -> RunbookId {
+    "rb_00000000000000000000000001".parse().unwrap()
+}
+/// Secret `n` for `alert`, issued at `at_ms`.
+pub fn signing_issue(n: u32, at_ms: i64) -> NewSigningSecret {
+    NewSigningSecret {
+        runbook_id: signing_runbook(),
+        trigger_id: "alert".into(),
+        secret: SealedSecret(format!("sealed-trigger-{n}")),
+        at_ms,
+        by: format!("human:usr_{n:026}"),
+    }
+}
+
+/// A rotation keeps, for the overlap, the secret stored when it writes:
+/// the caller never says which secret it replaces.
+pub async fn trigger_rotation_keeps_the_secret_it_replaces<W: WebhookStore>(
+    w: &W,
+) -> Result<(), StoreError> {
+    let scope = scope(1);
+    let first = w
+        .rotate_trigger_signing(&scope, signing_issue(1, 1_000), None)
+        .await?;
+    assert_eq!(first.previous, None);
+    assert_eq!(first.secret, SealedSecret("sealed-trigger-1".into()));
+    for n in 2..=3u32 {
+        let at = i64::from(n) * 1_000;
+        let next = w
+            .rotate_trigger_signing(&scope, signing_issue(n, at), None)
+            .await?;
+        assert_eq!(
+            next.previous,
+            Some(PreviousSecret {
+                sealed: SealedSecret(format!("sealed-trigger-{}", n - 1)),
+                expires_at_ms: at + ROTATION_OVERLAP_MS,
+            })
+        );
+        assert_eq!(
+            (next.rotated_at_ms, next.rotated_by.as_str()),
+            (at, signing_issue(n, at).by.as_str())
+        );
+        assert_eq!(
+            w.trigger_signing(&scope, &signing_runbook()).await?,
+            vec![next]
+        );
+    }
     Ok(())
 }

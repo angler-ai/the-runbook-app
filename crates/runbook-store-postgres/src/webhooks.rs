@@ -22,6 +22,7 @@ use std::{cell::Cell, rc::Rc};
 use tokio_postgres::Client;
 
 mod invocations;
+mod triggers;
 
 const NOW_MS: &str = "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
 
@@ -1342,5 +1343,55 @@ impl WebhookStore for PostgresWebhooks {
             usize::try_from(removed).map_err(|_| StoreError::Backend("postgres.count_overflow"))
         })
         .await
+    }
+    async fn trigger_policy(
+        &self,
+        scope: &TenantScope,
+    ) -> Result<runbook_core::trigger_security::TriggerPolicy, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        triggers::policy(conn.client(), scope).await
+    }
+    async fn set_trigger_policy(
+        &self,
+        scope: &TenantScope,
+        url_tokens: bool,
+        actor: &str,
+        at_ms: i64,
+    ) -> Result<runbook_core::trigger_security::TriggerPolicy, StoreError> {
+        self.transaction(async |c| triggers::set_policy(c, scope, url_tokens, actor, at_ms).await)
+            .await
+    }
+    async fn note_url_token_use(&self, scope: &TenantScope, at_ms: i64) -> Result<(), StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        triggers::note_url_token_use(conn.client(), scope, at_ms).await
+    }
+    async fn trigger_signing(
+        &self,
+        scope: &TenantScope,
+        runbook: &runbook_model::RunbookId,
+    ) -> Result<Vec<runbook_core::trigger_security::TriggerSigning>, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        triggers::signing(conn.client(), scope, runbook).await
+    }
+    async fn rotate_trigger_signing(
+        &self,
+        scope: &TenantScope,
+        issue: runbook_core::trigger_security::NewSigningSecret,
+        replay: Option<WebhookReplay>,
+    ) -> Result<runbook_core::trigger_security::TriggerSigning, StoreError> {
+        self.transaction(async |c| {
+            put_replay(c, scope, replay).await?;
+            triggers::rotate_signing(c, scope, issue).await
+        })
+        .await
+    }
+    async fn delete_trigger_signing(
+        &self,
+        scope: &TenantScope,
+        runbook: &runbook_model::RunbookId,
+        trigger: &str,
+    ) -> Result<bool, StoreError> {
+        self.transaction(async |c| triggers::delete_signing(c, scope, runbook, trigger).await)
+            .await
     }
 }

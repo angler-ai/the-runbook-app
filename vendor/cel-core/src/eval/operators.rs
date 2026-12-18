@@ -137,6 +137,7 @@ impl<'a> Evaluator<'a> {
             BinaryOp::Ge => self.eval_ge(left_val, right_val),
             BinaryOp::In => self.eval_in(left_val, right_val),
             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
+            BinaryOp::Coalesce => unreachable!("evaluated before eval_binary"),
         }
     }
 

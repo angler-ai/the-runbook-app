@@ -208,4 +208,7 @@ pub enum BinaryOp {
     // Logical
     And,
     Or,
+
+    // Default for a missing or null value: `a ?? b`
+    Coalesce,
 }

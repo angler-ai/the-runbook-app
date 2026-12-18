@@ -168,24 +168,7 @@ pub fn recognizes(path: &str) -> bool {
         .any(|r| crate::directory::match_path(r.path, path).is_some())
 }
 impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionService<D, C, B> {
-    pub async fn handle(&self, mut r: Request) -> Response {
-        // LANG9b: a sender that can't set headers may put the token in the
-        // trigger URL (`?token=`). Only this route reads it.
-        if r.credential.is_none()
-            && r.method == "POST"
-            && crate::directory::match_path(TRIGGER_PATH, &r.path).is_some()
-            && let Some(token) = r.query.get("token").filter(|t| !t.is_empty())
-        {
-            // A Git sync mirror token never starts a run, even when it
-            // arrives in the trigger URL, where the router's prefix
-            // allowlist has not seen a credential yet.
-            if runbook_core::credentials::parse_secret(token)
-                .is_ok_and(|(kind, _)| kind == runbook_core::credentials::TokenKind::GitSync)
-            {
-                return Response::error(403, "auth.forbidden", &r.request_id);
-            }
-            r.credential = Some(crate::Credential::Bearer(token.clone()));
-        }
+    pub async fn handle(&self, r: Request) -> Response {
         let format = if r.path.ends_with("/report") {
             r.query.get("format").map(String::as_str)
         } else {
@@ -337,135 +320,6 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
         };
         Ok((tenant, principal))
     }
-    /// LANG9b: a call to a webhook trigger of the runbook's latest published
-    /// version. The caller needs `executions:start` on the project, as for
-    /// any start; the run records the trigger (`webhook:<id>`) as who
-    /// started it, and the trigger's `dedupe` (else the call's
-    /// `Idempotency-Key`) makes a repeated call return the same run.
-    async fn webhook(
-        &self,
-        r: &Request,
-        tenant: TenantScope,
-        params: &std::collections::BTreeMap<String, String>,
-    ) -> Result<(u16, Value), ExecutionApiError> {
-        let error = ExecutionApiError::new;
-        // An archived project's triggers are off (2026-11-18).
-        if self
-            .directory
-            .snapshot(&tenant.org_id)
-            .await
-            .map_err(|_| error(503, "storage.unavailable"))?
-            .archived_projects
-            .contains(&tenant.project_id)
-        {
-            return Err(error(404, "resource.not_found"));
-        }
-        let trigger_id = &params["trigger"];
-        let (published, triggers) = self
-            .backend
-            .published_triggers(&tenant, &params["rb"])
-            .await?
-            .ok_or_else(|| error(404, "resource.not_found"))?;
-        let trigger = triggers
-            .webhook
-            .iter()
-            .find(|t| t.id == *trigger_id)
-            .ok_or_else(|| error(404, "trigger.not_found"))?;
-        crate::field_caps::json("", &r.body, crate::field_caps::DATA_BYTES)?;
-        let now = self
-            .directory
-            .current_time_ms()
-            .await
-            .map_err(|_| error(503, "storage.unavailable"))?;
-        let (inputs, dedupe) = match runbook_engine::webhook_start(trigger, &r.body, now) {
-            Ok(runbook_engine::WebhookOutcome::Start { inputs, dedupe }) => (inputs, dedupe),
-            Ok(runbook_engine::WebhookOutcome::Skipped) => {
-                return Ok((
-                    200,
-                    json!(TriggerResponse {
-                        started: false,
-                        duplicate: false,
-                        reason: Some("when".into()),
-                        execution: None,
-                    }),
-                ));
-            }
-            Err(runbook_engine::WebhookError::InvalidPayload(errors)) => {
-                let mut refused = error(422, "trigger.invalid_payload");
-                refused.diagnostics = errors
-                    .into_iter()
-                    .map(|e| Diagnostic {
-                        path: e.path,
-                        code: e.code,
-                        message: e.message,
-                        line: None,
-                        column: None,
-                    })
-                    .collect();
-                return Err(refused);
-            }
-            Err(runbook_engine::WebhookError::Evaluation(_)) => {
-                return Err(error(422, "trigger.evaluation_failed"));
-            }
-        };
-        let occasion = dedupe
-            .or_else(|| r.idempotency_key.clone().filter(|k| !k.trim().is_empty()))
-            .unwrap_or_else(|| r.request_id.clone());
-        let key = runbook_core::triggers::start_key(
-            "webhook",
-            &published.runbook_id,
-            trigger_id,
-            &occasion,
-        );
-        let identity = StartIdentity {
-            request_hash: Sha256::digest(key.as_bytes()).into(),
-            key,
-            principal: format!("webhook:{trigger_id}"),
-        };
-        if let Some(view) = self.backend.find_replay(&tenant, &identity).await? {
-            return Ok((
-                200,
-                json!(TriggerResponse {
-                    started: true,
-                    duplicate: true,
-                    reason: None,
-                    execution: Some(view),
-                }),
-            ));
-        }
-        let variables = self
-            .directory
-            .project_variables(&tenant.org_id, &tenant.project_id)
-            .await
-            .map_err(|_| error(503, "storage.unavailable"))?;
-        let execution_id: ExecutionId = format!("exe_{}", r.new_id)
-            .parse()
-            .map_err(|_| error(503, "server.invalid_id"))?;
-        let invocation = StartInvocation {
-            url: execution_api_url(&self.origin, &execution_id),
-            execution_id,
-            request: StartRequest {
-                runbook: published.runbook_id.to_string(),
-                version: Some(VersionSelector::Number(published.number)),
-                inputs,
-                fields: Data::new(),
-                title: None,
-                tags: vec![],
-            },
-            identity,
-            project_vars: variables.variables.values,
-        };
-        let view = self.backend.start(&tenant, invocation).await?;
-        Ok((
-            201,
-            json!(TriggerResponse {
-                started: true,
-                duplicate: false,
-                reason: None,
-                execution: Some(view),
-            }),
-        ))
-    }
     /// B9: rerun after authorization on the original's project; the replay
     /// key is namespaced to this original so it never collides with starts.
     async fn rerun(
@@ -527,10 +381,12 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             (route.method, route.path),
             ("GET", "/v1/executions/{exe}/report") | ("POST", "/v1/executions/{exe}/rerun")
         );
-        let (tenant, principal) = self.authorize_target(r, &params, scope, tombstones).await?;
+        // The router sends webhook trigger calls to `trigger_calls`, which
+        // authenticates them its own way; never start one here.
         if route.path == TRIGGER_PATH {
-            return self.webhook(r, tenant, &params).await;
+            return Err(error(404, "resource.not_found"));
         }
+        let (tenant, principal) = self.authorize_target(r, &params, scope, tombstones).await?;
         let execution = params
             .get("exe")
             .map(|s| {

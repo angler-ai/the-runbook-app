@@ -724,13 +724,73 @@ pub fn retired_summary<S: SessionStore>(
 /// Fail before issuing a claim or releasing credentials. A competing
 /// claim or report must win over this observation of the ready step.
 pub async fn fail_retired_function<S: SessionStore>(
+    work: ActorWork<S>,
+    sr: &StepRunId,
+) -> Result<(), ActorError> {
+    let summary = retired_summary(&work, sr)?;
+    fail_ready_function(work, sr, summary).await
+}
+
+/// How many claims one function attempt may take. A claim released or
+/// expired before its report (a restarted worker, a lost sandbox, a missed
+/// lease) does not end the attempt, so the step is offered again; this
+/// bounds how often, independently of the author's `retry` budget.
+pub const FUNCTION_CLAIMS_PER_ATTEMPT: usize = 3;
+
+/// Claims taken in the step's current attempt: `StepClaimed` events since
+/// the attempt began. A report ends an attempt, and an operator resolving
+/// an unknown receipt outcome starts the step over. Receipt recovery claims
+/// (`FunctionRecoveryClaimed`) are authorized separately and not counted.
+pub fn attempt_claims(events: &[runbook_engine::EventEnvelope], sr: &StepRunId) -> usize {
+    events
+        .iter()
+        .fold(0, |claims, envelope| match &envelope.event {
+            Event::StepClaimed { step_run_id, .. } if step_run_id == sr => claims + 1,
+            Event::StepReported { step_run_id, .. }
+            | Event::FunctionTransientReported { step_run_id, .. }
+            | Event::FunctionReceiptResolved { step_run_id }
+                if step_run_id == sr =>
+            {
+                0
+            }
+            _ => claims,
+        })
+}
+
+pub fn claim_limit_summary() -> String {
+    format!(
+        "function.claim_limit: this attempt's claim was released or expired \
+         {FUNCTION_CLAIMS_PER_ATTEMPT} times before the function reported, so the step \
+         was not offered again. Check the runner's worker and sandbox controller logs \
+         for this step run."
+    )
+}
+
+/// A function attempt whose claims keep being lost fails at once with
+/// `function.claim_limit` instead of staying ready until its deadline.
+/// Called only when the claim was refused before any write could be
+/// dispatched under it (an unkeyed function, or a receipt still reserved).
+pub async fn fail_lost_function<S: SessionStore>(
+    work: ActorWork<S>,
+    sr: &StepRunId,
+) -> Result<(), ActorError> {
+    if attempt_claims(&work.snapshot.events, sr) < FUNCTION_CLAIMS_PER_ATTEMPT {
+        return Err(ActorError::rejected("step.not_claimable"));
+    }
+    fail_ready_function(work, sr, claim_limit_summary()).await
+}
+
+/// Record a platform failure for a ready function step that no runner
+/// claimed. A failure is never transient, so the author's retry policy
+/// does not apply; `on_failure` does.
+async fn fail_ready_function<S: SessionStore>(
     mut work: ActorWork<S>,
     sr: &StepRunId,
+    summary: String,
 ) -> Result<(), ActorError> {
     if work.runtime.state.steps[work.step_index(sr)?].status != StepStatus::Ready {
         return Err(ActorError::rejected("step.not_claimable"));
     }
-    let summary = retired_summary(&work, sr)?;
     work.append(
         Event::StepReported {
             step_run_id: sr.clone(),
@@ -842,20 +902,20 @@ pub async fn claim_function<S: SessionStore>(
     {
         return Ok(FunctionClaimResult::Claimed(saved));
     }
-    let mut admitted = 0usize;
-    for event in &work.snapshot.events {
-        if matches!(&event.event, Event::StepClaimed { step_run_id, .. } if step_run_id == sr) {
-            admitted += 1;
-        }
-    }
-    let attempt_limit_reached = admitted >= task.retry.max_attempts.max(1) as usize;
+    // The engine counts attempts and enforces `retry.max_attempts`. Claims
+    // are counted per attempt, so a lost claim can be retaken.
+    let claim_limit_reached =
+        attempt_claims(&work.snapshot.events, sr) >= FUNCTION_CLAIMS_PER_ATTEMPT;
     runbook_engine::function_arguments(&work.runtime.state, step, node, task)?;
     let keyed = task.idempotency_key.is_some();
     if step.runner.waiting_reason.as_deref() == Some("receipt.outcome_unknown") {
         return Err(ActorError::rejected("receipt.outcome_unknown"));
     }
-    if !keyed && attempt_limit_reached {
-        return Err(ActorError::rejected("function.attempt_limit"));
+    // An unkeyed function holds only read connections, so retaking it is
+    // safe. A keyed one is refused by the receipt store only when it would
+    // execute again; a confirmed or in-flight write is recovered or waits.
+    if !keyed && claim_limit_reached {
+        return Err(ActorError::rejected("function.claim_limit"));
     }
     work.function_claim = true;
     work.runner_pin = Some("function".into());
@@ -881,7 +941,7 @@ pub async fn claim_function<S: SessionStore>(
         };
     };
     let result = receipts
-        .reserve_operation_with_claim(&reservation, batch, attempt_limit_reached)
+        .reserve_operation_with_claim(&reservation, batch, claim_limit_reached)
         .await?;
     match result.outcome {
         ReservationOutcome::Execute(_) | ReservationOutcome::RecoverReadOnly(_)
@@ -1000,5 +1060,113 @@ pub async fn report_function<S: SessionStore>(
     match outcome {
         crate::CommitResult::Committed(_) => Ok(()),
         crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runbook_engine::{EventEnvelope, WorkReport};
+
+    fn sr(n: u8) -> StepRunId {
+        format!("sr_{n:026}").parse().unwrap()
+    }
+
+    fn envelope(seq: u64, event: Event) -> EventEnvelope {
+        EventEnvelope {
+            execution_id: "exe_00000000000000000000000001".parse().unwrap(),
+            seq,
+            at_ms: 0,
+            actor: ActorRef::System,
+            event,
+        }
+    }
+
+    fn log(events: Vec<Event>) -> Vec<EventEnvelope> {
+        events
+            .into_iter()
+            .enumerate()
+            .map(|(n, event)| envelope(n as u64 + 1, event))
+            .collect()
+    }
+
+    fn claimed(step: u8) -> Event {
+        Event::StepClaimed {
+            step_run_id: sr(step),
+            agent_version_id: None,
+            claim_id: None,
+        }
+    }
+
+    fn failed() -> WorkReport {
+        WorkReport {
+            appended_logs: false,
+            status: runbook_model::ReportStatus::Failed,
+            verdict: None,
+            outputs: Default::default(),
+            summary: None,
+            evidence: vec![],
+            files: vec![],
+            logs: vec![],
+        }
+    }
+
+    #[test]
+    fn lost_claims_count_within_one_attempt_only() {
+        let released = Event::StepClaimReleased {
+            step_run_id: sr(1),
+            reason: None,
+        };
+        let expired = Event::StepClaimExpired { step_run_id: sr(1) };
+        // Two lost claims and a third live one: the attempt's whole allowance.
+        let events = log(vec![claimed(1), released, claimed(1), expired, claimed(1)]);
+        assert_eq!(attempt_claims(&events, &sr(1)), FUNCTION_CLAIMS_PER_ATTEMPT);
+        // Another step's claims never count.
+        assert_eq!(attempt_claims(&events, &sr(2)), 0);
+    }
+
+    #[test]
+    fn a_report_or_receipt_resolution_starts_the_count_over() {
+        for end in [
+            Event::FunctionTransientReported {
+                step_run_id: sr(1),
+                report: failed(),
+            },
+            Event::StepReported {
+                step_run_id: sr(1),
+                report: failed(),
+            },
+            Event::FunctionReceiptResolved { step_run_id: sr(1) },
+        ] {
+            let events = log(vec![
+                claimed(1),
+                Event::StepClaimExpired { step_run_id: sr(1) },
+                claimed(1),
+                end,
+                claimed(1),
+                claimed(2),
+            ]);
+            assert_eq!(attempt_claims(&events, &sr(1)), 1);
+        }
+    }
+
+    #[test]
+    fn receipt_recovery_claims_are_not_counted() {
+        let events = log(vec![
+            claimed(1),
+            Event::FunctionRecoveryClaimed {
+                step_run_id: sr(1),
+                agent_version_id: None,
+                claim_id: "clm_00000000000000000000000001".parse().unwrap(),
+            },
+        ]);
+        assert_eq!(attempt_claims(&events, &sr(1)), 1);
+    }
+
+    #[test]
+    fn the_claim_limit_summary_names_its_code_and_bound() {
+        let summary = claim_limit_summary();
+        assert!(summary.starts_with("function.claim_limit: "));
+        assert!(summary.contains(&FUNCTION_CLAIMS_PER_ATTEMPT.to_string()));
     }
 }

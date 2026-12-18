@@ -268,12 +268,22 @@ export const functionApi = {
   },
 };
 
-/** Guidance for the two startup failures; any other code is returned unchanged. */
+/** Guidance for platform failures; any other code is returned unchanged. */
 export function functionFailureMessage(code: string): string {
   if (code === 'connection_unavailable') {
     return 'Connection unavailable. Check the vault release policy and credential setup.';
   }
+  if (code === 'vault_unavailable') return 'Vault unavailable. Check that the vault is running.';
+  if (code === 'artifact_unavailable') {
+    return 'Function source unavailable. Check that the runner can reach the core.';
+  }
   if (code === 'sandbox_unavailable') return 'Sandbox unavailable. Check the sandbox controller.';
+  if (code === 'sandbox_lost') {
+    return 'Sandbox lost while the function ran. Check the sandbox controller.';
+  }
+  if (code === 'output_redacted') {
+    return 'An output contained a credential value. Remove secrets from outputs.';
+  }
   return code;
 }
 
@@ -291,6 +301,8 @@ export function functionError(error: unknown): string {
       'function.publish_forbidden': 'Your project role does not allow publishing function steps.',
       'auth.forbidden': 'Your project role does not allow this action.',
       'receipt.revision_changed': 'This receipt changed. Reload it before resolving.',
+      'publish.independent_review_required':
+        'This project needs an independent reviewer: someone other than whoever proposed this change, directly or through their agent or token, must approve.',
     };
     return detail || messages[error.code] || error.message;
   }

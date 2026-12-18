@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Schemas } from '../../api/client';
 import type { MeView } from '../../api/hooks';
 import { tokenStore } from '../../api/token-store';
+import { TestRouter } from '../../test/router';
 import { server } from '../../test/msw/server';
 import { expectNoAxeViolations } from '../../test/axe';
 import { StepActions } from './StepActions';
@@ -67,6 +68,32 @@ afterEach(() => {
   tokenStore.clear();
   sessionStorage.clear();
   tabClaims.clear('sr_1');
+});
+
+it('opens same-origin transcript evidence in the execution project and leaves external links alone', async () => {
+  const path = '/v1/runners/ri_1/proxy/runner/v1/transcripts/sr_1';
+  const external = `https://other.example${path}`;
+  render(
+    <TestRouter>
+      <EvidenceList
+        projectId="prj_1"
+        evidence={[
+          window.location.origin + path,
+          `${window.location.origin}/runner/agents/prj_1/transcripts/sr_2`,
+          external,
+          window.location.origin + path + '/extra',
+        ]}
+      />
+    </TestRouter>,
+    { wrapper: queryWrapper() },
+  );
+  const links = await screen.findAllByRole('link', { name: 'View transcript' });
+  expect(links.map((link) => link.getAttribute('href'))).toEqual([
+    '/runner/agents/prj_1/transcripts/sr_1',
+    '/runner/agents/prj_1/transcripts/sr_2',
+  ]);
+  expect(links[0]).not.toHaveAttribute('target');
+  expect(screen.getByRole('link', { name: external })).toHaveAttribute('href', external);
 });
 
 describe('Evidence Uploads and Thumbnails (UP5)', () => {

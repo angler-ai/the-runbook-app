@@ -189,8 +189,9 @@ pub fn anonymous_body_refused(method: &str, path: &str) -> bool {
         crate::directory::match_path("/v1/executions/{exe}/tokens/refresh", path).is_some();
     let device_poll =
         method == "POST" && matches!(path, crate::device::CODE | crate::device::TOKEN);
-    // LANG9b: a webhook trigger's token may be in its URL (`?token=`); the
-    // executions router refuses the call without one, header or query.
+    // LANG9b: a webhook trigger is authenticated by its
+    // signature, a bearer header or (when allowed) `?token=`; the trigger
+    // route refuses the call with none of them.
     let trigger = method == "POST"
         && crate::directory::match_path(runbook_model::TRIGGER_PATH, path).is_some();
     // NOTIFY1: the one-click unsubscribe body is its credential.
@@ -259,6 +260,12 @@ pub fn decode(
             query,
             body,
         );
+    }
+    // A webhook trigger may be signed over its exact body bytes,
+    // so the trigger route always gets them beside the parsed payload.
+    if method == "POST" && crate::directory::match_path(runbook_model::TRIGGER_PATH, path).is_some()
+    {
+        body = crate::trigger_calls::envelope(body, bytes, headers);
     }
     let query = serde_urlencoded::from_str(query.unwrap_or(""))
         .map_err(|_| Response::error(400, "request.invalid_query", request_id))?;

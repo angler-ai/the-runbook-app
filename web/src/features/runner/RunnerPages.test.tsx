@@ -70,7 +70,16 @@ test('rejects reserved environment variables before saving', () => {
   expect(() => readVariables(fields, 'env')).toThrow('Variable name PYTHONPATH is reserved');
 });
 
+const setupRow = {
+  project_id: fixture.project.id,
+  group_id: fixture.group,
+  agent_id: fixture.agent.id,
+  archived: false,
+  has_tool: false,
+  execution_id: null,
+};
 const proxyReads: Record<string, unknown> = {
+  '/setup-progress': { items: [setupRow] },
   '/mcp-servers': { items: fixture.existingConnections },
   '/mcp-servers/warehouse': fixture.existingConnections[1],
   '/mcp-servers/warehouse/tools': { snapshot: fixture.pinnedSnapshots.warehouse },
@@ -193,59 +202,48 @@ test('shows the installation queue and drops the duplicate health table', async 
   expect(screen.queryByRole('table', { name: 'Runner capacity' })).toBeNull();
 });
 
-test('completed setup stays closed on a cold load and follows the workspace project', async () => {
-  const secondProject = { ...fixture.fixtureProject, id: 'project_other', title: 'Other project' };
-  const activityPath = `/projects/${fixture.project.id}/agents/${fixture.agent.id}/activity`;
-  let markActivityStarted!: () => void;
-  let releaseActivity!: () => void;
-  const activityStarted = new Promise<void>((resolve) => (markActivityStarted = resolve));
-  const activityGate = new Promise<void>((resolve) => (releaseActivity = resolve));
-  const router = openPage(
-    `/runner/${fixture.group}/overview`,
-    undefined,
-    {
-      ...proxyReads,
-      [`/projects/${fixture.project.id}/agents`]: {
-        items: [
-          {
-            ...fixture.agent,
-            config: {
-              ...fixture.agent.config,
-              credentials: [{ credential_id: fixture.credentialRow.id, delivery: 'mcp' }],
-            },
-          },
-        ],
-      },
-      [`/projects/${secondProject.id}/agents`]: { items: [] },
-      [`/projects/${secondProject.id}/mcp-tools`]: { items: [] },
-    },
-    {
-      ...fixture.fixtureStatus,
-      groups: [
-        {
-          ...fixture.fixtureStatus.groups[0],
-          projects: [fixture.project.id, secondProject.id],
-        },
-      ],
-    },
-  );
+const secondProject = {
+  ...fixture.fixtureProject,
+  id: 'project_other',
+  slug: 'other',
+  title: 'Other project',
+};
+const bothProjects = {
+  ...fixture.fixtureStatus,
+  groups: [
+    { ...fixture.fixtureStatus.groups[0], projects: [fixture.project.id, secondProject.id] },
+  ],
+};
+const secondAgent = {
+  ...setupRow,
+  project_id: secondProject.id,
+  agent_id: 'agent_other',
+  has_tool: true,
+};
+
+test('completed setup stays closed on a cold load with the only agent in the second project', async () => {
+  let markStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => (markStarted = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const router = openPage(`/runner/${fixture.group}/overview`, undefined, proxyReads, bothProjects);
   server.use(
     http.get('*/v1/orgs/:org/projects', () =>
       HttpResponse.json({ items: [fixture.fixtureProject, secondProject] }),
     ),
-    http.get(`*/v1/runners/:install/proxy/runner/v1${activityPath}`, async () => {
-      markActivityStarted();
-      await activityGate;
-      return HttpResponse.json({ recent: [{ status: 'succeeded', execution_id: 'exe_sample' }] });
+    http.get('*/v1/runners/:install/proxy/runner/v1/setup-progress', async () => {
+      markStarted();
+      await gate;
+      return HttpResponse.json({ items: [{ ...secondAgent, execution_id: 'exe_sample' }] });
     }),
   );
 
-  await activityStarted;
+  await started;
   try {
     expect(screen.queryByRole('heading', { name: 'Setup checklist' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Setup complete' })).toBeNull();
   } finally {
-    releaseActivity();
+    release();
   }
 
   const disclosure = await screen.findByRole('button', { name: 'Setup complete' });
@@ -253,9 +251,11 @@ test('completed setup stays closed on a cold load and follows the workspace proj
   expect(screen.queryByRole('link', { name: 'A first step ran' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'Setup project' })).toBeNull();
   await expectNoAxeViolations(document.body);
-
   fireEvent.click(disclosure);
-  expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('link', { name: 'A first agent exists' })).toHaveAttribute(
+    'href',
+    `/runner/${fixture.group}/agents/other`,
+  );
   expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
     'href',
     '/x/exe_sample',
@@ -267,8 +267,70 @@ test('completed setup stays closed on a cold load and follows the workspace proj
   await waitFor(() =>
     expect(router.state.location.search).toEqual({ project: secondProject.slug }),
   );
-  expect(await screen.findByRole('heading', { name: 'Setup checklist' })).toBeVisible();
-  expect(screen.queryByRole('combobox', { name: 'Setup project' })).toBeNull();
+  expect(await screen.findByRole('button', { name: 'Setup complete' })).toBeVisible();
+});
+
+test('counts a tool only in the second project and a success from a different agent', async () => {
+  openPage(
+    `/runner/${fixture.group}/overview?project=operations`,
+    undefined,
+    {
+      ...proxyReads,
+      '/setup-progress': {
+        items: [setupRow, secondAgent, { ...setupRow, agent_id: 'ran', execution_id: 'exe_old' }],
+      },
+    },
+    bothProjects,
+  );
+  server.use(
+    http.get('*/v1/orgs/:org/projects', () =>
+      HttpResponse.json({ items: [fixture.fixtureProject, secondProject] }),
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Setup complete' }));
+  expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
+    'href',
+    '/x/exe_old',
+  );
+  expect(
+    screen.getByRole('link', { name: 'An agent can use a shared tool' }).closest('li'),
+  ).toHaveTextContent('Done');
+});
+
+test('a guided setup link still requires its project, agent and connection', async () => {
+  openPage(
+    `/runner/${fixture.group}/overview?project=operations&agent=${fixture.agent.id}&connection=warehouse`,
+    undefined,
+    proxyReads,
+    bothProjects,
+  );
+  server.use(
+    http.get('*/v1/orgs/:org/projects', () =>
+      HttpResponse.json({ items: [fixture.fixtureProject, secondProject] }),
+    ),
+    http.get('*/v1/runners/:install/proxy/runner/v1/setup-progress', ({ request }) =>
+      HttpResponse.json({
+        items: [
+          {
+            ...setupRow,
+            has_tool: new URL(request.url).searchParams.get('connection') === 'warehouse',
+          },
+          { ...setupRow, agent_id: 'another', execution_id: 'exe_wrong' },
+          { ...secondAgent, execution_id: 'exe_other' },
+        ],
+      }),
+    ),
+  );
+  const tool = await screen.findByRole('link', { name: 'An agent can use a shared tool' });
+  expect(tool.closest('li')).toHaveTextContent('Done');
+  expect(tool).toHaveAttribute(
+    'href',
+    `/runner/${fixture.group}/agents/operations/${fixture.agent.id}?tab=configuration&connection=warehouse`,
+  );
+  expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
+    'href',
+    '/p/operations/runbooks',
+  );
 });
 
 test('uses a neutral sign-in pill for public connections', async () => {
@@ -1681,16 +1743,53 @@ test('no_internal_preset', async () => {
   await expectNoAxeViolations(document.body);
 });
 
+test('ignores archived agents, disallowed projects and agents from the other runner', async () => {
+  openPage(
+    `/runner/${fixture.group}/overview`,
+    undefined,
+    {
+      ...twoRunnerReads,
+      '/setup-progress': {
+        items: [
+          { ...setupRow, archived: true, has_tool: true },
+          { ...secondAgent, execution_id: 'exe_disallowed' },
+          { ...setupRow, group_id: 'group_claude', has_tool: true, execution_id: 'exe_claude' },
+        ],
+      },
+    },
+    twoRunners,
+  );
+  server.use(
+    http.get('*/v1/orgs/:org/projects', () =>
+      HttpResponse.json({ items: [fixture.fixtureProject, secondProject] }),
+    ),
+  );
+  for (const name of [
+    'A first agent exists',
+    'An agent can use a shared tool',
+    'A first step ran',
+  ]) {
+    expect((await screen.findByRole('link', { name })).closest('li')).toHaveTextContent('To do');
+  }
+});
+
 test('the Anthropic checklist counts its successful step in a project shared with a native runner', async () => {
-  const anthropicAgent = { ...fixture.agent, id: 'agent_claude', group_id: 'group_claude' };
   openPage(
     '/runner/group_claude/overview',
     undefined,
     {
       ...twoRunnerReads,
-      [`/projects/${fixture.project.id}/agents`]: { items: [fixture.agent, anthropicAgent] },
-      [`/projects/${fixture.project.id}/agents/${anthropicAgent.id}/activity`]: {
-        recent: [{ step_run_id: 'step_claude', execution_id: 'exe_claude', status: 'succeeded' }],
+      '/setup-progress': {
+        items: [
+          { ...setupRow, has_tool: true, execution_id: 'exe_native' },
+          {
+            ...setupRow,
+            group_id: 'group_claude',
+            agent_id: 'agent_claude',
+            has_tool: true,
+            execution_id: 'exe_claude',
+          },
+        ],
       },
     },
     twoRunners,

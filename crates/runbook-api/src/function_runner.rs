@@ -225,14 +225,7 @@ pub(crate) async fn grant<B: Backends>(
         .transpose()?;
     let pin = target.execution.as_ref().ok_or(FORBIDDEN)?;
     let step = &work.runtime.state.steps[work.step_index(sr).map_err(|_| FORBIDDEN)?];
-    let deadline = [
-        step.deadline_at_ms.or(step.function_send_deadline_at_ms),
-        work.runtime.state.execution_deadline_at_ms,
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .ok_or(FORBIDDEN)?;
+    let deadline = runbook_engine::function_deadline(&work.runtime.state, step).ok_or(FORBIDDEN)?;
     let expires_at = deadline.min(live.lease_deadline_at_ms.ok_or(FORBIDDEN)?);
     if expires_at <= work.at_ms() {
         return Err(FORBIDDEN);

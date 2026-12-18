@@ -135,6 +135,13 @@ impl Trace {
                 step_id: step_id.clone(),
                 due_at_ms: *due_at_ms,
             },
+            Command::FlagUnclaimedStep {
+                step_run_id,
+                due_at_ms,
+            } => Event::StepUnclaimed {
+                step_run_id: step_run_id.clone(),
+                due_at_ms: *due_at_ms,
+            },
             Command::RemindStep {
                 step_run_id,
                 due_at_ms,
@@ -289,6 +296,14 @@ impl Trace {
             Command::RecordFault { fault } => Event::ExecutionFaulted {
                 fault: fault.clone(),
             },
+            Command::RecordExpressionFault { fault } => {
+                let mut fault = fault.clone();
+                if fault.step_run_id.is_none() && !fault.step_id.is_empty() {
+                    fault.step_run_id =
+                        Some(format!("sr_{:026}", self.events.len()).parse().unwrap());
+                }
+                Event::ExecutionFaulted { fault }
+            }
             Command::StartForeach { step_id, snapshot } => Event::ForeachStarted {
                 step_id: step_id.clone(),
                 snapshot: snapshot.clone(),
@@ -404,11 +419,126 @@ pub fn run_case(spec: &str, inputs: &[Input]) -> Trace {
 pub fn run_document(source: &str, inputs: &[Input], directory: CompileContext) -> Trace {
     run_document_with_start(source, inputs, directory, StartContext::default())
 }
+struct AcceptSyntax;
+impl runbook_spec::functions::SyntaxValidator for AcceptSyntax {
+    fn check(
+        &self,
+        _: runbook_model::function::RuntimeProfile,
+        _: Option<&str>,
+        _: &str,
+        _: bool,
+    ) -> Result<runbook_spec::functions::SyntaxCheck, runbook_spec::functions::SyntaxError> {
+        Ok(Default::default())
+    }
+}
+/// Starts a run of `spec` (under a test header) whose inline function steps
+/// `functions` were reviewed and pinned, as publication does.
+pub fn run_functions(spec: &str, functions: &[&str]) -> Trace {
+    use runbook_model::function::*;
+    let source = format!(
+        "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {{id: test, title: Test}}\n{spec}"
+    );
+    let pins = functions
+        .iter()
+        .map(|id| {
+            let pin = FunctionExecutionPin {
+                group_id: "group".into(),
+                environment_name: None,
+                environment: FunctionEnvironmentPin {
+                    environment_id: "builtin:python".into(),
+                    environment_version: 1,
+                    profile: RuntimeProfile::Python313,
+                    release: "3.13.1".into(),
+                    image_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                connections: Default::default(),
+            };
+            (id.to_string(), pin)
+        })
+        .collect();
+    let compiled = runbook_spec::compile_with_functions(
+        &parse(&source).unwrap(),
+        &CompileContext::default(),
+        &runbook_spec::functions::FunctionCompileOptions {
+            validator: Some(&AcceptSyntax),
+            reviewed: Some(&pins),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let definition = Rc::new(compiled);
+    let initial = ExecutionState::new(
+        "exe_00000000000000000000000001".parse().unwrap(),
+        definition,
+    );
+    let mut trace = Trace {
+        state: initial.clone(),
+        initial,
+        directory: CompileContext::default(),
+        team_members: Default::default(),
+        events: vec![],
+        commands: vec![],
+        ready: vec![],
+        error_codes: ErrorCodes::default(),
+    };
+    let event = prepare_start(&trace.state, &StartContext::default(), 0).unwrap();
+    trace.append(event, ActorRef::System, 0);
+    trace.settle();
+    trace
+}
+/// Rewrites the recorded engine version and replays the log under it.
+pub fn recorded_as(mut trace: Trace, version: u32) -> Trace {
+    let Event::ExecutionStarted { engine_version, .. } = &mut trace.events[0].event else {
+        panic!("first event starts the run")
+    };
+    *engine_version = version;
+    trace.state = trace
+        .events
+        .iter()
+        .try_fold(trace.initial.clone(), |state, event| apply(&state, event))
+        .unwrap();
+    trace.settle();
+    trace
+}
+
+/// As [`run_case`], for a run recorded under engine `version` (the
+/// semantics a run keeps when it started on an older release).
+pub fn run_case_at_version(spec: &str, inputs: &[Input], version: u32) -> Trace {
+    let source = format!(
+        "apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {{id: test, title: Test}}\n{spec}"
+    );
+    run_document_inner(
+        &source,
+        inputs,
+        CompileContext::default(),
+        StartContext::default(),
+        Some(version),
+    )
+}
+/// As [`run_document`] with no inputs, for a run recorded under `version`.
+pub fn run_document_at_version(source: &str, directory: CompileContext, version: u32) -> Trace {
+    run_document_inner(
+        source,
+        &[],
+        directory,
+        StartContext::default(),
+        Some(version),
+    )
+}
 pub fn run_document_with_start(
     source: &str,
     inputs: &[Input],
     directory: CompileContext,
     start: StartContext,
+) -> Trace {
+    run_document_inner(source, inputs, directory, start, None)
+}
+fn run_document_inner(
+    source: &str,
+    inputs: &[Input],
+    directory: CompileContext,
+    start: StartContext,
+    version: Option<u32>,
 ) -> Trace {
     let definition = Rc::new(compile(&parse(source).unwrap(), &directory).unwrap());
     let initial = ExecutionState::new(
@@ -426,7 +556,14 @@ pub fn run_document_with_start(
         error_codes: ErrorCodes::default(),
     };
     match prepare_start(&trace.state, &start, 0) {
-        Ok(event) => trace.append(event, ActorRef::System, 0),
+        Ok(mut event) => {
+            if let (Some(version), Event::ExecutionStarted { engine_version, .. }) =
+                (version, &mut event)
+            {
+                *engine_version = version;
+            }
+            trace.append(event, ActorRef::System, 0)
+        }
         Err(e) => trace.error_codes.push(e.code().into()),
     }
     trace.settle();

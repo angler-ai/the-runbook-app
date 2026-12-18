@@ -292,6 +292,7 @@
           "additionalProperties": false
         },
         "revision": {"type": "string"},
+        "drainGraceSeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
         "resources": {
           "type": "object",
           "properties": {

@@ -386,3 +386,94 @@ fn a_start_whose_merged_record_passes_a_row_is_refused() {
         "{error:?}"
     );
 }
+
+/// Stuck runs: a trigger-started run of a runbook without
+/// `execution.timeout` records the default timeout; a person's run, or a
+/// runbook that sets its own, does not. Every new run records the
+/// unclaimed-step threshold.
+#[test]
+fn trigger_started_runs_record_a_default_timeout() {
+    const OPEN: &str = "apiVersion: therunbook.app/v1\nkind: Runbook\n\
+        metadata: {id: open-ended, title: Open ended}\n\
+        spec: {inputs: {service: {type: string}}, steps: [{id: only, title: Only}]}\n";
+    let projection = runbook_core::ExecutionProjection {
+        execution_id: exe(90),
+        runbook_id: rb(),
+        version_id: "rbv_00000000000000000000000090".parse().unwrap(),
+        compiled_hash: [0; 32],
+        engine_version: runbook_engine::ENGINE_VERSION,
+        sequence: 0,
+        status: runbook_model::ExecutionStatus::Queued,
+        phase: runbook_engine::ExecutionPhase::Ordinary,
+        completed_at_ms: None,
+        result: serde_json::Value::Null,
+        outputs: Default::default(),
+        steps: vec![],
+    };
+    let store = MemoryExecutionStore::new(scope(), projection, 1_000);
+    for (n, (slug, spec)) in [("open-ended", OPEN), ("deploy-check", SPEC)]
+        .into_iter()
+        .enumerate()
+    {
+        let id: RunbookId = format!("rb_{:026}", n + 1).parse().unwrap();
+        ready(store.create_runbook(
+            RunbookRecord {
+                runbook_id: id.clone(),
+                slug: slug.into(),
+                origin: RunbookOrigin::Ui,
+                archived: false,
+            },
+            spec.into(),
+        ))
+        .unwrap();
+        let prepared = prepare(
+            slug,
+            spec,
+            &runbook_spec::CompileContext::default(),
+            format!("rbv_{:026}", n + 1).parse::<VersionId>().unwrap(),
+        )
+        .unwrap();
+        ready(publish_draft(&store, &store, &id, 1, prepared)).unwrap();
+    }
+    let limits = |runbook: u8, n: u8, by: &str| {
+        let command = StartCommand {
+            execution_id: exe(n),
+            runbook_id: format!("rb_{runbook:026}").parse().unwrap(),
+            version: None,
+            inputs: Data::from([("service".to_string(), serde_json::json!("api"))]),
+            fields: Data::new(),
+            project_vars: Data::new(),
+            title: None,
+            tags: vec![],
+            url: String::new(),
+            created_by: by.into(),
+            limits: Default::default(),
+            idempotency_key: format!("k{n}"),
+            principal: by.into(),
+            request_hash: [n; 32],
+        };
+        ready(prepare_start_commit(&store, &store, &command))
+            .unwrap()
+            .record
+            .context
+            .limits
+    };
+    let day = runbook_core::start::DEFAULT_TRIGGERED_RUN_TIMEOUT_MS;
+    assert_eq!(day, 24 * 3_600_000);
+    for by in ["webhook:trg_1", "schedule:nightly"] {
+        let triggered = limits(1, 1, by);
+        assert_eq!(triggered.default_timeout_ms, Some(day), "{by}");
+        assert_eq!(
+            triggered.unclaimed_after_ms,
+            Some(runbook_core::start::DEFAULT_UNCLAIMED_AFTER_MS)
+        );
+    }
+    let person = limits(1, 2, "user:alice");
+    assert_eq!(person.default_timeout_ms, None);
+    assert_eq!(
+        person.unclaimed_after_ms,
+        Some(runbook_core::start::DEFAULT_UNCLAIMED_AFTER_MS)
+    );
+    // The runbook's own `execution.timeout` (2h) wins over the default.
+    assert_eq!(limits(2, 3, "webhook:trg_1").default_timeout_ms, None);
+}

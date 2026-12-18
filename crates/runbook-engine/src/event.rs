@@ -88,6 +88,12 @@ pub enum Event {
         step_id: String,
         due_at_ms: i64,
     },
+    /// Stuck runs: a step routed to an agent or runner stayed ready,
+    /// unclaimed, until `due_at_ms` (the run's `unclaimed_after_ms`).
+    StepUnclaimed {
+        step_run_id: StepRunId,
+        due_at_ms: i64,
+    },
     /// LANG9: a reminder for a step left open, due at `due_at_ms`.
     StepReminded {
         step_run_id: StepRunId,
@@ -329,6 +335,17 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claim_id: Option<runbook_model::ClaimId>,
     },
+    /// Runner cost corrections (B8): the runner's ledger changed a claim's
+    /// cost after the claim reported it. `total_micro_usd` is the claim's
+    /// corrected model-plus-compute total; `version` increases with each
+    /// correction to the claim (0 is its original report).
+    StepCostAdjusted {
+        step_run_id: StepRunId,
+        claim_id: runbook_model::ClaimId,
+        reservation_id: String,
+        version: u32,
+        total_micro_usd: u64,
+    },
     /// The claim owner released the step run back to ready.
     StepClaimReleased {
         step_run_id: StepRunId,
@@ -405,6 +422,7 @@ impl Event {
             Self::ApprovalEscalated { .. } => "ApprovalEscalated",
             Self::StepOverdue { .. } => "StepOverdue",
             Self::StepReminded { .. } => "StepReminded",
+            Self::StepUnclaimed { .. } => "StepUnclaimed",
             Self::StepEscalated { .. } => "StepEscalated",
             Self::ApprovalExpired { .. } => "ApprovalExpired",
             Self::ApprovalNotificationQueued { .. } => "ApprovalNotificationQueued",
@@ -466,6 +484,7 @@ impl Event {
             Self::CredentialRevoked { .. } => "CredentialRevoked",
             Self::RunnerTraceRecorded { .. } => "RunnerTraceRecorded",
             Self::StepCostReported { .. } => "StepCostReported",
+            Self::StepCostAdjusted { .. } => "StepCostAdjusted",
         }
     }
 }
@@ -514,6 +533,11 @@ pub enum Command {
     /// Record a missed run-relative deadline on a step instance.
     MarkStepOverdue {
         step_id: String,
+        due_at_ms: i64,
+    },
+    /// Stuck runs: flag a ready step no agent or runner has claimed.
+    FlagUnclaimedStep {
+        step_run_id: StepRunId,
         due_at_ms: i64,
     },
     /// LANG9: send the reminder due at `due_at_ms`.
@@ -579,6 +603,12 @@ pub enum Command {
     RecordFault {
         fault: RuntimeFault,
     },
+    /// Engine version 9: an expression a node consumes cannot be evaluated.
+    /// The host gives a pending node a step run ID (the fault fails it) and
+    /// records the fault as `ExecutionFaulted`.
+    RecordExpressionFault {
+        fault: RuntimeFault,
+    },
     StartForeach {
         step_id: String,
         snapshot: Box<crate::ForeachSnapshot>,
@@ -639,7 +669,22 @@ pub struct RuntimeFault {
     /// the PRD §17 cap, engine version 4). Absent on older faults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_run_id: Option<StepRunId>,
+    /// Engine version 9: the expression that could not be evaluated. Its
+    /// node (or, with no step, the run's outputs) fails instead of the
+    /// commit that led to it being refused. Absent on other faults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<ExpressionFault>,
 }
+/// Where an expression fault happened and why, for people. `detail` is
+/// server-written text (it names paths, never run values).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpressionFault {
+    /// The definition path of the expression (`/spec/steps/1/if`).
+    pub path: String,
+    pub detail: String,
+}
+/// The most bytes an [`ExpressionFault`]'s path or detail holds.
+pub const MAX_FAULT_TEXT_BYTES: usize = 512;
 /// Fault code a host records when a run does not quiesce within its settle
 /// bound (F16); it names no step.
 pub const QUIESCE_FAULT: &str = "engine.failed_to_quiesce";
@@ -654,6 +699,7 @@ impl RuntimeFault {
             step_id: String::new(),
             code: RUN_SIZE_EXCEEDED.into(),
             step_run_id: None,
+            expression: None,
         }
     }
     /// The run-level fault for a run that cannot quiesce.
@@ -662,6 +708,7 @@ impl RuntimeFault {
             step_id: String::new(),
             code: QUIESCE_FAULT.into(),
             step_run_id: None,
+            expression: None,
         }
     }
 }

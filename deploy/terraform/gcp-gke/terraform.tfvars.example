@@ -22,7 +22,7 @@ sql_deletion_protection       = true
 create_private_service_access = true
 
 # Application Workload
-image             = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.3.2"
+image             = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.4.0"
 replicas          = 2
 app_domain        = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Leave empty ("") if uploads are not enabled
@@ -59,6 +59,7 @@ blob_store                              = "postgres"
 # retention_live_days                = "30"  # Core RUNBOOK_RETENTION_LIVE_DAYS
 # runner_retention_live_days         = "30"  # Default
 # runner_retention_archive_days      = "off" # Default, or days >= runner_retention_live_days
+# runner_archive_noncurrent_version_days = 7 # Default: days deleted archive objects stay recoverable (1 to 365)
 
 # Optional Anthropic Runner on an enrolled cluster.
 # For claude-api, enable GKE FQDN Network Policy on the cluster first.

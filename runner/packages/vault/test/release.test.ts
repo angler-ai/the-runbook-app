@@ -351,6 +351,22 @@ describe.skipIf(!hasTestDatabase)('vault releases', () => {
     expect((await release(cap.json.capability)).status).toBe(200);
   });
 
+  it('logs the reason for a denial no route logs itself, once, without changing the response', async () => {
+    const cap = await capability();
+    const res = await h.call('POST', '/internal/oauth/rejected',
+      { capability: cap.json.capability, release_id: 'not an id', token_version: 1 }, TOKENS.worker);
+    expect(res.status).toBe(403);
+    expect(res.json.error).toEqual({ code: 'release.not_allowed', message: 'the agent version may not use this credential this way' });
+    const denied = h.logs.lines.map((line) => JSON.parse(line)).filter((line) => line.message === 'request denied');
+    expect(denied).toEqual([expect.objectContaining({ code: 'release.not_allowed', reason: 'oauth_rejection_invalid' })]);
+    // A release denial is logged by the release path only.
+    const other = await insertCredential(h, { name: 'not-listed-for-logs' });
+    expect((await release(cap.json.capability, other.id)).status).toBe(403);
+    const lines = h.logs.lines.map((line) => JSON.parse(line));
+    expect(lines.filter((line) => line.message === 'request denied')).toHaveLength(1);
+    expect(lines.filter((line) => line.message === 'release denied').at(-1)).toMatchObject({ reason: expect.any(String) });
+  });
+
   it('release_checks_runner_policy_before_core', async () => {
     const other = await insertCredential(h, { name: 'not-listed' });
     const cap = await capability();
@@ -592,7 +608,7 @@ describe.skipIf(!hasTestDatabase)('vault releases', () => {
   it('a restarted vault picks up live releases and renews them', async () => {
     const res = await release((await capability()).json.capability);
     const fresh = new Renewer(h.vault.releases!.d);
-    expect(await fresh.loadLive()).toBe(1);
+    expect(await fresh.loadLive()).toEqual({ loaded: 1, skipped: 0, failed: 0, withdrawn: 0 });
     await fresh.runDue();
     expect(gateway.pushes.map((p) => p.release_id)).toEqual([res.json.release_id, res.json.release_id]);
   });
@@ -780,6 +796,10 @@ describe.skipIf(!hasTestDatabase)('vault releases', () => {
     await h.vault.releases!.renewer.runDue();
     expect(gateway.deletes).toEqual([live.json.release_id]);
     expect(core.revoked.at(-1)).toMatchObject({ credential_id: credential.id, reason: 'release.not_allowed' });
+    // The end is audited with the specific denial reason.
+    const { rows: [ended] } = await h.db.admin().query(
+      `SELECT detail FROM audit_log WHERE action IN ('credential.revoked', 'credential.revocation_requested') ORDER BY id DESC LIMIT 1`);
+    expect(ended.detail).toMatchObject({ release_id: live.json.release_id, reason: 'release.not_allowed', denial_reason: 'agent_inactive' });
   });
 });
 
@@ -867,7 +887,7 @@ it.skipIf(!hasTestDatabase)('mints model-only material after authorization, rene
     });
 
     const restarted = new Renewer(h.vault.releases!.d);
-    expect(await restarted.loadLive()).toBe(1);
+    expect(await restarted.loadLive()).toEqual({ loaded: 1, skipped: 0, failed: 0, withdrawn: 0 });
     await admin.query(`UPDATE providers SET project_id = 'other-project',
       endpoint = replace(endpoint, 'example-project', 'other-project'), attached_binding_id = 'vertex_attached:other'`);
     await h.vault.releases!.renewer.runDue();

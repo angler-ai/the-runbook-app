@@ -188,6 +188,20 @@ fn describe_r04(method: &str, path: &str) -> Describe {
             scopes: &[],
             errors: &[],
         },
+        ("POST", "/v1/runner-installs/{ri}/cost-adjustments") => Describe {
+            summary: "A versioned correction of one claim's runner cost after its report (B8). The core keeps the highest version per claim and applies its total_usd; a version at or below the recorded one, or a run recorded before engine 9, is refused with 409 so the runner stops retrying.",
+            principal: "directory_token",
+            scopes: &[],
+            errors: &[
+                ("404", &["claim.not_found"]),
+                (
+                    "409",
+                    &["cost.version_stale", "cost.adjustment_unsupported"],
+                ),
+                ("422", &["request.invalid"]),
+                ("503", &["cost.conflict"]),
+            ],
+        },
         ("GET", "/v1/runner-installs/{ri}/groups") => Describe {
             summary: "Read the group and project registry for the directory token's own install.",
             principal: "directory_token",

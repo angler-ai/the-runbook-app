@@ -1,6 +1,6 @@
 # Included by both native Compose editions. Enable with --profile runner.
 x-runner: &runner
-  image: ${RUNNER_IMAGE:-ghcr.io/angler-ai/runbook-runner:0.3.2}
+  image: ${RUNNER_IMAGE:-ghcr.io/angler-ai/runbook-runner:0.4.0}
   profiles: [runner]
   restart: unless-stopped
   read_only: true
@@ -70,6 +70,8 @@ services:
   runner-worker:
     <<: *runner
     command: [worker]
+    # Running steps drain for RUNNER_DRAIN_GRACE_SECONDS (default 60) on stop.
+    stop_grace_period: ${RUNNER_STOP_GRACE_PERIOD:-150s}
     env_file:
       - path: ./runner-config/worker.env
         required: false
@@ -83,6 +85,8 @@ services:
   runner-sandbox-ctl:
     <<: *runner
     command: [sandbox-ctl]
+    # Running steps drain for RUNNER_DRAIN_GRACE_SECONDS (default 60) on stop.
+    stop_grace_period: ${RUNNER_STOP_GRACE_PERIOD:-150s}
     env_file:
       - path: ./runner-config/sandbox-ctl.env
         required: false
@@ -125,6 +129,8 @@ services:
   runner-gateway:
     <<: *runner
     command: [gateway]
+    # Running steps drain for RUNNER_DRAIN_GRACE_SECONDS (default 60) on stop.
+    stop_grace_period: ${RUNNER_STOP_GRACE_PERIOD:-150s}
     container_name: "${COMPOSE_PROJECT_NAME:-runbook}-runner-gateway"
     env_file:
       - path: ./runner-config/gateway.env

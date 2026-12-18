@@ -20,6 +20,7 @@ const reasonLabels: Record<string, string> = {
   'function.identity_changed': 'Function identity changed',
   'function.identity_missing': 'Prior function identity unavailable',
   'function.execution_changed': 'Execution environment or group changed',
+  'function.environment_updated': 'Built-in runtime image updated by a runner release',
   'function.execution_missing': 'An execution pin is missing',
   'function.binding_added': 'Connection added',
   'function.connection_changed': 'Connection identity changed',
@@ -28,21 +29,108 @@ const reasonLabels: Record<string, string> = {
   'function.destructive_reach': 'Destructive function reach',
 };
 
+// Reach reasons grouped by what a reviewer is deciding on.
+const reasonGroups: [string, string[]][] = [
+  [
+    'Code and runtime',
+    [
+      'function.added',
+      'function.identity_changed',
+      'function.identity_missing',
+      'function.execution_changed',
+      'function.environment_updated',
+      'function.execution_missing',
+    ],
+  ],
+  [
+    'Connection privileges',
+    [
+      'function.binding_added',
+      'function.connection_changed',
+      'function.binding_missing',
+      'function.destructive_reach',
+    ],
+  ],
+  ['Connection policy', ['function.binding_changed']],
+];
+
+type Reason = Schemas['PublishReachReason'];
+
+function groupReasons(reasons: Reason[]) {
+  const known = new Set(reasonGroups.flatMap(([, codes]) => codes));
+  return [
+    ...reasonGroups.map(
+      ([label, codes]) => [label, reasons.filter((r) => codes.includes(r.code))] as const,
+    ),
+    ['Other', reasons.filter((r) => !known.has(r.code))] as const,
+  ].filter(([, items]) => items.length > 0);
+}
+
+type Binding = {
+  pin?: { connection_id?: string; privilege?: string; fingerprint?: string };
+  rules?: unknown;
+};
+
+/** One line per connection: privilege moves first, then identity, then policy. */
+export function connectionChange(old: unknown, next: unknown) {
+  const before = old as Binding | undefined;
+  const after = next as Binding | undefined;
+  if (!before) return `Added${after?.pin?.privilege ? ` · ${after.pin.privilege}` : ''}`;
+  if (!after) return `Removed${before.pin?.privilege ? ` · was ${before.pin.privilege}` : ''}`;
+  if (before.pin?.privilege !== after.pin?.privilege) {
+    return `Privilege ${before.pin?.privilege ?? 'unknown'} → ${after.pin?.privilege ?? 'unknown'}`;
+  }
+  if (before.pin?.connection_id !== after.pin?.connection_id) return 'Different connection';
+  if (JSON.stringify(old) !== JSON.stringify(next)) return 'Policy changed';
+  return 'Unchanged';
+}
+
+const staleReasons: Record<string, string> = {
+  'publish.base_changed': 'Another version of this runbook was published after this review.',
+  'publish.proposal_superseded': 'Another version of this runbook was published after this review.',
+  'function.head_changed': 'A referenced function has a newer library version.',
+  'function.environment_changed':
+    'The runner group or runtime image a function would run on changed.',
+  'function.binding_changed': 'A connection binding or its request policy changed.',
+  'publish.reach_changed': 'The function reach of this publication changed.',
+  'publish.snapshot_changed':
+    'Another compiled input changed, such as a skill, a team or a project variable.',
+  'publish.classifier_changed': 'The publication reach rules were updated.',
+  'publish.policy_changed': 'The project publication policy changed.',
+  'publish.review_changed': 'The reviewed publication changed while it was being approved.',
+  'function.policy_changed': 'The project function settings changed.',
+  'spec.function_image_retired': 'A pinned function image was retired.',
+  'catalog.draft_conflict': 'The draft changed after this review.',
+  'auth.invalid_credential': "The proposer's credential was revoked or lost publish access.",
+  'auth.mfa_required': 'The proposer must verify again with two-step verification.',
+  'function.publish_forbidden': 'The proposer can no longer publish functions.',
+  'runbook.git_managed': 'The runbook is now managed by Git sync.',
+  'resource.not_found': 'The runbook or its draft no longer exists.',
+};
+
+/** Why a previously reviewed proposal can no longer be approved. */
+export function staleReason(code: unknown) {
+  return (typeof code === 'string' && staleReasons[code]) || 'The reviewed facts changed.';
+}
+
 export function FunctionReviewDetails({ review }: { review: Review }) {
   return (
     <div className="grid gap-5">
       {review.classification && (
         <section className="grid gap-2 text-sm" aria-label="Function reach">
           <h3 className="font-semibold">Function reach · {reachLabels[review.classification]}</h3>
-          {review.reasons?.length ? (
-            <ul className="list-disc pl-5">
-              {review.reasons.map((reason, index) => (
-                <li key={index}>
-                  {reasonLabels[reason.code] ?? reason.code} · {reason.path}
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          {groupReasons(review.reasons ?? []).map(([label, items]) => (
+            <div key={label} className="grid gap-1">
+              <h4 className="font-medium">{label}</h4>
+              <ul className="list-disc pl-5">
+                {items.map((reason, index) => (
+                  <li key={index}>
+                    {reasonLabels[reason.code] ?? reason.code} · {reason.path}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </section>
       )}
       {[
@@ -160,14 +248,7 @@ export function FunctionReviewDetails({ review }: { review: Review }) {
                 {names.map((name) => {
                   const old = oldBindings[name];
                   const next = newBindings[name];
-                  const change =
-                    old === undefined
-                      ? 'Added'
-                      : next === undefined
-                        ? 'Removed'
-                        : JSON.stringify(old) !== JSON.stringify(next)
-                          ? 'Changed'
-                          : 'Unchanged';
+                  const change = connectionChange(old, next);
                   return (
                     <li key={name}>
                       <details>

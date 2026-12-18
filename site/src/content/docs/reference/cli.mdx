@@ -38,6 +38,7 @@ These work with every command.
 - [`token`](#runbook-token): Create, list and revoke personal access tokens
 - [`apps`](#runbook-apps): List and disconnect the OAuth apps (MCP clients) you connected
 - [`webhook`](#runbook-webhook): Manage webhook subscriptions and deliveries
+- [`trigger`](#runbook-trigger): Manage webhook trigger signing secrets and the URL token policy
 - [`runner`](#runbook-runner): Manage the organization's runner
 - [`agents`](#runbook-agents): Manage runner agents
 - [`memory`](#runbook-memory): Search, save and manage runbook memory
@@ -1744,6 +1745,7 @@ runbook token create [OPTIONS]
 - `--role <ROLE>`: Role for service token: viewer, operator, editor, admin (default operator)
 - `--agent`: Agent-kind token (D26): agent provenance with you as sponsor; never casts human approvals
 - `--user <USER>`: Must be you: the server never issues tokens for another user (usr_…)
+- `--trigger <RUNBOOK/TRIGGER>`: Service tokens only: limit the token to starting this one webhook trigger (needs --scope executions:start alone)
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
 - `--json`: Output the response (with the secret) as JSON
 
@@ -2015,6 +2017,87 @@ runbook webhook rotate-secret <ID> [OPTIONS]
 **Options**
 
 - `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--json`: Output response as JSON
+
+## `runbook trigger`
+
+Manage webhook trigger signing secrets and the URL token policy
+
+```text
+runbook trigger <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-trigger-list): List a runbook's webhook triggers and which have a signing secret
+- [`policy`](#runbook-trigger-policy): Show or change whether trigger URLs may carry a token (?token=)
+- [`rotate-secret`](#runbook-trigger-rotate-secret): Issue or rotate a trigger's signing secret (prints it once)
+- [`remove-secret`](#runbook-trigger-remove-secret): Remove a trigger's signing secret (signed calls then fail)
+
+### `runbook trigger list`
+
+List a runbook's webhook triggers and which have a signing secret
+
+```text
+runbook trigger list [OPTIONS]
+```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--runbook <RUNBOOK>`: Runbook ID or slug Required.
+- `--json`: Output response as JSON
+
+### `runbook trigger policy`
+
+Show or change whether trigger URLs may carry a token (?token=)
+
+```text
+runbook trigger policy [OPTIONS]
+```
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--url-tokens <URL_TOKENS>`: Accept a token in the trigger URL (a compatibility setting; prefer signing or an Authorization header) One of `on`, `off`.
+- `--json`: Output response as JSON
+
+### `runbook trigger rotate-secret`
+
+Issue or rotate a trigger's signing secret (prints it once)
+
+```text
+runbook trigger rotate-secret <TRIGGER> [OPTIONS]
+```
+
+**Arguments**
+
+- `TRIGGER`: Trigger ID (`spec.triggers.webhook[].id`) Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--runbook <RUNBOOK>`: Runbook ID or slug Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
+- `--json`: Output response as JSON
+
+### `runbook trigger remove-secret`
+
+Remove a trigger's signing secret (signed calls then fail)
+
+```text
+runbook trigger remove-secret <TRIGGER> [OPTIONS]
+```
+
+**Arguments**
+
+- `TRIGGER`: Trigger ID (`spec.triggers.webhook[].id`) Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+- `--runbook <RUNBOOK>`: Runbook ID or slug Required.
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
 - `--json`: Output response as JSON
 
