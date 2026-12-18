@@ -8,6 +8,20 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.4.1
+
+Released 2026-12-18.
+
+A fix for 0.4.0, in the runner only. It adds no migrations, and a
+rollback to 0.4.0 has no extra steps.
+
+- Functions with an integer input or output field run again. In 0.4.0 they
+  failed before starting, with "The function's input or output schema could
+  not be compiled." 0.4.0 began reading 64-bit integers exactly, and that
+  also changed the 64-bit bounds every integer field's schema carries into
+  a form the schema checker refused. Functions without integer fields were
+  not affected.
+
 ## 0.4.0
 
 Released 2026-12-18.
