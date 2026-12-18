@@ -59,6 +59,7 @@ blob_store                              = "postgres"
 # retention_live_days                = "30"  # Core RUNBOOK_RETENTION_LIVE_DAYS
 # runner_retention_live_days         = "30"  # Default
 # runner_retention_archive_days      = "off" # Default, or days >= runner_retention_live_days
+# runner_archive_noncurrent_version_days = 7 # Default: days deleted archive objects stay recoverable (1 to 365)
 
 # Optional Anthropic Runner on an enrolled cluster.
 # For claude-api, enable GKE FQDN Network Policy on the cluster first.

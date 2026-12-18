@@ -448,6 +448,20 @@ run "runner" {
         resource.manifest.spec.template.spec.terminationGracePeriodSeconds = 150;
       }
     }
+    // 0.4.0 versions the runner archive bucket and removes noncurrent
+    // versions after runner_archive_noncurrent_version_days (default 7), so
+    // erased step detail is gone within that window. Soft delete stays off.
+    const archive = 'google_storage_bucket.runner_archives[0]';
+    if (resources[archive]) {
+      const rules = actual[index][archive].lifecycle_rule;
+      assert.deepEqual(resources[archive].lifecycle_rule, []);
+      assert.equal(rules.length, 1);
+      assert.equal(rules[0].action[0].type, 'Delete');
+      assert.equal(rules[0].condition[0].days_since_noncurrent_time, 7);
+      assert.equal(rules[0].condition[0].age, null);
+      resources[archive].versioning[0].enabled = true;
+      resources[archive].lifecycle_rule = rules;
+    }
   }
   assert.deepEqual(actual, expected);
 });
@@ -520,11 +534,14 @@ run "temporary" {
   const archive = resources['google_storage_bucket.runner_archives[0]'];
   assert.equal(archive.uniform_bucket_level_access, true);
   assert.equal(archive.public_access_prevention, 'enforced');
-  assert.equal(archive.versioning[0].enabled, false);
+  assert.equal(archive.versioning[0].enabled, true);
   assert.equal(archive.soft_delete_policy[0].retention_duration_seconds, 0);
-  assert.equal(archive.lifecycle_rule.length, 1);
+  assert.deepEqual(archive.retention_policy, []);
+  assert.equal(archive.lifecycle_rule.length, 2);
   assert.equal(archive.lifecycle_rule[0].action[0].type, 'Delete');
   assert.equal(archive.lifecycle_rule[0].condition[0].age, 90);
+  assert.equal(archive.lifecycle_rule[1].action[0].type, 'Delete');
+  assert.equal(archive.lifecycle_rule[1].condition[0].days_since_noncurrent_time, 7);
   const archiveGrants = Object.entries(resources).filter(([, resource]) => resource.bucket === archive.name);
   assert.deepEqual(archiveGrants.map(([address]) => address), ['google_storage_bucket_iam_member.runner_archive_api[0]']);
   assert.equal(archiveGrants[0][1].role, 'roles/storage.objectUser');

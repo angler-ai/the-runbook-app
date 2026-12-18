@@ -44,9 +44,16 @@ with the archive window if you use your own bucket.
 
 **GKE.** The module creates a dedicated GCS bucket and grants object access
 to the runner-api identity. The bucket uses uniform bucket-level access and
-public access prevention, with versioning and soft delete disabled. Set
+public access prevention, with object versioning on and soft delete off. Set
 `runner_retention_live_days` and `runner_retention_archive_days` in Terraform.
 A finite archive window also configures a GCS lifecycle rule.
+
+When the archive window expires an archive object, or runner-api deletes or
+overwrites one, the old version stays recoverable for at most
+`runner_archive_noncurrent_version_days` (default 7, from 1 to 365). A second
+lifecycle rule then deletes it, so erased step detail is fully gone within
+that many days. The bucket has no retention policy, because a policy would
+block these deletes.
 
 Runner archives and [core run archives](/operating/retention/) have separate
 retention policies. The core can purge its live detail or archive while the

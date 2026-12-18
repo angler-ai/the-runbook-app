@@ -86,6 +86,15 @@ Released 2026-12-18.
   invocations get the same allowance on each 30-second attempt. Draft test
   runs from the editor are unchanged: 30 seconds from their claim, within
   the test's 2-minute window.
+- **Steps starting together after an idle hour no longer fail.** When a
+  runner had been idle for more than an hour, two function steps starting
+  at the same moment could fail with `sandbox_unavailable`. One step
+  refreshed the core's signing keys while the other checked its valid step
+  token against the old, expired keys and rejected it. Every runner
+  service now waits for a refresh that is already under way. Once the keys
+  are older than `RUNNER_JWKS_MAX_AGE_SECONDS` (default an hour), a runner
+  also tries to fetch them again before it rejects a token, even if the
+  last try failed moments ago.
 
 ### Keyed writes and request policies
 
@@ -476,6 +485,18 @@ Released 2026-12-18.
   trigger list|policy|rotate-secret|remove-secret` and `runbook token
   create --trigger`.
 
+### Runner archive storage
+
+- **The GKE runner archive bucket keeps versions for a short window.**
+  Compliance scanners require GCS buckets to have object versioning or a
+  retention policy. A retention policy would block the deletes that erase
+  step detail, so the runner archive bucket now turns versioning on and adds
+  a lifecycle rule that deletes noncurrent versions after
+  `runner_archive_noncurrent_version_days` (default 7, from 1 to 365). An
+  object that the archive window or runner-api deletes stays recoverable
+  for at most that many days, then is gone. Soft delete stays off. On apply,
+  Terraform updates the existing bucket in place to turn versioning on and
+  add the rule. No data moves.
 
 ### Upgrade and rollback
 

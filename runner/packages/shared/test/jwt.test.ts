@@ -137,7 +137,91 @@ describe('verifyJwt', () => {
     await expect(verifyJwt(jwks, token, options)).resolves.toBeDefined();
     clock += 1_000;
     await expect(verifyJwt(jwks, token, options)).rejects.toMatchObject({ code: 'jwt.jwks_unavailable' });
-    expect(load).toHaveBeenCalledTimes(2);
+    // Past the hard deadline it tries once more before failing, despite the rate limit.
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  describe('concurrent callers and an in-flight refresh', () => {
+    const rotated = generateSigningKey('grant-k2');
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    it('lets two callers past the hard max age share one refresh and both get the key', async () => {
+      let clock = now * 1000;
+      const load = vi.fn().mockResolvedValueOnce({ keys: [key.jwk] });
+      const jwks = new JwksCache(load, { now: () => clock });
+      await expect(jwks.key(key.jwk.kid)).resolves.toBeDefined();
+      // Idle for a bit over an hour, then two steps verify in the same instant.
+      clock += 3_601_000;
+      const pending = deferred<{ keys: unknown[] }>();
+      load.mockReturnValueOnce(pending.promise);
+      const both = Promise.all([jwks.key(key.jwk.kid), jwks.key(key.jwk.kid)]);
+      pending.resolve({ keys: [key.jwk] });
+      const [a, b] = await both;
+      expect(a).toBeDefined();
+      expect(b).toBe(a);
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets a caller for an unknown kid join the in-flight refresh and find the new key', async () => {
+      let clock = now * 1000;
+      const load = vi.fn().mockResolvedValueOnce({ keys: [key.jwk] });
+      const jwks = new JwksCache(load, { now: () => clock });
+      await jwks.key(key.jwk.kid);
+      clock += 31_000;
+      const pending = deferred<{ keys: unknown[] }>();
+      load.mockReturnValueOnce(pending.promise);
+      const both = Promise.all([jwks.key(rotated.jwk.kid), jwks.key(rotated.jwk.kid)]);
+      pending.resolve({ keys: [key.jwk, rotated.jwk] });
+      const [a, b] = await both;
+      expect(a).toBeDefined();
+      expect(b).toBe(a);
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it('refetches past the hard max age even right after a failed fetch', async () => {
+      let clock = now * 1000;
+      const load = vi
+        .fn()
+        .mockResolvedValueOnce({ keys: [key.jwk] })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ keys: [key.jwk] });
+      const jwks = new JwksCache(load, { now: () => clock });
+      await jwks.key(key.jwk.kid);
+      // Soft-stale: the refresh fails, the known key still verifies.
+      clock += 3_590_000;
+      await expect(jwks.key(key.jwk.kid)).resolves.toBeDefined();
+      expect(load).toHaveBeenCalledTimes(2);
+      // 20 s later the cache is past the hard max age: fetch again despite the rate limit.
+      clock += 20_000;
+      await expect(jwks.key(key.jwk.kid)).resolves.toBeDefined();
+      expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it('still fetches nothing within the max age, and rate-limits unknown kids in the fresh window', async () => {
+      let clock = now * 1000;
+      const load = vi.fn().mockResolvedValue({ keys: [key.jwk] });
+      const jwks = new JwksCache(load, { now: () => clock });
+      await jwks.key(key.jwk.kid);
+      clock += 10_000;
+      await expect(jwks.key(key.jwk.kid)).resolves.toBeDefined();
+      await expect(jwks.key(rotated.jwk.kid)).resolves.toBeUndefined();
+      expect(load).toHaveBeenCalledTimes(1);
+      clock += 21_000;
+      await expect(jwks.key(rotated.jwk.kid)).resolves.toBeUndefined();
+      expect(load).toHaveBeenCalledTimes(2);
+      clock += 10_000;
+      await expect(jwks.key(rotated.jwk.kid)).resolves.toBeUndefined();
+      clock += 258_000;
+      await expect(jwks.key(key.jwk.kid)).resolves.toBeDefined();
+      expect(load).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('honors the configured hard deadline independently of refresh cadence', async () => {
