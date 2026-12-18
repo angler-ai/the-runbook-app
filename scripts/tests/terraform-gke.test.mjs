@@ -362,9 +362,10 @@ run "runner" {
   const after = planFixture(t, terraform, runs);
   assert.equal(before.length, 2);
   // 0.2.6 deliberately appends RUNNER_CORE_PUBLIC_URL to each runner
-  // process's env, and 0.3.2 appends RUNNER_SANDBOX_PRIORITY_CLASS to
-  // sandbox-ctl's; the append-only workload test checks their positions.
-  const addedSince = new Set(['RUNNER_CORE_PUBLIC_URL', 'RUNNER_SANDBOX_PRIORITY_CLASS']);
+  // process's env, 0.3.2 appends RUNNER_SANDBOX_PRIORITY_CLASS to
+  // sandbox-ctl's and 0.4.0 appends RUNNER_DRAIN_GRACE_SECONDS to the
+  // draining processes'; the append-only workload test checks their positions.
+  const addedSince = new Set(['RUNNER_CORE_PUBLIC_URL', 'RUNNER_SANDBOX_PRIORITY_CLASS', 'RUNNER_DRAIN_GRACE_SECONDS']);
   const withoutAdded = (value) => Array.isArray(value)
     ? value.filter((entry) => !addedSince.has(entry?.name)).map(withoutAdded)
     : value && typeof value === 'object'
@@ -431,6 +432,20 @@ run "runner" {
         if (container.name === 'cloud-sql-proxy') {
           Object.assign(container.securityContext, { runAsUser: 65532, runAsGroup: 65532 });
         }
+      }
+    }
+    // 0.4.0 drains the worker, sandbox controller and gateway on SIGTERM:
+    // their pods get the default 60-second grace plus 90 seconds to stop, and
+    // every runner Service states whether it publishes not-ready addresses
+    // (only the sandbox controller and gateway do, so a draining pod stays
+    // reachable).
+    for (const [address, resource] of Object.entries(resources)) {
+      const role = /^kubernetes_(?:manifest|service_v1)\.runner\["([^"]+)"\]$/.exec(address)?.[1];
+      if (!role) continue;
+      if (address.startsWith('kubernetes_service_v1.')) {
+        resource.spec[0].publish_not_ready_addresses = ['sandbox-ctl', 'gateway'].includes(role);
+      } else if (['worker', 'sandbox-ctl', 'gateway'].includes(role)) {
+        resource.manifest.spec.template.spec.terminationGracePeriodSeconds = 150;
       }
     }
   }
