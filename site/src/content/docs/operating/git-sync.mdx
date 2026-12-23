@@ -45,13 +45,20 @@ CI can submit from any Git host. Outbound proposals currently use GitHub Actions
 
 ## Mirror the app to Git
 
-If the app is your source of truth, mirror it to Git instead of publishing from Git. Create a read-only Git sync token in **Organization Settings → Tokens → New Git sync token**, or from the CLI:
+If the app is your source of truth, mirror it to Git instead of publishing from Git. Create a read-only Git sync token in **Organization Settings → Service Tokens → New Git sync token**, or from the CLI:
 
 ```sh
 runbook token create --kind git-sync --name "Git mirror (CI)" --all-projects --expires-in 180d
 ```
 
-Store it as the repository secret `RUNBOOK_TOKEN`. The token can only read runbooks, functions and skills in its projects and run dry-run checks. It cannot publish, start runs, or change anything, and it always expires (180 days by default, at most one year).
+Store it as the repository secret `RUNBOOK_TOKEN`. The token can only read runbooks, functions and skills in its projects and run dry-run checks. It cannot publish, start runs, or change anything.
+
+The token can outlive your sign-in. It expires after 180 days by default.
+Set a lifetime of up to 365 days, or choose **Never expires** in the app
+or use `--never-expires` instead of `--expires-in` to keep it valid until revoked.
+
+Before rolling back, switch CI to a dated token. Older servers cannot validate
+Git sync tokens without an expiry, so those tokens stop working after rollback.
 
 Run this hourly. It pulls every project into a clean `runbooks/` folder, including each runbook's pinned function files and skill folders, then commits to a `runbooks` branch only when something changed:
 
@@ -81,7 +88,7 @@ jobs:
         shell: bash
         run: |
           export RUNBOOK_INSTALL_DIR="$RUNNER_TEMP/runbook-bin"
-          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v0.4.1/install.sh" | sh
+          curl -fsSL "https://github.com/angler-ai/the-runbook-app/releases/download/v0.4.2/install.sh" | sh
           mkdir -p "$RUNNER_TEMP/mirror"
           "$RUNBOOK_INSTALL_DIR/runbook" sync pull "$RUNNER_TEMP/mirror" --each-project
           rsync -a --delete "$RUNNER_TEMP/mirror/" runbooks/

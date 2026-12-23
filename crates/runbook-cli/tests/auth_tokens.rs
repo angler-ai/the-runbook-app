@@ -278,6 +278,47 @@ fn token_create_sends_scopes_projects_and_expiry_and_prints_the_secret_once() {
 }
 
 #[test]
+fn git_sync_never_expires_is_explicit_and_exclusive() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![Reply::json(
+        201,
+        json!({"token":{"id":TOK},"secret":NEW_SECRET}),
+    )]);
+    let args = [
+        "token",
+        "create",
+        "--kind",
+        "git-sync",
+        "--all-projects",
+        "--never-expires",
+    ];
+    let o = cli(&host, home.path(), &args, &token(), None);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let seen = server.join().unwrap();
+    assert_eq!(
+        body_of(&seen[0]),
+        json!({"kind":"git_sync","all_projects":true,"never_expires":true})
+    );
+
+    let mut conflict = args.to_vec();
+    conflict.extend(["--expires-in", "30d"]);
+    let o = cli(&host, home.path(), &conflict, &token(), None);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("--expires-in") && err(&o).contains("--never-expires"));
+    for kind in ["personal", "service"] {
+        let o = cli(
+            &host,
+            home.path(),
+            &["token", "create", "--kind", kind, "--never-expires"],
+            &token(),
+            None,
+        );
+        assert_eq!(o.status.code(), Some(2));
+        assert!(err(&o).contains("--kind git-sync"));
+    }
+}
+
+#[test]
 fn token_create_agent_sends_the_d26_actor_kind() {
     let home = tempfile::tempdir().unwrap();
     let created = json!({"token":{"id":TOK,"name":"bot","actor_kind":"agent"},"secret":NEW_SECRET});

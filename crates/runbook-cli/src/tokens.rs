@@ -37,7 +37,7 @@ const MAX_LIFETIME_MS: i64 = 365 * 86_400_000;
 
 #[derive(Subcommand, Debug)]
 pub enum TokenCommands {
-    #[command(about = "Create a personal access token (the secret is shown once)")]
+    #[command(about = "Create a token (the secret is shown once)")]
     Create(TokenCreateArgs),
     #[command(about = "List your tokens")]
     List(TokenListArgs),
@@ -59,6 +59,12 @@ pub struct TokenCreateArgs {
         help = "Lifetime: <n>d or <n>h, at most 365d"
     )]
     pub expires: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "expires",
+        help = "Keep a Git sync token valid until revoked"
+    )]
+    pub never_expires: bool,
     #[arg(
         long,
         help = "Token kind: personal, service, or git-sync (default personal)"
@@ -139,6 +145,12 @@ pub fn handle_token(env: &Env, command: TokenCommands) -> i32 {
 
 fn create(env: &Env, a: TokenCreateArgs) -> Exit<i32> {
     let mut body = Map::new();
+    if a.never_expires {
+        if a.kind.as_deref() != Some("git-sync") {
+            return Err(usage("--never-expires is only valid with --kind git-sync"));
+        }
+        body.insert("never_expires".into(), json!(true));
+    }
     if let Some(kind) = &a.kind {
         match kind.as_str() {
             "service" => {

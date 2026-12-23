@@ -199,6 +199,11 @@ pub fn plan_issue(
         return Err(IssueError::Forbidden);
     }
     let kind = request.kind.unwrap_or(ManagedTokenKind::Personal);
+    if request.never_expires
+        && (kind != ManagedTokenKind::GitSync || request.expires_at_ms.is_some())
+    {
+        return Err(IssueError::Invalid("never_expires"));
+    }
     let name = match &request.name {
         Some(name) => {
             let trimmed = name.trim();
@@ -386,20 +391,14 @@ pub fn plan_issue(
                 }
             }
             let limit = now.saturating_add(MAX_PERSONAL_LIFETIME_MS);
+            // Organization-owned tokens can outlive the issuing session.
             let expires_at = match request.expires_at_ms {
-                Some(t) => {
-                    if t > limit.saturating_add(CLOCK_SKEW_MS) {
-                        return Err(IssueError::Invalid("expires_at_ms"));
-                    }
-                    if caller.expires_at.is_some_and(|c| t > c) {
-                        return Err(IssueError::ExceedsCaller("expires_at_ms"));
-                    }
-                    t
+                Some(t) if t > limit.saturating_add(CLOCK_SKEW_MS) => {
+                    return Err(IssueError::Invalid("expires_at_ms"));
                 }
-                None => {
-                    let default = now.saturating_add(DEFAULT_GIT_SYNC_LIFETIME_MS);
-                    caller.expires_at.map_or(default, |c| c.min(default))
-                }
+                Some(t) => Some(t),
+                None if request.never_expires => None,
+                None => Some(now.saturating_add(DEFAULT_GIT_SYNC_LIFETIME_MS)),
             };
             CredentialRecord {
                 id,
@@ -409,7 +408,7 @@ pub fn plan_issue(
                 org_id: s.org_id.clone(),
                 scopes,
                 projects: None,
-                expires_at: Some(expires_at),
+                expires_at,
                 revoked_at: None,
                 last_used_at: None,
             }

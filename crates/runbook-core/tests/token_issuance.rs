@@ -652,20 +652,97 @@ fn git_sync_issuance_rejects_bad_coverage_and_wide_requests() {
 }
 
 #[test]
-fn git_sync_expiry_is_capped_at_one_year() {
+fn git_sync_expiry_is_independent_of_the_callers_lifetime() {
+    let mut owner = pat(
+        1,
+        1,
+        ActorKind::Human,
+        &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+    );
+    owner.expires_at = Some(NOW + 30 * DAY);
+    for days in [Some(180), Some(365), None] {
+        let mut request = git_sync_request(None, true);
+        request.expires_at_ms = days.map(|d| NOW + d * DAY);
+        let (record, _) = issue(&owner, request).unwrap();
+        assert_eq!(record.expires_at, Some(NOW + days.unwrap_or(180) * DAY));
+    }
+    for days in [0, 366] {
+        let mut request = git_sync_request(None, true);
+        request.expires_at_ms = Some(NOW + days * DAY);
+        assert_eq!(
+            issue(&owner, request),
+            Err(IssueError::Invalid("expires_at_ms"))
+        );
+    }
+    let personal = CreateTokenRequest {
+        expires_at_ms: Some(NOW + 31 * DAY),
+        ..Default::default()
+    };
+    assert_eq!(
+        issue(&owner, personal),
+        Err(IssueError::ExceedsCaller("expires_at_ms"))
+    );
+    owner.expires_at = None;
+    assert!(owner.validate().is_err());
+}
+
+#[test]
+fn git_sync_without_expiry_works_until_revoked() {
+    let mut owner = pat(
+        1,
+        1,
+        ActorKind::Human,
+        &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
+    );
+    owner.expires_at = Some(NOW + 30 * DAY);
+    let request = CreateTokenRequest {
+        never_expires: true,
+        ..git_sync_request(None, true)
+    };
+    let (mut record, meta) = issue(&owner, request).unwrap();
+    assert_eq!(view(&record, &meta).expires_at_ms, None);
+    let later = NOW + 3650 * DAY;
+    let read = |record: &CredentialRecord| {
+        authorize(record, &snapshot(), later, &project(1), Scope::RunbooksRead)
+    };
+    assert!(read(&record).is_ok());
+    record.revoked_at = Some(later);
+    assert_eq!(read(&record), Err(AuthError::Revoked));
+}
+
+#[test]
+fn never_expires_requires_git_sync_and_no_date() {
     let owner = pat(
         1,
         1,
         ActorKind::Human,
         &[Scope::TokensManage, Scope::RunbooksRead, Scope::SkillsRead],
     );
-    let mut request = git_sync_request(strings(&["api"]), false);
-    request.expires_at_ms = Some(NOW + 400 * DAY);
-    assert!(issue(&owner, request).is_err());
-    let mut request = git_sync_request(strings(&["api"]), false);
-    request.expires_at_ms = Some(NOW + 30 * DAY);
-    let (record, _) = issue(&owner, request).unwrap();
-    assert_eq!(record.expires_at, Some(NOW + 30 * DAY));
+    for request in [
+        CreateTokenRequest::default(),
+        CreateTokenRequest {
+            kind: Some(ManagedTokenKind::Service),
+            scopes: strings(&["runbooks:read"]),
+            role: Some(ProjectRole::Viewer),
+            projects: strings(&["api"]),
+            ..Default::default()
+        },
+        CreateTokenRequest {
+            expires_at_ms: Some(NOW + DAY),
+            ..git_sync_request(None, true)
+        },
+    ] {
+        assert_eq!(
+            issue(
+                &owner,
+                CreateTokenRequest {
+                    never_expires: true,
+                    ..request
+                }
+            ),
+            Err(IssueError::Invalid("never_expires"))
+        );
+    }
 }
 
 #[test]

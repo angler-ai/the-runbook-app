@@ -51,16 +51,16 @@ there.
 | Personal access token | `trb_pat_` | A person | 90 days by default, at most 1 year |
 | Agent-kind token | `trb_pat_` | An agent, sponsored by the person who made it | Like a personal token |
 | Service token | `trb_svc_` | A project's automation, with its own role | Until revoked, or an expiry you set |
-| Git sync token | `trb_gsy_` | Git mirroring for its covered projects, read only with fixed scopes (`runbooks:read`, `skills:read`) | 180 days by default, at most 1 year, always expires |
+| Git sync token | `trb_gsy_` | Git mirroring for its covered projects, read only with fixed scopes (`runbooks:read`, `skills:read`) | 180 days by default, up to 365 days or until revoked with `--never-expires` |
 | Execution pair | `trb_exe_` / `trb_exr_` | An agent working one run | Access 1 hour; refresh family at most 30 days, only while the run is open |
 | OAuth access token | `trb_oat_` | An agent sponsored by the person who consented (MCP clients) | 1 hour; refresh within 90 days of consent |
 | Browser session | cookie | A person | Until sign-out or expiry |
 | Runner tokens | `trb_rbs_`, `trb_rjn_`, `trb_rdi_`, `trb_rcl_`, `trb_rrl_` | The organization's runner: a single-use bootstrap token, its join, directory, claim and release tokens. Each reaches only its own routes | Bootstrap 24 hours; the rest until the runner is re-registered |
 
-Tokens are issued only to the caller: `POST /v1/tokens` never creates a
-token for someone else, and a token can carry only scopes its creator holds,
-never past the creator's own token's expiry. Only organization owners and
-admins issue service tokens.
+`POST /v1/tokens` cannot create a token for another person. A token can
+carry only scopes its creator holds. Personal tokens cannot outlive the
+credential that issued them. Only organization owners and admins can issue
+service and Git sync tokens, which can outlive the creator's sign-in.
 
 ```sh
 # a person's narrow, short-lived token

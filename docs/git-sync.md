@@ -44,6 +44,23 @@ the publication blockers, submit the same commit with
 `runbook sync push <folder> --retry-batch <id>` to review the exact interpreter,
 Environment and connection pins before approval.
 
+## Mirror published runbooks to Git
+
+An organization owner or admin can create a read-only Git sync token for
+`runbook sync pull`. It can outlive the sign-in that created it.
+
+```sh
+runbook token create --kind git-sync --project app --name "Git mirror"
+```
+
+The default is 180 days. Set `--expires-in` for up to 365 days, or choose
+**Never expires** in the app or `--never-expires` in the CLI to keep the
+token valid until revoked. In `POST /v1/tokens`, send `"never_expires": true`
+without a date. Omitting `expires_at_ms` or sending null alone keeps the default.
+
+Before rolling back, replace any non-expiring Git sync token in CI with a
+dated one. Older servers cannot validate non-expiring Git sync tokens.
+
 ## Propose a change from Runbook
 
 - For a Git-managed runbook, open the editor, choose **Edit proposal draft**,
