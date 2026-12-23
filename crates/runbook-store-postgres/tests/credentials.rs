@@ -182,6 +182,32 @@ fn mint_req() -> MintTokenRequest {
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn git_sync_without_expiry_round_trips() {
+    with_factory(async |f| {
+        let (_, _, credentials) = setup(f).await;
+        let record = CredentialRecord {
+            id: tok(201),
+            kind: TokenKind::GitSync,
+            principal: CredentialPrincipal::GitSync {
+                coverage: runbook_core::credentials::GitSyncCoverage::All,
+            },
+            scopes: [Scope::RunbooksRead, Scope::SkillsRead].into(),
+            hash: secret_hash("mirror-fixture"),
+            expires_at: None,
+            ..issuer_record()
+        };
+        credentials.insert(record.clone()).await.unwrap();
+        assert_eq!(
+            credentials.find_by_id(&record.id).await.unwrap(),
+            Some(record)
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
 async fn credential_lifetimes_and_atomic_audit() {
     with_factory(async |f| {
         let (store, directory, credentials) = setup(f).await;

@@ -35,6 +35,7 @@ const EXPIRY_OPTIONS = [
   { label: '90 days', days: 90 },
   { label: '180 days (default)', days: 180 },
   { label: '1 year', days: 365 },
+  { label: 'Never expires', days: 'never' },
 ];
 
 export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTokenDialogProps) {
@@ -44,7 +45,7 @@ export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTo
   const [name, setName] = useState('');
   const [allProjects, setAllProjects] = useState(false);
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
-  const [expiryDays, setExpiryDays] = useState(180);
+  const [expiryDays, setExpiryDays] = useState('180');
   const [error, setError] = useState<string | null>(null);
   const [createdSecret, setCreatedSecret] = useState<TokenSecretView | null>(null);
   const [copied, setCopied] = useState(false);
@@ -53,7 +54,7 @@ export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTo
     setName('');
     setAllProjects(false);
     setSelectedProjects([]);
-    setExpiryDays(180);
+    setExpiryDays('180');
     setError(null);
     setCreatedSecret(null);
     setCopied(false);
@@ -97,7 +98,10 @@ export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTo
         name: name.trim(),
         projects: selectedProjects,
         allProjects,
-        expires_at_ms: Date.now() + expiryDays * 24 * 60 * 60 * 1000,
+        expiry:
+          expiryDays === 'never'
+            ? { never_expires: true }
+            : { expires_at_ms: Date.now() + Number(expiryDays) * 86_400_000 },
       });
       setCreatedSecret(result);
     } catch (err) {
@@ -216,10 +220,7 @@ export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTo
 
           <div className="grid gap-1.5">
             <Label htmlFor="git-sync-token-expiry">Expires</Label>
-            <Select
-              value={String(expiryDays)}
-              onValueChange={(value) => setExpiryDays(Number(value))}
-            >
+            <Select value={expiryDays} onValueChange={setExpiryDays}>
               <SelectTrigger id="git-sync-token-expiry">
                 <SelectValue />
               </SelectTrigger>
@@ -232,8 +233,9 @@ export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTo
               </SelectContent>
             </Select>
             <p className="text-xs text-fg-muted">
-              Git sync tokens always expire, at most one year out. Renew by creating a new token,
-              updating CI, then revoking this one.
+              {expiryDays === 'never'
+                ? 'This token works until someone revokes it.'
+                : 'To renew, create a new token, update CI, then revoke this one.'}
             </p>
           </div>
 

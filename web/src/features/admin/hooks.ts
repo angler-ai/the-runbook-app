@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../api/client';
 import { fetchAllPages, signedIn } from '../../api/hooks';
 import type { components } from '../../api/schema';
+import { securityCodeMessage } from '../mfa/messages';
 
 interface Page<Item> {
   items: Item[];
@@ -21,12 +22,15 @@ export type TokenSecretView = components['schemas']['TokenSecretView'];
 
 export function friendlyAdminError(err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.code === 'tokens.exceeds_caller')
+      return 'The requested token exceeds your permissions or allowed lifetime.';
+    if (err.code === 'auth.scope_missing') return 'Your credential lacks the scope for this action.';
+    const securityMessage = securityCodeMessage(err.code);
+    if (securityMessage) return securityMessage;
     if (err.status === 403)
       return 'You do not have permission to perform this administration action.';
     if (err.status === 404) return 'The requested resource was not found.';
     if (err.status === 409) return 'That item already exists or a conflict occurred.';
-    if (err.code === 'tokens.exceeds_caller')
-      return 'The requested role or scopes exceed your own permissions.';
     return `The server refused that action (${err.code}).`;
   }
   return 'An unexpected error occurred. Please try again.';
@@ -352,7 +356,7 @@ export interface CreateGitSyncTokenInput {
   /** Project IDs for explicit coverage; empty when `allProjects` is set. */
   projects: string[];
   allProjects: boolean;
-  expires_at_ms: number;
+  expiry: { expires_at_ms: number } | { never_expires: true };
 }
 
 export function useCreateGitSyncToken() {
@@ -371,7 +375,7 @@ export function useCreateGitSyncToken() {
           projects: input.allProjects ? null : input.projects,
           all_projects: input.allProjects,
           scopes: null,
-          expires_at_ms: input.expires_at_ms,
+          ...input.expiry,
           actor_kind: null,
           role: null,
           user_id: null,

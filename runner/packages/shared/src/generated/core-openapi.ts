@@ -3421,14 +3421,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the caller's live personal tokens and, for human org owners and admins, the organization's service tokens. Metadata only, with last use; never secrets or hashes.
-         * @description List the caller's live personal tokens and, for human org owners and admins, the organization's service tokens. Metadata only, with last use; never secrets or hashes. Requires tokens:manage on an active user's human-kind personal token; agent-kind PATs, service and execution credentials cannot manage tokens.
+         * List the caller's live personal tokens and, for human org owners and admins, the organization's service and Git sync tokens. A null expires_at_ms means the token has no expiry. Only metadata is returned.
+         * @description List the caller's live personal tokens and, for human org owners and admins, the organization's service and Git sync tokens. A null expires_at_ms means the token has no expiry. Only metadata is returned. Requires tokens:manage on an active user's human-kind personal token; agent-kind PATs, service and execution credentials cannot manage tokens.
          */
         get: operations["get_v1_tokens"];
         put?: never;
         /**
-         * Issue a personal access token (trb_pat_) to the caller, or, for a human org owner or admin (D17), a project service token (trb_svc_). Every field narrows the calling credential: scopes and projects must be held by it, a personal token never outlives it (and lasts at most a year, default 90 days), an agent-kind token (D26) never carries tokens:manage (not inherited; refused with 422 if requested), and a service token's role never exceeds the caller's project role. Omitted scopes/projects on a personal token inherit the caller's. user_id, if given, must be the caller: the API never issues tokens for another user. The secret is returned once, here; only its SHA-256 is stored. A replay of the same key and body answers 409 tokens.secret_already_issued without a secret.
-         * @description Issue a personal access token (trb_pat_) to the caller, or, for a human org owner or admin (D17), a project service token (trb_svc_). Every field narrows the calling credential: scopes and projects must be held by it, a personal token never outlives it (and lasts at most a year, default 90 days), an agent-kind token (D26) never carries tokens:manage (not inherited; refused with 422 if requested), and a service token's role never exceeds the caller's project role. Omitted scopes/projects on a personal token inherit the caller's. user_id, if given, must be the caller: the API never issues tokens for another user. The secret is returned once, here; only its SHA-256 is stored. A replay of the same key and body answers 409 tokens.secret_already_issued without a secret. Requires tokens:manage on an active user's human-kind personal token; agent-kind PATs, service and execution credentials cannot manage tokens.
+         * Issue a personal access token (trb_pat_) to the caller, or, for a human org owner or admin (D17), a project service token (trb_svc_) or a read-only Git sync token (trb_gsy_). Git sync tokens can outlive the caller. They default to 180 days and accept a date up to 365 days ahead or never_expires=true without a date. Scopes and projects must be held by the caller. A personal token never outlives the caller (and lasts at most a year, default 90 days), an agent-kind token (D26) never carries tokens:manage (not inherited; refused with 422 if requested), and a service token's role never exceeds the caller's project role. Omitted scopes/projects on a personal token inherit the caller's. user_id, if given, must be the caller: the API never issues tokens for another user. The secret is returned once, here; only its SHA-256 is stored. A replay of the same key and body answers 409 tokens.secret_already_issued without a secret.
+         * @description Issue a personal access token (trb_pat_) to the caller, or, for a human org owner or admin (D17), a project service token (trb_svc_) or a read-only Git sync token (trb_gsy_). Git sync tokens can outlive the caller. They default to 180 days and accept a date up to 365 days ahead or never_expires=true without a date. Scopes and projects must be held by the caller. A personal token never outlives the caller (and lasts at most a year, default 90 days), an agent-kind token (D26) never carries tokens:manage (not inherited; refused with 422 if requested), and a service token's role never exceeds the caller's project role. Omitted scopes/projects on a personal token inherit the caller's. user_id, if given, must be the caller: the API never issues tokens for another user. The secret is returned once, here; only its SHA-256 is stored. A replay of the same key and body answers 409 tokens.secret_already_issued without a secret. Requires tokens:manage on an active user's human-kind personal token; agent-kind PATs, service and execution credentials cannot manage tokens.
          */
         post: operations["post_v1_tokens"];
         delete?: never;
@@ -3959,7 +3959,7 @@ export interface components {
             slug: string;
             title: string;
         };
-        /** @description Every field narrows the caller's credential; nothing can widen it. */
+        /** @description Token permissions cannot exceed the caller's permissions. */
         CreateTokenRequest: {
             /**
              * @description Personal tokens only (D26): `agent` records agent provenance with the
@@ -3976,14 +3976,14 @@ export interface components {
             all_projects: boolean | null;
             /**
              * Format: int64
-             * @description UTC epoch milliseconds. Personal tokens: at most one year ahead and
-             *     never after the calling personal token's expiry (default 90 days,
-             *     capped the same way). Service tokens: optional.
-             * @default null
+             * @description UTC epoch milliseconds. Personal tokens default to 90 days and cannot
+             *     outlive the caller. Git sync tokens default to 180 days if omitted or
+             *     null. Both allow dates up to 365 days ahead. Service tokens default
+             *     to no expiry.
              */
-            expires_at_ms: number | null;
+            expires_at_ms?: number | null;
             /**
-             * @description Default `personal`. Service tokens need an org owner or admin (D17).
+             * @description Default `personal`. Service and Git sync tokens need an org owner or admin.
              * @default null
              */
             kind: components["schemas"]["ManagedTokenKind"] | null;
@@ -3992,6 +3992,11 @@ export interface components {
              * @default null
              */
             name: string | null;
+            /**
+             * @description Git sync tokens only. Set true without an expiry date to keep the
+             *     token valid until revoked.
+             */
+            never_expires?: boolean;
             /**
              * @description Project IDs or slugs within the caller's projects. Omitted on a
              *     personal token: the caller's own project restriction. Exactly one on

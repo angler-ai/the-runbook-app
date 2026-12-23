@@ -3,10 +3,12 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ApiError } from '../../api/client';
 import { sessionStore, tokenStore } from '../../api/token-store';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import { OrgProvider } from '../context/OrgContext';
+import { friendlyAdminError } from './hooks';
 import { OrganizationAdminPage } from './OrganizationAdminPage';
 import { TestRouter } from '../../test/router';
 
@@ -620,7 +622,51 @@ it('lets a browser-session owner change Git approval with the policy ETag', asyn
   expect(writes).toEqual([['"git-policy-0"', { mode: 'off' }]]);
 });
 
+it.each([
+  ['tokens.exceeds_caller', /permissions.*lifetime/i],
+  ['auth.scope_missing', /scope/i],
+  ['auth.mfa_step_up', /second factor/i],
+  ['auth.forbidden', /do not have permission/i],
+] as const)('explains a 403 with code %s', (code, message) => {
+  expect(friendlyAdminError(new ApiError({ status: 403, code }))).toMatch(message);
+});
+
 describe('Git sync tokens', () => {
+  it('sends a date by default and only opts out when Never expires is selected', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('*/v1/tokens', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ code: 'auth.forbidden' }, { status: 403 });
+      }),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
+    await user.click(await screen.findByRole('button', { name: /new git sync token/i }));
+    await user.type(await screen.findByLabelText(/token name/i), 'Mirror CI');
+    await user.click(screen.getByRole('checkbox', { name: /all projects/i }));
+    const submit = screen.getByRole('button', { name: /^create token$/i });
+    const lifetime = 180 * 86_400_000;
+    const before = Date.now();
+    await user.click(submit);
+    await screen.findByRole('alert');
+    expect(bodies[0]?.expires_at_ms).toBeGreaterThanOrEqual(before + lifetime);
+    expect(bodies[0]?.expires_at_ms).toBeLessThanOrEqual(Date.now() + lifetime);
+    expect(bodies[0]).not.toHaveProperty('never_expires');
+
+    await user.click(screen.getByRole('combobox', { name: 'Expires' }));
+    await user.click(await screen.findByRole('option', { name: 'Never expires' }));
+    expect(screen.getByText(/until someone revokes it/i)).toBeVisible();
+    await user.click(submit);
+    await screen.findByRole('alert');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({ kind: 'git_sync', all_projects: true, never_expires: true });
+    expect(bodies[1]).not.toHaveProperty('expires_at_ms');
+  });
+
   it('clears the one-time secret when the create dialog closes', async () => {
     tokenStore.set('trb_pat_owner');
     setupHandlers(meOwner);
@@ -707,9 +753,9 @@ describe('Git sync tokens', () => {
               projects: null,
               all_projects: true,
               scopes: ['runbooks:read', 'skills:read'],
-              expires_at_ms: Date.now() + 86400000,
+              expires_at_ms: null,
               created_at_ms: Date.now(),
-              last_used_at_ms: null,
+              last_used_at_ms: Date.now(),
             },
           ],
           next_cursor: null,
@@ -719,7 +765,8 @@ describe('Git sync tokens', () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
-    expect(await screen.findByText('Mirror page two')).toBeInTheDocument();
+    const row = await screen.findByRole('row', { name: /Mirror page two/ });
+    expect(within(row).getByText('Never')).toBeVisible();
     expect(cursors).toContain('tok_svc_99');
   });
 });

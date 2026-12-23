@@ -59,6 +59,73 @@ fn issued(
 }
 
 #[test]
+fn git_sync_expiry_requires_explicit_opt_out() {
+    let router = router(true);
+    let owner = run(router.backends.seed());
+    let create = |key: &str, body| {
+        let mut r = request("POST", "/v1/tokens", Some(&owner), body);
+        r.idempotency_key = Some(key.into());
+        run(router.handle(r))
+    };
+    for (key, body) in [
+        ("personal", json!({"never_expires":true})),
+        (
+            "service",
+            json!({"kind":"service","projects":["api"],"scopes":["runbooks:read"],"role":"viewer","never_expires":true}),
+        ),
+        (
+            "both",
+            json!({"kind":"git_sync","all_projects":true,"never_expires":true,"expires_at_ms":4_000_000_000_000_i64}),
+        ),
+    ] {
+        let r = create(key, body);
+        assert_eq!((r.status, code(&r)), (422, Some("request.invalid")));
+    }
+    for (key, body) in [
+        ("omitted", json!({"kind":"git_sync","all_projects":true})),
+        (
+            "null",
+            json!({"kind":"git_sync","all_projects":true,"expires_at_ms":null}),
+        ),
+    ] {
+        let r = create(key, body);
+        assert_eq!(r.status, 201);
+        let token = &r.body["token"];
+        assert_eq!(
+            token["expires_at_ms"].as_i64().unwrap() - token["created_at_ms"].as_i64().unwrap(),
+            180 * 86_400_000_i64
+        );
+    }
+    let r = create(
+        "never",
+        json!({"kind":"git_sync","all_projects":true,"never_expires":true}),
+    );
+    assert_eq!(r.status, 201);
+    let token = &r.body["token"];
+    assert_eq!(token.get("expires_at_ms"), Some(&Value::Null));
+    let me = run(router.handle(request(
+        "GET",
+        "/v1/me",
+        r.body["secret"].as_str(),
+        json!(null),
+    )));
+    assert_eq!(me.status, 200);
+    assert_eq!(
+        me.body["credential"].get("expires_at_ms"),
+        Some(&Value::Null)
+    );
+    let page = run(router.handle(request("GET", "/v1/tokens", Some(&owner), json!(null))));
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == token["id"] && t.get("expires_at_ms") == Some(&Value::Null))
+    );
+}
+
+#[test]
 fn me_projects_and_meta_accept_a_real_git_sync_token() {
     let (router, _owner, secret) = issued(false);
     let me = run(router.handle(request("GET", "/v1/me", Some(&secret), json!(null))));

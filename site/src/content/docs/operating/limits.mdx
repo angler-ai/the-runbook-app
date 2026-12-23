@@ -57,6 +57,7 @@ These are fixed, so a runbook runs the same on every server:
 | --- | --- |
 | Personal access token | 90 days by default, at most 1 year, never past the token that issued it |
 | Service token | Until revoked, or an expiry you set |
+| Git sync token | 180 days by default, up to 365 days or until revoked with `--never-expires` |
 | Execution access token | 1 hour, refreshed by the client |
 | Execution refresh family | At most 30 days, and only while the run is open |
 | OAuth (MCP clients) | Access 1 hour; refresh 30 days, within 90 days of the person's consent |

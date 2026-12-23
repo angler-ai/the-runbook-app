@@ -1722,13 +1722,13 @@ runbook token <COMMAND>
 
 **Commands**
 
-- [`create`](#runbook-token-create): Create a personal access token (the secret is shown once)
+- [`create`](#runbook-token-create): Create a token (the secret is shown once)
 - [`list`](#runbook-token-list): List your tokens
 - [`revoke`](#runbook-token-revoke): Revoke a token
 
 ### `runbook token create`
 
-Create a personal access token (the secret is shown once)
+Create a token (the secret is shown once)
 
 ```text
 runbook token create [OPTIONS]
@@ -1740,6 +1740,7 @@ runbook token create [OPTIONS]
 - `--scope <SCOPES>`: Narrow to a scope (repeat for each) Repeatable.
 - `--project <PROJECTS>`: Narrow to a project ID or slug (repeat) Repeatable.
 - `--expires-in <EXPIRES>`: Lifetime: &#60;n&#62;d or &#60;n&#62;h, at most 365d
+- `--never-expires`: Keep a Git sync token valid until revoked
 - `--kind <KIND>`: Token kind: personal, service, or git-sync (default personal)
 - `--all-projects`: Git sync tokens only: cover every project in the organization, including ones created later
 - `--role <ROLE>`: Role for service token: viewer, operator, editor, admin (default operator)

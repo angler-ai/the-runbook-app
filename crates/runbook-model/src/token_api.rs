@@ -12,15 +12,15 @@ pub enum ManagedTokenKind {
     /// `trb_svc_`: one project, explicit scopes and role, not tied to a person.
     Service,
     /// `trb_gsy_`: read-only mirror token over an explicit project list or
-    /// every project in the organization. Fixed scopes, expiry required.
+    /// every project in the organization. Fixed scopes.
     GitSync,
 }
 
-/// Every field narrows the caller's credential; nothing can widen it.
+/// Token permissions cannot exceed the caller's permissions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTokenRequest {
-    /// Default `personal`. Service tokens need an org owner or admin (D17).
+    /// Default `personal`. Service and Git sync tokens need an org owner or admin.
     #[serde(default)]
     pub kind: Option<ManagedTokenKind>,
     /// Display name, at most 100 characters.
@@ -35,11 +35,16 @@ pub struct CreateTokenRequest {
     /// a service token.
     #[serde(default)]
     pub projects: Option<Vec<String>>,
-    /// UTC epoch milliseconds. Personal tokens: at most one year ahead and
-    /// never after the calling personal token's expiry (default 90 days,
-    /// capped the same way). Service tokens: optional.
-    #[serde(default)]
+    /// UTC epoch milliseconds. Personal tokens default to 90 days and cannot
+    /// outlive the caller. Git sync tokens default to 180 days if omitted or
+    /// null. Both allow dates up to 365 days ahead. Service tokens default
+    /// to no expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// Git sync tokens only. Set true without an expiry date to keep the
+    /// token valid until revoked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_expires: bool,
     /// Personal tokens only (D26): `agent` records agent provenance with the
     /// caller as sponsor. Agent-kind tokens never carry `tokens:manage`.
     #[serde(default)]

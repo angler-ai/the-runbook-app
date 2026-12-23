@@ -8,6 +8,26 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.4.2
+
+Released 2026-12-23.
+
+Git sync tokens can be created again, and can be set to never expire. It
+adds no migrations.
+
+- Organization owners and admins can create a Git sync token from the web
+  app. Before, every expiry the form offered was longer than a browser
+  sign-in lasts, and the server refused it with "You do not have
+  permission". Git sync tokens can now outlive the sign-in that created
+  them. Personal tokens still cannot.
+- Choose **Never expires**, or pass `--never-expires` to `runbook token
+  create --kind git-sync`, to keep a Git sync token valid until it is
+  revoked. The default is still 180 days.
+- When the server refuses a token for its scopes or lifetime, or wants a
+  second-factor check, organization settings now say so.
+- **Before a rollback to 0.4.1 or older**, switch CI to a Git sync token
+  with an expiry date. Older servers cannot validate one without it.
+
 ## 0.4.1
 
 Released 2026-12-18.

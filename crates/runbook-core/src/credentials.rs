@@ -243,7 +243,7 @@ pub struct CredentialRecord {
     pub scopes: BTreeSet<Scope>,
     /// None means all projects the principal may access; Some(empty) grants none.
     pub projects: Option<BTreeSet<ProjectId>>,
-    /// UTC epoch milliseconds. None is permitted for non-expiring service tokens.
+    /// UTC epoch milliseconds. Only service and Git sync tokens may omit expiry.
     pub expires_at: Option<i64>,
     pub revoked_at: Option<i64>,
     pub last_used_at: Option<i64>,
@@ -257,11 +257,7 @@ impl CredentialRecord {
                 Ok(())
             }
             (TokenKind::Service, CredentialPrincipal::Service { .. }) => Ok(()),
-            (TokenKind::GitSync, CredentialPrincipal::GitSync { .. })
-                if self.expires_at.is_some() =>
-            {
-                Ok(())
-            }
+            (TokenKind::GitSync, CredentialPrincipal::GitSync { .. }) => Ok(()),
             _ => Err(CredentialError::Invalid("kind or principal")),
         }
     }
