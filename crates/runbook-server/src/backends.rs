@@ -146,6 +146,13 @@ impl ImagePipeline for NativeImages {
 }
 
 impl Backends for PostgresBackends {
+    async fn analytics(
+        &self,
+        _org: &runbook_model::OrganizationId,
+        q: runbook_model::analytics_api::AnalyticsQuery,
+    ) -> Result<serde_json::Value, runbook_core::StoreError> {
+        runbook_store_postgres::analytics::query(&self.config, _org, q).await
+    }
     type Directory = PostgresDirectory;
     type Credentials = PostgresCredentials;
     type Execution = PostgresExecutionStore;

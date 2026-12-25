@@ -83,5 +83,6 @@ pub mod runners;
 // R0-3: the agent directory.
 pub mod agent_directory;
 // R0-4: runner claims and release grants.
+pub mod analytics;
 pub mod function_admission;
 pub mod grants;

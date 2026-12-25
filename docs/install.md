@@ -299,6 +299,12 @@ In addition, Better Auth's OTP verification endpoints return `INVALID_OTP` (wron
 
 ### Archive and retention settings (D53–D54)
 
+[Organization analytics](architecture/analytics.md) keeps IDs, versions,
+start kinds, statuses, timing, counts, model profiles and costs independently
+of these windows. The facts survive manual deletion and expire with the
+organization. Live retention waits for the latest facts unless the worker
+has parked the run after an initial failure and five failed retries.
+
 Daily archive files are written automatically for completed runbook executions. **Retention is off by default**; nothing is deleted unless an operator explicitly configures a retention window. Setting `RUNBOOK_RETENTION_LIVE_DAYS` enables deletion of live run detail once archived.
 
 | Variable | Meaning |

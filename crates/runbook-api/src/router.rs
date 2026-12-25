@@ -212,6 +212,7 @@ impl<B: Backends> Router<B> {
             Area::Slack => Box::pin(crate::slack::handle(b, r)),
             Area::SlackInteractions => Box::pin(crate::slack_app::handle(b, r)),
             Area::Pictures => Box::pin(crate::pictures::handle(b, r)),
+            Area::Analytics => Box::pin(crate::analytics::handle(b, r)),
             Area::OrgSecurity => Box::pin(async move {
                 if r.method == "POST" {
                     crate::mfa::owner_reset(b, &r).await
@@ -354,6 +355,7 @@ pub enum Area {
     /// D32: an execution credential's step-at-a-time allow-list.
     ExecutionAccess,
     Tokens,
+    Analytics,
     OrgSecurity,
     Me,
     Slack,
@@ -414,6 +416,8 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
             && crate::directory::match_path(crate::mfa::OWNER_RESET, path).is_some())
     {
         Area::OrgSecurity
+    } else if crate::analytics::recognizes(path) {
+        Area::Analytics
     } else if crate::me::recognizes(path) {
         Area::Me
     } else if path == crate::me_tasks::PATH {

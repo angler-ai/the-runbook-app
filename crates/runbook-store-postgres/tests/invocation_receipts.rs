@@ -571,6 +571,7 @@ async fn invocation_fanout_is_durable_and_cannot_be_claimed_by_url_delivery() {
                 .await
                 .is_err()
         );
+        factory.admin.client().execute("INSERT INTO runbook.organization (org_id,title) VALUES ($1,'Test') ON CONFLICT DO NOTHING",&[&scope.org_id.as_str()]).await.unwrap();
         let cost = runbook_model::StepCost {
             compute_usd: 0.01,
             ..Default::default()
@@ -582,6 +583,26 @@ async fn invocation_fanout_is_durable_and_cannot_be_claimed_by_url_delivery() {
             .record_invocation_cost(invocation, &claim_id, &worker, &cost)
             .await?;
         let sql = factory.admin.client();
+        let charge = "SELECT compute_micro_usd::bigint FROM runbook.analytics_cost
+                      WHERE source='invocation' AND execution_id IS NULL AND runner_group_id='group'";
+        assert_eq!(sql.query_one(charge,&[]).await.unwrap().get::<_,i64>(0),10_000);
+
+        // Recreate the analytics schema only inside this fixture transaction.
+        // The old table has no report timestamp and accepted any finite amount.
+        sql.batch_execute("BEGIN;
+            DROP TRIGGER analytics_invocation ON runbook.function_invocation_compute;
+            DROP FUNCTION runbook.capture_invocation_cost();
+            DROP TRIGGER analytics_summary ON runbook.run_summary;
+            DROP FUNCTION runbook.queue_analytics();
+            DROP TABLE runbook.analytics_cost,runbook.analytics_step,runbook.analytics_run,runbook.analytics_due;")
+            .await.unwrap();
+        sql.batch_execute(include_str!("../migrations/0069_analytics.sql")).await.unwrap();
+        assert_eq!(sql.query_one(charge,&[]).await.unwrap().get::<_,i64>(0),10_000);
+        sql.batch_execute(r#"INSERT INTO runbook.function_invocation_compute
+            SELECT invocation_id,org_id,project_id,'large',runner_id,'{"compute_usd":1e15}'
+            FROM runbook.function_invocation_compute"#).await.unwrap();
+        assert_eq!(sql.query_one("SELECT max(compute_micro_usd)::bigint FROM runbook.analytics_cost",&[]).await.unwrap().get::<_,i64>(0),1_000_000_000_000_000_000);
+        sql.batch_execute("ROLLBACK").await.unwrap();
         assert_eq!(
             sql.query_one(
                 "SELECT count(*) FROM runbook.function_invocation_compute",

@@ -109,6 +109,7 @@ fn host_routes_are_the_transports() {
 fn every_module_route_is_in_the_manifest() {
     let all = manifest_keys(|_| true);
     let tables: &[&[PublicRoute]] = &[
+        &runbook_model::analytics_api::ROUTES,
         runbook_model::DIRECTORY_ROUTES,
         runbook_model::TOKEN_ROUTES,
         runbook_model::MEMORY_ROUTES,

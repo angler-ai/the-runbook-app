@@ -68,6 +68,9 @@ impl Default for DrainSettings {
 pub struct DrainStats {
     pub claimed: usize,
     pub activated: usize,
+    pub analytics_refreshed: usize,
+    /// More analytics work is probably due, even if this batch changed nothing.
+    pub analytics_full: bool,
     pub fired: usize,
     pub claims_expired: usize,
     pub obsolete: usize,
@@ -108,6 +111,7 @@ impl DrainStats {
     /// Whether this pass did anything, so the loop should go again at once.
     pub fn busy(&self) -> bool {
         self.claimed
+            + self.analytics_refreshed
             + self.emails_sent
             + self.email_digests
             + self.deliveries_claimed
@@ -117,6 +121,7 @@ impl DrainStats {
             + self.blobs_swept
             + self.rate_windows_purged
             > 0
+            || self.analytics_full
             || self.archive.busy()
     }
 }
@@ -163,6 +168,7 @@ pub struct Drainer {
     notify: PostgresNotify,
     mail: Option<crate::email::NativeMail>,
     warned_no_mail: bool,
+    analytics_outage: bool,
     transport: crate::webhooks::HttpTransport,
     sealer: Option<crate::webhooks::AeadSealer>,
     delivery: DeliverySettings,
@@ -188,6 +194,7 @@ impl Drainer {
             notify: PostgresNotify::new(config.database.clone()),
             mail: config.email.clone().map(crate::email::NativeMail::new),
             warned_no_mail: false,
+            analytics_outage: false,
             transport: crate::webhooks::HttpTransport::new(host.policy, host.resolve),
             sealer: host.sealer,
             delivery: DELIVERY_ROUND,
@@ -352,6 +359,46 @@ impl Drainer {
             Err(_) => stats.failed += 1,
         }
         Ok(stats)
+    }
+
+    /// Backfill and refresh use a dedicated thread, independent of timers.
+    pub async fn analytics_once(&mut self) -> Result<DrainStats, Error> {
+        use runbook_store_postgres::analytics::{error_code, refresh};
+        let batch = refresh(
+            &self.config.database,
+            self.objects.clone(),
+            self.settings.batch,
+        )
+        .await
+        .map_err(|error| {
+            self.warn_analytics_outage(error_code(&error));
+            Error("analytics.refresh_failed")
+        })?;
+        for (id, code) in batch.parked {
+            crate::log::warning("analytics", &format!("parked execution {id} ({code})"));
+        }
+        if let Some((id, code)) = batch.outage {
+            self.warn_analytics_outage(&format!("execution {id} ({code})"));
+            return Err(Error("analytics.refresh_failed"));
+        }
+        if batch.refreshed > 0 {
+            self.analytics_outage = false;
+        }
+        Ok(DrainStats {
+            analytics_refreshed: batch.refreshed,
+            analytics_full: batch.full,
+            ..Default::default()
+        })
+    }
+
+    fn warn_analytics_outage(&mut self, detail: &str) {
+        if !self.analytics_outage {
+            crate::log::warning(
+                "analytics",
+                &format!("storage unavailable during refresh, {detail}"),
+            );
+            self.analytics_outage = true;
+        }
     }
 
     /// The store clock the archive job runs on (plus the debug-only test
@@ -872,6 +919,14 @@ impl DrainWorker {
         config.retention.check()?;
         Self::spawn("runbook-drain", config, settings, Pass::Drain)
     }
+    pub fn start_analytics(config: ServerConfig) -> Result<Self, Error> {
+        let settings = DrainSettings {
+            batch: 8,
+            idle: Duration::from_secs(5),
+            ..Default::default()
+        };
+        Self::spawn("runbook-analytics", config, settings, Pass::Analytics)
+    }
     fn spawn(
         name: &'static str,
         config: ServerConfig,
@@ -929,6 +984,7 @@ impl DrainWorker {
                                         }
                                         other => other,
                                     },
+                                    Pass::Analytics => drainer.analytics_once().await,
                                     Pass::Deliver => drainer.deliver_once().await,
                                     #[cfg(test)]
                                     Pass::PanicOnce => panic!("injected worker panic"),
@@ -1019,6 +1075,7 @@ enum Pass {
     #[cfg(test)]
     PanicOnce,
     Drain,
+    Analytics,
     Deliver,
 }
 

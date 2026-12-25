@@ -40,6 +40,7 @@ import { validateOverviewSearch } from '../features/runbook/tabs';
 import { SearchPage } from '../features/search/SearchPage';
 import { SignInPage } from './sign-in';
 import { UnsubscribeRoute } from './unsubscribe';
+import { validateAnalyticsSearch } from '../features/analytics/filters';
 import { OrganizationAdminPage } from '../features/admin/OrganizationAdminPage';
 import { ProjectSettingsPage } from '../features/admin/ProjectSettingsPage';
 import type { NewRunbookSearch } from '../features/builder/templates';
@@ -303,8 +304,20 @@ function SecurityRoutePage() {
 const organizationSettingsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/settings/organization',
-  component: OrganizationAdminPage,
+  validateSearch: (search: Record<string, unknown>) => ({
+    ...(typeof search.tab === 'string' ? { tab: search.tab } : {}),
+    ...(search.tab === 'analytics' ? validateAnalyticsSearch(search) : {}),
+  }),
+  component: OrganizationSettings,
 });
+
+function OrganizationSettings() {
+  const search = organizationSettingsRoute.useSearch();
+  const navigate = organizationSettingsRoute.useNavigate();
+  return (
+    <OrganizationAdminPage search={search} onChange={(next) => void navigate({ search: next })} />
+  );
+}
 
 const runnerSettingsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
@@ -424,6 +437,26 @@ const runnerRootRoute = createRoute({
 const runnerRootSectionRoutes = runnerPages.map((page) =>
   runnerRoute(`/runner/$runner/${page}` as const),
 );
+const runnerCostsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/runner/$runner/costs',
+  component: runnerPage,
+  validateSearch: (search: Record<string, unknown>) => {
+    // The shell reserves project for the workspace slug. Analytics takes project IDs.
+    const { project: projects, ...filters } = validateAnalyticsSearch({
+      ...search,
+      project: search.projects,
+      runner_group: undefined,
+      view: undefined,
+      split: undefined,
+    });
+    return {
+      ...filters,
+      projects,
+      project: typeof search.project === 'string' ? search.project : undefined,
+    };
+  },
+});
 const runnerRootConnectionRoute = runnerRoute('/runner/$runner/connections/$connection');
 const runnerRootEnvironmentRoute = runnerRoute('/runner/$runner/environments/$environment');
 
@@ -664,6 +697,7 @@ const routeTree = rootRoute.addChildren([
     runnerProjectAgentRoute,
     runnerRootRoute,
     ...runnerRootSectionRoutes,
+    runnerCostsRoute,
     runnerRootConnectionRoute,
     runnerRootEnvironmentRoute,
     runnerRootProjectAgentsRoute,

@@ -1428,7 +1428,12 @@ test.each([
 );
 
 test('runner switcher shows the current runner and opens the selected runner overview', async () => {
-  openPage('/runner/group_claude/overview', undefined, twoRunnerReads, twoRunners);
+  openPage(
+    '/runner/group_claude/overview',
+    ['runner:read', 'runner:admin', 'executions:read'],
+    twoRunnerReads,
+    twoRunners,
+  );
   const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
   const claude = nav;
   const switcher = screen.getByRole('combobox', { name: 'Switch runner' });
@@ -1438,6 +1443,7 @@ test('runner switcher shows the current runner and opens the selected runner ove
   );
   for (const [page, label] of [
     ['overview', 'Overview'],
+    ['costs', 'Costs'],
     ['agents', 'Agents'],
     ['proposals', 'Proposals'],
     ['connections', 'Connections'],
@@ -1453,7 +1459,7 @@ test('runner switcher shows the current runner and opens the selected runner ove
       `/runner/group_claude/${page}?project=operations`,
     );
   }
-  expect(within(nav).getAllByRole('link')).toHaveLength(11);
+  expect(within(nav).getAllByRole('link')).toHaveLength(12);
   expect(within(claude).getByRole('link', { name: 'Overview' })).toHaveAttribute(
     'aria-current',
     'page',

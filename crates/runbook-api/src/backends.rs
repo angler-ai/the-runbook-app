@@ -79,6 +79,11 @@ impl Limited {
 
 /// Everything the router needs from its host.
 pub trait Backends: Clone {
+    fn analytics(
+        &self,
+        org: &OrganizationId,
+        query: runbook_model::analytics_api::AnalyticsQuery,
+    ) -> impl Future<Output = Result<serde_json::Value, StoreError>>;
     type Directory: DirectoryStore
         + DirectoryOperations
         + AuthLinkStore

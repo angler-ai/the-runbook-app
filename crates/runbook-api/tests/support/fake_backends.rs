@@ -432,6 +432,24 @@ impl WebhookHost for FakeHost {
 }
 
 impl Backends for Fake {
+    async fn analytics(
+        &self,
+        _org: &runbook_model::OrganizationId,
+        q: runbook_model::analytics_api::AnalyticsQuery,
+    ) -> Result<serde_json::Value, runbook_core::StoreError> {
+        if q.filters[4]
+            .first()
+            .is_some_and(|name| name == "simulate_timeout")
+        {
+            return Err(runbook_core::StoreError::Backend("analytics.query_timeout"));
+        }
+        if q.tz == "Pacific/Apia" {
+            return Err(runbook_core::StoreError::InvalidBatch(
+                "analytics.invalid_zone",
+            ));
+        }
+        Ok(serde_json::json!({"status":q.filters[5]}))
+    }
     type Directory = MemoryDirectory;
     type Credentials = MemoryCredentials;
     type Execution = MemoryExecutionStore;

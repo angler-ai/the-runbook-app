@@ -267,8 +267,13 @@ pub fn decode(
     {
         body = crate::trigger_calls::envelope(body, bytes, headers);
     }
-    let query = serde_urlencoded::from_str(query.unwrap_or(""))
-        .map_err(|_| Response::error(400, "request.invalid_query", request_id))?;
+    let query = if crate::analytics::recognizes(path) {
+        crate::analytics::decode_query(query.unwrap_or(""))
+            .ok_or_else(|| Response::error(422, "request.invalid", request_id))?
+    } else {
+        serde_urlencoded::from_str(query.unwrap_or(""))
+            .map_err(|_| Response::error(400, "request.invalid_query", request_id))?
+    };
     Ok(crate::Request {
         method: method.to_owned(),
         path: path.to_owned(),

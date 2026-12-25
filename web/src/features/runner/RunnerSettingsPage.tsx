@@ -12,6 +12,8 @@ import { ConnectionPage, Connections } from './Connections';
 import { Credentials } from './Credentials';
 import { Overview } from './Overview';
 import { AgentsSection } from './OrgAgents';
+import { canReadAnalytics } from '../analytics/api';
+import { Costs } from './Costs';
 import { Budgets } from './Budgets';
 import { EnvironmentPage, Environments } from './Environments';
 import { Vaults } from './Vaults';
@@ -24,6 +26,7 @@ const pages = [
   ['connections', 'Connections', 'Manage external systems and the tools agents can use.'],
   ['models', 'Models', 'Manage providers, model prices and profiles.'],
   ['environments', 'Environments', 'Configure the sandboxes in which your agents work.'],
+  ['costs', 'Costs', 'Track spend by date and runbook across projects.'],
   ['budgets', 'Budgets', 'Track spend, concurrency and blocked work across every budget.'],
   ['policy', 'Policy', 'Set organization limits and agent defaults.'],
   ['agents', 'Agents', 'Create and manage the agents in each project.'],
@@ -90,6 +93,8 @@ export function RunnerSettingsPage() {
   );
   if (me.isPending || (readable && query.isPending)) return <p role="status">Loading runner…</p>;
   if (!readable || !org) return <Problem>You do not have access to the runner.</Problem>;
+  if (page === 'costs' && !canReadAnalytics(me.data))
+    return <Problem>You do not have access to runner costs.</Problem>;
   if (query.error)
     return (
       <Problem>
@@ -138,6 +143,8 @@ export function RunnerSettingsPage() {
   }
   const title = pageTitle;
   const content = () => {
+    // Cost history comes from the core even when the runner is offline.
+    if (page === 'costs') return <Costs org={org} group={root.key} />;
     // Agents show cached details while the runner is offline.
     if (status.status !== 'online' && page !== 'overview' && page !== 'agents') return null;
     switch (page) {
@@ -257,16 +264,20 @@ export function RunnerSettingsPage() {
               All environments
             </RunnerLink>
           )}
-          {status.status === 'offline' && page !== 'overview' && page !== 'agents' && (
-            <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
-              Runner offline. {title} details are unavailable until it reconnects.{' '}
-              <RunnerLink className={textLink} to="/runner/overview" hash="runner-heartbeat">
-                View last heartbeat
-              </RunnerLink>
-            </p>
-          )}
+          {status.status === 'offline' &&
+            page !== 'costs' &&
+            page !== 'overview' &&
+            page !== 'agents' && (
+              <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
+                Runner offline. {title} details are unavailable until it reconnects.{' '}
+                <RunnerLink className={textLink} to="/runner/overview" hash="runner-heartbeat">
+                  View last heartbeat
+                </RunnerLink>
+              </p>
+            )}
           {status.status === 'online' &&
             !editable &&
+            page !== 'costs' &&
             page !== 'agents' &&
             !(
               projectWrite &&

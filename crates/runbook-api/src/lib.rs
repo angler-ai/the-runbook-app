@@ -1,6 +1,7 @@
 /// UPD1: the release version, one number for every binary:
 /// the workspace version (`[workspace.package] version` in Cargo.toml).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+mod analytics;
 pub mod backends;
 pub mod device;
 pub mod directory;

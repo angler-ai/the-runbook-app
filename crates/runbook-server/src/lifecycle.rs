@@ -58,6 +58,7 @@ pub async fn serve_until(
     // delays a timer.
     let mut drain =
         crate::drain::DrainWorker::start(config.clone(), crate::drain::DrainSettings::default())?;
+    let mut analytics = crate::drain::DrainWorker::start_analytics(config.clone())?;
     let mut deliveries = crate::drain::DeliveryWorker::start(
         config.clone(),
         crate::drain::DrainSettings::default(),
@@ -66,7 +67,11 @@ pub async fn serve_until(
     let worker = crate::http::Worker::start(config.clone())?;
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let mut client = worker.client();
-    client.background_failures = vec![drain.degraded.clone(), deliveries.degraded()];
+    client.background_failures = vec![
+        drain.degraded.clone(),
+        deliveries.degraded(),
+        analytics.degraded.clone(),
+    ];
     let main = crate::http::serve_until(
         listeners.main,
         crate::http::main_router(client, &config),
@@ -115,6 +120,7 @@ pub async fn serve_until(
     worker.begin_shutdown();
     drain.begin_stop();
     deliveries.begin_stop();
+    analytics.begin_stop();
     stop.send_replace(true);
     let http_deadline = deadline
         .checked_sub(AUTH_STOP_RESERVE)
@@ -129,11 +135,12 @@ pub async fn serve_until(
             "shutdown: requests still open at the deadline were closed",
         );
     }
-    let (drain_done, deliveries_done) = tokio::join!(
+    let (drain_done, deliveries_done, analytics_done) = tokio::join!(
         drain.finish(http_deadline),
-        deliveries.finish(http_deadline)
+        deliveries.finish(http_deadline),
+        analytics.finish(http_deadline)
     );
-    if !(drain_done && deliveries_done) {
+    if !(drain_done && deliveries_done && analytics_done) {
         log::warning(
             "server",
             "shutdown: a background pass was still running; its leases expire and another instance retries",

@@ -8,6 +8,40 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.5.0
+
+Released 2026-12-25.
+
+Reports on runs and spending. It adds core migration 0069. The runner has
+no migrations and no other changes.
+
+- **Analytics.** Organization owners and admins have a new page at
+  **Organization settings → Analytics**. It covers every project: run
+  counts, success rates, durations, spending and the steps that fail or
+  wait most. Compare a period with the one before it, filter by project,
+  runbook, runner group, agent, model, status and start kind, and export
+  any table to CSV.
+- **Costs for each runner.** **Monitoring → Costs** on a runner shows that
+  runner group's spend by day or month, and by runbook, agent or model.
+- **Reports outlive run detail.** The numbers are stored separately, so
+  retention no longer removes them. After the upgrade a background worker
+  adds every run that still has live detail. Runs that were already
+  archived may be missing.
+- **Compute costs need a rate.** Compute shows as zero until you set the
+  runner group's compute rate. Model costs need no setup.
+- The API adds `summary`, `series` and `breakdown` under
+  `/v1/orgs/{org}/analytics/`. See
+  [Analytics and runner costs](https://docs.therunbook.app/operating/analytics/).
+- **Run updates pause during the migration.** Migration 0069 holds back
+  starts and step reports while it lists existing runs, roughly 3 to 6
+  seconds for each 150,000 live runs. Reads continue.
+- **During a rolling upgrade**, retention on a replica still running 0.4.2
+  can delete an expiring run before analytics has read it. Pause retention
+  on the older replicas if you need those runs in the reports.
+- A rollback to 0.4.2 has no extra steps. The new tables stay unused, and
+  the reports catch up after you upgrade again, except for runs that
+  retention removed in between.
+
 ## 0.4.2
 
 Released 2026-12-23.

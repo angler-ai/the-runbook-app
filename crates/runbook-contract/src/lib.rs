@@ -1,5 +1,6 @@
 //! Public contract. Each operation explicitly declares implemented or planned status.
 mod actors;
+mod analytics;
 mod archives;
 mod auth;
 mod authoring;
@@ -37,6 +38,7 @@ pub fn openapi() -> Value {
     register!(requests; RunSearchPage, StepView, ExecutionView, ApprovalView, ResumeBrief, Problem, ClaimRef, DecisionRecord);
     register!(requests; MemoryEntryView, SaveMemoryRequest, MemoryReadRef, MemoryPatchRequest, MemoryPage, MemoryRevisionPage, ExecutionDocumentView);
     register!(requests; InboxPage);
+    register!(requests; analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
     register!(requests; TriggerResponse);
     register!(requests; MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
     register!(requests; StepLogPage);
@@ -742,6 +744,7 @@ pub fn openapi() -> Value {
     runners::register(&mut paths);
     auth::cookie_alternatives(&mut paths);
     mfa::register(&mut paths);
+    analytics::register(&mut paths);
     git_sync::register(&mut paths);
     json!({
         "openapi":"3.1.0",
