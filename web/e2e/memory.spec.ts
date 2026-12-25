@@ -6,7 +6,7 @@
 //   - axe accessibility check on the memory tab.
 import { join } from 'node:path';
 import { apiGet } from './support/cli.ts';
-import { axeViolations, expect, signInWithFile, test } from './support/fixtures.ts';
+import { axeViolations, expect, expectSignedIn, signInWithFile, test } from './support/fixtures.ts';
 import { loadState } from './support/state.ts';
 
 let runbookId = '';
@@ -28,7 +28,8 @@ test('memory tab: lists, creates, edits entries and has no axe violations', asyn
   const editorToken = join(stack.tokensDir, `${stack.editor}.editor`);
 
   await signInWithFile(page, editorToken);
-  await page.goto(`/p/${stack.projectId}/runbooks/${runbookId}?tab=memory`);
+  await expectSignedIn(page);
+  await page.goto(`/p/${stack.project}/runbooks/${runbookId}?tab=memory`);
 
   // Ensure Memory tab is selected
   const memoryTab = page.getByRole('tab', { name: /memory/i });
@@ -36,13 +37,13 @@ test('memory tab: lists, creates, edits entries and has no axe violations', asyn
   await expect(memoryTab).toHaveAttribute('data-state', 'active');
 
   // Verify memory tab view
-  const memoryView = page.getByRole('region', { name: /memory entries list/i }).or(
-    page.getByText(/no memory entries yet/i),
-  );
+  const memoryView = page
+    .getByRole('region', { name: /memory entries list/i })
+    .or(page.getByText(/no memory entries yet/i));
   await expect(memoryView).toBeVisible();
 
   // Create a new memory entry
-  const newMemoryBtn = page.getByRole('button', { name: /new memory/i });
+  const newMemoryBtn = page.getByRole('button', { name: /new memory/i }).first();
   await expect(newMemoryBtn).toBeVisible();
   await newMemoryBtn.click();
 
@@ -58,7 +59,9 @@ test('memory tab: lists, creates, edits entries and has no axe violations', asyn
   // Dialog closes and new entry appears
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('heading', { level: 3, name: title })).toBeVisible();
-  await expect(page.getByText('Remember to verify all preconditions before running.')).toBeVisible();
+  await expect(
+    page.getByText('Remember to verify all preconditions before running.'),
+  ).toBeVisible();
   await expect(page.getByText('#e2e')).toBeVisible();
 
   // Edit the entry

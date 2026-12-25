@@ -267,9 +267,14 @@ impl RunStore for PostgresExecutionStore {
             }
             if retention
                 && (!crate::archives::archived_current(c, &self.scope, id, head.revision).await?
-                    || c.query_opt("SELECT 1 FROM runbook.analytics_due d JOIN runbook.execution_start x USING(execution_id)
-                      WHERE d.execution_id=$1 AND d.failures<$2",
-                      &[&id.as_str(), &crate::analytics::PARKED]).await.map_err(db)?.is_some())
+                    // A 0.5.0 worker may have drained the queue before the
+                    // membership repair pass has had a chance to refill it.
+                    || c.query_opt("SELECT 1 FROM runbook.execution_start x
+                      LEFT JOIN runbook.analytics_due d USING(execution_id)
+                      LEFT JOIN runbook.analytics_run a ON a.org_id=$3 AND a.execution_id=$1
+                      WHERE x.execution_id=$1 AND (d.failures<$2 OR
+                        (d.execution_id IS NULL AND a.membership_sequence IS DISTINCT FROM a.sequence))",
+                      &[&id.as_str(), &crate::analytics::PARKED, &self.scope.org_id.as_str()]).await.map_err(db)?.is_some())
             {
                 return Err(StoreError::InvalidBatch("archive.not_current"));
             }

@@ -20,7 +20,7 @@ export type ChecklistTick = components['schemas']['ChecklistTick'];
 export interface StepSectionProps {
   section: StepSectionType;
   stepNumber?: number | string;
-  renderEvidence?: (value: string) => ReactNode;
+  evidence?: ReactNode;
   isCurrent?: boolean;
   checklist?: ChecklistTick[];
   logLines?: string[];
@@ -77,7 +77,7 @@ function isValidHttps(url: string): boolean {
 export function StepSection({
   section,
   stepNumber,
-  renderEvidence,
+  evidence,
   isCurrent = false,
   checklist = [],
   logLines = [],
@@ -201,29 +201,29 @@ export function StepSection({
           <span className="text-2xs font-semibold uppercase tracking-wider text-fg-muted">
             Evidence
           </span>
-          <ul className="flex flex-col gap-1">
-            {evidenceList.map((item, idx) => {
-              const link = renderEvidence?.(item);
-              if (link) return <li key={idx}>{link}</li>;
-              const isHttps = isValidHttps(item);
-              return (
-                <li key={idx} className="truncate">
-                  {isHttps ? (
-                    <a
-                      href={item}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-accent underline font-mono text-xs hover:text-accent-hover break-all"
-                    >
-                      {item}
-                    </a>
-                  ) : (
-                    <span className="font-mono text-xs text-fg-muted break-all">{item}</span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          {evidence ?? (
+            <ul className="flex flex-col gap-1">
+              {evidenceList.map((item, idx) => {
+                const isHttps = isValidHttps(item);
+                return (
+                  <li key={idx} className="truncate">
+                    {isHttps ? (
+                      <a
+                        href={item}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-accent underline font-mono text-xs hover:text-accent-hover break-all"
+                      >
+                        {item}
+                      </a>
+                    ) : (
+                      <span className="font-mono text-xs text-fg-muted break-all">{item}</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       )}
 

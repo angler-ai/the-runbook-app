@@ -164,28 +164,30 @@ const ROUTES: RouteCase[] = [
     as: 'alice',
     path: () => '/p/pilot/executions',
     ready: async (page) => {
-      await heading('Executions')(page);
+      await heading('Runs')(page);
       await expect(page.getByText('Verify worker v3.1.0').first()).toBeVisible();
     },
   },
-  {
-    name: 'execution document (approval open, eligible)',
-    as: 'bob',
-    path: () => `/x/${approvalExe}`,
-    ready: async (page) => {
-      await expect(
-        page.getByTestId(`actions-${approvalStep}`).getByText('Approval required'),
-      ).toBeVisible();
+  ...(['steps', 'document'] as const).flatMap((view): RouteCase[] => [
+    {
+      name: `execution ${view} (approval open, eligible)`,
+      as: 'bob',
+      path: () => `/x/${approvalExe}?view=${view}&step=${approvalStep}`,
+      ready: async (page) => {
+        await expect(
+          page.getByTestId(`actions-${approvalStep}`).getByText('Approval required'),
+        ).toBeVisible();
+      },
     },
-  },
-  {
-    name: 'execution document (not eligible)',
-    as: 'carol',
-    path: () => `/x/${approvalExe}`,
-    ready: async (page) => {
-      await expect(page.getByText('You are not eligible to decide this approval.')).toBeVisible();
+    {
+      name: `execution ${view} (not eligible)`,
+      as: 'carol',
+      path: () => `/x/${approvalExe}?view=${view}&step=${approvalStep}`,
+      ready: async (page) => {
+        await expect(page.getByText('You are not eligible to decide this approval.')).toBeVisible();
+      },
     },
-  },
+  ]),
   {
     name: 'not found',
     as: 'alice',
@@ -214,6 +216,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
       });
     }
 
+    test('sticky form surfaces have an opaque canvas background', async ({ page, stack }) => {
+      await signIn(page, stack, 'alice');
+      const colors = await page.evaluate(() => {
+        const probe = document.createElement('div');
+        document.body.append(probe);
+        const values = ['bg-bg', 'bg-canvas'].map((cls) => {
+          probe.className = cls;
+          return getComputedStyle(probe).backgroundColor;
+        });
+        probe.remove();
+        return values;
+      });
+      expect(colors[0]).toBe(colors[1]);
+      expect(colors[0]).toMatch(/^rgb\(/);
+    });
     test('command palette open', async ({ page, stack }) => {
       await signIn(page, stack, 'alice');
       await page.keyboard.press('ControlOrMeta+k');
@@ -226,7 +243,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.goto('/p/pilot/runbooks');
       // Wait for the catalog so the dialog opens with a runbook selected (R54 covers the early case).
       await expect(page.getByText('Post-deploy verification').first()).toBeVisible();
-      await page.getByRole('button', { name: 'Start a run' }).click();
+      await page.getByRole('button', { name: 'Start a run', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Start a run' });
       await expect(dialog.getByRole('button', { name: 'Save inputs' })).toBeVisible();
       expect(await axeViolations(page)).toEqual([]);
@@ -249,7 +266,7 @@ test('claimed human step with checklist and report bar, light and dark', async (
   // A run of its own on `web` (one run per service at a time).
   const exe = await startRun(stack, 'alice', { service: 'web', version: 'v9.9.9' });
   await signIn(page, stack, 'alice');
-  await page.goto(`/x/${exe}`);
+  await page.goto(`/x/${exe}?view=steps`);
   let login = '';
   await waitFor(async () => {
     login = (await sectionStepRun(stack, 'alice', exe, 'login_flow')) ?? '';
@@ -300,22 +317,45 @@ test.describe('fixed accessibility issues (R56-R58)', () => {
     });
   });
 
-  // Fixed (R58). Found by M6, axe serious, WCAG 2.5.8 Target Size: the × "Clear
-  // runbook filter" button in src/ui/lists/FilterBar.tsx (shown on a
-  // runbook's Runs page) is smaller than 24×24 px and sits inside the input
-  // without the spacing that would excuse it. Fix: give it size-6 (or more).
+  // The catalog picker replaced the free-text filter. Reset clears the selection.
   test('the clear-filter button is at least 24×24 px', async ({ page, stack }) => {
     await signIn(page, stack, 'alice');
-    await page.goto(`/p/pilot/runbooks/${runbookId}/runs`);
-    const clear = page.getByRole('button', { name: 'Clear runbook filter' });
+    await page.goto('/p/pilot/executions?runbook=post-deploy');
+    const clear = page.getByRole('button', { name: 'Reset', exact: true });
     await expect(clear).toBeVisible();
+    const box = await clear.boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(24);
+    expect(box!.height).toBeGreaterThanOrEqual(24);
     expect(
       await axeViolations(page, {
         exceptions: 'include',
-        include: 'button[aria-label="Clear runbook filter"]',
+        include: '[data-slot="filter-bar"]',
       }),
     ).toEqual([]);
+    await clear.click();
+    await expect(page).toHaveURL('/p/pilot/executions');
   });
+});
+
+test('reviewing an approval moves focus into the visible form from each view', async ({
+  page,
+  stack,
+}) => {
+  await signIn(page, stack, 'bob');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [390, 1200]) {
+    await page.setViewportSize({ width, height: 750 });
+    await page.goto(`/x/${approvalExe}?view=steps`);
+    for (const name of ['Steps', 'Document', 'Graph', 'Checklist']) {
+      await page.getByRole('tab', { name, exact: true }).click();
+      await page.getByRole('button', { name: 'Review the approval' }).click();
+      const input = page
+        .getByTestId(`actions-${approvalStep}`)
+        .getByLabel('Decision comment (optional)');
+      await expect(input).toBeFocused();
+      await expect(input).toBeInViewport({ ratio: 1 });
+    }
+  }
 });
 
 test.describe('keyboard only', () => {
@@ -324,7 +364,7 @@ test.describe('keyboard only', () => {
     stack,
   }) => {
     await signIn(page, stack, 'bob');
-    await page.goto(`/x/${approvalExe}`);
+    await page.goto(`/x/${approvalExe}?view=steps`);
     const panel = page.getByTestId(`actions-${approvalStep}`);
     await expect(panel.getByText('Approval required')).toBeVisible();
     // Start from the top of the document, as after a fresh load.

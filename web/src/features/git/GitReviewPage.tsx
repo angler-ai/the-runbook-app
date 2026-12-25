@@ -1,3 +1,4 @@
+import { useDirectoryNames } from '../context/names';
 import {
   GitFunctionDependencies,
   type GitDependencies,
@@ -20,6 +21,7 @@ export function GitReviewPage() {
 }
 
 function Review({ project, batch }: { project: string; batch: string }) {
+  const { nameOf } = useDirectoryNames(true);
   const client = useQueryClient();
   const functionsAvailable = useFunctionsAvailable();
   const path = { p: project, batch };
@@ -137,7 +139,8 @@ function Review({ project, batch }: { project: string; batch: string }) {
               <div>
                 <dt className="font-medium">Submitted by</dt>
                 <dd>
-                  {summary.submitted_by.kind} · {summary.submitted_by.id}
+                  {summary.submitted_by.kind} ·{' '}
+                  <span title={summary.submitted_by.id}>{nameOf(summary.submitted_by.id)}</span>
                 </dd>
               </div>
               <div>

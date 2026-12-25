@@ -41,12 +41,11 @@ function Avatar({ text, className }: { text: string; className?: string }) {
     <span
       aria-hidden="true"
       className={cn(
-        'flex size-7 shrink-0 items-center justify-center rounded-md border border-accent-line bg-accent-subtle text-xs font-medium text-accent',
+        'before:content-[attr(data-initials)] flex size-7 shrink-0 items-center justify-center rounded-md border border-accent-line bg-accent-subtle text-xs font-medium text-accent',
         className,
       )}
-    >
-      {initials(text)}
-    </span>
+      data-initials={initials(text)}
+    />
   );
 }
 
@@ -67,12 +66,12 @@ export function ProjectSwitcher({
   const box = (
     <>
       {current ? (
-        <PictureAvatar of={{ project: current.id }} label={label} />
+        <PictureAvatar decorativeInitials of={{ project: current.id }} label={label} />
       ) : (
         <Avatar text={label} />
       )}
       <span className="min-w-0 flex-1 text-left">
-        <span className="block truncate text-xs font-medium text-fg">{label}</span>
+        <span className="block truncate text-xs font-medium text-fg">{label}</span>{' '}
         <span className="block truncate text-2xs text-fg-muted">{orgTitle || 'Organization'}</span>
       </span>
     </>
@@ -89,7 +88,7 @@ export function ProjectSwitcher({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        aria-label={`Project: ${label}. Switch project`}
+        aria-label={`Project: ${label} ${orgTitle || 'Organization'}. Switch project`}
         data-slot="project-switcher"
         className={cn(boxClasses, 'transition-colors duration-[120ms] hover:border-border-strong')}
       >
@@ -182,7 +181,7 @@ export function UserMenu({
   return (
     <Popover>
       <PopoverTrigger
-        aria-label={`Account: ${name}`}
+        aria-label={`Account: ${name}${role && !compact ? ` ${role}` : ''}`}
         title={compact ? name : undefined}
         className={
           compact
@@ -191,14 +190,14 @@ export function UserMenu({
         }
       >
         {userId ? (
-          <PictureAvatar of={{ user: userId }} label={name} />
+          <PictureAvatar decorativeInitials of={{ user: userId }} label={name} />
         ) : (
           <Avatar text={name} className="rounded-full" />
         )}
         {compact ? null : (
           <>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium text-fg">{name}</span>
+              <span className="block truncate text-xs font-medium text-fg">{name}</span>{' '}
               {role ? (
                 <span className="block truncate text-2xs text-fg-muted capitalize">{role}</span>
               ) : null}

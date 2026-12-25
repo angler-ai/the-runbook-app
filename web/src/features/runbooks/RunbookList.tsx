@@ -109,7 +109,10 @@ export function RunbookList({
         searchable={false}
         cursor={cursor}
         columns={['Runbook', 'Version', 'Last run', 'Actions']}
-        className={className}
+        className={cn(
+          'max-md:[&_thead]:sr-only max-md:[&_tr]:grid max-md:[&_tr]:grid-cols-2 max-md:[&_td:first-child]:col-span-2 max-md:[&_td:last-child]:col-span-2 [&_td]:min-w-0 [&_td]:wrap-anywhere',
+          className,
+        )}
         rows={rows.map((row) =>
           runbookRow({ row, links, renderLink, onStartRun, onNavigate, canWrite, now }),
         )}
@@ -143,7 +146,7 @@ function runbookRow({
       lastRun?.created_at_ms,
     ],
     cells: [
-      <div className="relative min-w-40 pl-2" data-slot="runbook-row">
+      <div className="relative min-w-0 pl-2" data-slot="runbook-row">
         <span
           aria-hidden="true"
           className={cn('absolute inset-y-1 left-0 w-[3px] rounded-r-sm', HEALTH_RAIL[health])}
@@ -174,7 +177,7 @@ function runbookRow({
           ) : null}
         </div>
         {row.description ? (
-          <p className="mt-0.5 truncate text-sm text-fg-muted">
+          <p className="mt-0.5 line-clamp-2 wrap-anywhere text-sm text-fg-muted">
             {row.description}
             {row.description_truncated ? '…' : null}
           </p>

@@ -79,7 +79,7 @@ async function expectSandbox() {
     'href',
     '/p/sandbox/executions',
   );
-  expect(screen.getByRole('button', { name: /^project: sandbox/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /^project: sandbox acme/i })).toBeInTheDocument();
 }
 
 describe('the current project', () => {
@@ -87,6 +87,7 @@ describe('the current project', () => {
     server.use(...handlers());
     const { router } = renderAt('/p/prod/runbooks');
     const user = userEvent.setup();
+    expect(await screen.findByRole('button', { name: 'Account: Alice owner' })).toBeVisible();
     await user.click(await screen.findByRole('button', { name: /^project: production/i }));
     await user.click(await screen.findByRole('menuitem', { name: /sandbox/i }));
     // The switcher keeps the section: the sandbox's runbooks.

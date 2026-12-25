@@ -40,9 +40,17 @@ pub async fn admin_release<S: SessionStore>(
         .checked_add(1)
         .ok_or(ActorError::rejected("claim.generation_exhausted"))?;
     let index = work.step_index(step_run_id)?;
-    if let Some(event) =
+    if let Some(mut event) =
         end_decision_lease(&work.runtime.state.steps[index], &current, "admin_released")
     {
+        // The engine requires the system actor here, so name the admin in the event.
+        if let Event::DecisionLeaseEnded {
+            released_by, note, ..
+        } = &mut event
+        {
+            *released_by = Some(user.clone());
+            *note = Some(reason.to_owned());
+        }
         work.append(event, ActorRef::System)?;
     } else {
         work.append(

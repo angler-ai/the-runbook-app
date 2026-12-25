@@ -60,6 +60,8 @@ export interface ApprovalPanelProps {
   approval: ApprovalView & {
     options: ExtendedApprovalOption[];
   };
+  comment?: string;
+  onCommentChange?: (value: string) => void;
   onDecide?: (optionId: string, comment?: string) => void;
   disabled?: boolean;
   /** Resolves user ids to names (the org directory); defaults to a short id. */
@@ -145,6 +147,8 @@ export function closedApprovalText(
 export function ApprovalPanel({
   approval,
   onDecide,
+  comment: controlledComment,
+  onCommentChange,
   disabled = false,
   nameOf = shortId,
   teamName = sameTeam,
@@ -155,7 +159,9 @@ export function ApprovalPanel({
   now: nowProp,
   className,
 }: ApprovalPanelProps) {
-  const [comment, setComment] = useState('');
+  const [localComment, setLocalComment] = useState('');
+  const comment = controlledComment ?? localComment;
+  const setComment = onCommentChange ?? setLocalComment;
   const [mountedAt] = useState(() => Date.now());
   const now = nowProp ?? mountedAt;
   // Every vote is confirmed: a recorded vote cannot be changed (U16).
@@ -226,6 +232,7 @@ export function ApprovalPanel({
             </Label>
             <Input
               id={commentId}
+              data-approval-comment=""
               type="text"
               placeholder="Add reason or context..."
               value={comment}
@@ -241,7 +248,7 @@ export function ApprovalPanel({
               return (
                 <Button
                   key={option.id}
-                  variant={destructive ? 'destructive' : 'primary'}
+                  variant={destructive ? 'destructive' : 'secondary'}
                   size="default"
                   disabled={disabled}
                   onClick={() => setPendingOption(option)}
@@ -336,9 +343,10 @@ function AgentDecision({
   // Runner decisions carry the runner's principal; their transcript is the
   // runner's. External agents' decisions have no runner transcript.
   const fromRunner = Boolean(decision.principal?.startsWith('runner:'));
-  const leaseHref = fromRunner && transcriptHref && decision.session_id
-    ? `${transcriptHref}?claim_id=${encodeURIComponent(decision.session_id)}`
-    : undefined;
+  const leaseHref =
+    fromRunner && transcriptHref && decision.session_id
+      ? `${transcriptHref}?claim_id=${encodeURIComponent(decision.session_id)}`
+      : undefined;
   return (
     <div data-slot="agent-decision" className="flex flex-col gap-1 text-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -354,7 +362,8 @@ function AgentDecision({
         <div className="flex flex-wrap items-center gap-2 text-2xs text-fg-muted">
           {evidence.length > 0 ? (
             <span>
-              {fromRunner ? 'Runner-reported evidence: ' : 'Evidence: '}<span className="font-mono">{evidence.join(', ')}</span>
+              {fromRunner ? 'Runner-reported evidence: ' : 'Evidence: '}
+              <span className="font-mono">{evidence.join(', ')}</span>
             </span>
           ) : null}
           {leaseHref ? (

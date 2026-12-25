@@ -152,7 +152,12 @@ export function ExecutionPage() {
       deepLinkedStep={search.step}
       view={search.view ?? fallback}
       onViewChange={(view) =>
-        void navigate({ to: '.', search: view === fallback ? {} : { view }, replace: true })
+        void navigate({
+          to: '.',
+          search: view === fallback ? {} : { view },
+          replace: true,
+          resetScroll: false,
+        })
       }
     />
   );

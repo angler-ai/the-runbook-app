@@ -333,7 +333,7 @@ describe('Home', () => {
     // Needs you: only this project's task, with what it waits on and its age.
     const needs = await section(/needs you/i);
     const task = await within(needs).findByRole('link', { name: /change advisory review/i });
-    expect(task).toHaveAttribute('href', '/x/exe_run');
+    expect(task).toHaveAttribute('href', '/x/exe_run?step=sr_a');
     expect(task).toHaveTextContent(/your approval/i);
     expect(task).toHaveTextContent('waiting 2h');
     expect(within(needs).queryByText('Elsewhere')).not.toBeInTheDocument();
@@ -458,14 +458,12 @@ describe('Home', () => {
     ]);
     expect(checklist).toHaveTextContent('runbook skill install --agent claude --therunbook');
     // Each later step leads somewhere in the app, not to a CLI placeholder.
-    expect(within(steps[2] as HTMLElement).getByRole('link', { name: 'Open Runbooks' })).toHaveAttribute(
-      'href',
-      '/p/empty/runbooks',
-    );
-    expect(within(steps[3] as HTMLElement).getByRole('link', { name: 'Project members' })).toHaveAttribute(
-      'href',
-      '/p/empty/settings',
-    );
+    expect(
+      within(steps[2] as HTMLElement).getByRole('link', { name: 'Open Runbooks' }),
+    ).toHaveAttribute('href', '/p/empty/runbooks');
+    expect(
+      within(steps[3] as HTMLElement).getByRole('link', { name: 'Project members' }),
+    ).toHaveAttribute('href', '/p/empty/settings');
     expect(checklist).not.toHaveTextContent('<usr_');
     expect(screen.queryByRole('heading', { name: /running now/i })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('main')).toBeInTheDocument());
@@ -547,6 +545,10 @@ describe('Home, review round 1', () => {
     renderAt('/p/prod');
     const failed = await section(/recently failed/i);
     expect(await within(failed).findByText('Failed at Error rate in eu-west')).toBeInTheDocument();
+    expect(within(failed).getByRole('link', { name: /Failed at Error rate/i })).toHaveAttribute(
+      'href',
+      '/x/exe_bad?step=sr_f',
+    );
     expect(failed).toHaveTextContent(/last 7 days/i);
     expect(failedQueries[0]?.get('from')).toBe(String(windowStart(Date.now(), 7)));
   });
@@ -587,6 +589,55 @@ describe('Home, review round 1', () => {
     ).toBeInTheDocument();
     expect(failed).not.toHaveTextContent(/every runbook/i);
   });
+
+  it.each(['/runbooks', '/executions', '/webhooks', '/settings'])(
+    'guards missing projects on %s',
+    async (suffix) => {
+      server.use(...handlers());
+      renderAt('/p/nope' + suffix);
+      expect(
+        await screen.findByRole('heading', { name: /project not found/i }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /add webhook/i })).toBeNull();
+    },
+  );
+
+  it.each(['prj_1', 'prod'])(
+    'retries the project list and resolves %s on page two',
+    async (ref) => {
+      let fail = true;
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      server.use(
+        http.get('*/v1/orgs/:org/projects', async ({ request }) => {
+          await pending;
+          if (fail) return HttpResponse.json({ code: 'missing' }, { status: 404 });
+          return HttpResponse.json(
+            new URL(request.url).searchParams.has('cursor')
+              ? {
+                  items: [{ id: 'prj_1', slug: 'prod', title: 'Production', org_id: 'org_1' }],
+                  next_cursor: null,
+                }
+              : { items: [], next_cursor: 'more' },
+          );
+        }),
+        ...handlers(),
+      );
+      renderAt('/p/' + ref);
+      expect(await screen.findByText('Loading project…')).toBeInTheDocument();
+      expect(screen.queryByText(/project not found/i)).toBeNull();
+      finish();
+      expect(await screen.findByText('Projects could not be loaded.')).toBeInTheDocument();
+      expect(screen.queryByText(/project not found/i)).toBeNull();
+      fail = false;
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }));
+      expect(
+        await screen.findByRole('heading', { level: 1, name: /, Alice$/ }),
+      ).toBeInTheDocument();
+    },
+  );
 
   it('says a project is not found, and links the projects the person has', async () => {
     server.use(...handlers());

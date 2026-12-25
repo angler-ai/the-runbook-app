@@ -874,6 +874,7 @@ pub fn apply(
             step_run_id,
             lease_id,
             reason,
+            ..
         } => {
             let i = state.step_index(step_run_id)?;
             let approval = next.steps[i]

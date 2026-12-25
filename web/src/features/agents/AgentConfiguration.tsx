@@ -1,3 +1,4 @@
+import { useFormDraft, type useUnsavedForms } from '../runner/useUnsavedForms';
 import { environmentCredentialId } from '../../../../runner/packages/shared/src/credential-source';
 import { useRunnerRoot } from '../runner/roots';
 import { useState } from 'react';
@@ -167,6 +168,7 @@ function GuidedToolResult({
 }
 
 export function AgentConfiguration({
+  checks,
   agent,
   guided,
   projectSlug,
@@ -196,12 +198,14 @@ export function AgentConfiguration({
   credentials?: Credential[];
   projectId?: string;
   status?: RunnerStatus;
+  checks?: ReturnType<typeof useUnsavedForms>;
   save: (body: Row) => Promise<void>;
   operate: (action: 'pause' | 'archive') => Promise<void>;
 }) {
+  const draft = useFormDraft(checks);
   const config = agent.config;
   const [pending, setPending] = useState(false);
-  const { href } = useRunnerRoot();
+  const { href, roots } = useRunnerRoot();
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [review, setReview] = useState<{ body: Row; tools: string[]; changes: CapChange[] }>();
   const [completed, setCompleted] = useState<{ tools: string[]; startedAt: number }>();
@@ -472,6 +476,7 @@ export function AgentConfiguration({
       async () => {
         const startedAt = Date.now();
         await save(next);
+        draft.saved();
         if (guided) setCompleted({ tools, startedAt });
       },
       guided && tools.length
@@ -658,7 +663,8 @@ export function AgentConfiguration({
           </a>
         </nav>
       )}
-      <fieldset className="grid min-w-0 gap-4" disabled={pending || !canEdit}>
+      <fieldset {...draft.fields} className="grid min-w-0 gap-4" disabled={pending || !canEdit}>
+        <input type="hidden" name="selected-tools" value={JSON.stringify(selectedTools)} />
         {admin && guided && toolSections}
         <FormSection id="agent-details" title="Agent details">
           {admin && (
@@ -710,6 +716,7 @@ export function AgentConfiguration({
                 <Field label="Default model profile">
                   <select
                     className={selectClasses}
+                    name="default-profile"
                     value={effectiveProfile}
                     onChange={(event) => setProfile(event.target.value)}
                   >
@@ -730,7 +737,8 @@ export function AgentConfiguration({
                   >
                     {groups.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.name} ({runnerDisplayName(item.kind, providerTypeList)})
+                        {roots.find((root) => root.key === item.id)?.title ??
+                          runnerDisplayName(item.kind, providerTypeList)}
                       </option>
                     ))}
                   </select>
@@ -836,6 +844,7 @@ export function AgentConfiguration({
                 <input
                   type="checkbox"
                   aria-describedby="agent-egress-hint"
+                  name="explicit-egress"
                   checked={setHosts}
                   onChange={(event) => setSetHosts(event.target.checked)}
                   className="accent-accent"

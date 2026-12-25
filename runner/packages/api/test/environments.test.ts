@@ -352,3 +352,39 @@ it.skipIf(!hasTestDatabase)('environment_key_must_be_its_own_credential', async 
     await db.drop();
   }
 });
+
+it.skipIf(!hasTestDatabase)('advances live installation images once and repairs stale pins', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    const admin = db.admin();
+    const resolver = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = async (method: string, path: string, body?: unknown) =>
+      (await resolver({ method, target: `/runner/v1/environments${path}`, claims, body })).body as Environment;
+    const old = `sha256:${'a'.repeat(64)}`;
+    const next = `sha256:${'b'.repeat(64)}`;
+    await seedEnvironment(pool, 'org', old);
+    const follower = await call('POST', '', { name: 'Build', env: { REGION: 'us' }, setup: 'true' });
+    const removed = await call('POST', '', { name: 'Removed' });
+    await call('DELETE', '/' + removed.id);
+    await admin.query("INSERT INTO environment_registries VALUES ('org','[\"registry.example\"]')");
+    const custom = await call('POST', '', { name: 'Custom', image: 'registry.example/build@' + old });
+    await Promise.all([seedEnvironment(pool, 'org', next), seedEnvironment(pool, 'org', next)]);
+    expect(await call('GET', '/' + follower.id)).toMatchObject({
+      version: 2, image_digest: next, image: null, setup: 'true', env: { REGION: 'us' },
+    });
+    expect(await call('GET', '/' + custom.id)).toEqual(custom);
+    expect((await admin.query('SELECT * FROM environment_versions WHERE environment_id=$1', [removed.id])).rows).toHaveLength(1);
+    expect((await admin.query('SELECT image_digest FROM environment_versions WHERE id=$1', [follower.version_id]))
+      .rows[0].image_digest).toBe(old);
+    // 0.5.0 recorded the installation change without moving either follower.
+    await admin.query("UPDATE environment_installation_images SET image_digest=$1 WHERE org_id='org'", [old]);
+    await seedEnvironment(pool, 'org', old);
+    await seedEnvironment(pool, 'org', old);
+    expect(await call('GET', '/' + follower.id)).toMatchObject({ version: 3, image_digest: old });
+    expect((await admin.query(`SELECT * FROM audit_log WHERE action='environment.digest_resolved'
+      AND actor->>'kind'='system'`)).rows).toHaveLength(4);
+  } finally {
+    await db.drop();
+  }
+});

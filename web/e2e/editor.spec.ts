@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { apiGet, asPersonOk } from './support/cli.ts';
-import { axeViolations, expect, signInWithFile, test } from './support/fixtures.ts';
+import { axeViolations, expect, expectSignedIn, signInWithFile, test } from './support/fixtures.ts';
 import { loadState, type E2EState } from './support/state.ts';
 
 let runbookId = '';
@@ -35,9 +35,10 @@ test.beforeAll(async () => {
 
 async function openEditor(page: Page, stack: E2EState) {
   await signInWithFile(page, join(stack.tokensDir, `${stack.editor}.editor`));
-  await expect(page).toHaveURL(/\/tasks$/);
+  await expectSignedIn(page);
   await page.goto(`/p/pilot/runbooks/${runbookId}/editor`);
   await expect(page.getByRole('heading', { level: 1, name: 'Editor' })).toBeVisible();
+  await page.getByRole('tab', { name: 'YAML' }).click();
   // Monaco is up (lazy chunk) and the browser compiler has run (the wasm worker).
   await expect(page.getByTestId('yaml-editor').locator('.monaco-editor')).toBeVisible();
   await expect(page.getByTestId('step-budget')).toHaveText(

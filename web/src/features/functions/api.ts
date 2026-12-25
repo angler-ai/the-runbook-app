@@ -297,7 +297,7 @@ export function functionError(error: unknown): string {
     const messages: Record<string, string> = {
       'function.head_changed':
         'A newer version was saved. Review the latest version before saving this draft.',
-      'function.beta_disabled': 'Enable the function beta in project settings.',
+      'function.beta_disabled': 'Enable functions in project settings.',
       'function.publish_forbidden': 'Your project role does not allow publishing function steps.',
       'auth.forbidden': 'Your project role does not allow this action.',
       'receipt.revision_changed': 'This receipt changed. Reload it before resolving.',

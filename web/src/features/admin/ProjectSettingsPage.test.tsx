@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -120,9 +120,16 @@ describe('ProjectSettingsPage', () => {
   it('removes a project member', async () => {
     tokenStore.set('trb_pat_admin');
     setupHandlers(meAdmin);
+    let fail = true;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     let revokedUser: string | null = null;
     server.use(
-      http.delete('*/v1/projects/:p/members/:user', ({ params }) => {
+      http.delete('*/v1/projects/:p/members/:user', async ({ params }) => {
+        if (fail) return HttpResponse.json({ code: 'conflict' }, { status: 409 });
+        await pending;
         revokedUser = String(params.user);
         return new HttpResponse(null, { status: 204 });
       }),
@@ -135,6 +142,16 @@ describe('ProjectSettingsPage', () => {
     const removeBtn = screen.getByRole('button', { name: /remove dev david from project/i });
     await user.click(removeBtn);
 
+    const dialog = screen.getByRole('alertdialog', { name: /remove dev david/i });
+    expect(revokedUser).toBeNull();
+    const confirm = within(dialog).getByRole('button', { name: 'Remove' });
+    await user.click(confirm);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/conflict/i);
+    fail = false;
+    await user.click(confirm);
+    expect(confirm).toBeDisabled();
+    finish();
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
     await waitFor(() => expect(revokedUser).toBe('usr_dev'));
   });
 });

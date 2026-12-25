@@ -17,6 +17,7 @@
   --color-white: #ffffff;
   --color-black: #000000;
 
+  --color-bg: var(--rb-color-bg);
   --color-canvas: var(--rb-color-bg);
   --color-sidebar: var(--rb-color-sidebar);
   --color-sidebar-hover: var(--rb-color-sidebar-hover);

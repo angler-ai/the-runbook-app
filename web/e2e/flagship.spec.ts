@@ -22,6 +22,7 @@ import {
 import {
   controlTokenFile,
   expect,
+  expectSignedIn,
   openAs,
   PHONE,
   recordBrowserIssues,
@@ -60,6 +61,7 @@ async function startFromDialog(
   const dialog = page.getByRole('dialog', { name: 'Start a run' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('Runbook')).toHaveValue(/.+/);
+  await dialog.getByLabel('Runbook').selectOption({ label: 'Post-deploy verification' });
   await expect(dialog.getByLabel('Runbook').locator('option:checked')).toHaveText(
     'Post-deploy verification',
   );
@@ -108,8 +110,8 @@ async function openControlPage(browser: Browser, stack: E2EState, exe: string) {
   recordBrowserIssues(context);
   const page = await context.newPage();
   await signInWithFile(page, controlTokenFile(stack));
-  await expect(page).toHaveURL(/\/tasks$/);
-  await page.goto(`/x/${exe}`);
+  await expectSignedIn(page);
+  await page.goto(`/x/${exe}?view=steps`);
   return { context, page };
 }
 
@@ -228,8 +230,10 @@ test.describe('flagship walkthrough', () => {
       expect(await inboxCounts(a)).toEqual(plus('alice', 0, 1));
       expect(await inboxCounts(bob.page)).toEqual(plus('bob', 0, 0));
       // Back to the run from the inbox row.
-      await a.getByRole('button', { name: new RegExp(`Log in as the test user.*${exe}`) }).click();
-      await expect(a).toHaveURL(new RegExp(`/x/${exe}$`));
+      const link = a.locator(`a[href="/x/${exe}?step=${login}"]`);
+      await expect(link).toContainText('Log in as the test user');
+      await link.click();
+      await expect(a).toHaveURL(`/x/${exe}?step=${login}`);
     });
 
     await test.step('Alice ticks her checklist and reports pass', async () => {
@@ -242,7 +246,7 @@ test.describe('flagship walkthrough', () => {
       await panel.getByRole('button', { name: 'Done' }).click();
       await expect(section(a, login).getByText('Succeeded')).toBeVisible();
       expect(await inboxCounts(a)).toEqual(plus('alice', 0, 0));
-      await a.goto(`/x/${exe}`);
+      await a.goto(`/x/${exe}?view=steps`);
     });
 
     const signoff =
@@ -263,7 +267,7 @@ test.describe('flagship walkthrough', () => {
 
     await test.step('Carol (eng-leads, escalation only) is refused before escalation', async () => {
       const c = carol.page;
-      await c.goto(`/x/${exe}`);
+      await c.goto(`/x/${exe}?view=steps`);
       const panel = actions(c, signoff);
       await expect(panel.getByText('Approval required')).toBeVisible();
       await expect(panel.getByText(NOT_ELIGIBLE)).toBeVisible();
@@ -283,7 +287,7 @@ test.describe('flagship walkthrough', () => {
 
     await test.step('Bob decides keep in his own context; Alice’s page follows live', async () => {
       // Alice's tab must not reload from here on: a marker on window would vanish.
-      await a.goto(`/x/${exe}`);
+      await a.goto(`/x/${exe}?view=steps`);
       await expect(actions(a, signoff).getByText('Approval required')).toBeVisible();
       await a.evaluate(() => {
         (window as unknown as { __e2eNoReload: boolean }).__e2eNoReload = true;
@@ -297,8 +301,10 @@ test.describe('flagship walkthrough', () => {
       });
 
       const b = bob.page;
-      await b.getByRole('button', { name: new RegExp(`Roll back or keep\\?.*${exe}`) }).click();
-      await expect(b).toHaveURL(new RegExp(`/x/${exe}$`));
+      const link = b.locator(`a[href="/x/${exe}?step=${signoff}"]`);
+      await expect(link).toContainText('Roll back or keep?');
+      await link.click();
+      await expect(b).toHaveURL(`/x/${exe}?step=${signoff}`);
       const panel = actions(b, signoff);
       await panel
         .getByLabel('Decision comment (optional)')
@@ -328,10 +334,8 @@ test.describe('flagship walkthrough', () => {
 
     await test.step('the agent posts the report (finally) and the run completes live', async () => {
       await agent.doStep('notify', { summary: 'Report posted to #deploys' });
-      await expect(a.getByRole('status').filter({ hasText: 'Completed' })).toBeVisible();
-      await expect(
-        a.locator('header, [data-slot="document-header"]').getByText('Succeeded').first(),
-      ).toBeVisible();
+      await expect(a.getByRole('status').filter({ hasText: /^Ended$/ })).toBeVisible();
+      await expect(a.locator('[data-slot="run-header"]').getByText('Succeeded')).toBeVisible();
       expect(
         await a.evaluate(() => (window as unknown as { __e2eNoReload?: boolean }).__e2eNoReload),
       ).toBe(true);
@@ -339,7 +343,8 @@ test.describe('flagship walkthrough', () => {
 
     await test.step('the downloaded Markdown equals `runbook run report --format md`', async () => {
       const download = a.waitForEvent('download');
-      await a.getByRole('button', { name: 'Download Markdown' }).click();
+      await a.getByRole('button', { name: 'Export' }).click();
+      await a.getByRole('menuitem', { name: 'Markdown (.md)' }).click();
       const file = await (await download).path();
       const web = await readFile(file, 'utf8');
       const cli = await cliMarkdownReport(stack, 'alice', exe);
@@ -378,7 +383,7 @@ test.describe('flagship walkthrough', () => {
         if (holding) await held;
         await route.continue();
       });
-      await a.goto(`/x/${exe}`);
+      await a.goto(`/x/${exe}?view=steps`);
       const login = await stepRunOf(stack, exe, 'login_flow');
       const panel = actions(a, login);
       await panel.getByRole('button', { name: 'Claim this step' }).click();
@@ -420,10 +425,15 @@ test.describe('flagship walkthrough', () => {
     const held = new Promise<void>((r) => (release = r));
     await page.route(`**/v1/projects/${stack.projectId}/runbooks*`, async (route) => {
       await held;
-      await route.continue();
+      // Keep the real flagship as the only choice, even after builder specs.
+      // Selecting it manually would hide a broken initial selection (R54).
+      const response = await route.fetch();
+      const catalog = await response.json();
+      catalog.items = catalog.items.filter((row: { slug: string }) => row.slug === 'post-deploy');
+      await route.fulfill({ response, json: catalog });
     });
     await page.goto('/p/pilot/runbooks');
-    await page.getByRole('button', { name: 'Start a run' }).click();
+    await page.getByRole('button', { name: 'Start a run', exact: true }).click();
     release();
     const dialog = page.getByRole('dialog', { name: 'Start a run' });
     await expect(dialog.getByLabel('Runbook').locator('option')).toHaveText([
@@ -444,7 +454,7 @@ test.describe('flagship walkthrough', () => {
       const health = await stepRunOf(stack, exe, 'api_health');
       const login = await stepRunOf(stack, exe, 'login_flow');
       await signIn(page, stack, 'alice');
-      await page.goto(`/x/${exe}`);
+      await page.goto(`/x/${exe}?view=steps`);
       await expect(section(page, health)).toBeVisible();
       // The human step offers Claim, so the claimable work has loaded...
       await expect(

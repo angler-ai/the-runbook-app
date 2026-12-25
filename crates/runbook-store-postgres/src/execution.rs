@@ -494,6 +494,20 @@ impl PostgresExecutionStore {
         )
         .await
         .map_err(db)?;
+        for (sr, line) in batch
+            .events
+            .iter()
+            .filter_map(runbook_core::grants::system_failure_log)
+        {
+            c.execute(
+                "INSERT INTO runbook.claim_log(execution_id,step_run_id,seq,line)
+                 SELECT $1,$2,coalesce(max(seq),0)+1,$3 FROM runbook.claim_log
+                 WHERE execution_id=$1 AND step_run_id=$2",
+                &[&id, &sr.as_str(), &line],
+            )
+            .await
+            .map_err(db)?;
+        }
         // ARC1: new events on a run already in a daily file (an amendment)
         // make that file stale in this same transaction.
         if !batch.events.is_empty() {

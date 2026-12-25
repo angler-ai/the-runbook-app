@@ -232,7 +232,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
           canWrite={canWrite}
         />
       ) : (
-        <div className="grid gap-3">
+        <div className="grid min-w-0 grid-cols-1 gap-3">
           {/* Toolbar: search (server), tags (server), sort (loaded rows) */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <div className="relative min-w-0 flex-1">
@@ -265,10 +265,12 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
                       ? 'border-accent-line bg-accent-subtle text-accent'
                       : 'border-border-input bg-surface text-fg hover:bg-hover',
                   )}
-                  aria-label={tags.length ? `Tags: ${tags.join(', ')}` : 'Filter by tag'}
+                  aria-label={
+                    tags.length ? `Tags ${tags.length}: ${tags.join(', ')}` : 'Tags: Filter by tag'
+                  }
                 >
                   <Tag className="size-3.5" aria-hidden="true" />
-                  Tags
+                  Tags{' '}
                   {tags.length ? <span className="font-mono text-2xs">{tags.length}</span> : null}
                   <ChevronDown className="size-3.5 opacity-70" aria-hidden="true" />
                 </DropdownMenuTrigger>

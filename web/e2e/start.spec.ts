@@ -17,7 +17,7 @@ const isStart = (request: Request) =>
 
 async function openStartDialog(page: Page, stack: E2EState) {
   await page.goto(`/p/${stack.project}/runbooks`);
-  await page.getByRole('button', { name: 'Start a run' }).click();
+  await page.getByRole('button', { name: 'Start a run', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Start a run' });
   await expect(dialog).toBeVisible();
   const runbook = dialog.getByLabel('Runbook');
@@ -52,10 +52,30 @@ test.describe.serial('start dialog and inbox', () => {
     await expect(dialog.getByText('Inputs saved.')).toBeHidden();
 
     // …and Start sends what the form shows.
-    const sent = page.waitForRequest(isStart);
+    // The MFA replay clone makes the upload a stream, which Chromium
+    // omits from Playwright's postData. Read a copy at the fetch boundary.
+    let sent: unknown;
+    await page.exposeFunction('captureInputs', (inputs: unknown) => {
+      sent = inputs;
+    });
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = async (input, init) => {
+        if (
+          input instanceof Request &&
+          input.method === 'POST' &&
+          new URL(input.url).pathname.endsWith('/executions')
+        ) {
+          const body = await input.clone().json();
+          await (
+            window as typeof window & { captureInputs(inputs: unknown): Promise<void> }
+          ).captureInputs(body.inputs);
+        }
+        return send(input, init);
+      };
+    });
     await dialog.getByRole('button', { name: 'Start run' }).click();
-    const body = (await sent).postDataJSON() as { inputs: Record<string, unknown> };
-    expect(body.inputs).toMatchObject({ service: 'worker', version: 'v9.0.1' });
+    await expect.poll(() => sent).toMatchObject({ service: 'worker', version: 'v9.0.1' });
     await expect(page).toHaveURL(/\/x\/exe_[0-9A-Z]+$/);
 
     const res = await apiGet(
@@ -189,9 +209,40 @@ test.describe.serial('start dialog and inbox', () => {
     await signIn(page, stack, 'alice');
     await expect(page.locator('[data-slot="inbox-item-row"]')).toHaveCount(total);
     for (const exe of runs) {
-      await expect(page.locator('[data-slot="inbox-item-row"]', { hasText: exe })).toHaveCount(1);
+      await expect(
+        page.locator(`a[data-slot="inbox-item-row"][href^="/x/${exe}?step="]`),
+      ).toHaveCount(1);
     }
     await expect.poll(() => navTaskCount(page)).toBe(total);
     expect(cursors.filter((cursor) => cursor !== null).length).toBeGreaterThanOrEqual(2);
   });
+});
+
+test('long catalog descriptions leave all row actions visible', async ({ page, stack }) => {
+  await signIn(page, stack, 'alice');
+  await page.route('**/v1/projects/*/runbooks*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    for (const row of data.items)
+      row.description = 'A long description of this runbook. '.repeat(12);
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(`/p/${stack.project}/runbooks`);
+  const table = page.getByRole('table', { name: 'Runbooks' });
+  await expect(table.getByText(/A long description/).first()).toBeVisible();
+  for (const width of [390, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 750 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    expect(await table.evaluate((el) => el.scrollWidth <= el.parentElement!.clientWidth)).toBe(
+      true,
+    );
+    for (const action of await table
+      .getByRole('button', { name: /^(Start a run of|More actions for)/ })
+      .all()) {
+      const box = await action.boundingBox();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    }
+  }
 });

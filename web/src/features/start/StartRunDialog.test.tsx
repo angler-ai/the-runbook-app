@@ -148,6 +148,31 @@ async function openDialog(starts: StartCall[], answers: Schemas['Problem'][] = [
 }
 
 describe('start dialog', () => {
+  it('retries a failed form load without starting a run', async () => {
+    const starts: StartCall[] = [];
+    let fail = true;
+    server.use(
+      http.get('*/v1/runbooks/:rb/versions/:version/form', () =>
+        fail ? problemJson({ status: 404 }) : HttpResponse.json(form),
+      ),
+      ...handlers(starts),
+    );
+    tokenStore.set('trb_pat_good');
+    render(
+      <App
+        router={createAppRouter(createMemoryHistory({ initialEntries: ['/p/prod/runbooks'] }))}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /start a run/i }));
+    const dialog = within(await screen.findByRole('dialog', { name: /start a run/i }));
+    await dialog.findByText(/form could not be loaded/i);
+    fail = false;
+    await user.click(dialog.getByRole('button', { name: 'Retry' }));
+    expect(await dialog.findByRole('textbox', { name: /service/i })).toBeInTheDocument();
+    expect(starts).toEqual([]);
+  });
+
   it('submits what the form shows, not what was last saved (U9)', async () => {
     const starts: StartCall[] = [];
     const { router, user, dialog } = await openDialog(starts);

@@ -415,7 +415,7 @@ async fn check_queries(
     assert_eq!(fall["points"][1]["runs"], 3);
     assert_eq!(fall["points"][1]["total_usd"], 6.0);
     sql.batch_execute("INSERT INTO runbook.analytics_cost(source_key,org_id,project_id,model,execution_id,runbook_id,at_ms,model_micro_usd,source) SELECT 'new'||i,org_id,project_id,'m'||i,execution_id,runbook_id,at_ms,100,'run' FROM runbook.analytics_cost CROSS JOIN generate_series(1,10)i WHERE source_key='1'").await.unwrap();
-    let mut q = base;
+    let mut q = base.clone();
     q.bucket = Some("day".into());
     q.split = Some("model".into());
     let series = ask(q).await?;
@@ -425,6 +425,34 @@ async fn check_queries(
     let other = points.iter().find(|p| p["key"] == "other").unwrap();
     assert_eq!(other["runs"], 3);
     assert_eq!(other["total_usd"], 0.0003);
+    let before = ask(base.clone()).await?;
+    // Zero-dollar membership changes only the attributed run counts.
+    sql.batch_execute("INSERT INTO runbook.analytics_cost
+        (source_key,org_id,project_id,execution_id,runbook_id,runner_group_id,agent_id,model,at_ms,source)
+        SELECT 'free',org_id,project_id,execution_id,runbook_id,'rg','ag','model',created_at_ms,'run'
+        FROM runbook.analytics_run WHERE execution_id='two'").await.unwrap();
+    assert_eq!(ask(base.clone()).await?, before);
+    let mut q = base;
+    q.filters[2].push("rg".into());
+    assert_eq!(ask(q.clone()).await?["current"]["runs"], 2);
+    for by in ["runner_group", "agent", "model"] {
+        q.by = Some(by.into());
+        let got = ask(q.clone()).await?;
+        let row = &got["items"][0];
+        assert_eq!(row["runs"], 2);
+        assert_eq!(row["cost_per_run_usd"], 2.25);
+        assert_eq!(row["total_usd"], 6.0);
+    }
+    q.filters[2].clear();
+    q.by = Some("runner_group".into());
+    let rows = ask(q).await?;
+    let rows = rows["items"].as_array().unwrap();
+    for (label, runs) in [("No runner", 1), ("Unknown runner", 1)] {
+        assert_eq!(
+            rows.iter().find(|row| row["label"] == label).unwrap()["runs"],
+            runs
+        );
+    }
     Ok(())
 }
 

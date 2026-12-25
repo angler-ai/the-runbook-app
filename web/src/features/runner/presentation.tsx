@@ -133,7 +133,13 @@ export function Rows({
     );
   if (!rows.length) return <p className="text-fg-muted">Nothing to show yet.</p>;
   return (
-    <div className="overflow-x-auto rounded-lg border border-border bg-surface">
+    <div
+      role="region"
+      aria-label={label}
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- allow keyboard scrolling
+      tabIndex={0}
+      className="overflow-x-auto rounded-lg border border-border bg-surface"
+    >
       <table
         role="table"
         className={`w-full text-left text-sm ${stackOnMobile ? 'block sm:table' : ''}`}

@@ -352,7 +352,11 @@ describe('execution document actions', () => {
     renderDoc();
     const user = userEvent.setup();
     const actions = await screen.findByTestId(/actions-/);
-    await vote(user, actions, /keep deployment/i);
+    await user.type(within(actions).getByLabelText(/decision comment/i), 'Reviewed');
+    await user.click(screen.getByRole('tab', { name: 'Document' }));
+    await user.click(screen.getByRole('tab', { name: 'Steps' }));
+    expect(await screen.findByDisplayValue('Reviewed')).toBeVisible();
+    await vote(user, await screen.findByTestId(/actions-/), /keep deployment/i);
     await waitFor(() => expect(decided).toMatchObject({ option: 'keep' }));
   });
 
@@ -414,7 +418,7 @@ describe('execution document actions', () => {
         };
       });
     server.use(
-      ...baseHandlers(doc),
+      ...baseHandlers(doc, { projectRole: 'admin' }),
       http.post('*/v1/step-runs/:sr/decisions', async ({ request }) => {
         decided = (await request.json()) as { option?: string };
         return HttpResponse.json({
@@ -434,6 +438,13 @@ describe('execution document actions', () => {
     expect(within(actions).getByRole('status')).toHaveTextContent(
       'Agent release-reviewer is reviewing.',
     );
+    const release = await within(actions).findByRole('button', {
+      name: /Release release-reviewer/,
+    });
+    await user.click(release);
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('loses this decision');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(release).toHaveFocus());
     await vote(user, actions, /hold the release/i);
     await waitFor(() => expect(decided).toMatchObject({ option: 'hold' }));
     view.unmount();
@@ -1131,8 +1142,9 @@ describe('one idempotency key per user action across retries (U2)', () => {
     renderDoc();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: /^rerun$/i }));
+    await user.click(await screen.findByRole('button', { name: 'Start rerun' }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /^rerun$/i }));
+    await user.click(screen.getByRole('button', { name: 'Start rerun' }));
     await waitFor(() => expect(rerun.keys).toHaveLength(2));
     expectOneKey(rerun.keys);
   });
@@ -1334,6 +1346,26 @@ describe('remembered claims follow the document (U5)', () => {
     expect(screen.getByRole('button', { name: /release it here/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^done$/i })).not.toBeInTheDocument();
     expect(tabClaims.get(SR())).toBeUndefined();
+  });
+
+  it('clears report fields on release before a new claim', async () => {
+    tabClaims.set(SR(), { id: 'clm_1', generation: 1 });
+    server.use(
+      ...baseHandlers(runningDoc()),
+      stepRead(),
+      http.post('*/v1/step-runs/:sr/release', () => HttpResponse.json({})),
+      http.post('*/v1/step-runs/:sr/claim', () =>
+        HttpResponse.json({ id: 'clm_2', generation: 2 }),
+      ),
+    );
+    renderDoc();
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/^summary/i), 'old claim');
+    await user.selectOptions(screen.getByLabelText(/check verdict/i), 'warn');
+    await user.click(screen.getByRole('button', { name: 'Release claim' }));
+    await user.click(await screen.findByRole('button', { name: 'Claim this step' }));
+    expect(await screen.findByLabelText(/^summary/i)).toHaveValue('');
+    expect(screen.getByLabelText(/check verdict/i)).toHaveValue('');
   });
 
   it('keeps a claim the document shows as this tab’s', async () => {
@@ -2097,7 +2129,7 @@ describe('run controls, rerun, report and signals on the page (U31)', () => {
     );
     expect(patches).toEqual([{ action: 'pause' }, { action: 'resume' }, { action: 'cancel' }]);
     expect(screen.queryByRole('button', { name: /^pause$/i })).not.toBeInTheDocument();
-    expect(screen.getAllByRole('status').map((el) => el.textContent)).toContain('Completed');
+    expect(screen.getAllByRole('status').map((el) => el.textContent)).toContain('Ended');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -2121,10 +2153,16 @@ describe('run controls, rerun, report and signals on the page (U31)', () => {
     const { router } = renderDoc();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: /^rerun$/i }));
+    await user.click(await screen.findByRole('button', { name: 'Start rerun' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`/x/${RERUN}`));
     expect(requests).toHaveLength(1);
     expect(requests[0]?.key).toBeTruthy();
     expect(requests[0]?.body).toEqual({});
+    await router.navigate({ to: '/x/$exe', params: { exe: EXE }, search: { view: 'steps' } });
+    await user.click(await screen.findByRole('button', { name: 'Rerun' }));
+    await user.click(await screen.findByRole('button', { name: 'Start rerun' }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.key).not.toBe(requests[0]?.key);
   });
 
   it('the human report form: outputs and a summary go in one report, and the step shows its result', async () => {
@@ -2176,6 +2214,11 @@ describe('run controls, rerun, report and signals on the page (U31)', () => {
     await user.type(await screen.findByRole('textbox', { name: /error rate/i }), '0.004');
     await user.type(screen.getByRole('textbox', { name: /region/i }), 'eu-west');
     await user.type(screen.getByRole('textbox', { name: /^summary/i }), 'Below the 1% budget');
+    await user.selectOptions(screen.getByLabelText(/check verdict/i), 'warn');
+    for (const name of ['Document', 'Graph', 'Checklist', 'Steps'])
+      await user.click(screen.getByRole('tab', { name }));
+    expect(await screen.findByDisplayValue('eu-west')).toBeVisible();
+    expect(screen.getByLabelText(/check verdict/i)).toHaveValue('warn');
     await user.click(screen.getByRole('button', { name: /^done$/i }));
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual(
@@ -2412,7 +2455,7 @@ describe('walkthrough fixes: one document read drives the page (#9)', () => {
     await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(statusTexts()).not.toContain('Connecting…'));
     expect(header()).toHaveTextContent('Running');
-    expect(statusTexts()).not.toContain('Completed');
+    expect(statusTexts()).not.toContain('Ended');
   });
 });
 
@@ -2594,4 +2637,140 @@ describe('strict and agent steps offer only what the server allows (LANG7 review
     expect(await screen.findByRole('button', { name: 'Claim this step' })).toBeInTheDocument();
     expect(screen.queryByText(/assigned to .* \(strict\)/i)).not.toBeInTheDocument();
   });
+});
+
+it.each([1, null])(
+  'pins latest on rerun from %s and lets incompatible inputs use the original',
+  async (version) => {
+    const doc = runningDoc();
+    Object.assign(doc.header, {
+      status: 'failed',
+      phase: 'completed',
+      runbook_id: 'rb_test',
+      runbook_version: version,
+      inputs: { region: 'eu', password: 'hide-this', config: { access_token: 'hide-this' } },
+    });
+    const requests: unknown[] = [];
+    const keys = new Set();
+    let latest = 2;
+    server.use(
+      ...baseHandlers(doc),
+      http.get('*/v1/runbooks/:rb', () => HttpResponse.json({ latest_version: latest })),
+      http.post('*/v1/executions/:exe/rerun', async ({ request }) => {
+        requests.push(await request.json());
+        keys.add(request.headers.get('idempotency-key'));
+        return HttpResponse.json({ code: 'execution.inputs_invalid' }, { status: 422 });
+      }),
+    );
+    renderDoc();
+    const user = userEvent.setup();
+    if (version) await screen.findByText(/Older version · latest is v2/);
+    latest = 3;
+    await user.click(await screen.findByRole('button', { name: 'Rerun' }));
+    const dlg = within(await screen.findByRole('alertdialog'));
+    expect(await dlg.findByLabelText('Latest (v3)')).toBeChecked();
+    expect(dlg.getByText('region=eu')).toBeVisible();
+    expect(document.body).not.toHaveTextContent('hide-this');
+    expect(requests).toEqual([]);
+    await user.click(dlg.getByText('Start rerun'));
+    expect(await dlg.findByRole('alert')).toHaveTextContent(/original inputs/);
+    await user.click(dlg.getByLabelText('Same as this run (' + (version ? 'v1' : 'preview') + ')'));
+    await user.click(dlg.getByText('Start rerun'));
+    await waitFor(() => expect(requests).toEqual([{ version: 3 }, {}]));
+    expect(keys.size).toBe(2);
+  },
+);
+it.each(['human', 'agent'] as const)('admin releases a %s claim with a reason', async (kind) => {
+  const doc = runningDoc();
+  const actor =
+    kind === 'human'
+      ? { kind, user_id: 'usr_other' }
+      : { kind, name: 'Robot', session_id: 'abc', principal_id: 'runner:1' };
+  Object.assign(doc.sections[0]!, { actor, status: 'claimed' });
+  Object.assign(doc.header.steps[0]!, {
+    actor,
+    status: 'claimed',
+    claim: { id: 'clm_x', generation: 1 },
+  });
+  let sent: unknown;
+  server.use(
+    ...baseHandlers(doc, { projectRole: 'admin' }),
+    http.post('*/v1/step-runs/:sr/release', async ({ request }) => {
+      sent = await request.json();
+      return HttpResponse.json({});
+    }),
+  );
+  renderDoc();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: /Release .+claim/ }));
+  const dlg = within(await screen.findByRole('alertdialog'));
+  const confirm = dlg.getByRole('button', { name: 'Release claim' });
+  expect(confirm).toBeDisabled();
+  await user.type(dlg.getByLabelText(/Reason/), ' Away ');
+  await user.click(confirm);
+  await waitFor(() => expect(sent).toEqual({ reason: 'Away' }));
+});
+
+it('keeps admin release hidden from operators', async () => {
+  const doc = runningDoc();
+  const actor = { kind: 'human', user_id: 'usr_other' };
+  Object.assign(doc.sections[0]!, { actor, status: 'claimed' });
+  Object.assign(doc.header.steps[0]!, {
+    actor,
+    status: 'claimed',
+    claim: { id: 'clm_x', generation: 1 },
+  });
+  server.use(...baseHandlers(doc, { projectRole: 'operator', extraScopes: ['executions:admin'] }));
+  renderDoc();
+  await screen.findByRole('button', { name: 'Pause' });
+  expect(screen.queryByRole('button', { name: /Release .+claim/ })).toBeNull();
+});
+it('opens attached evidence in Steps', async () => {
+  const doc = runningDoc();
+  doc.sections[0]!.evidence = ['evd_doc_1'];
+  server.use(
+    ...baseHandlers(doc),
+    http.get('*/v1/executions/:exe/evidence', () =>
+      HttpResponse.json({
+        items: [
+          {
+            id: 'evd_doc_1',
+            name: 'audit.csv',
+            type: 'text/csv',
+            size: 50,
+            state: 'finalized',
+            url: 'https://files.example.org/audit.csv',
+          },
+        ],
+      }),
+    ),
+  );
+  renderDoc();
+  expect(await screen.findByRole('link', { name: 'Download audit.csv' })).toHaveAttribute(
+    'download',
+    'audit.csv',
+  );
+});
+
+it('scrolls to the requested claim button on a phone without a view parameter', async () => {
+  const doc = runningDoc();
+  const id = doc.sections[0]!.step_run_id;
+  server.use(...baseHandlers(doc));
+  const media = window.matchMedia.bind(window);
+  const narrow = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...media(query),
+    matches: query === '(max-width: 639px)',
+  }));
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+  try {
+    tokenStore.set('trb_pat_good');
+    const router = createAppRouter(createMemoryHistory({ initialEntries: [`/x/${EXE}?step=${id}`] }));
+    render(<App router={router} />);
+    const claim = await screen.findByRole('button', { name: 'Claim this step' });
+    await waitFor(() => expect(claim).toHaveFocus());
+    expect(scroll.mock.contexts).toContain(claim);
+  } finally {
+    scroll.mockRestore();
+    narrow.mockRestore();
+  }
 });

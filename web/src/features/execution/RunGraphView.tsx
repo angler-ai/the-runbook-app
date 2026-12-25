@@ -29,11 +29,11 @@ export type RunOutlineState =
 
 /** The run's version's outline, compiled in the browser (UI-2's compiler). */
 export function useRunOutline(
-  header: Schemas['ExecutionView'],
+  header: Schemas['ExecutionView'] | undefined,
   compiler?: CompilerBackend,
 ): RunOutlineState {
-  const runbookId = header.runbook_id ?? null;
-  const version = header.runbook_version;
+  const runbookId = header?.runbook_id ?? null;
+  const version = header?.runbook_version;
   const source = useQuery({
     // The runbook page's key: the two pages share the version's source.
     queryKey: [
@@ -139,6 +139,7 @@ export interface RunGraphViewProps {
   executionId: string;
   doc: RunDocument;
   outline: Outline;
+  initialRecord?: RunRecord;
   me: MeView | undefined;
   caps: Capabilities;
   documentAt: number;
@@ -154,6 +155,7 @@ export function RunGraph({
   executionId,
   doc,
   outline,
+  initialRecord,
   me,
   caps,
   documentAt,
@@ -162,13 +164,17 @@ export function RunGraph({
   callHref,
   className,
 }: RunGraphViewProps) {
-  const [selection, setSelection] = useState<Selection>({});
-  const [selected, setSelected] = useState<string | undefined>(undefined);
+  const [selection, setSelection] = useState<Selection>(() =>
+    Object.fromEntries((initialRecord?.scope ?? []).map((e) => [e.container, e.key])),
+  );
+  const [selected, setSelected] = useState<string | undefined>(initialRecord?.nodeId);
   const navigate = useNavigate();
   const follow = useCallback((href: string) => void navigate({ href }), [navigate]);
   // Iterations held for an open panel (not picked by the person): released
   // when the panel closes, so the graph follows the run again.
-  const [held, setHeld] = useState<readonly string[]>([]);
+  const [held, setHeld] = useState<readonly string[]>(
+    () => initialRecord?.scope.map((e) => e.container) ?? [],
+  );
   const pickIteration = useCallback((containerId: string, key: string) => {
     setHeld((prev) => prev.filter((id) => id !== containerId));
     setSelection((prev) => ({ ...prev, [containerId]: key }));
@@ -279,7 +285,7 @@ export function RunGraph({
     <RunbookGraph
       outline={outline}
       overlay={overlay}
-      {...(overlay.currentId ? { focusId: overlay.currentId } : {})}
+      focusId={initialRecord?.nodeId ?? overlay.currentId}
       selectedId={selected}
       onSelect={select}
       renderDetails={renderDetails}
@@ -294,12 +300,11 @@ export function RunGraph({
 
 export function RunGraphView(
   props: Omit<RunGraphViewProps, 'outline'> & {
-    compiler?: CompilerBackend;
+    state: RunOutlineState;
     onShowDocument: () => void;
   },
 ) {
-  const { compiler, onShowDocument, ...rest } = props;
-  const state = useRunOutline(props.doc.header, compiler);
+  const { state, onShowDocument, ...rest } = props;
   if (state.kind === 'loading') {
     return (
       <div aria-busy="true">

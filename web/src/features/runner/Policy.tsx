@@ -1,3 +1,4 @@
+import { useUnsavedForms, useFormDraft } from './useUnsavedForms';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ALL_RUNNERS, useRunnerRoot } from './roots';
 import { useLocation } from '@tanstack/react-router';
@@ -36,7 +37,6 @@ type Policy = {
   agent_concurrency: number;
   agent_max_cost_usd: number;
   run_max_cost_usd: number | null;
-  credential_max_age_days: number | null;
   time_zone: string;
   project_limits: Record<string, Limits>;
   default_egress: EgressRule[];
@@ -69,6 +69,7 @@ function defaultCaps(policy: Policy): Limits {
 }
 
 function PolicyForm<T>({
+  checks,
   status,
   editable,
   path,
@@ -81,10 +82,12 @@ function PolicyForm<T>({
   editable: boolean;
   path: string;
   children: ReactNode;
+  checks: ReturnType<typeof useUnsavedForms>;
   body(data: FormData): T;
   review(body: T): CapChange[];
   method?: 'PUT' | 'PATCH';
 }) {
+  const draft = useFormDraft(checks);
   const mutation = useRunnerMutation(status);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -94,6 +97,7 @@ function PolicyForm<T>({
     try {
       await mutation.mutateAsync({ path, method, body: input });
       setConfirmation(undefined);
+      draft.saved();
       setMessage('Limits saved.');
     } catch (problem) {
       setConfirmation(undefined);
@@ -120,7 +124,11 @@ function PolicyForm<T>({
           pending={mutation.isPending}
         />
       )}
-      <fieldset className="grid min-w-0 gap-4" disabled={!editable || mutation.isPending}>
+      <fieldset
+        {...draft.fields}
+        className="grid min-w-0 gap-4"
+        disabled={!editable || mutation.isPending}
+      >
         {children}
       </fieldset>
       {editable && (
@@ -147,9 +155,12 @@ export function PolicyPage({
   editable: boolean;
   projects: Project[];
 }) {
+  const checks = useUnsavedForms();
   const policy = useRunnerQuery<Policy>(status, '/policy');
   const groups = useRunnerQuery<Items<Group>>(status, '/groups');
-  const { root, scoped } = useRunnerRoot();
+  const { root, roots, scoped } = useRunnerRoot();
+  const groupTitle = (group: Group) =>
+    roots.find((r) => r.key === group.group_id)?.title ?? group.name;
   // Several runners: org-wide sections say so, and this runner's group is shown.
   const orgWide = (description: string) =>
     scoped ? `${ALL_RUNNERS}. ${description}` : description;
@@ -167,6 +178,7 @@ export function PolicyPage({
   return (
     <div className="grid gap-4">
       <PolicyForm
+        checks={checks}
         status={status}
         editable={editable}
         path="/policy"
@@ -206,12 +218,6 @@ export function PolicyPage({
               required: true,
             })!,
             run_max_cost_usd: numberField(form, 'run_max_cost_usd', 'Default run cap (USD)'),
-            credential_max_age_days: numberField(
-              form,
-              'credential_max_age_days',
-              'Maximum credential age',
-              { integer: true, max: 2_147_483_647 },
-            ),
             time_zone: timeZone,
             ...(hasAnthropicGroup && {
               anthropic_web_tools: form.get('anthropic_web_tools') != null,
@@ -273,13 +279,6 @@ export function PolicyPage({
                 inputMode="decimal"
                 name="run_max_cost_usd"
                 defaultValue={data.run_max_cost_usd ?? ''}
-              />
-            </Field>
-            <Field label="Maximum credential age (days)">
-              <Input
-                inputMode="numeric"
-                name="credential_max_age_days"
-                defaultValue={data.credential_max_age_days ?? ''}
               />
             </Field>
           </div>
@@ -369,15 +368,16 @@ export function PolicyPage({
           <FormSection
             key={group.group_id}
             id={`group-${group.group_id}`}
-            title={`${group.name} runner group`}
+            title={`${groupTitle(group)} budgets`}
           >
             <PolicyForm
+              checks={checks}
               status={status}
               editable={editable}
               path={`/groups/${group.group_id}`}
               method="PATCH"
-              body={(form) => readBudgets(form, '', caps, group.name)}
-              review={(next) => increasedCaps(`${group.name} runner group`, group, next)}
+              body={(form) => readBudgets(form, '', caps, groupTitle(group))}
+              review={(next) => increasedCaps(`${groupTitle(group)} budgets`, group, next)}
             >
               <BudgetFields keys={caps} initial={group} />
             </PolicyForm>

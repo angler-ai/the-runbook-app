@@ -1,3 +1,4 @@
+import { useFormDraft, useUnsavedForms } from './useUnsavedForms';
 import { useEffect, useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
@@ -383,7 +384,7 @@ export function Environments({
                 </div>,
                 <div className="min-w-40 break-all">
                   {item.image ?? 'Installation default'}
-                  {item.image && !item.image_approved && (
+                  {!item.image_approved && (
                     <div className="mt-1">
                       <StatusPill status="waiting" label="Not yet approved for this cluster" />
                     </div>
@@ -722,6 +723,7 @@ function EnvironmentForm({
 }) {
   const navigate = useRunnerNavigate();
   const mutation = useRunnerMutation(status);
+  const draft = useFormDraft(useUnsavedForms());
   const { root, scoped } = useRunnerRoot();
   // The sandbox choice is the Anthropic runner's: under its root with several
   // runners, otherwise whenever the install has one.
@@ -822,6 +824,7 @@ function EnvironmentForm({
         method: environment ? 'PATCH' : 'POST',
         body,
       })) as Environment;
+      draft.saved();
       if (!environment)
         await navigate(`/runner/environments/${encodeURIComponent(result.id)}`, {
           replace: true,
@@ -873,7 +876,11 @@ function EnvironmentForm({
           Budgets
         </a>
       </nav>
-      <fieldset disabled={!editable || mutation.isPending} className="grid min-w-0 gap-4">
+      <fieldset
+        {...draft.fields}
+        disabled={!editable || mutation.isPending}
+        className="grid min-w-0 gap-4"
+      >
         <FormSection title="Environment details">
           <Field label="Environment name">
             <Input name="name" defaultValue={environment?.name} />
@@ -890,6 +897,7 @@ function EnvironmentForm({
             <Field label="Sandbox">
               <select
                 className={selectClasses}
+                name="sandbox"
                 value={sandbox}
                 onChange={(event) => setSandbox(event.target.value as 'cloud' | 'self_hosted')}
               >
@@ -914,6 +922,7 @@ function EnvironmentForm({
           <Field label="Image source">
             <select
               className={selectClasses}
+              name="image-source"
               value={custom ? 'custom' : 'default'}
               onChange={(event) => setCustom(event.target.value === 'custom')}
             >
@@ -946,7 +955,7 @@ function EnvironmentForm({
             <div className="grid gap-2 rounded-md border border-border bg-bg p-3">
               <span className="text-xs font-medium text-fg-muted">Pinned digest</span>
               <code className="text-xs break-all">{environment.image_digest}</code>
-              {environment.image && !environment.image_approved && (
+              {!environment.image_approved && (
                 <div>
                   <StatusPill status="waiting" label="Not yet approved for this cluster" />
                   <p className="my-2 text-xs text-fg-muted">
@@ -974,7 +983,7 @@ function EnvironmentForm({
                   )}
                 </div>
               )}
-              {editable && environment.image && (
+              {editable && (
                 <Button
                   className="w-fit"
                   variant="secondary"
@@ -1076,6 +1085,7 @@ function EnvironmentForm({
           <label className="flex gap-2 text-sm">
             <input
               type="checkbox"
+              name="explicit-egress"
               checked={overrideEgress}
               onChange={(event) => setOverrideEgress(event.target.checked)}
               className="accent-accent"
@@ -1109,6 +1119,7 @@ function EnvironmentForm({
                 setError('');
                 try {
                   await mutation.mutateAsync({ path, method: 'DELETE' });
+                  draft.saved();
                   await navigate('/runner/environments');
                 } catch (problem) {
                   setError(runnerError(problem));

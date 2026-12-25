@@ -7,6 +7,7 @@ import { apiGet, mintToken } from './support/cli.ts';
 import {
   NAMES,
   expect,
+  expectSignedIn,
   signIn,
   signInWithFile,
   signOutFromShell,
@@ -95,7 +96,7 @@ test.describe('sign-in', () => {
     const file = await mint(stack, { scopes: NARROW });
     expect((await apiGet(stack, file, '/v1/me')).status).toBe(200);
     await signInWithFile(page, file);
-    await expect(page).toHaveURL(/\/tasks$/);
+    await expectSignedIn(page);
 
     const revoke = page.waitForResponse(
       (r) => r.url().endsWith('/v1/me/token') && r.request().method() === 'DELETE',
@@ -131,8 +132,11 @@ test.describe('sign-in', () => {
   test('a token with executions:admin is accepted (U3, D27)', async ({ page, stack }) => {
     const file = await mintAsOwner(stack, [...NARROW, 'executions:admin']);
     await signInWithFile(page, file);
-    await expect(page).toHaveURL(/\/tasks$/);
-    await expect(page.getByRole('heading', { name: 'My tasks' })).toBeVisible();
+    await page
+      .getByRole('dialog', { name: 'Welcome to The Runbook' })
+      .getByRole('button', { name: 'Later' })
+      .click();
+    await expectSignedIn(page);
     await expect(page.getByRole('button', { name: /^Account:/ })).toBeVisible();
   });
 
@@ -145,8 +149,8 @@ test.describe('sign-in', () => {
     const bob = await mint(stack, { scopes: NARROW, who: 'bob' });
 
     await signInWithFile(page, alice);
-    await expect(page).toHaveURL(/\/tasks$/);
-    await expect(page.getByText(NAMES.alice, { exact: true })).toBeVisible();
+    await expectSignedIn(page);
+    await expect(page.getByRole('button', { name: 'Account: ' + NAMES.alice })).toBeVisible();
     // Something of Alice's own in the tab: a palette recent.
     await page.getByRole('button', { name: /open command palette/i }).click();
     const palette = page.getByRole('dialog');
@@ -180,13 +184,14 @@ test.describe('sign-in', () => {
 
     await page.getByLabel('Personal access token').fill(readSecret(bob));
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page).toHaveURL(/\/tasks$/);
+    await expect(page).toHaveURL('/home');
     await expect(page.getByText('Loading your session…')).toBeAttached();
     await expect(page.getByText(NAMES.alice, { exact: true })).toHaveCount(0);
 
     release();
-    await expect(page.getByText(NAMES.bob, { exact: true })).toBeVisible();
-    await expect(page.getByText(NAMES.alice, { exact: true })).toHaveCount(0);
+    await expectSignedIn(page);
+    await expect(page.getByRole('button', { name: 'Account: ' + NAMES.bob })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Account: ' + NAMES.alice })).toHaveCount(0);
     await page.getByRole('button', { name: /open command palette/i }).click();
     await expect(page.getByRole('dialog').getByText('Actions', { exact: true })).toBeVisible();
     await expect(page.getByRole('dialog').getByText('Recent', { exact: true })).toHaveCount(0);

@@ -1025,6 +1025,8 @@ fn end_decision_lease(
         step_run_id: claim.step_run_id.clone(),
         lease_id: claim.claim_id.clone(),
         reason: reason.into(),
+        released_by: None,
+        note: None,
     })
 }
 

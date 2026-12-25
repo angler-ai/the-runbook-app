@@ -22,7 +22,7 @@ export function AboutSection() {
           The Runbook <span className="font-mono">{version}</span>
           {' · '}
           <a
-            className="text-accent underline-offset-2 hover:underline"
+            className="text-accent underline-offset-2 underline"
             href={`${RELEASES}/tag/v${version}`}
             target="_blank"
             rel="noreferrer"

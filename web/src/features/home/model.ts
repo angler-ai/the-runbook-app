@@ -215,6 +215,7 @@ export function progressOf(view: ExecutionView): { done: number; total: number }
 const FAILED_STEP = new Set(['failed', 'timed_out', 'expired']);
 
 export interface FailedStep {
+  id: string;
   title: string;
   path: string;
   status: string;
@@ -235,6 +236,7 @@ export function failingStep(document: RunDocument): FailedStep | null {
     document.sections.find((s) => s.verdict === 'fail' && !CONTAINERS.has(s.kind ?? ''));
   if (!leaf) return null;
   return {
+    id: leaf.step_run_id,
     title: leaf.title || leaf.path,
     path: leaf.path,
     status: leaf.status,

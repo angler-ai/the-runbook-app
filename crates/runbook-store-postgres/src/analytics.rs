@@ -32,6 +32,32 @@ fn shared_outage(error: &StoreError) -> bool {
     )
 }
 
+// Requeue a bounded batch of 0.5.0 facts, including any written during
+// rollout or rollback. A 0.5.0 worker can drain analytics_due but cannot
+// clear this marker. Leave leases and retry schedules alone. Retire markers
+// without a matching live owner so archived history isn't scanned forever.
+// The live tables use the database collation. Match their primary key
+// indexes rather than scanning them for each bytewise analytics ID.
+const REPAIR: &str = r#"WITH stale AS MATERIALIZED (
+    SELECT a.org_id,a.project_id,a.execution_id,a.sequence
+    FROM runbook.analytics_run a
+    WHERE a.membership_sequence IS DISTINCT FROM a.sequence
+      AND NOT EXISTS (SELECT FROM runbook.analytics_due d WHERE d.execution_id=a.execution_id COLLATE "default")
+    ORDER BY a.org_id,a.execution_id LIMIT $1
+), live AS MATERIALIZED (
+    SELECT s.execution_id,o.org_id,o.project_id,s.sequence
+    FROM stale a JOIN runbook.execution_owner o ON o.execution_id=a.execution_id COLLATE "default"
+        AND o.org_id=a.org_id AND o.project_id=a.project_id
+    JOIN runbook.run_summary s ON s.execution_id=o.execution_id
+    FOR KEY SHARE OF s
+), queued AS (
+    INSERT INTO runbook.analytics_due(execution_id,org_id,project_id,sequence,due_ms)
+    SELECT execution_id,org_id,project_id,sequence,0 FROM live ON CONFLICT DO NOTHING
+)
+UPDATE runbook.analytics_run r SET membership_sequence=r.sequence
+FROM stale a WHERE r.org_id=a.org_id AND r.execution_id=a.execution_id AND r.sequence=a.sequence
+AND NOT EXISTS (SELECT FROM live l WHERE l.execution_id=a.execution_id AND l.org_id=a.org_id)"#;
+
 // Claim only the indexed prefix. A crashed worker's rows are due again in
 // one minute. No lock or connection is held during blob reads or replay.
 const CLAIM: &str = "WITH picked AS (
@@ -68,16 +94,21 @@ pub async fn refresh(
     limit: usize,
 ) -> Result<Batch, StoreError> {
     let pool = crate::pool::Pool::new(config.clone());
-    let rows = pool
-        .get()
-        .await
-        .map_err(connection)?
-        .client()
-        .query(CLAIM, &[&int(limit as u64)?])
-        .await
-        .map_err(db)?;
+    let (rows, retired) = {
+        let conn = pool.get().await.map_err(connection)?;
+        let c = conn.client();
+        let mut rows = c.query(CLAIM, &[&int(limit as u64)?]).await.map_err(db)?;
+        // Give already queued work (especially live changes) priority.
+        let mut retired = 0;
+        if rows.len() < limit {
+            let spare = int((limit - rows.len()) as u64)?;
+            retired = c.execute(REPAIR, &[&spare]).await.map_err(db)?;
+            rows.extend(c.query(CLAIM, &[&spare]).await.map_err(db)?);
+        }
+        (rows, retired)
+    };
     let mut batch = Batch {
-        full: rows.len() == limit,
+        full: rows.len() + retired as usize >= limit,
         ..Batch::default()
     };
     let mut consecutive = 0;
@@ -278,13 +309,14 @@ impl PostgresExecutionStore {
         // stale worker cannot delete a newer worker's children.
         let changed=c.execute(
                 "INSERT INTO runbook.analytics_run AS a
-                 (execution_id,org_id,project_id,runbook_id,version,sequence,status,start_kind,created_at_ms,started_at_ms,completed_at_ms,duration_ms)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                 (execution_id,org_id,project_id,runbook_id,version,sequence,membership_sequence,status,start_kind,created_at_ms,started_at_ms,completed_at_ms,duration_ms)
+                 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12)
                  ON CONFLICT(org_id,execution_id) DO UPDATE SET
-                   sequence=excluded.sequence,status=excluded.status,start_kind=excluded.start_kind,
+                   sequence=excluded.sequence,membership_sequence=excluded.sequence,status=excluded.status,start_kind=excluded.start_kind,
                    started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms,
                    duration_ms=excluded.duration_ms,refreshed_ms=excluded.refreshed_ms
-                 WHERE a.project_id=excluded.project_id AND a.sequence<excluded.sequence",
+                 WHERE a.project_id=excluded.project_id AND (a.sequence<excluded.sequence
+                   OR (a.sequence=excluded.sequence AND a.membership_sequence IS DISTINCT FROM a.sequence))",
                 &[&id,&org,&project,&rb,&run.scope.version.map(i64::from),&int(run.sequence)?,&label(&run.status)?,&run.start_kind,
                 &run.scope.created_at_ms,&run.started_at_ms,&run.completed_at_ms,&run.duration_ms]).await.map_err(db)?;
         if changed > 0 {

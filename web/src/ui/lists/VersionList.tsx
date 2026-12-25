@@ -50,7 +50,13 @@ export function VersionList({
 
   return (
     <div data-slot="version-list-container" className={cn('flex flex-col gap-4', className)}>
-      <div className="overflow-x-auto border border-border rounded-lg bg-surface">
+      <div
+        role="region"
+        aria-label="Runbook versions"
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- allow keyboard scrolling
+        tabIndex={0}
+        className="overflow-x-auto border border-border rounded-lg bg-surface"
+      >
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="border-b border-border bg-surface-raised text-fg-muted font-medium">

@@ -1135,6 +1135,7 @@ async fn git_approval_revalidates_dependencies() {
 
 shared_cases!(
     functions::library_replay_and_pin_retention,
+    functions::refusal_log_is_atomic,
     functions::fenced_receipt_and_completion
 );
 

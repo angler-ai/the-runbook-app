@@ -1073,3 +1073,76 @@ describe('the Document view', () => {
     expect(await screen.findByRole('navigation', { name: 'Steps navigation' })).toBeInTheDocument();
   });
 });
+
+it('shows the nested failure and counts skipped steps separately', async () => {
+  const doc = waitingOnApproval();
+  doc.header.status = 'failed';
+  doc.header.progress = { done: 6, total: 6 };
+  Object.assign(doc.sections[0]!, { status: 'failed', kind: 'parallel' });
+  Object.assign(doc.sections[1]!, { status: 'failed', kind: 'task', summary: 'No response' });
+  for (const node of outline.steps.slice(1, 6)) {
+    doc.header.steps.find((step) => step.path === node.id)!.status = 'skipped';
+  }
+  renderRun(`/x/${RUN_ID}?view=steps`, () => doc);
+  expect(await screen.findByText('1 of 6 steps, 5 skipped')).toBeVisible();
+  await userEvent
+    .setup()
+    .click(screen.getByRole('link', { name: `Failed at ${doc.sections[1]!.title}: No response` }));
+  await waitFor(() => expect(document.activeElement).toHaveTextContent(doc.sections[1]!.title));
+});
+
+it.each(['steps', 'document', 'checklist', 'graph'])(
+  'opens the approval form by readable id in %s',
+  async (view) => {
+    renderRun(`/x/${RUN_ID}?view=${view}&step=cab_review`, waitingOnApproval);
+    await waitFor(() => expect(document.activeElement).toHaveAttribute('data-approval-comment'));
+    expect(document.querySelectorAll('[data-approval-comment]')).toHaveLength(1);
+  },
+);
+
+it('opens the requested loop attempt in the graph by path', async () => {
+  const doc = midRollout();
+  const path = 'rollout[0].settle#1.region_health';
+  const section = doc.sections.find((s) => s.path === path)!;
+  renderRun(`/x/${RUN_ID}?view=graph&step=${encodeURIComponent(path)}`, () => doc);
+  const panel = await screen.findByRole('complementary', { name: 'Step details' });
+  expect(panel.querySelector('[data-step-run]')).toHaveAttribute('data-step-run', section.step_run_id);
+});
+
+it('ignores a repeated readable step id', async () => {
+  renderRun(`/x/${RUN_ID}?view=graph&step=region_health`, midRollout);
+  await card('region_health');
+  expect(screen.queryByRole('complementary', { name: 'Step details' })).toBeNull();
+});
+
+it.each(['failed', 'cancelled'] as const)('handles a %s run without a summary', async (status) => {
+  const doc = failedInPreflight();
+  doc.header.status = status;
+  const leaf = doc.sections.find((s) => s.path === 'migrations')!;
+  leaf.summary = null;
+  renderRun(`/x/${RUN_ID}?view=steps`, () => doc);
+  await screen.findByRole('navigation', { name: 'Steps navigation' });
+  const link = screen.queryByRole('link', { name: /Failed at/ });
+  if (status === 'cancelled') expect(link).toBeNull();
+  else expect(link).toHaveTextContent(`Failed at ${leaf.title}: No reason recorded.`);
+});
+
+it('shares a linked approval draft between Graph and Steps', async () => {
+  const doc = waitingOnApproval();
+  const cab = doc.sections.find((s) => s.path === 'cab_review')!;
+  renderRun(`/x/${RUN_ID}?step=${cab.step_run_id}`, () => doc);
+  const user = userEvent.setup();
+  const panel = await screen.findByRole('complementary', { name: 'Step details' });
+  await user.type(within(panel).getByLabelText(/decision comment/i), 'Reviewed in Graph');
+  await user.click(screen.getByRole('tab', { name: 'Steps' }));
+  expect(await screen.findByDisplayValue('Reviewed in Graph')).toBeVisible();
+  expect(document.querySelectorAll('[data-approval-comment]')).toHaveLength(1);
+});
+
+it('opens one focused approval form when Review switches from Graph to Steps', async () => {
+  renderRun(`/x/${RUN_ID}`, waitingOnApproval);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Review the approval' }));
+  const steps = await screen.findByRole('tabpanel', { name: 'Steps' });
+  await waitFor(() => expect(within(steps).getByLabelText(/decision comment/i)).toHaveFocus());
+  expect(document.querySelectorAll('[data-approval-comment]')).toHaveLength(1);
+});

@@ -421,6 +421,15 @@ describe('the builder: validation, sync and read-only', () => {
     column: 9,
   };
 
+  it('names the parallel branch action and keeps diagnostic paths at full contrast', async () => {
+    await openBuilder({}, [{ ...approvers, path: '/spec/timeout', message: 'Invalid timeout' }]);
+    expect(screen.getByText('Add branch').closest('button')).toHaveAccessibleName(
+      'Add branch to run in parallel in Canary',
+    );
+    const problems = await screen.findByRole('group', { name: 'Problems outside the steps' });
+    expect(within(problems).getByText('/spec/timeout')).not.toHaveClass('opacity-80');
+  });
+
   it('shows problems on the card, under the field and in the problems list', async () => {
     const { user } = await openBuilder({}, [approvers]);
     await waitFor(() => expect(card('approve')).toHaveAttribute('data-issues', '1'));

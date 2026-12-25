@@ -215,7 +215,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
           <>
             Second factors protect your account if someone gets into your email. Sensitive actions
             ask for one again after {policy?.fresh_minutes ?? 10} minutes.{' '}
-            <Link to="/settings" className="text-accent underline-offset-4 hover:underline">
+            <Link to="/settings" className="text-accent underline-offset-4 underline">
               Back to profile
             </Link>
           </>
@@ -422,7 +422,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
           description={
             <>
               Browsers signed in to your account.{' '}
-              <Link to="/settings" className="text-accent underline-offset-4 hover:underline">
+              <Link to="/settings" className="text-accent underline-offset-4 underline">
                 Manage sessions
               </Link>
             </>

@@ -15,11 +15,16 @@ export interface ConfirmDialogProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   trigger?: ReactNode;
+  children?: ReactNode;
+  confirmDisabled?: boolean;
   title: string;
   description?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  /** Controlled async confirmations close only when the caller reports success. */
+  pending?: boolean;
+  error?: string;
   onConfirm: () => void;
 }
 
@@ -27,11 +32,15 @@ export function ConfirmDialog({
   open,
   onOpenChange,
   trigger,
+  children,
+  confirmDisabled,
   title,
   description,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   destructive = false,
+  pending,
+  error,
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -42,11 +51,19 @@ export function ConfirmDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {description && <AlertDialogDescription>{description}</AlertDialogDescription>}
         </AlertDialogHeader>
+        {children}
+        {error && (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        )}
         <AlertDialogFooter>
-          <AlertDialogCancel>{cancelLabel}</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}>{cancelLabel}</AlertDialogCancel>
           <AlertDialogAction
             destructive={destructive}
-            onClick={() => {
+            disabled={pending || confirmDisabled}
+            onClick={(event) => {
+              if (pending !== undefined) event.preventDefault();
               onConfirm();
             }}
           >

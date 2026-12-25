@@ -1,7 +1,8 @@
-import { useNavigate } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { ApiError } from '../../api/client';
 import { ErrorState, PageHeader, Skeleton } from '../../ui/layout';
 import { InboxList } from '../../ui/lists';
+import { useOrgContext } from '../context/OrgContext';
 import { useDirectoryNames } from '../context/names';
 import { useRunIdentities } from '../execution/runIdentity';
 import { useNow } from '../home/hooks';
@@ -9,7 +10,7 @@ import { useInbox } from './hooks';
 
 export function TasksPage() {
   const inbox = useInbox();
-  const navigate = useNavigate();
+  const { projects } = useOrgContext();
   const names = useDirectoryNames();
   // The page's clock, for "started 1d ago" (render stays pure).
   const now = useNow();
@@ -52,9 +53,16 @@ export function TasksPage() {
           items={inbox.data.items}
           runInfo={runInfo}
           now={now}
-          onSelectTask={(task) =>
-            void navigate({ to: '/x/$exe', params: { exe: task.execution_id } })
-          }
+          projectTitles={new Map(projects.map((p) => [p.id, p.title]))}
+          renderTaskLink={(task, props) => (
+            <Link
+              key={task.step_run_id}
+              to="/x/$exe"
+              params={{ exe: task.execution_id }}
+              search={{ step: task.step_run_id }}
+              {...props}
+            />
+          )}
         />
       ) : null}
     </>

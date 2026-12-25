@@ -326,7 +326,7 @@ export function layout(
         own,
         children.length,
         self,
-        { label: 'Add branch', description: `Add a step to run in parallel in ${name}` },
+        { label: 'Add branch', description: `Add branch to run in parallel in ${name}` },
         { variant: 'branch' },
       );
       if (children.length === 0) exitNodeIds = self;

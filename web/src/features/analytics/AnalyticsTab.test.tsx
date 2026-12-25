@@ -99,7 +99,7 @@ function openPage(
             {
               ...metrics,
               date: '2026-12-01',
-              key: PROJECT,
+              key: q.get('split') === 'runner_group' ? 'native' : PROJECT,
               label: 'Operations',
             },
           ],
@@ -110,7 +110,7 @@ function openPage(
         items: [
           {
             ...metrics,
-            key: PROJECT,
+            key: q.get('by') === 'runner_group' ? 'native' : PROJECT,
             label: 'Operations',
             share: 1,
             step_runs: 5,
@@ -230,6 +230,16 @@ test.each(['native', 'anthropic'])(
       expect(requests.some((u) => u.searchParams.get('bucket') === 'month')).toBe(true),
     );
     expect(router.state.location.search).toMatchObject({ bucket: 'month', from: '2025-01-01' });
+    for (const split of ['agent', 'model']) {
+      fireEvent.change(screen.getByLabelText('Split by'), { target: { value: split } });
+      await screen.findByRole('table', { name: 'Cost by ' + split });
+      expect(
+        requests.some(
+          (u) => u.searchParams.get('split') === split && u.searchParams.get('bucket') === 'month',
+        ),
+      ).toBe(true);
+      expect(requests.some((u) => u.searchParams.get('by') === split)).toBe(true);
+    }
     for (const url of requests) {
       expect(url.searchParams.getAll('runner_group')).toEqual([group]);
       expect(url.searchParams.has('project')).toBe(false);
@@ -362,7 +372,7 @@ test('a fresh link resolves filter names and accessible labels even without acti
     ['Project', 'Data team'],
     ['Runbook', 'Check errors'],
     ['Runbook', deleted],
-    ['Runner', 'West coast'],
+    ['Runner', 'Runbook Runner'],
     ['Agent', 'Investigator'],
     ['Model', 'balanced'],
   ]) {
@@ -599,9 +609,10 @@ test('CSV headers identify raw money, duration and fraction values in tables and
     await user.click(button);
   expect(download.mock.calls[1]).toEqual([
     'Cost over time',
-    ['Date', 'Operations (USD)'],
+    ['Date', 'Runbook Runner (USD)'],
     [['2026-12-01', 1.25]],
   ]);
+  expect(download.mock.calls[2]![2][0]![0]).toBe('Runbook Runner');
   expect(download.mock.calls[2]![1]).toEqual(
     expect.arrayContaining(['Share (fraction)', 'Cost (USD)', 'Compute (USD)']),
   );
@@ -664,4 +675,12 @@ test('loads recent names once per dimension after the reports and reuses them ac
   await screen.findByText('Runs by outcome');
   expect(await screen.findByRole('button', { name: 'Remove Agent Helper 3' })).toBeVisible();
   expect(requests.filter((url) => url.searchParams.get('by') === 'agent')).toHaveLength(1);
+});
+
+test.each(['overview', 'costs'])('changes %s to monthly buckets', async (view) => {
+  const { requests } = openPage(path + '&view=' + view);
+  fireEvent.change(await screen.findByLabelText('Group by'), { target: { value: 'month' } });
+  await waitFor(() =>
+    expect(requests.some((u) => u.searchParams.get('bucket') === 'month')).toBe(true),
+  );
 });

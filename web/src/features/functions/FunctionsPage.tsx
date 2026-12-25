@@ -130,7 +130,7 @@ export function FunctionsList({ project, projectRef }: { project: string; projec
       />
       {access.policy.data?.policy.enabled === false && (
         <p className="mb-4 text-sm text-fg-muted">
-          Enable the function beta in project settings to save versions or run tests.
+          Enable functions in project settings to save versions or run tests.
         </p>
       )}
       {templates && (
@@ -321,7 +321,7 @@ function FunctionDraft({
     : !access.canWrite
       ? 'Project authoring access is required to test drafts.'
       : access.policy.data?.policy.enabled === false
-        ? 'Enable the function beta in project settings.'
+        ? 'Enable functions in project settings.'
         : available.reason ||
           (runner.data && (!chosen || chosen.status === 'retired' || !available.canServe(chosen))
             ? 'Install and approve the selected runtime and Environment image.'

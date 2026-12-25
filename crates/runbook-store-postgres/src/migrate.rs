@@ -72,6 +72,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0067_function_probe_error.sql"),
     include_str!("../migrations/0068_trigger_security.sql"),
     include_str!("../migrations/0069_analytics.sql"),
+    include_str!("../migrations/0070_analytics_membership.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

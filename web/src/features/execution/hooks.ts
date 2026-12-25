@@ -295,11 +295,14 @@ export function useExecutionEvidence(executionId: string | undefined, enabled = 
 export function useReleaseStep(executionId: string) {
   const invalidate = useInvalidateExecution(executionId);
   return useMutation({
-    mutationFn: async ({ stepRunId, claim }: { stepRunId: string; claim: ClaimRef }) => {
-      await runAction(actionId('release', { stepRunId, claim }), (key) =>
+    mutationFn: async (
+      request: { stepRunId: string } & ({ claim: ClaimRef } | { reason: string; heldId: string }),
+    ) => {
+      const { stepRunId } = request;
+      await runAction(actionId('release', request), (key) =>
         api.POST('/v1/step-runs/{sr}/release', {
           params: { path: { sr: stepRunId }, header: keyHeader(key) },
-          body: { claim },
+          body: 'claim' in request ? { claim: request.claim } : { reason: request.reason },
         }),
       );
       tabClaims.clear(stepRunId);
@@ -388,11 +391,11 @@ export function useExecutionControl(executionId: string) {
 export function useRerun(executionId: string) {
   const invalidate = useInvalidateExecution(executionId);
   return useMutation({
-    mutationFn: () =>
-      runAction(actionId('rerun', { executionId }), async (key) => {
+    mutationFn: (body: Schemas['RerunRequest']) =>
+      runAction(actionId('rerun', { executionId, body }), async (key) => {
         const { data } = await api.POST('/v1/executions/{exe}/rerun', {
           params: { path: { exe: executionId }, header: keyHeader(key) },
-          body: {},
+          body,
         });
         return data as Schemas['ExecutionView'];
       }),

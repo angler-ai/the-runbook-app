@@ -69,7 +69,7 @@ fn statement(q: &AnalyticsQuery) -> String {
             "coalesce(c.runbook_id||'/'||c.step_id,'untied')",
         ),
         "runner_group" => (
-            "coalesce(m.k,'unknown')",
+            "coalesce(m.k,'none')",
             "coalesce(c.runner_group_id,'unknown')",
         ),
         "agent" => ("coalesce(m.k,'unknown')", "coalesce(c.agent_id,'unknown')"),
@@ -127,12 +127,17 @@ fn statement(q: &AnalyticsQuery) -> String {
         paying = ",count(*) FILTER (WHERE paid) paying";
     } else if cost_dim {
         if split {
-            sql.push_str(
+            let missing = if dim == "runner_group" {
+                "none"
+            } else {
+                "unknown"
+            };
+            sql.push_str(&format!(
                 ", top_keys AS (
               SELECT k FROM (SELECT k,sum(model+compute) dollars FROM charges GROUP BY k
-                UNION ALL SELECT 'unknown',0) ranked GROUP BY k ORDER BY sum(dollars) DESC,k LIMIT 8
+                UNION ALL SELECT '{missing}',0) ranked GROUP BY k ORDER BY sum(dollars) DESC,k LIMIT 8
             )",
-            );
+            ));
         }
         let how = if cost_filter { "JOIN" } else { "LEFT JOIN" };
         joins = format!(
@@ -352,6 +357,7 @@ fn label(row: &tokio_postgres::Row, key: &str, dim: &str) -> String {
     match key {
         "untied" => "Not tied to a run".into(),
         "other" => "Other".into(),
+        "none" if dim == "runner_group" => "No runner".into(),
         "unknown" if dim == "runner_group" => "Unknown runner".into(),
         "unknown" => "Unknown".into(),
         _ => key.into(),

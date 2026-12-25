@@ -108,6 +108,8 @@ function ChecklistRow({
 
   return (
     <div
+      id={item.section ? item.section.step_run_id + '-heading' : undefined}
+      tabIndex={-1}
       data-slot="checklist-row"
       data-status={item.status}
       className={cn(
@@ -312,19 +314,12 @@ export function RunChecklistView({
                   </span>
                 </div>
                 {item.section && item.step ? (
-                  <div className="mt-2 pt-2 border-t border-border/40 print:hidden">
-                    <StepActions
-                      executionId={executionId}
-                      section={item.section}
-                      step={item.step}
-                      me={me}
-                      capabilities={capabilities}
-                      documentAt={documentAt}
-                      names={names}
-                      runPaused={runPaused}
-                      project={doc.header.project_id ?? undefined}
-                    />
-                  </div>
+                  <a
+                    href={'#' + item.section.step_run_id + '-heading'}
+                    className="text-sm underline print:hidden"
+                  >
+                    Go to step
+                  </a>
                 ) : null}
               </div>
             ))}

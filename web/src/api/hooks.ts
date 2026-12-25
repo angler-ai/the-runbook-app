@@ -22,6 +22,7 @@ interface Page<Item> {
 /** Follow directory cursors to the end (bounded: pilot directories are small). */
 export async function fetchAllPages<Item>(
   fetchPage: (cursor?: string) => Promise<Page<Item>>,
+  { requireComplete = false } = {},
 ): Promise<Item[]> {
   const items: Item[] = [];
   let cursor: string | undefined;
@@ -31,6 +32,7 @@ export async function fetchAllPages<Item>(
     if (!result.next_cursor) return items;
     cursor = result.next_cursor;
   }
+  if (requireComplete) throw new Error('Directory page limit reached');
   return items;
 }
 
@@ -62,7 +64,6 @@ export function useMeta() {
   });
 }
 
-
 export function useMe() {
   return useQuery({
     queryKey: queryKeys.me,
@@ -93,15 +94,18 @@ export function useProjects(orgId: string | undefined) {
     queryKey: queryKeys.projects(orgId ?? ''),
     enabled: signedIn() && Boolean(orgId),
     queryFn: () =>
-      fetchAllPages(async (cursor) => {
-        const { data } = await api.GET('/v1/orgs/{org}/projects', {
-          params: {
-            path: { org: orgId as string },
-            query: { limit: 100, ...(cursor ? { cursor } : {}) },
-          },
-        });
-        return data as Page<ProjectView>;
-      }),
+      fetchAllPages(
+        async (cursor) => {
+          const { data } = await api.GET('/v1/orgs/{org}/projects', {
+            params: {
+              path: { org: orgId as string },
+              query: { limit: 100, ...(cursor ? { cursor } : {}) },
+            },
+          });
+          return data as Page<ProjectView>;
+        },
+        { requireComplete: true },
+      ),
   });
 }
 

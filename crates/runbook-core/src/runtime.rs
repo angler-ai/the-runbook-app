@@ -447,6 +447,8 @@ impl Runtime {
                             step_run_id: step.id.clone()?,
                             lease_id: lease.lease_id.clone(),
                             reason: reason.into(),
+                            released_by: None,
+                            note: None,
                         })
                     })
                     .collect::<Vec<_>>();

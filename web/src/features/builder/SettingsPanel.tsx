@@ -92,7 +92,7 @@ export function SettingsPanel({ stepBudget }: { stepBudget: number | null | unde
               <p key={i} className="flex gap-1.5">
                 <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>
-                  {d.message} <span className="font-mono text-xs opacity-80">{d.path || '/'}</span>
+                  {d.message} <span className="font-mono text-xs">{d.path || '/'}</span>
                 </span>
               </p>
             ))}

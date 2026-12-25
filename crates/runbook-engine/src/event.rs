@@ -319,7 +319,13 @@ pub enum Event {
     DecisionLeaseEnded {
         step_run_id: StepRunId,
         lease_id: runbook_model::ClaimId,
+        /// A fixed code, also sent to webhooks.
         reason: String,
+        /// The project admin who released it, and why, for `admin_released`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        released_by: Option<runbook_model::UserId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     ApprovalAgentAbstained {
         step_run_id: StepRunId,

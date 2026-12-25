@@ -43,8 +43,7 @@ export function GitPublishPolicy({ org }: { org: string }) {
         Publishing from Git needs approval
       </h2>
       <p className="text-fg-muted">
-        Approval is required by default, including for organizations created before v0.2.3. CI
-        pushes wait for a project publisher to review them.
+        Approval is required by default. CI pushes wait for a project publisher to review them.
       </p>
       <p className="text-fg-muted">
         Changing this setting invalidates pending reviews. Submit the folder again under the new

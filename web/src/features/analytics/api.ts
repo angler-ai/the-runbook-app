@@ -1,3 +1,4 @@
+import { useRunnerTitles } from '../runner/roots';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
 import { useMe, type MeView } from '../../api/hooks';
@@ -38,9 +39,20 @@ export function useAnalyticsSummary(org: string, query: Filters) {
   });
 }
 export function useAnalyticsSeries(org: string, filters: Filters, bucket: Bucket, split?: Split) {
+  const me = useMe().data;
+  const titles = useRunnerTitles(
+    split === 'runner_group' && me?.credential.scopes.includes('runner:read') ? org : undefined,
+  );
   const query = { ...filters, bucket, split };
   return useQuery({
-    ...reportOptions(useMe().data, org, 'series', query),
+    ...reportOptions(me, org, 'series', query),
+    select: (data: Series) =>
+      data.split === 'runner_group'
+        ? {
+            ...data,
+            points: data.points.map((p) => ({ ...p, label: titles.get(p.key ?? '') ?? p.label })),
+          }
+        : data,
     queryFn: async ({ signal }) => {
       const { data } = await api.GET('/v1/orgs/{org}/analytics/series', {
         params: { path: { org }, query },
@@ -56,7 +68,23 @@ export function useAnalyticsBreakdown(
   by: BreakdownQuery['by'],
   sort?: BreakdownQuery['sort'],
 ) {
-  return useQuery(breakdownOptions(useMe().data, org, filters, by, sort));
+  const me = useMe().data;
+  const titles = useRunnerTitles(
+    by === 'runner_group' && me?.credential.scopes.includes('runner:read') ? org : undefined,
+  );
+  return useQuery({
+    ...breakdownOptions(me, org, filters, by, sort),
+    select: (data: Breakdown) =>
+      by === 'runner_group'
+        ? {
+            ...data,
+            items: data.items.map((item) => ({
+              ...item,
+              label: titles.get(item.key) ?? item.label,
+            })),
+          }
+        : data,
+  });
 }
 
 export function breakdownOptions(

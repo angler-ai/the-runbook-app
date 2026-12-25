@@ -1,3 +1,4 @@
+import { useRunnerTitles } from '../runner/roots';
 import { useEffect, useState } from 'react';
 import { useIsFetching, useQueries, useQueryClient } from '@tanstack/react-query';
 import { useMe } from '../../api/hooks';
@@ -65,7 +66,8 @@ export function useFilterNames(
       for (const row of data.items) add(field, row.key, row.label);
   }
   for (const id of search.project ?? []) add('project', id, resolveProject(id)?.title);
-  for (const group of status.data?.groups ?? []) add('runner_group', group.id, group.name);
+  const titles = useRunnerTitles(search.runner_group && runnerRead ? org : undefined);
+  for (const [id, title] of titles) add('runner_group', id, title);
   for (const id of search.runbook ?? []) {
     const book = client.getQueryData<RunbookView>(queryKeys.runbook(id));
     if (book) add('runbook', id, book.title || book.slug);

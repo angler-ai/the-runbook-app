@@ -522,6 +522,25 @@ test('R13 offers the pending digest for the cluster operator', async () => {
   expect(screen.getByText(/before running/)).toBeVisible();
 });
 
+test('the list flags an unapproved installation image', async () => {
+  openPage('/runner/environments', undefined, {
+    ...proxyReads,
+    '/environments': { items: [{ ...fixture.environment, image: null, image_approved: false }] },
+  });
+  expect(await screen.findByText('Not yet approved for this cluster')).toBeVisible();
+});
+
+test('an unapproved installation image offers a digest update', async () => {
+  const environment = { ...fixture.environment, image: null, image_approved: false };
+  const path = `/environments/${environment.id}`;
+  const update = vi.fn(() => HttpResponse.json(environment));
+  server.use(http.post(`*/v1/runners/:install/proxy/runner/v1${path}/resolve-digest`, update));
+  openPage(`/runner${path}`, undefined, { ...proxyReads, [path]: environment });
+  expect(await screen.findByText('Not yet approved for this cluster')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Update to latest' }));
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+});
+
 test('R16 gives environment budgets a local link and a persistent save action', async () => {
   openPage(`/runner/environments/${fixture.environment.id}`);
   const sections = await screen.findByRole('navigation', { name: 'Environment sections' });
@@ -1880,11 +1899,10 @@ test('runner_pages_show_their_runner_and_org_wide_settings', async () => {
   expect(within(orgRow).getByText('Organization-wide (all runners)')).toBeVisible();
   expect(await within(orgRow).findByText('This runner $12.34')).toBeVisible();
   expect(within(budgets).getByText('Project (all runners)')).toBeVisible();
-  expect(within(runnerOnly).getByRole('link', { name: 'Claude' })).toHaveAttribute(
-    'href',
-    '/runner/group_claude/policy#group-group_claude',
-  );
-  expect(within(runnerOnly).queryByRole('link', { name: 'Primary' })).toBeNull();
+  expect(
+    within(runnerOnly).getByRole('link', { name: 'Anthropic (Google Cloud)' }),
+  ).toHaveAttribute('href', '/runner/group_claude/policy#group-group_claude');
+  expect(within(runnerOnly).queryByRole('link', { name: 'Runbook Runner' })).toBeNull();
   await expectNoAxeViolations(document.body);
   cleanup();
 
@@ -1893,13 +1911,15 @@ test('runner_pages_show_their_runner_and_org_wide_settings', async () => {
   const orgBudgets = await screen.findByRole('heading', { name: 'Organization budgets' });
   expect(orgBudgets.closest('section')).toHaveTextContent('Applies to all runners');
   expect(screen.queryByRole('heading', { name: 'Anthropic runner' })).toBeNull();
-  expect(await screen.findByRole('heading', { name: 'Primary runner group' })).toBeVisible();
-  expect(screen.queryByRole('heading', { name: 'Claude runner group' })).toBeNull();
+  expect(await screen.findByRole('heading', { name: 'Runbook Runner budgets' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'Anthropic (Google Cloud) budgets' })).toBeNull();
   await expectNoAxeViolations(document.body);
   cleanup();
   openPage('/runner/group_claude/policy', undefined, reads, twoRunners);
   expect(await screen.findByRole('heading', { name: 'Anthropic runner' })).toBeVisible();
-  expect(await screen.findByRole('heading', { name: 'Claude runner group' })).toBeVisible();
+  expect(
+    await screen.findByRole('heading', { name: 'Anthropic (Google Cloud) budgets' }),
+  ).toBeVisible();
   await expectNoAxeViolations(document.body);
   cleanup();
 

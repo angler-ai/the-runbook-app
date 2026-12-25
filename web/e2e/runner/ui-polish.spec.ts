@@ -96,6 +96,17 @@ async function fakeApp(page: Page, role = 'owner') {
       json({ items, next_cursor });
     const agents = (group: string, name: string) => [{ ...fixture.agent, group_id: group, name }];
     if (proxy) {
+      if (proxy === '/setup-progress')
+        return list([
+          {
+            project_id: fixture.project.id,
+            group_id: anthro,
+            agent_id: fixture.agent.id,
+            archived: false,
+            has_tool: true,
+            execution_id: run.id,
+          },
+        ]);
       if (proxy === '/providers')
         return list([{ ...fixture.provider, type: 'anthropic-google-cloud' }]);
       if (proxy === '/credentials')
@@ -244,6 +255,11 @@ test('runner navigation shares project selection, preserves links and returns to
     .getByRole('link', { name: /Anthropic/ })
     .click();
   await expect(page).toHaveURL(`${claude}/overview?project=operations`);
+  await page.getByRole('button', { name: 'Setup complete' }).click();
+  await expect(page.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
+    'href',
+    `/x/${run.id}`,
+  );
   for (const label of ['A model profile works', 'A first step ran']) {
     await expect(
       page.getByRole('listitem').filter({ has: page.getByRole('link', { name: label }) }),

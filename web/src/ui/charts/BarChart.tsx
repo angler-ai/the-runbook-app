@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState, useEffect, type ReactNode } from 'react';
 import { ChartLegend, Swatches, type ChartSeries } from './ChartLegend';
 import { DataTable } from '../lists/DataTable';
 
@@ -18,7 +18,7 @@ function axisDate(date: string, monthly: boolean) {
   return new Date(date).toLocaleDateString('en-US', {
     timeZone: 'UTC',
     month: 'short',
-    ...(monthly ? { year: '2-digit' } : { day: 'numeric' }),
+    ...(monthly ? { year: 'numeric' } : { day: 'numeric' }),
   });
 }
 export function BarChart({
@@ -32,11 +32,24 @@ export function BarChart({
   const id = useId();
   const [active, setActive] = useState<number>();
   const [expanded, setExpanded] = useState(false);
+  const [plot, setPlot] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (!plot || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
+    observer.observe(plot);
+    return () => observer.disconnect();
+  }, [plot]);
   if (!rows.length) return <p className="text-sm text-fg-muted">No data for this period.</p>;
-  const peak = Math.max(...rows.map((row) => row.values.reduce((sum, v) => sum + v, 0))) || 1;
+  const maximum = Math.max(...rows.map((row) => row.values.reduce((sum, v) => sum + v, 0))) || 1;
+  const unit = 10 ** Math.floor(Math.log10(maximum));
+  const peak = Math.ceil(maximum / unit) * unit;
   const step = 100 / rows.length;
   const current = active === undefined ? undefined : rows[active];
-  const ticks = Array.from(new Set([0, Math.floor(rows.length / 2), rows.length - 1]));
+  const count = Math.min(rows.length, Math.max(1, Math.floor(width / (monthly ? 68 : 48))));
+  const ticks = Array.from({ length: count }, (_, i) =>
+    Math.round((i * (rows.length - 1)) / Math.max(1, count - 1)),
+  );
   return (
     <section className="grid min-w-0 content-start gap-3 rounded-lg border border-border bg-surface p-4">
       <h3 className="text-sm font-semibold">{title}</h3>
@@ -45,7 +58,7 @@ export function BarChart({
           <span className="-translate-y-1/2">{format(peak)}</span>
           <span className="translate-y-1/2">{format(0)}</span>
         </div>
-        <div className="relative min-w-0">
+        <div ref={setPlot} className="relative min-w-0">
           <svg aria-hidden="true" className="block h-40 w-full border-b border-border-strong">
             <Swatches series={series} id={id} />
             {[0, 50].map((y) => (
@@ -125,9 +138,15 @@ export function BarChart({
               ))}
             </div>
           )}
-          <div className="mt-2 flex justify-between">
+          <div
+            className={
+              count === rows.length ? 'mt-2 flex justify-around' : 'mt-2 flex justify-between'
+            }
+          >
             {ticks.map((i) => (
-              <span key={i}>{axisDate(rows[i]!.date, monthly)}</span>
+              <span className={count === rows.length ? 'flex-1 text-center' : undefined} key={i}>
+                {axisDate(rows[i]!.date, monthly)}
+              </span>
             ))}
           </div>
         </div>
