@@ -141,6 +141,7 @@ export function RunbookRuns({
         left={
           <DataTable
             label="Runbook runs"
+            className="@container @max-[30rem]:[&_thead]:sr-only @max-[30rem]:[&_tr]:grid @max-[30rem]:[&_tr]:grid-cols-2 @max-[30rem]:[&_td]:min-w-0 @max-[30rem]:[&_td]:wrap-anywhere @max-[30rem]:[&_td]:py-1"
             columns={['Run', 'Status', 'Started', 'Initiator']}
             cursor={{
               hasMore: Boolean(search.hasNextPage),

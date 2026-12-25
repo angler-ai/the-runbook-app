@@ -1,3 +1,4 @@
+import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { PublishPolicySettings } from '../functions/PublishPolicySettings';
 import { FunctionPolicy } from '../functions/FunctionPolicy';
 import { GitStatusSection } from '../git/GitStatusSection';
@@ -54,6 +55,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
   const grantMutation = useGrantProjectMember(projectId);
   const revokeMutation = useRevokeProjectMember(projectId);
 
+  const [removal, setRemoval] = useState<{ projectId: string; userId: string }>();
   const [selectedUser, setSelectedUser] = useState<string>('');
   const [selectedRole, setSelectedRole] = useState<ProjectRole>('editor');
   const [error, setError] = useState<string | null>(null);
@@ -90,15 +92,6 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
         userId,
         role: newRole,
       });
-    } catch (err) {
-      setError(friendlyAdminError(err));
-    }
-  }
-
-  async function handleRemoveMember(userId: string) {
-    setError(null);
-    try {
-      await revokeMutation.mutateAsync(userId);
     } catch (err) {
       setError(friendlyAdminError(err));
     }
@@ -162,7 +155,10 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           project={currentProject.id}
           canManage={canManage && hasProjectAdminScope}
         />
-        <PublishPolicySettings project={currentProject.id} canManage={canManage && hasProjectAdminScope} />
+        <PublishPolicySettings
+          project={currentProject.id}
+          canManage={canManage && hasProjectAdminScope}
+        />
         <div className="rounded-lg border border-border bg-surface p-6">
           <SlackSection projectRef={currentProject.slug} />
         </div>
@@ -295,7 +291,10 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
                           variant="secondary"
                           size="sm"
                           disabled={revokeMutation.isPending}
-                          onClick={() => void handleRemoveMember(member.user_id)}
+                          onClick={() => {
+                            revokeMutation.reset();
+                            setRemoval({ projectId: currentProject.id, userId: member.user_id });
+                          }}
                           aria-label={`Remove ${nameOf(member.user_id)} from project`}
                         >
                           <X className="size-3.5 mr-1" />
@@ -317,6 +316,23 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           </div>
         </div>
       </div>
+      {removal?.projectId === currentProject.id && (
+        <ConfirmDialog
+          open
+          title={`Remove ${nameOf(removal.userId)} from ${currentProject.title}?`}
+          description="This removes their project membership but keeps their organization account."
+          destructive
+          confirmLabel="Remove"
+          pending={revokeMutation.isPending}
+          error={revokeMutation.isError ? friendlyAdminError(revokeMutation.error) : undefined}
+          onOpenChange={(open) => {
+            if (!open && !revokeMutation.isPending) setRemoval(undefined);
+          }}
+          onConfirm={() =>
+            revokeMutation.mutate(removal.userId, { onSuccess: () => setRemoval(undefined) })
+          }
+        />
+      )}
     </div>
   );
 }

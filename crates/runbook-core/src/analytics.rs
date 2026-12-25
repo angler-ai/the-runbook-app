@@ -104,6 +104,7 @@ fn runner(actor: &ActorRef) -> Option<String> {
 
 #[derive(Default)]
 struct Charge {
+    claimed: Option<i64>,
     report: Option<i64>,
     adjustment: Option<i64>,
     cost: RecordedCost,
@@ -216,6 +217,11 @@ pub fn run_facts(
         };
         if let Some(id) = id {
             claims.insert((sr, id.to_string()), (&e.actor, version));
+            // A runner may never submit a cost (including a lost lease).
+            // A report or adjustment for this claim replaces the placeholder.
+            if runner(&e.actor).is_some() {
+                charges.entry((sr, id.to_string())).or_default().claimed = Some(e.at_ms);
+            }
         } else {
             legacy_claims.insert(sr, (&e.actor, version));
         }
@@ -241,9 +247,7 @@ pub fn run_facts(
                 },
             });
         }
-        let Some(expected) = step.runner.cost else {
-            continue;
-        };
+        let expected = step.runner.cost.unwrap_or_default();
         let target = runner_of(s, step);
         let first = costs.len();
         let mut compute = expected.compute_micro_usd;
@@ -260,21 +264,27 @@ pub fn run_facts(
             {
                 cost.model_micro_usd = corrected.micro_usd - cost.compute_micro_usd;
             }
-            if cost == RecordedCost::default() {
+            let owner = claims.get(&(id, key.clone()));
+            let runner_id = owner.and_then(|(a, _)| runner(a));
+            let runner_group_id = group(s, step);
+            if cost == RecordedCost::default() && runner_id.is_none() && runner_group_id.is_none() {
                 continue;
             }
-            let owner = claims.get(&(id, key.clone()));
             compute = compute.checked_sub(cost.compute_micro_usd).ok_or(INVALID)?;
             costs.push(CostFact {
                 source_key: format!("run:{}:{sr}:{key}", s.id),
                 step_run_id: sr.clone(),
                 step_id: step.node_id.clone(),
-                runner_id: owner.and_then(|(a, _)| runner(a)),
-                runner_group_id: group(s, step),
+                runner_id,
+                runner_group_id,
                 agent_id: target.as_ref().map(|a| a.agent_id.clone()),
                 agent_version_id: owner.and_then(|(_, v)| v.cloned()),
                 model: target.as_ref().and_then(|a| a.model.clone()),
-                at_ms: charge.report.or(charge.adjustment).ok_or(INVALID)?,
+                at_ms: charge
+                    .report
+                    .or(charge.adjustment)
+                    .or(charge.claimed)
+                    .ok_or(INVALID)?,
                 cost,
             });
         }

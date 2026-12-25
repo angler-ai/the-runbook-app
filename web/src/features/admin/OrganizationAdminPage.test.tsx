@@ -54,7 +54,7 @@ const sampleInvitations = [
     id: 'inv_1',
     email: 'newhire@example.com',
     role: 'member',
-    projects: [{ project: 'prod', role: 'editor' }],
+    projects: [{ project: 'prj_1', role: 'editor' }],
     state: 'pending',
     created_at_ms: Date.now() - 3600000,
     expires_at_ms: Date.now() + 86400000 * 6,
@@ -72,7 +72,7 @@ const sampleTokens = [
     kind: 'service',
     name: 'Deployer Daemon',
     role: 'admin',
-    projects: ['prod'],
+    projects: ['prj_1'],
     scopes: ['runbooks:read', 'executions:start'],
     expires_at_ms: Date.now() + 86400000 * 30,
     created_at_ms: Date.now() - 3600000,
@@ -147,6 +147,7 @@ describe('OrganizationAdminPage', () => {
     expect(await screen.findByText('Admin Alice')).toBeInTheDocument();
     expect(screen.getByText('Dev David')).toBeInTheDocument();
     expect(screen.getByText('newhire@example.com')).toBeInTheDocument();
+    expect(await screen.findByText('Production')).toHaveAttribute('title', 'prj_1');
 
     await expectNoAxeViolations(container);
   });
@@ -188,10 +189,46 @@ describe('OrganizationAdminPage', () => {
     const user = userEvent.setup();
     const deactivateBtn = screen.getByRole('button', { name: /deactivate/i });
     await user.click(deactivateBtn);
+    await user.click(
+      within(await screen.findByRole('alertdialog', { name: 'Deactivate Dev David?' })).getByRole(
+        'button',
+        { name: 'Deactivate' },
+      ),
+    );
 
     await waitFor(() => expect(patchedActive).toBe(false));
   });
 
+  it('cancels without a write and keeps a failed deactivation open for retry', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    let calls = 0;
+    let respond!: () => void;
+    const response = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    server.use(
+      http.patch('*/v1/orgs/:org/users/:user', async () => {
+        calls++;
+        await response;
+        return HttpResponse.json({ code: 'auth.forbidden' }, { status: 403 });
+      }),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    const button = await screen.findByRole('button', { name: 'Deactivate' });
+    await user.click(button);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(calls).toBe(0);
+    await user.click(button);
+    const dialog = within(await screen.findByRole('alertdialog'));
+    const confirm = dialog.getByRole('button', { name: 'Deactivate' });
+    await user.click(confirm);
+    expect(confirm).toBeDisabled();
+    respond();
+    expect(await dialog.findByRole('alert')).toHaveTextContent(/permission/i);
+    expect(calls).toBe(1);
+  });
   it('revokes a pending invitation', async () => {
     tokenStore.set('trb_pat_owner');
     setupHandlers(meOwner);
@@ -211,6 +248,13 @@ describe('OrganizationAdminPage', () => {
       name: /revoke invitation for newhire@example.com/i,
     });
     await user.click(revokeBtn);
+    await user.click(
+      within(
+        await screen.findByRole('alertdialog', {
+          name: 'Revoke the invitation for newhire@example.com?',
+        }),
+      ).getByRole('button', { name: 'Revoke' }),
+    );
 
     await waitFor(() => expect(revokedInv).toBe('inv_1'));
   });
@@ -240,11 +284,20 @@ describe('OrganizationAdminPage', () => {
     expect(await screen.findByText('Infrastructure')).toBeInTheDocument();
     expect(screen.getByText('infra')).toBeInTheDocument();
 
+    expect(
+      screen.getByRole('combobox', { name: 'Choose a member for Infrastructure' }),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Add user to Infrastructure' })).toBeVisible();
     // Remove member
     const removeBtn = screen.getByRole('button', {
       name: /remove admin alice from infrastructure/i,
     });
     await user.click(removeBtn);
+    await user.click(
+      within(
+        await screen.findByRole('alertdialog', { name: 'Remove Admin Alice from Infrastructure?' }),
+      ).getByRole('button', { name: 'Remove' }),
+    );
     await waitFor(() => expect(removedUser).toBe('usr_admin'));
   });
 
@@ -267,10 +320,17 @@ describe('OrganizationAdminPage', () => {
     await user.click(screen.getByRole('tab', { name: /service tokens/i }));
 
     expect(await screen.findByText('Deployer Daemon')).toBeInTheDocument();
+    expect(await screen.findByText('Production')).toHaveAttribute('title', 'prj_1');
     expect(screen.queryByText('Alice CLI')).not.toBeInTheDocument(); // Personal tokens filtered out
 
     const revokeBtn = screen.getByRole('button', { name: /revoke deployer daemon/i });
     await user.click(revokeBtn);
+    await user.click(
+      within(await screen.findByRole('alertdialog', { name: 'Revoke Deployer Daemon?' })).getByRole(
+        'button',
+        { name: 'Revoke' },
+      ),
+    );
     await waitFor(() => expect(revokedTokenId).toBe('tok_svc_1'));
   });
 
@@ -711,9 +771,7 @@ describe('Git sync tokens', () => {
     expect(secretInput.value).toBe(secret);
 
     await user.click(screen.getByRole('button', { name: /^done$/i }));
-    await waitFor(() =>
-      expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument());
 
     // Reopening shows the empty form, never the cached secret.
     await user.click(await screen.findByRole('button', { name: /new git sync token/i }));
@@ -767,6 +825,10 @@ describe('Git sync tokens', () => {
     await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
     const row = await screen.findByRole('row', { name: /Mirror page two/ });
     expect(within(row).getByText('Never')).toBeVisible();
+    await user.click(within(row).getByRole('button', { name: 'Revoke Mirror page two' }));
+    expect(
+      await screen.findByRole('alertdialog', { name: 'Revoke Mirror page two?' }),
+    ).toBeVisible();
     expect(cursors).toContain('tok_svc_99');
   });
 });

@@ -117,7 +117,7 @@ export function AccountSettingsPage() {
         </div>
         <Link
           to="/settings/security"
-          className="text-sm font-medium text-accent underline-offset-4 hover:underline"
+          className="text-sm font-medium text-accent underline-offset-4 underline"
         >
           Manage security
         </Link>

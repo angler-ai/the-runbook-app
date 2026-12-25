@@ -242,6 +242,20 @@ describe('ApprovalPanel', () => {
     await expectNoAxeViolations(container);
   });
 
+  it('keeps options neutral regardless of auto or title', () => {
+    render(
+      <ApprovalPanel
+        approval={{
+          ...approvalData,
+          options: [...approvalData.options, { id: 'hold', title: 'Hold release', auto: true }],
+        }}
+        onDecide={() => {}}
+      />,
+    );
+    for (const name of ['Promote anyway', 'Hold release'])
+      expect(screen.getByRole('button', { name })).toHaveClass('bg-surface');
+    expect(screen.getByRole('button', { name: 'Roll back' })).toHaveClass('bg-danger');
+  });
   it('confirms every vote before calling onDecide (a vote cannot be undone)', async () => {
     const user = userEvent.setup();
     let decidedOption: string | null = null;

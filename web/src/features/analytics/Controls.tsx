@@ -16,6 +16,8 @@ import {
   type AnalyticsSearch,
   type Dimension,
   type Filters,
+  type Bucket,
+  type Split,
 } from './filters';
 
 export interface ReportProps {
@@ -188,6 +190,19 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <DateControls key={search.range ?? search.from + ':' + search.to} {...props} />
+      {(!search.view || search.view === 'overview' || search.view === 'costs') && (
+        <label className="flex w-fit items-center gap-2 whitespace-nowrap text-sm">
+          Group by
+          <select
+            className={selectClass}
+            value={search.bucket ?? 'day'}
+            onChange={(e) => onChange({ ...search, bucket: e.target.value as Bucket })}
+          >
+            <option value="day">Day</option>
+            <option value="month">Month</option>
+          </select>
+        </label>
+      )}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button variant="secondary">
@@ -253,5 +268,29 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
         {filters.from} to {filters.to} · {filters.tz}
       </span>
     </div>
+  );
+}
+
+export function SplitControl({
+  search,
+  onChange,
+  split,
+  options,
+}: Pick<ReportProps, 'search' | 'onChange'> & { split: Split; options: readonly Split[] }) {
+  return (
+    <label className="flex w-fit items-center gap-2 whitespace-nowrap text-sm">
+      Split by
+      <select
+        className={selectClass}
+        value={split}
+        onChange={(e) => onChange({ ...search, split: e.target.value as Split })}
+      >
+        {options.map((key) => (
+          <option key={key} value={key}>
+            {labels[key]}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

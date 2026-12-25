@@ -250,13 +250,14 @@ describe('runbooks list (UI-1)', () => {
     const seen: URLSearchParams[] = [];
     renderList(ROWS, { seen });
     await screen.findByRole('link', { name: 'Post-deploy checks' });
-    await user.click(screen.getByRole('button', { name: 'Filter by tag' }));
+    await user.click(screen.getByRole('button', { name: 'Tags: Filter by tag' }));
     await user.click(await screen.findByRole('menuitemcheckbox', { name: 'customers' }));
     await user.keyboard('{Escape}');
     await waitFor(() =>
       expect(screen.queryByRole('link', { name: 'Post-deploy checks' })).not.toBeInTheDocument(),
     );
     expect(seen.at(-1)?.get('tag')).toBe('customers');
+    expect(screen.getByRole('button', { name: 'Tags 1: customers' })).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Remove tag filter customers' }));
     expect(await screen.findByRole('link', { name: 'Post-deploy checks' })).toBeInTheDocument();
   });
@@ -409,7 +410,7 @@ describe('runbooks list (UI-1)', () => {
     expect(alert).toHaveTextContent('Runbooks could not be loaded.');
     // The search box (and the rest of the toolbar) stays, with the text.
     expect(screen.getByRole('searchbox', { name: 'Search runbooks' })).toHaveValue('boom');
-    expect(screen.getByRole('button', { name: 'Filter by tag' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tags: Filter by tag' })).toBeInTheDocument();
     // Retry right after typing more asks for what the box says now.
     await user.type(screen.getByRole('searchbox', { name: 'Search runbooks' }), 'x');
     const before = seen.length;
@@ -541,7 +542,7 @@ describe('runbooks list (UI-1)', () => {
         .getAllByRole('listitem')
         .map((li) => li.textContent),
     ).toEqual(['deploy', 'agentic']);
-    await user.click(screen.getByRole('button', { name: 'Filter by tag' }));
+    await user.click(screen.getByRole('button', { name: 'Tags: Filter by tag' }));
     const options = await screen.findAllByRole('menuitemcheckbox');
     expect(options.map((o) => o.textContent)).toEqual(['agentic', 'deploy']);
     expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/);
@@ -552,7 +553,7 @@ describe('runbooks list (UI-1)', () => {
     const seen: URLSearchParams[] = [];
     renderList([{ ...ROWS[0]!, tags: ['a,b', 'c\\d'] }, ROWS[1]!], { seen });
     await screen.findByRole('link', { name: 'Post-deploy checks' });
-    await user.click(screen.getByRole('button', { name: 'Filter by tag' }));
+    await user.click(screen.getByRole('button', { name: 'Tags: Filter by tag' }));
     await user.click(await screen.findByRole('menuitemcheckbox', { name: 'a,b' }));
     await user.click(await screen.findByRole('menuitemcheckbox', { name: 'c\\d' }));
     await user.keyboard('{Escape}');
@@ -633,7 +634,7 @@ describe('runbooks list (UI-1)', () => {
     /** Presses "/" where focus is; true when nothing took the key. */
     const slash = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: '/' });
 
-    await user.click(screen.getByRole('button', { name: 'Filter by tag' }));
+    await user.click(screen.getByRole('button', { name: 'Tags: Filter by tag' }));
     const menu = await screen.findByRole('menu');
     await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement));
     expect(slash()).toBe(true);

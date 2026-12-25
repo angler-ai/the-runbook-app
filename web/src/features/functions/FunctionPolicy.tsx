@@ -1,3 +1,4 @@
+import { runnerRoots } from '../runner/roots';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { Button, Textarea } from '../../ui/primitives';
@@ -23,6 +24,7 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
   const [reason, setReason] = useState('');
   const policy = access.policy.data;
   const form = editing ?? policy?.policy;
+  const roots = runner.data ? runnerRoots(runner.data) : [];
   const { groups } = functionAvailability(runner.data, project, policy?.policy);
   const save = useMutation({
     mutationFn: async (change: Pick<Policy, 'enabled' | 'editors_can_publish' | 'group_id'>) =>
@@ -102,7 +104,7 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
                 setEditing({ ...form, enabled: event.target.checked });
               }}
             />{' '}
-            Enable the function beta
+            Enable functions
           </label>
           <label className="grid gap-1">
             Native runner group
@@ -120,7 +122,7 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
               )}
               {groups.map(({ id, name }) => (
                 <option key={id} value={id}>
-                  {name}
+                  {roots.find((root) => root.key === id)?.title ?? name}
                 </option>
               ))}
             </select>

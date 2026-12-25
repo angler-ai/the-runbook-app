@@ -185,7 +185,7 @@ export function BudgetTable({
   groupSpend?: Partial<Record<'day' | 'month', number>>;
   projectSpend?: Partial<Record<'day' | 'month', Map<string, number>>>;
 }) {
-  const { root, scoped, href } = useRunnerRoot();
+  const { root, roots, scoped, href } = useRunnerRoot();
   // Several runners: this runner's group budget; org and other budgets apply to every runner.
   const rows = items.filter(
     (budget) => !scoped || budget.scope !== 'group' || budget.id === root?.key,
@@ -226,12 +226,15 @@ export function BudgetTable({
         columns={['Budget', 'Period', 'Used / cap', 'Last 30 days', 'Alert at', 'Blocked now']}
         rows={items.map((budget) => {
           const share = runnerShare(budget);
+          const name =
+            (budget.scope === 'group' && roots.find((r) => r.key === budget.id)?.title) ||
+            budgetName(budget, projects);
           return {
             id: `${budget.scope}:${budget.id}:${budget.period}`,
             cells: [
               <>
                 <a className={textLink} href={href(editLink(budget, projects))}>
-                  {budgetName(budget, projects)}
+                  {name}
                 </a>
                 <p className="text-xs text-fg-muted ">{scopeNames[budget.scope]}</p>
               </>,
@@ -248,7 +251,7 @@ export function BudgetTable({
                 {budget.percentage !== null && (
                   <div className="mt-2 flex items-center gap-2">
                     <progress
-                      aria-label={`${budgetName(budget, projects)} budget used`}
+                      aria-label={`${name} budget used`}
                       value={Math.min(100, budget.percentage)}
                       max={100}
                       className={`h-1.5 w-16 appearance-none overflow-hidden rounded-full bg-surface-raised [&::-webkit-progress-bar]:bg-surface-raised ${budget.percentage >= 100 ? '[&::-webkit-progress-value]:bg-danger [&::-moz-progress-bar]:bg-danger' : '[&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent'}`}
@@ -257,7 +260,7 @@ export function BudgetTable({
                   </div>
                 )}
               </div>,
-              <BudgetTrend budget={budget} name={budgetName(budget, projects)} />,
+              <BudgetTrend budget={budget} name={name} />,
               budget.alert_threshold_percent == null ? '—' : `${budget.alert_threshold_percent}%`,
               <BlockedBudget budget={budget} />,
             ],

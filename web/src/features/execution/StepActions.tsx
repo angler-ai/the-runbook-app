@@ -7,9 +7,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, type FieldError, type Schemas } from '../../api/client';
 import { useMeta, type MeView } from '../../api/hooks';
-import { EvidenceAttachment, type EvidenceUploadItem } from './evidence/EvidenceAttachment';
+import { EvidenceAttachment } from './evidence/EvidenceAttachment';
 import {
   ApprovalPanel,
+  ConfirmDialog,
   ChecklistForm,
   OutputsForm,
   ReportBar,
@@ -41,6 +42,7 @@ import {
   isEligibleToDecide,
   type Capabilities,
 } from './gating';
+import { useStepDraft } from './StepDrafts';
 import { claimStillHeld, tabClaims } from './session';
 import {
   canTakeOver,
@@ -155,9 +157,16 @@ export function StepActions({
     : false;
   const myClaim = held ? storedClaim : undefined;
   const [actionError, setActionError] = useState<string | null>(null);
-  const [verdict, setVerdict] = useState<Schemas['Verdict'] | ''>('');
+  const { draft, patch, clear } = useStepDraft(stepRunId, myClaim);
+  const {
+    summary = '',
+    verdict = '',
+    evidence: attachedEvidence = [],
+    outputs,
+    comment = '',
+  } = draft;
   const [signalName, setSignalName] = useState('');
-  const [summary, setSummary] = useState('');
+
   // U11: after claim, report or release the pressed control unmounts; once
   // that commit lands, focus goes to the step's heading so a keyboard user
   // keeps their place. Never taken from a field the person moved to.
@@ -178,7 +187,6 @@ export function StepActions({
   const uploadsEnabled = Boolean(meta.data?.capabilities?.uploads);
   const uploadLimits = meta.data?.limits?.uploads;
   const maxRequestBytes = meta.data?.limits?.max_request_bytes;
-  const [attachedEvidence, setAttachedEvidence] = useState<EvidenceUploadItem[]>([]);
 
   const claimStep = useClaimStep(executionId);
   const takeOver = useTakeOverStep(executionId);
@@ -214,7 +222,7 @@ export function StepActions({
   };
   const dropClaim = () => {
     forgetClaim();
-    setAttachedEvidence([]);
+    clear();
     setMyClaim(undefined);
   };
   const lostClaim = Boolean(storedClaim) && !held;
@@ -258,7 +266,7 @@ export function StepActions({
     try {
       const claim = await claimStep.mutateAsync({ stepRunId });
       checklist.reset();
-      setAttachedEvidence([]);
+      clear();
       setMyClaim(claim);
       setClaimTick((n) => n + 1);
       focusSectionHeading();
@@ -272,7 +280,7 @@ export function StepActions({
     try {
       const claim = await takeOver.mutateAsync({ stepRunId });
       checklist.reset();
-      setAttachedEvidence([]);
+      clear();
       setMyClaim(claim);
       setClaimTick((n) => n + 1);
       focusSectionHeading();
@@ -286,7 +294,7 @@ export function StepActions({
     try {
       await releaseStep.mutateAsync({ stepRunId, claim });
       checklist.reset();
-      setAttachedEvidence([]);
+      clear();
       setMyClaim(undefined);
       focusSectionHeading();
     } catch (error) {
@@ -323,8 +331,8 @@ export function StepActions({
         evidence: readyEvidence,
       });
       checklist.reset();
-      setSummary('');
-      setAttachedEvidence([]);
+
+      clear();
       setMyClaim(undefined);
       focusSectionHeading();
     } catch (error) {
@@ -370,7 +378,20 @@ export function StepActions({
   // Errors the outputs form cannot show (summary, verdict, evidence...).
   const otherFieldErrors = fieldErrors.filter((error) => !/^outputs\./.test(error.path));
 
+  const lease = approval?.decision_lease ?? step?.runner?.decision_lease;
+  const actor = section.actor ?? step?.actor;
+  const holder =
+    lease?.agent_name ??
+    (actor?.kind === 'human'
+      ? names.nameOf(actor.user_id)
+      : actor?.kind === 'agent'
+        ? actor.name
+        : step?.runner?.agent_name);
+  const heldId = lease?.lease_id ?? (section.status === 'claimed' ? step?.claim?.id : undefined);
+  const adminRelease =
+    capabilities.canAdminRelease && heldId && holder && !myClaim && !claimedByMeElsewhere;
   if (
+    !adminRelease &&
     !canClaim &&
     !offerTakeOver &&
     !assignedElsewhere &&
@@ -387,6 +408,7 @@ export function StepActions({
     <div
       ref={container}
       className="grid gap-3 border-t border-border pt-3"
+      id={`actions-${stepRunId}`}
       data-testid={`actions-${stepRunId}`}
     >
       {actionError ? (
@@ -404,6 +426,19 @@ export function StepActions({
         </div>
       ) : null}
 
+      {adminRelease && holder && heldId ? (
+        <AdminRelease
+          key={heldId}
+          holder={holder}
+          automated={!!lease || actor?.kind !== 'human'}
+          decision={!!lease}
+          disabled={busy}
+          release={async (reason) => {
+            await releaseStep.mutateAsync({ stepRunId, heldId, reason });
+            focusSectionHeading();
+          }}
+        />
+      ) : null}
       {claimedByMeElsewhere && step?.claim ? (
         <div className="flex flex-wrap items-center gap-2">
           <p>This step is claimed by you elsewhere (another tab or session).</p>
@@ -458,7 +493,9 @@ export function StepActions({
                   id={`verdict-${stepRunId}`}
                   value={verdict}
                   disabled={busy}
-                  onChange={(event) => setVerdict(event.target.value as Schemas['Verdict'] | '')}
+                  onChange={(event) =>
+                    patch({ verdict: event.target.value as Schemas['Verdict'] | '' })
+                  }
                 >
                   <option value="">No verdict</option>
                   <option value="pass">Verdict pass</option>
@@ -473,7 +510,7 @@ export function StepActions({
                   rows={2}
                   value={summary}
                   disabled={busy}
-                  onChange={(event) => setSummary(event.target.value)}
+                  onChange={(event) => patch({ summary: event.target.value })}
                 />
               </div>
               <EvidenceAttachment
@@ -482,7 +519,7 @@ export function StepActions({
                 limits={uploadLimits}
                 maxRequestBytes={maxRequestBytes}
                 items={attachedEvidence}
-                onItemsChange={setAttachedEvidence}
+                onItemsChange={(evidence) => patch({ evidence })}
                 disabled={busy}
               />
               {hasOutputFields && outputSchema ? (
@@ -491,6 +528,8 @@ export function StepActions({
                 <OutputsForm
                   key={claimTick}
                   schema={outputSchema}
+                  values={outputs}
+                  onValuesChange={(outputs) => patch({ outputs })}
                   disabled={busy}
                   errors={outputErrors}
                   submitLabel="Done"
@@ -525,6 +564,8 @@ export function StepActions({
       {approval ? (
         <div className="grid gap-2">
           <ApprovalPanel
+            comment={comment}
+            onCommentChange={(comment) => patch({ comment })}
             approval={approval}
             nameOf={names.nameOf}
             teamName={names.teamName}
@@ -546,7 +587,7 @@ export function StepActions({
             disabled={busy || !eligible}
             onDecide={(option, comment) => {
               setActionError(null);
-              decide.mutate({ stepRunId, option, comment }, { onError: showError });
+              void decide.mutateAsync({ stepRunId, option, comment }).then(clear, showError);
             }}
             // In the panel, next to the buttons it explains (walkthrough #7).
             // The panel itself says when the approval is closed.
@@ -601,5 +642,68 @@ export function StepActions({
         </form>
       ) : null}
     </div>
+  );
+}
+
+function AdminRelease({
+  holder,
+  automated,
+  decision,
+  disabled,
+  release,
+}: {
+  holder: string;
+  automated: boolean;
+  decision: boolean;
+  disabled: boolean;
+  release: (reason: string) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string>();
+  const label = `Release ${holder}’s claim`;
+  return (
+    <ConfirmDialog
+      trigger={
+        <Button variant="secondary" disabled={disabled}>
+          {label}
+        </Button>
+      }
+      open={open}
+      onOpenChange={(next) => {
+        if (!disabled) {
+          setOpen(next);
+          setReason('');
+          setError(undefined);
+        }
+      }}
+      title={label + '?'}
+      description={
+        automated
+          ? `${holder} loses this ${decision ? 'decision' : 'step'} and can no longer submit under this claim. Work already running may continue.`
+          : `${holder} loses this step. Their unsaved work won’t be submitted.`
+      }
+      destructive
+      confirmLabel="Release claim"
+      pending={disabled}
+      confirmDisabled={!reason.trim()}
+      error={error}
+      onConfirm={() => {
+        void release(reason.trim()).then(
+          () => setOpen(false),
+          (err) => setError(errorText(err)),
+        );
+      }}
+    >
+      <Label>
+        Reason (required)
+        <Textarea
+          required
+          disabled={disabled}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </Label>
+    </ConfirmDialog>
   );
 }

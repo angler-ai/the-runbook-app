@@ -670,7 +670,7 @@ was stopped.
 ```
 
 ## runner.secret_in_response
-A released secret value appeared in a response and was redacted. The
+Reserved: not sent yet, so do not rely on it for alerts. A released secret value appeared in a response and was redacted. The
 value itself is never sent.
 
 ```json
@@ -691,7 +691,7 @@ value itself is never sent.
 ```
 
 ## runner.binding_mismatch
-A credential failed to open because its destination changed since its
+Reserved: not sent yet, so do not rely on it for alerts. A credential failed to open because its destination changed since its
 secret was entered.
 
 ```json
@@ -712,7 +712,7 @@ secret was entered.
 ```
 
 ## runner.release_denied
-A credential release was refused.
+Reserved: not sent yet, so do not rely on it for alerts. A credential release was refused.
 
 ```json
 {

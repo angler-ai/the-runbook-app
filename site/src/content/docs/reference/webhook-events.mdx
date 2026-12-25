@@ -34,9 +34,9 @@ types, or to `*` for all of them. How to receive them is in
 | [`runbook.published`](#runbookpublished) | Runbooks | A runbook version was published. |
 | [`runner.budget_threshold`](#runnerbudget_threshold) | Runner | A cost budget crossed its alert threshold (by default 50%, 80% and 100%) at some level: org, runner group, environment, project, agent or run. |
 | [`runner.probe_succeeded`](#runnerprobe_succeeded) | Runner | A sandbox's start-up probe reached a cloud metadata address; the sandbox was stopped. |
-| [`runner.secret_in_response`](#runnersecret_in_response) | Runner | A released secret value appeared in a response and was redacted. |
-| [`runner.binding_mismatch`](#runnerbinding_mismatch) | Runner | A credential failed to open because its destination changed since its secret was entered. |
-| [`runner.release_denied`](#runnerrelease_denied) | Runner | A credential release was refused. |
+| [`runner.secret_in_response`](#runnersecret_in_response) | Runner | Reserved: not sent yet, so do not rely on it for alerts. |
+| [`runner.binding_mismatch`](#runnerbinding_mismatch) | Runner | Reserved: not sent yet, so do not rely on it for alerts. |
+| [`runner.release_denied`](#runnerrelease_denied) | Runner | Reserved: not sent yet, so do not rely on it for alerts. |
 | [`credential.reconnect_required`](#credentialreconnect_required) | Runner | An OAuth MCP connection can no longer get access tokens. |
 | [`credential.oauth_expiring`](#credentialoauth_expiring) | Runner | An OAuth MCP connection's grant expires soon (sent 14 days ahead, for providers with a hard grant lifetime). |
 | [`credential.oauth_refresh_failing`](#credentialoauth_refresh_failing) | Runner | Refreshing an OAuth MCP connection's access token has failed for an hour because of temporary provider errors. |
@@ -790,7 +790,7 @@ was stopped.
 
 ### `runner.secret_in_response`
 
-A released secret value appeared in a response and was redacted. The
+Reserved: not sent yet, so do not rely on it for alerts. A released secret value appeared in a response and was redacted. The
 value itself is never sent.
 
 ```json title="Example body"
@@ -812,7 +812,7 @@ value itself is never sent.
 
 ### `runner.binding_mismatch`
 
-A credential failed to open because its destination changed since its
+Reserved: not sent yet, so do not rely on it for alerts. A credential failed to open because its destination changed since its
 secret was entered.
 
 ```json title="Example body"
@@ -834,7 +834,7 @@ secret was entered.
 
 ### `runner.release_denied`
 
-A credential release was refused.
+Reserved: not sent yet, so do not rely on it for alerts. A credential release was refused.
 
 ```json title="Example body"
 {

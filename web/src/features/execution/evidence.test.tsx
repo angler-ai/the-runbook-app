@@ -10,6 +10,7 @@ import { tokenStore } from '../../api/token-store';
 import { TestRouter } from '../../test/router';
 import { server } from '../../test/msw/server';
 import { expectNoAxeViolations } from '../../test/axe';
+import { StepDrafts } from './StepDrafts';
 import { StepActions } from './StepActions';
 import { EvidenceList } from './evidence/EvidenceViewer';
 import { EvidenceAttachment, type EvidenceUploadItem } from './evidence/EvidenceAttachment';
@@ -214,17 +215,25 @@ describe('Evidence Uploads and Thumbnails (UP5)', () => {
 
     const caps = { canAct: true, canControl: true, controlNeedsScope: false, canRerun: true };
 
-    const { container } = render(
-      <StepActions
-        executionId={executionId}
-        section={section}
-        step={step}
-        me={me}
-        capabilities={caps}
-        documentAt={Date.now()}
-      />,
-      { wrapper: queryWrapper() },
+    const doc = {
+      header: { steps: [step] },
+      sections: [section],
+    } as Schemas['ExecutionDocumentView'];
+    const page = (visible: boolean) => (
+      <StepDrafts doc={doc} active me={me} documentAt={Date.now()}>
+        {visible ? (
+          <StepActions
+            executionId={executionId}
+            section={section}
+            step={step}
+            me={me}
+            capabilities={caps}
+            documentAt={Date.now()}
+          />
+        ) : null}
+      </StepDrafts>
     );
+    const { container, rerender } = render(page(true), { wrapper: queryWrapper() });
 
     // Form is displayed
     await screen.findByText('Perform manual health check and attach screenshot.');
@@ -245,7 +254,9 @@ describe('Evidence Uploads and Thumbnails (UP5)', () => {
     const readyBadge = await screen.findByText('Ready');
     expect(readyBadge).toBeInTheDocument();
 
-    const img = screen.getByRole('img', { name: 'screenshot.png' });
+    rerender(page(false));
+    rerender(page(true));
+    const img = await screen.findByRole('img', { name: 'screenshot.png' });
     expect(img).toHaveAttribute(
       'src',
       `${USER_CONTENT_ORIGIN}/u/org_1/prj_1/exe_123/evd_01H1234567890ABCDEFGHJKMNP/thumbnail`,

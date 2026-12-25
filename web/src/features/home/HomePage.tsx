@@ -19,7 +19,6 @@ import {
   CircleDashed,
   Clock3,
   FilePlus2,
-  FolderX,
   Hand,
   Play,
   ShieldCheck,
@@ -33,11 +32,12 @@ import { toast } from 'sonner';
 import { ApiError } from '../../api/client';
 import { useMe, useRunbooks } from '../../api/hooks';
 import { RunMarkdown } from '../../ui/execution/RunMarkdown';
-import { EmptyState, Skeleton } from '../../ui/layout';
+import { Skeleton } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { cn } from '../../ui/primitives/cn';
 import { StatusPill, WaitBadge } from '../../ui/status';
 import { dataSummary, useRunIdentities } from '../execution/runIdentity';
+import { ProjectSkeleton } from '../context/ProjectGate';
 import { useOrgContext } from '../context/OrgContext';
 import { useDirectoryNames } from '../context/names';
 import { CreateRunbookDialog } from '../editor/CreateRunbookDialog';
@@ -86,7 +86,7 @@ import {
 export const AGENT_SKILL_COMMAND = 'runbook skill install --agent claude --therunbook';
 
 export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now?: number }) {
-  const { resolveProject, isLoading: orgLoading } = useOrgContext();
+  const { resolveProject } = useOrgContext();
   const project = resolveProject(projectRef);
   const me = useMe();
   const { canWrite } = editorPermissions(me.data?.credential.scopes);
@@ -98,7 +98,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
   const [createOpen, setCreateOpen] = useState(false);
 
   if (!project) {
-    return orgLoading ? <HomeSkeleton /> : <NoSuchProject projectRef={projectRef} />;
+    return <ProjectSkeleton />;
   }
   const rows = (runbooks.data ?? []) as RunbookRow[];
   const empty = runbooks.isSuccess && rows.length === 0;
@@ -162,57 +162,6 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
         projectId={project.id}
         projectRef={project.slug}
         runbooks={rows}
-      />
-    </div>
-  );
-}
-
-function HomeSkeleton() {
-  return (
-    <div aria-busy="true" className="grid gap-6">
-      <p role="status" className="sr-only">
-        Loading Home…
-      </p>
-      <Skeleton className="h-28 w-full" />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <Skeleton className="h-64 w-full" />
-        <Skeleton className="h-64 w-full" />
-      </div>
-    </div>
-  );
-}
-
-/** A project this person cannot see (or that does not exist): say so, and offer theirs. */
-function NoSuchProject({ projectRef }: { projectRef: string }) {
-  const { projects } = useOrgContext();
-  return (
-    <div data-slot="home-no-project" className="mx-auto grid w-full max-w-lg gap-4 py-8">
-      <EmptyState
-        icon={FolderX}
-        headingLevel={1}
-        title="Project not found, or no access"
-        description={`No project “${projectRef}” is visible to you. It may not exist, or you may not be a member.`}
-        action={
-          projects.length > 0 ? (
-            <nav aria-label="Your projects">
-              <ul className="grid gap-1 text-sm">
-                {projects.map((p) => (
-                  <li key={p.id}>
-                    <Link
-                      to="/p/$project"
-                      params={{ project: p.slug }}
-                      className="font-medium text-accent hover:text-accent-strong hover:underline"
-                    >
-                      {p.title}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-          ) : (
-            <p className="text-sm text-fg-muted">You have no projects in this organization yet.</p>
-          )
-        }
       />
     </div>
   );
@@ -481,6 +430,7 @@ function NeedsYou({ projectId, now }: { projectId: string; now: number }) {
                   <Link
                     to="/x/$exe"
                     params={{ exe: task.execution_id }}
+                    search={{ step: task.step_run_id }}
                     className={cn(rowLink, 'items-center')}
                   >
                     <span
@@ -758,7 +708,7 @@ function FailedRunRow({
   const step = document ? failingStep(document) : null;
   return (
     <li>
-      <Link to="/x/$exe" params={{ exe: run.id }} className={rowLink}>
+      <Link to="/x/$exe" params={{ exe: run.id }} search={{ step: step?.id }} className={rowLink}>
         <XCircle className="mt-0.5 size-4 shrink-0 text-danger-text" aria-hidden="true" />
         <div className="grid min-w-0 flex-1 gap-0.5">
           <span className="truncate text-sm font-medium text-fg">{run.title}</span>

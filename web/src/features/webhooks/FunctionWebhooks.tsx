@@ -1,3 +1,4 @@
+import { useRunnerTitles } from '../runner/roots';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -177,6 +178,13 @@ function BindingPolicy({ rules }: { rules: unknown }) {
   );
 }
 
+function RunnerName({ id }: { id: string }) {
+  const me = useMe().data;
+  const titles = useRunnerTitles(
+    me?.credential.scopes.includes('runner:read') ? me.org.id : undefined,
+  );
+  return <span title={id}>{titles.get(id) ?? id}</span>;
+}
 function ReviewChanges({ previous, target }: { previous: Target; target: Target }) {
   const fields = (value: Target): Record<string, string> => ({
     Enabled: value.enabled ? 'Yes' : 'No',
@@ -205,8 +213,8 @@ function ReviewChanges({ previous, target }: { previous: Target; target: Target 
         {Object.entries(fields(target)).map(([label, after]) => (
           <tr key={label} className={before[label] !== after ? 'font-medium' : ''}>
             <th scope="row">{label}</th>
-            <td>{before[label]}</td>
-            <td>{after}</td>
+            <td>{label === 'Runner group' ? <RunnerName id={before[label]!} /> : before[label]}</td>
+            <td>{label === 'Runner group' ? <RunnerName id={after} /> : after}</td>
           </tr>
         ))}
       </tbody>
@@ -236,13 +244,16 @@ function RedeliveryDetails({ details }: { details: NonNullable<Review['redeliver
 }
 
 function BindingSummary({ target, review = false }: { target: Target; review?: boolean }) {
+  const group = target.execution.group_id;
   return (
     <div className="grid gap-2 text-sm">
       <p>
         {target.function_name} · Version {target.version.version} ·{' '}
         {target.execution.environment.release}
       </p>
-      <p>Native runner group {target.execution.group_id}</p>
+      <p>
+        Native runner group <RunnerName id={group} />
+      </p>
       <p>Source execution details {target.read_source_execution ? 'enabled' : 'disabled'}</p>
       {target.read_source_execution ? (
         <p>

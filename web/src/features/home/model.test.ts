@@ -270,6 +270,7 @@ describe('the failing step', () => {
       { sr_1: 'Error rate in eu-west' },
     );
     expect(failingStep(document)).toEqual({
+      id: 'sr_1',
       title: 'Error rate in eu-west',
       path: 'region_health',
       status: 'timed_out',

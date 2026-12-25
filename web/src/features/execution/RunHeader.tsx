@@ -1,3 +1,4 @@
+import { inputValue } from './inputValue';
 // UI-3: the run page's header: what ran (the runbook and version, linked),
 // how it is going (status, progress, time), who started it and how, its
 // inputs and fields folded, and the actions this person may take.
@@ -84,10 +85,6 @@ function clock(ms: number): string {
   });
 }
 
-function value(v: unknown): string {
-  return typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
-}
-
 const LIVE_WORDS: Record<LiveStatus, string> = {
   connecting: 'Connecting…',
   live: 'Live',
@@ -98,7 +95,7 @@ const LIVE_WORDS: Record<LiveStatus, string> = {
 };
 
 export function LiveIndicator({ status, terminal }: { status: LiveStatus; terminal: boolean }) {
-  const word = terminal ? 'Completed' : LIVE_WORDS[status];
+  const word = terminal ? 'Ended' : LIVE_WORDS[status];
   return (
     <span
       data-slot="live-indicator"
@@ -121,7 +118,9 @@ export function LiveIndicator({ status, terminal }: { status: LiveStatus; termin
   );
 }
 
-function Progress({ done, total }: { done: number; total: number }) {
+function Progress({ done, total, skipped }: { done: number; total: number; skipped: number }) {
+  const label =
+    `${Math.min(done, total)} of ${total} steps` + (skipped ? `, ${skipped} skipped` : '');
   const percent = total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0;
   return (
     <span className="inline-flex items-center gap-2">
@@ -130,7 +129,7 @@ function Progress({ done, total }: { done: number; total: number }) {
         aria-valuemin={0}
         aria-valuemax={total}
         aria-valuenow={Math.min(done, total)}
-        aria-label={`${done} of ${total} steps done`}
+        aria-label={skipped ? label : label + ' done'}
         className="relative h-1.5 w-28 overflow-hidden rounded-full bg-hover"
       >
         <span
@@ -138,9 +137,7 @@ function Progress({ done, total }: { done: number; total: number }) {
           style={{ width: `${percent}%` }}
         />
       </span>
-      <span className="font-mono text-2xs text-fg-muted">
-        {Math.min(done, total)} of {total} steps
-      </span>
+      <span className="font-mono text-2xs text-fg-muted">{label}</span>
     </span>
   );
 }
@@ -151,9 +148,19 @@ export interface RunHeaderProps {
   live: LiveStatus;
   terminal: boolean;
   actions: ReactNode;
+  failure?: ReactNode;
+  skipped?: number;
 }
 
-export function RunHeader({ header, names, live, terminal, actions }: RunHeaderProps) {
+export function RunHeader({
+  header,
+  names,
+  live,
+  terminal,
+  actions,
+  failure,
+  skipped = 0,
+}: RunHeaderProps) {
   const { projects } = useOrgContext();
   const project = projects.find((p) => p.id === header.project_id);
   const runbook = useQuery({
@@ -205,10 +212,15 @@ export function RunHeader({ header, names, live, terminal, actions }: RunHeaderP
         </h1>
         <LiveIndicator status={live} terminal={terminal} />
       </div>
+      {failure}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-fg-muted">
         <StatusPill status={header.status} />
         {header.progress && header.progress.total > 0 ? (
-          <Progress done={header.progress.done} total={header.progress.total} />
+          <Progress
+            skipped={skipped}
+            done={Math.max(0, header.progress.done - skipped)}
+            total={header.progress.total}
+          />
         ) : null}
         {who ? <span>{who}</span> : null}
         {header.status === 'queued' ? (
@@ -257,16 +269,18 @@ export function RunHeader({ header, names, live, terminal, actions }: RunHeaderP
           <ul className="mt-1 grid gap-1 text-fg-muted">
             {header.attention_steps.map((step) => (
               <li key={step.step_run_id}>
-                {step.title} ·{' '}
-                {needsAttentionBecause(step.reason)}{' '}
-                · since {clock(step.since_at_ms)}
+                {step.title} · {needsAttentionBecause(step.reason)} · since{' '}
+                {clock(step.since_at_ms)}
               </li>
             ))}
           </ul>
         </div>
       ) : null}
       {header.overdue_steps?.length ? (
-        <div className="rounded-md border border-border px-3 py-2 text-sm" aria-label="Overdue steps">
+        <div
+          className="rounded-md border border-border px-3 py-2 text-sm"
+          aria-label="Overdue steps"
+        >
           <p className="font-medium">Overdue steps</p>
           <ul className="mt-1 grid gap-1 text-fg-muted">
             {header.overdue_steps.map((step) => (
@@ -294,7 +308,7 @@ export function RunHeader({ header, names, live, terminal, actions }: RunHeaderP
             <span className="ml-1 min-w-0 flex-1 truncate font-mono font-normal">
               {inputs
                 .slice(0, 3)
-                .map(([k, v]) => `${k}=${value(v)}`)
+                .map(([k, v]) => `${k}=${inputValue(k, v)}`)
                 .join('  ')}
             </span>
           </summary>
@@ -303,7 +317,7 @@ export function RunHeader({ header, names, live, terminal, actions }: RunHeaderP
               <div key={`i-${k}`} className="contents">
                 <dt className="font-mono text-xs leading-6 text-fg-muted">{k}</dt>
                 <dd className="min-w-0 break-words font-mono text-xs leading-6 text-fg">
-                  {value(v)}
+                  {inputValue(k, v)}
                 </dd>
               </div>
             ))}
@@ -313,7 +327,7 @@ export function RunHeader({ header, names, live, terminal, actions }: RunHeaderP
                   {k} <span className="font-sans">(field)</span>
                 </dt>
                 <dd className="min-w-0 break-words font-mono text-xs leading-6 text-fg">
-                  {value(v)}
+                  {inputValue(k, v)}
                 </dd>
               </div>
             ))}

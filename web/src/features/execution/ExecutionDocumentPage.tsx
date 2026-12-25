@@ -4,7 +4,7 @@
 // Document (the run as a page) and Steps (M2's step rail and sections with
 // lazy logs and inline actions). One live stream refreshes all three.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { RerunDialog } from './RerunDialog';
 import { Download, Radio } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useExecutionDocument, useMe } from '../../api/hooks';
@@ -38,14 +38,14 @@ import {
   downloadReport,
   useExecutionControl,
   useMyProjectRole,
-  useRerun,
   useClaimStep,
   useSignal,
   useStepLogs,
 } from './hooks';
 import { statusWords, useStatusAnnouncements } from './announce';
 import { useLiveExecution } from './live';
-import { transcriptLink } from './evidence/EvidenceViewer';
+import { EvidenceList } from './evidence/EvidenceViewer';
+import { StepDrafts } from './StepDrafts';
 import { StepActions } from './StepActions';
 import { tabClaims } from './session';
 import { RunnerStep } from './RunnerStep';
@@ -58,7 +58,9 @@ import { RunGraphView, useRunOutline } from './RunGraphView';
 import { RunDocumentView } from './RunDocumentView';
 import { RunChecklistView } from './RunChecklistView';
 import { RUN_VIEW_LABELS, RUN_VIEWS, type RunView } from './views';
-import type { RunDocument } from './overlay';
+import { failingStep } from '../home/model';
+import { StepLanding } from './StepLanding';
+import { indexRecords } from './overlay';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 const APP_TITLE = 'The Runbook';
@@ -86,84 +88,6 @@ async function downloadJson(executionId: string, title: string): Promise<void> {
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
-}
-
-/** The Document view: the outline nests the sections; without one, document order. */
-function DocumentTab({
-  doc,
-  compiler,
-  names,
-  documentAt,
-}: {
-  doc: RunDocument;
-  compiler: CompilerBackend | undefined;
-  names: DirectoryNames;
-  documentAt: number;
-}) {
-  const outline = useRunOutline(doc.header, compiler);
-  if (outline.kind === 'loading') {
-    return (
-      <div aria-busy="true">
-        <p role="status" className="sr-only">
-          Loading the document…
-        </p>
-        <Skeleton className="h-[60vh] w-full" />
-      </div>
-    );
-  }
-  return (
-    <RunDocumentView
-      doc={doc}
-      outline={outline.kind === 'ready' ? outline.outline : null}
-      names={names}
-      documentAt={documentAt}
-    />
-  );
-}
-
-/** The Checklist view: onboarding-style checklist of runs with next up and sections. */
-function ChecklistTab({
-  doc,
-  compiler,
-  names,
-  documentAt,
-  executionId,
-  me,
-  caps,
-  runPaused,
-}: {
-  doc: RunDocument;
-  compiler: CompilerBackend | undefined;
-  names: DirectoryNames;
-  documentAt: number;
-  executionId: string;
-  me: Parameters<typeof StepActions>[0]['me'];
-  caps: Parameters<typeof StepActions>[0]['capabilities'];
-  runPaused: boolean;
-}) {
-  const outline = useRunOutline(doc.header, compiler);
-  if (outline.kind === 'loading') {
-    return (
-      <div aria-busy="true">
-        <p role="status" className="sr-only">
-          Loading checklist…
-        </p>
-        <Skeleton className="h-[60vh] w-full" />
-      </div>
-    );
-  }
-  return (
-    <RunChecklistView
-      doc={doc}
-      outline={outline.kind === 'ready' ? outline.outline : null}
-      names={names}
-      documentAt={documentAt}
-      executionId={executionId}
-      me={me}
-      capabilities={caps}
-      runPaused={runPaused}
-    />
-  );
 }
 
 function SectionWithLogs({
@@ -224,7 +148,13 @@ function SectionWithLogs({
     <div>
       <StepSection
         section={section}
-        renderEvidence={(item) => transcriptLink(item, projectId)}
+        evidence={
+          <EvidenceList
+            evidence={section.evidence}
+            executionId={executionId}
+            projectId={projectId}
+          />
+        }
         stepNumber={index + 1}
         isCurrent={isCurrent}
         checklist={formShown ? [] : (step?.checklist ?? [])}
@@ -265,7 +195,10 @@ export interface ExecutionDocumentPageProps {
   compiler?: CompilerBackend;
 }
 
-export function ExecutionDocumentPage({
+export function ExecutionDocumentPage(props: ExecutionDocumentPageProps) {
+  return <RunPage key={props.executionId} {...props} />;
+}
+function RunPage({
   executionId,
   view: viewProp,
   onViewChange,
@@ -282,16 +215,24 @@ export function ExecutionDocumentPage({
   const me = useMe();
   const names = useDirectoryNames();
   const { projects } = useOrgContext();
-  const navigate = useNavigate();
+
   const doc = documentQuery.data;
   const terminal = doc
     ? TERMINAL.has(doc.header.status) || doc.header.phase === 'completed'
     : false;
   const live = useLiveExecution(executionId, Boolean(doc) && !terminal);
   const control = useExecutionControl(executionId);
-  const rerun = useRerun(executionId);
+
   const projectRole = useMyProjectRole(doc?.header.project_id, me.data?.user?.id);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selection, select] = useState<{ id: string; link?: string }>();
+  const selected = selection?.link === deepLinkedStep ? selection?.id : undefined;
+  const setSelected = (id: string) => select({ id, link: deepLinkedStep });
+  const [request, setRequest] = useState(0);
+  const goToStep = (id: string) => {
+    setView('steps');
+    select({ id });
+    setRequest((n) => n + 1);
+  };
   const [controlError, setControlError] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmSignal, setConfirmSignal] = useState<string | null>(null);
@@ -306,16 +247,27 @@ export function ExecutionDocumentPage({
       )?.step_run_id ?? null,
     [doc],
   );
-  const selectedStepId = selected ?? deepLinkedStep ?? currentStepId;
-
-  const linkedStepExists = doc?.sections.some((section) => section.step_run_id === deepLinkedStep);
+  const linked = useMemo(() => {
+    if (!doc || !deepLinkedStep) return;
+    const records = indexRecords(doc);
+    const exact = records.find((r) => r.section.step_run_id === deepLinkedStep);
+    if (exact) return exact;
+    const matches = records.filter((r) => r.path === deepLinkedStep || r.nodeId === deepLinkedStep);
+    return matches.length === 1 ? matches[0] : undefined;
+  }, [doc, deepLinkedStep]);
+  const target = selected ?? linked?.section.step_run_id;
+  const selectedStepId = target ?? currentStepId;
+  const outline = useRunOutline(
+    view !== 'steps' || doc?.header.steps.some((s) => s.status === 'skipped')
+      ? doc?.header
+      : undefined,
+    compiler,
+  );
+  const tree = outline.kind === 'ready' ? outline.outline : null;
   useEffect(() => {
-    const step = selected ?? (linkedStepExists && deepLinkedStep);
-    if (step && view === 'steps') {
-      document.getElementById(step)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
-      if (!selected) focusStep(step);
-    }
-  }, [selected, deepLinkedStep, linkedStepExists, view]);
+    if (selected && !request && view === 'steps')
+      document.getElementById(selected)?.scrollIntoView?.({ block: 'start' });
+  }, [selected, request, view]);
 
   const announcements = useStatusAnnouncements(doc);
 
@@ -466,23 +418,7 @@ export function ExecutionDocumentPage({
             </Button>
           ))
         : null}
-      {caps.canRerun && terminal ? (
-        <Button
-          variant="secondary"
-          disabled={rerun.isPending}
-          onClick={() => {
-            setControlError(null);
-            rerun.mutate(undefined, {
-              onError: showControlError,
-              onSuccess: (created) => {
-                void navigate({ to: '/x/$exe', params: { exe: created.id } });
-              },
-            });
-          }}
-        >
-          Rerun
-        </Button>
-      ) : null}
+      {caps.canRerun && terminal ? <RerunDialog key={executionId} header={header} /> : null}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="secondary">
@@ -562,6 +498,61 @@ export function ExecutionDocumentPage({
   const callHref = projectSlug
     ? (slug: string) => `/p/${projectSlug}/runbooks/${encodeURIComponent(slug)}`
     : undefined;
+  const failure = header.status === 'failed' ? failingStep(doc) : null;
+  const failedId =
+    failure &&
+    doc.sections.find((s) => s.path === failure.path && s.status === failure.status)?.step_run_id;
+  const skipped = header.steps.filter(
+    (s) =>
+      s.status === 'skipped' &&
+      (tree ? tree.steps.some((node) => node.id === s.path) : !s.path.includes('.')),
+  ).length;
+  const renderSection = (section: (typeof doc.sections)[number], index: number) => (
+    <SectionWithLogs
+      projectId={doc.header.project_id}
+      traceProject={doc.trace_project}
+      key={section.step_run_id}
+      executionId={executionId}
+      section={section}
+      step={stepsById.get(section.step_run_id)}
+      me={me.data}
+      caps={caps}
+      index={index}
+      isCurrent={section.step_run_id === currentStepId}
+      documentAt={documentQuery.dataUpdatedAt}
+      names={names}
+      runPaused={header.status === 'paused'}
+    />
+  );
+  const destination =
+    target && (!selected || request)
+      ? doc.sections.find((s) => s.step_run_id === target)
+      : undefined;
+  const loading = outline.kind === 'loading';
+  // Radix mounts tab contents lazily. Look up the heading only once its
+  // panel mounts, or a view change also renders the fallback form.
+  const landing =
+    destination && (view === 'steps' || !loading) && !me.isLoading ? (
+      <StepLanding
+        key={view + destination.step_run_id + request}
+        id={destination.step_run_id}
+        view={view}
+        fallback={renderSection(destination, doc.sections.indexOf(destination))}
+        actions={
+          <StepActions
+            executionId={executionId}
+            section={destination}
+            step={stepsById.get(destination.step_run_id)}
+            me={me.data}
+            capabilities={caps}
+            names={names}
+            documentAt={documentQuery.dataUpdatedAt}
+            runPaused={header.status === 'paused'}
+            project={header.project_id ?? undefined}
+          />
+        }
+      />
+    ) : null;
   const stepsView =
     doc.sections.length === 0 ? (
       // Nothing has run yet: say why instead of "Steps 0" over an empty
@@ -602,39 +593,45 @@ export function ExecutionDocumentPage({
               };
             })}
             selectedStepRunId={selectedStepId}
-            onSelect={setSelected}
+            onSelect={(id) => {
+              setRequest(0);
+              setSelected(id);
+            }}
             nameOf={names.nameOf}
             teamNameOf={names.teamName}
             onActivate={focusStep}
           />
         }
-        right={
-          <div>
-            {doc.sections.map((section, index) => (
-              <SectionWithLogs
-                projectId={doc.header.project_id}
-                traceProject={doc.trace_project}
-                key={section.step_run_id}
-                executionId={executionId}
-                section={section}
-                step={stepsById.get(section.step_run_id)}
-                me={me.data}
-                caps={caps}
-                index={index}
-                isCurrent={section.step_run_id === currentStepId}
-                documentAt={documentQuery.dataUpdatedAt}
-                names={names}
-                runPaused={header.status === 'paused'}
-              />
-            ))}
-          </div>
-        }
+        right={<div>{doc.sections.map(renderSection)}</div>}
       />
     );
 
   return (
     <div data-slot="run-page" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-      <RunHeader header={header} names={names} live={live} terminal={terminal} actions={controls} />
+      <RunHeader
+        header={header}
+        names={names}
+        live={live}
+        terminal={terminal}
+        actions={controls}
+        skipped={skipped}
+        failure={
+          failure && failedId ? (
+            <a
+              className="text-danger-text underline [overflow-wrap:anywhere]"
+              href={`?view=${view}&step=${encodeURIComponent(failedId)}`}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                setSelected(failedId);
+                setRequest((n) => n + 1);
+              }}
+            >
+              Failed at {failure.title}: {failure.summary?.trim() || 'No reason recorded.'}
+            </a>
+          ) : null
+        }
+      />
       {/* Live changes, read out politely and in batches (U11). */}
       <div role="log" aria-live="polite" aria-label="Run updates" className="sr-only">
         {announcements.map((entry) => (
@@ -674,9 +671,7 @@ export function ExecutionDocumentPage({
                   { stepRunId: yourTurn.section.step_run_id },
                   {
                     onSuccess: () => {
-                      setView('steps');
-                      setSelected(yourTurn.section.step_run_id);
-                      focusStep(yourTurn.section.step_run_id);
+                      goToStep(yourTurn.section.step_run_id);
                     },
                     onError: (error) =>
                       setControlError(
@@ -693,9 +688,7 @@ export function ExecutionDocumentPage({
           ) : (
             <Button
               onClick={() => {
-                setView('steps');
-                setSelected(yourTurn.section.step_run_id);
-                focusStep(yourTurn.section.step_run_id);
+                goToStep(yourTurn.section.step_run_id);
               }}
             >
               {yourTurn.action === 'decide' ? 'Review the approval' : 'Go to the step'}
@@ -703,52 +696,78 @@ export function ExecutionDocumentPage({
           )}
         </section>
       ) : null}
-      <StepOutputDisclosures key={executionId}>
-        <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
-          <TabsList aria-label="Run views" className="print:hidden">
-            {RUN_VIEWS.map((value) => (
-              <TabsTrigger key={value} value={value}>
-                {RUN_VIEW_LABELS[value]}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <TabsContent value="graph">
-            <RunGraphView
-              executionId={executionId}
-              doc={doc}
-              me={me.data}
-              caps={caps}
-              documentAt={documentQuery.dataUpdatedAt}
-              names={names}
-              {...(compiler ? { compiler } : {})}
-              {...(projectSlug ? { projectSlug } : {})}
-              {...(callHref ? { callHref } : {})}
-              onShowDocument={() => setView('document')}
-            />
-          </TabsContent>
-          <TabsContent value="document">
-            <DocumentTab
-              doc={doc}
-              compiler={compiler}
-              names={names}
-              documentAt={documentQuery.dataUpdatedAt}
-            />
-          </TabsContent>
-          <TabsContent value="steps">{stepsView}</TabsContent>
-          <TabsContent value="checklist">
-            <ChecklistTab
-              doc={doc}
-              compiler={compiler}
-              names={names}
-              documentAt={documentQuery.dataUpdatedAt}
-              executionId={executionId}
-              me={me.data}
-              caps={caps}
-              runPaused={header.status === 'paused'}
-            />
-          </TabsContent>
-        </Tabs>
-      </StepOutputDisclosures>
+      <StepDrafts
+        key={executionId + ':' + me.data?.user?.id}
+        doc={doc}
+        me={me.data}
+        documentAt={documentQuery.dataUpdatedAt}
+        active={!terminal && caps.canAct}
+      >
+        <StepOutputDisclosures key={executionId}>
+          <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
+            <TabsList aria-label="Run views" className="print:hidden">
+              {RUN_VIEWS.map((value) => (
+                <TabsTrigger key={value} value={value}>
+                  {RUN_VIEW_LABELS[value]}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            <TabsContent value="graph">
+              <RunGraphView
+                executionId={executionId}
+                doc={doc}
+                me={me.data}
+                caps={caps}
+                documentAt={documentQuery.dataUpdatedAt}
+                names={names}
+                state={outline}
+                key={destination?.step_run_id + ':' + request}
+                initialRecord={
+                  destination ? indexRecords(doc).find((r) => r.section === destination) : undefined
+                }
+                {...(projectSlug ? { projectSlug } : {})}
+                {...(callHref ? { callHref } : {})}
+                onShowDocument={() => setView('document')}
+              />
+              {view === 'graph' ? landing : null}
+            </TabsContent>
+            <TabsContent value="document">
+              {loading ? (
+                <Skeleton className="h-[60vh]" />
+              ) : (
+                <RunDocumentView
+                  doc={doc}
+                  outline={tree}
+                  names={names}
+                  documentAt={documentQuery.dataUpdatedAt}
+                />
+              )}
+              {view === 'document' ? landing : null}
+            </TabsContent>
+            <TabsContent value="steps">
+              {stepsView}
+              {view === 'steps' ? landing : null}
+            </TabsContent>
+            <TabsContent value="checklist">
+              {loading ? (
+                <Skeleton className="h-[60vh]" />
+              ) : (
+                <RunChecklistView
+                  doc={doc}
+                  outline={tree}
+                  names={names}
+                  documentAt={documentQuery.dataUpdatedAt}
+                  executionId={executionId}
+                  me={me.data}
+                  capabilities={caps}
+                  runPaused={header.status === 'paused'}
+                />
+              )}
+              {view === 'checklist' ? landing : null}
+            </TabsContent>
+          </Tabs>
+        </StepOutputDisclosures>
+      </StepDrafts>
     </div>
   );
 }

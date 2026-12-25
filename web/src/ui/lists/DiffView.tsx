@@ -111,6 +111,10 @@ export function DiffView({ diff, before, after, className }: DiffViewProps) {
           </div>
 
           <pre
+            role="region"
+            aria-label="Unified diff"
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- allow keyboard scrolling
+            tabIndex={0}
             data-slot="diff-pre"
             className="p-3 overflow-x-auto max-w-full text-xs leading-relaxed font-mono select-text"
           >

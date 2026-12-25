@@ -37,7 +37,7 @@ export type TokenKind = 'pat' | 'seed' | 'seed-web' | 'browser' | 'editor';
  */
 export async function asPerson(
   state: E2EState,
-  who: Person,
+  who: Person | 'owner',
   args: string[],
   token: TokenKind = 'pat',
 ): Promise<CliResult> {
@@ -52,7 +52,7 @@ export async function asPerson(
 /** Like asPerson, but throws (with stderr, which never carries a secret) on failure. */
 export async function asPersonOk(
   state: E2EState,
-  who: Person,
+  who: Person | 'owner',
   args: string[],
   token: TokenKind = 'pat',
 ): Promise<string> {

@@ -294,7 +294,20 @@ function StartRunForm({
             <Input id="start-tags" value={tagsText} onChange={(e) => setTagsText(e.target.value)} />
           </div>
           {form.isLoading ? <p role="status">Loading this version’s form…</p> : null}
-          {form.isError ? <p role="alert">This version’s form could not be loaded.</p> : null}
+          {form.isError ? (
+            <div className="flex items-center gap-2">
+              <p role="alert">This version’s form could not be loaded.</p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={form.isFetching}
+                onClick={() => void form.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
           {form.data && hasProperties(inputsSchema) ? (
             <fieldset className="grid gap-2">
               <legend className="font-medium">Inputs</legend>

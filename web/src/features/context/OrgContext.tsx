@@ -33,6 +33,7 @@ export interface OrgContextValue {
   archivedProjects: ProjectView[];
   directory: DirectoryCache;
   isLoading: boolean;
+  retryProjects?: () => void;
   /** Route params may carry a project slug or ID; resolve either. */
   resolveProject(ref: string | undefined): ProjectView | undefined;
 }
@@ -65,6 +66,7 @@ export function OrgProvider({ children }: { children: ReactNode }) {
         teamSlug: (teamId) => teamsById.get(teamId)?.slug ?? teamId,
       },
       isLoading: me.isLoading || orgs.isLoading || projects.isLoading,
+      retryProjects: projects.isError ? projects.refetch : undefined,
       resolveProject: (ref) =>
         ref ? allProjects.find((p) => p.id === ref || p.slug === ref) : undefined,
     };
@@ -75,6 +77,8 @@ export function OrgProvider({ children }: { children: ReactNode }) {
     orgId,
     projects.data,
     projects.isLoading,
+    projects.isError,
+    projects.refetch,
     teams.data,
     users.data,
   ]);

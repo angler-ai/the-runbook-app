@@ -13,7 +13,7 @@ export interface DirectoryNames {
   teamName(reference: string): string;
 }
 
-export function useDirectoryNames(): DirectoryNames {
+export function useDirectoryNames(fullId = false): DirectoryNames {
   const me = useMe();
   const orgId = me.data?.org.id;
   const users = useDirectoryUsers(orgId);
@@ -25,8 +25,8 @@ export function useDirectoryNames(): DirectoryNames {
     if (self && !byId.has(self.id)) byId.set(self.id, self.name);
     const teamsById = new Map((teams.data ?? []).map((team) => [team.id, team.slug]));
     return {
-      nameOf: (userId) => byId.get(userId) ?? shortId(userId),
+      nameOf: (userId) => byId.get(userId) ?? (fullId ? userId : shortId(userId)),
       teamName: (reference) => teamsById.get(reference) ?? reference,
     };
-  }, [users.data, teams.data, self]);
+  }, [users.data, teams.data, self, fullId]);
 }

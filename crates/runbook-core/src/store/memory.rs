@@ -331,6 +331,16 @@ impl MemoryExecutionStore {
                 derived_outbox: Default::default(),
             });
         let appended = !batch.events.is_empty();
+        for (sr, line) in batch
+            .events
+            .iter()
+            .filter_map(crate::grants::system_failure_log)
+        {
+            db.claim_logs
+                .entry((self.scope.clone(), batch.execution_id.clone(), sr.clone()))
+                .or_default()
+                .push(line.to_owned());
+        }
         run.events.extend(batch.events);
         self.checkpoint(WriteStage::Events)?;
         run.projection = batch.projection;

@@ -49,11 +49,19 @@ export interface PictureAvatarProps {
   /** The name its initials come from. */
   label: string;
   className?: string;
+  /** Decorative initials next to a button's visible label. */
+  decorativeInitials?: boolean;
   /** Round for people, rounded square for projects. */
   shape?: 'circle' | 'square';
 }
 
-export function PictureAvatar({ of, label, className, shape }: PictureAvatarProps) {
+export function PictureAvatar({
+  of,
+  label,
+  className,
+  shape,
+  decorativeInitials,
+}: PictureAvatarProps) {
   const v = usePictureVersion();
   const src = 'user' in of ? userPictureUrl(of.user, v) : projectPictureUrl(of.project, v);
   const [failed, setFailed] = useState<string | null>(null);
@@ -68,12 +76,14 @@ export function PictureAvatar({ of, label, className, shape }: PictureAvatarProp
       <span
         aria-hidden="true"
         data-slot="picture-avatar"
+        data-initials={decorativeInitials ? initials(label) : undefined}
         className={cn(
           box,
+          decorativeInitials && 'before:content-[attr(data-initials)]',
           'border border-accent-line bg-accent-subtle text-xs font-medium text-accent',
         )}
       >
-        {initials(label)}
+        {!decorativeInitials && initials(label)}
       </span>
     );
   }

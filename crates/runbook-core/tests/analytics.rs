@@ -262,3 +262,27 @@ fn analytics_keeps_one_step_after_retries() {
     assert_eq!(facts.steps.len(), 1);
     assert_eq!(facts.steps[0].attempts, 3);
 }
+
+#[test]
+fn zero_cost_report_keeps_runner_membership() {
+    let mut trace = support::run_case(
+        "spec: {steps: [{id: work, title: Work}]}",
+        &[support::succeeded("work")],
+    );
+    trace.append(
+        Event::StepCostReported {
+            step_run_id: trace.step("work").id.clone().unwrap(),
+            claim_id: Some(claim(1)),
+            cost: RecordedCost::default(),
+        },
+        actor(),
+        100,
+    );
+    let facts = run_facts(scope(), &trace.replay(), &trace.events).unwrap();
+    assert_eq!(facts.costs.len(), 1);
+    assert_eq!(
+        facts.costs[0].runner_id.as_deref(),
+        Some("rn_00000000000000000000000001")
+    );
+    assert_eq!(facts.costs[0].cost, RecordedCost::default());
+}

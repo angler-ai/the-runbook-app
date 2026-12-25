@@ -52,7 +52,11 @@ export function EvidenceList({ evidence, executionId, projectId, items }: Eviden
   // If items are not directly passed, query the execution evidence
   const evidenceQuery = useExecutionEvidence(
     executionId,
-    Boolean(executionId && (!items || items.length === 0)),
+    Boolean(
+      executionId &&
+      evidence.some((item) => item.startsWith('evd_')) &&
+      (!items || items.length === 0),
+    ),
   );
 
   const evidenceMap = useMemo(() => {
@@ -181,7 +185,10 @@ export function EvidenceList({ evidence, executionId, projectId, items }: Eviden
       </ul>
 
       {selectedImage && (
-        <Dialog open={Boolean(selectedImage)} onOpenChange={(open) => !open && setSelectedImage(null)}>
+        <Dialog
+          open={Boolean(selectedImage)}
+          onOpenChange={(open) => !open && setSelectedImage(null)}
+        >
           <DialogContent className="max-w-3xl">
             <DialogHeader>
               <DialogTitle className="truncate">{selectedImage.name}</DialogTitle>

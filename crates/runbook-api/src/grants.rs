@@ -263,6 +263,7 @@ pub(crate) async fn step_operation<B: Backends>(
                 backends
                     .fill_random(&mut dedup_secret)
                     .map_err(|_| (503, "server.entropy"))?;
+                let revision = work.snapshot.revision;
                 let claimed = match runbook_core::grants::claim_function(
                     work,
                     runner,
@@ -280,23 +281,25 @@ pub(crate) async fn step_operation<B: Backends>(
                 .map_err(crate::function_runner::function_actor_error)
                 {
                     Ok(claimed) => claimed,
-                    Err(problem @ (_, "function.claim_limit")) => {
-                        // The attempt's claims kept being lost before any
-                        // write was dispatched: fail the step now rather
-                        // than leave it ready until its deadline.
+                    Err(problem) => {
+                        let Some(summary) = runbook_core::grants::refusal_summary(problem.1) else {
+                            return Err(problem);
+                        };
+                        // The proposed claim was discarded. Never fail a later
+                        // attempt or a claim that raced the refusal.
                         let (_, work) =
                             self::work(backends, &target.scope, &target.execution_id).await?;
-                        // A competing claim or report wins; the refusal stands.
-                        match runbook_core::grants::fail_lost_function(work, &sr)
-                            .await
-                            .map_err(crate::function_runner::function_actor_error)
-                        {
-                            Ok(()) | Err((_, "step.not_claimable" | "claim.conflict")) => {}
-                            Err(other) => return Err(other),
+                        if work.snapshot.revision == revision {
+                            match runbook_core::grants::fail_ready_function(work, &sr, summary)
+                                .await
+                                .map_err(crate::function_runner::function_actor_error)
+                            {
+                                Ok(()) | Err((_, "step.not_claimable" | "claim.conflict")) => {}
+                                Err(other) => return Err(other),
+                            }
                         }
                         return Err(problem);
                     }
-                    Err(problem) => return Err(problem),
                 };
                 match claimed {
                     runbook_core::grants::FunctionClaimResult::Claimed(binding) => {

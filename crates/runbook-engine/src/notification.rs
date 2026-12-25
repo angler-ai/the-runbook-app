@@ -97,6 +97,7 @@ pub fn notification_for(
             step_run_id,
             lease_id,
             reason,
+            ..
         } => {
             intent.kind = "lease.revoked".into();
             intent.step_run_ids.push(step_run_id.clone());

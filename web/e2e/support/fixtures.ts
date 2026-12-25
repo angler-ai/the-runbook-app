@@ -41,10 +41,17 @@ export async function signInWithFile(page: Page, tokenFile: string) {
   await page.getByRole('button', { name: 'Sign in' }).click();
 }
 
-/** Sign in as a person with their browser token and wait for My tasks. */
+/** Signing in lands on the last project's Home. */
+export async function expectSignedIn(page: Page) {
+  await expect(page).toHaveURL(/\/p\/[^/]+$/);
+  await expect(page.getByRole('heading', { level: 1, name: /^Good / })).toBeVisible();
+}
+
+/** Sign in as a person with their browser token, then open My tasks. */
 export async function signIn(page: Page, state: E2EState, who: Person) {
   await signInWithFile(page, browserTokenFile(state, who));
-  await expect(page).toHaveURL(/\/tasks$/);
+  await expectSignedIn(page);
+  await page.goto('/tasks');
   await expect(page.getByRole('heading', { name: 'My tasks' })).toBeVisible();
 }
 

@@ -271,11 +271,11 @@ async fn invocation_receipt_recovers_before_send_and_after_confirm() {
             ReservationOutcome::Replay(_)
         ));
         recovery.fingerprint = [8; 32];
-        assert!(
-            restarted
-                .reserve_invocation_receipt(&recovery)
-                .await
-                .is_err()
+        assert_eq!(
+            restarted.reserve_invocation_receipt(&recovery).await,
+            Err(runbook_core::StoreError::InvalidBatch(
+                "receipt.fingerprint_conflict"
+            ))
         );
         Ok(())
     })

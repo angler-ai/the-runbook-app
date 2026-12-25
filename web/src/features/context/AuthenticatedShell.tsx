@@ -37,6 +37,7 @@ import {
 } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import type { ProjectView } from '../../api/hooks';
+import { ProjectGate } from './ProjectGate';
 import { ProjectSwitcher, UserMenu } from './ShellMenus';
 import { WelcomeDialog } from '../profile/WelcomeDialog';
 import { signOut, validateMeForSignIn } from '../auth/session';
@@ -487,7 +488,12 @@ function ShellChrome({ children }: { children?: ReactNode }) {
           />
         }
       >
-        {children ?? <Outlet />}
+        {children ??
+          (pathname.startsWith('/p/') && params.project ? (
+            <ProjectGate projectRef={params.project} />
+          ) : (
+            <Outlet />
+          ))}
         {current ? (
           <StartRunDialog
             open={startOpen}

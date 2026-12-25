@@ -179,22 +179,44 @@ export async function seedEnvironment(pool: pg.Pool, org: string, digest: string
        ON CONFLICT (org_id) DO UPDATE SET image_digest = EXCLUDED.image_digest
        WHERE environment_installation_images.image_digest <> EXCLUDED.image_digest`, [org, digest],
     );
-    if (!changed) return;
+    // Even a no-op upsert locks this org's installation row. Serialize seeds
+    // and repair pins left behind when 0.5.0 recorded only the new digest.
     const { rows: [environment] } = await client.query<{ id: string }>(
       `INSERT INTO environments(id,org_id,name,description,is_default)
        VALUES ($1,$2,'Default','Installation sandbox image',true)
        ON CONFLICT (org_id) WHERE is_default DO NOTHING RETURNING id`,
       [randomUUID(), org],
     );
-    if (!environment) {
-      await audit(client, { kind: 'system' }, 'environment.installation_image_changed', org, { image_digest: digest });
-      return;
+    const system = { kind: 'system' };
+    if (environment) {
+      await client.query(
+        'INSERT INTO environment_versions(id,environment_id,version,config,image_digest) VALUES ($1,$2,1,$3,$4)',
+        [randomUUID(), environment.id, JSON.stringify(defaults), digest],
+      );
+      await audit(client, system, 'environment.seeded', environment.id);
+    } else if (changed) {
+      await audit(client, system, 'environment.installation_image_changed', org, { image_digest: digest });
     }
-    await client.query(
-      'INSERT INTO environment_versions(id,environment_id,version,config,image_digest) VALUES ($1,$2,1,$3,$4)',
-      [randomUUID(), environment.id, JSON.stringify(defaults), digest],
+    const { rows } = await client.query<{ id: string }>(
+      `SELECT e.id FROM environments e JOIN LATERAL (
+         SELECT config,image_digest FROM environment_versions WHERE environment_id=e.id ORDER BY version DESC LIMIT 1
+       ) v ON true WHERE e.org_id=$1 AND e.deleted_at IS NULL
+       AND v.config->'image'='null'::jsonb AND v.image_digest IS DISTINCT FROM $2
+       ORDER BY e.id FOR UPDATE OF e`, [org, digest],
     );
-    await audit(client, { kind: 'system' }, 'environment.seeded', environment.id);
+    for (const { id } of rows) {
+      // An edit may have committed while we waited for the environment lock.
+      const latest = await environmentPin(client, org, id);
+      if (latest?.config.image !== null || latest.image_digest === digest) continue;
+      const versionId = randomUUID();
+      await client.query(
+        `INSERT INTO environment_versions(id,environment_id,version,config,image_digest)
+         SELECT $1,environment_id,version+1,config,$2 FROM environment_versions WHERE id=$3`,
+        [versionId, digest, latest.version_id],
+      );
+      await client.query('UPDATE environments SET updated_at=now() WHERE id=$1', [id]);
+      await audit(client, system, 'environment.digest_resolved', id, { version_id: versionId, image_digest: digest });
+    }
   });
 }
 
@@ -354,16 +376,17 @@ export function environmentResources(pool: pg.Pool) {
     if (!name) invalid('name', 'is required');
     if (proposeOnly) return propose(operation ? {} : object(body));
     const refresh = operation === 'resolve-digest' || !prior || config.image !== prior.config.image;
-    const digest = refresh
-      ? config.image ? await resolveImage(config.image, allowed)
-        : (await pool.query<{ image_digest: string }>(
-          'SELECT image_digest FROM environment_installation_images WHERE org_id = $1', [org])).rows[0]?.image_digest ?? null
-      : prior.image_digest;
-    if (!digest) throw new HttpError(503, 'environment.default_unavailable', 'installation sandbox image unavailable');
+    const resolved = refresh && config.image ? await resolveImage(config.image, allowed) : prior?.image_digest;
     const environmentId = id ?? randomUUID();
     const versionId = randomUUID();
     try {
       return await write(async (client) => {
+        // Take the installation lock before the environment lock, like seedEnvironment.
+        const digest = refresh && !config.image
+          ? (await client.query<{ image_digest: string }>(
+            'SELECT image_digest FROM environment_installation_images WHERE org_id = $1 FOR SHARE', [org])).rows[0]?.image_digest
+          : resolved;
+        if (!digest) throw new HttpError(503, 'environment.default_unavailable', 'installation sandbox image unavailable');
         if (prior) {
           const locked = await client.query(
             'SELECT 1 FROM environments WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE', [id, org]);

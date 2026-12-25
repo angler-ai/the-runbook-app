@@ -66,6 +66,9 @@ describe('inbox polling', () => {
     await vi.waitFor(() =>
       expect(screen.getByText('Decide whether to roll back')).toBeInTheDocument(),
     );
+    const row = screen.getByRole('link', { name: /Decide whether/ });
+    expect(row).toHaveAttribute('href', '/x/exe_1?step=sr_1');
+    expect(row).not.toHaveTextContent('prj_1');
     const before = counter.tasks;
     expect(before).toBeGreaterThanOrEqual(1);
     await vi.advanceTimersByTimeAsync(INBOX_POLL_MS + 100);
@@ -128,6 +131,10 @@ describe('inbox paging (U19)', () => {
     const router = createAppRouter(createMemoryHistory({ initialEntries: ['/tasks'] }));
     render(<App router={router} />);
     expect(await screen.findByText('Task number 4')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /Task number 4.*Production/ })).toHaveAttribute(
+      'href',
+      '/x/exe_4?step=sr_4',
+    );
     for (const n of [1, 2, 3]) expect(screen.getByText(`Task number ${n}`)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Approvals (2)' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Tasks (2)' })).toBeInTheDocument();

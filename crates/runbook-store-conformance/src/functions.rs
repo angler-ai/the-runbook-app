@@ -285,6 +285,16 @@ where
     let ReservationOutcome::Execute(reserved) = applied.outcome else {
         panic!("expected fresh reservation");
     };
+    request.fingerprint = [3; 32];
+    assert_eq!(
+        store.reserve_operation(&request).await,
+        Err(StoreError::InvalidBatch("receipt.fingerprint_conflict"))
+    );
+    assert_eq!(
+        store.get_operation(&reserved.id).await?,
+        Some(reserved.clone())
+    );
+    request.fingerprint = reserved.fingerprint;
     let send = ReceiptAction::Send {
         exchange_id: "exchange".into(),
         connection_id: "connection".into(),
@@ -823,5 +833,36 @@ pub async fn memory_refuses_native_function_claims() -> Result<(), StoreError> {
     );
     assert!(store.find_operation(&request).await?.is_none());
     assert_eq!(store.load(&request.owner.execution_id).await?.revision, 0);
+    Ok(())
+}
+
+pub async fn refusal_log_is_atomic<F>(factory: &F) -> Result<(), StoreError>
+where
+    F: StoreFactory<Store: runbook_core::claims::ClaimStore>,
+{
+    use runbook_core::claims::ClaimStore;
+    let store = factory.create(execution::projection()).await?;
+    let mut batch = execution::batch();
+    let sr = batch.claims.remove(0).step_run_id;
+    let id = batch.execution_id.clone();
+    let summary = runbook_core::grants::refusal_summary("receipt.fingerprint_conflict").unwrap();
+    batch.events[0].event = runbook_engine::Event::StepReported {
+        step_run_id: sr.clone(),
+        report: runbook_engine::WorkReport {
+            status: ReportStatus::Failed,
+            summary: Some(summary.clone()),
+            verdict: None,
+            outputs: Default::default(),
+            evidence: vec![],
+            logs: vec![],
+            files: vec![],
+            appended_logs: false,
+        },
+    };
+    factory.fail_after(&store, WriteStage::Projection).await?;
+    assert!(store.commit(batch.clone()).await.is_err());
+    assert!(store.read_logs(&id, &sr, 0, 10).await?.is_empty());
+    assert_eq!(store.commit(batch).await?, CommitResult::Committed(1));
+    assert_eq!(store.read_logs(&id, &sr, 0, 10).await?, [(1, summary)]);
     Ok(())
 }

@@ -63,6 +63,11 @@ export interface InboxListProps {
   runInfo?: ReadonlyMap<string, InboxRunInfo>;
   /** Clock for relative start times; defaults to mount time. */
   now?: number;
+  projectTitles?: ReadonlyMap<string, string>;
+  renderTaskLink?: (
+    task: InboxTaskView,
+    props: { className: string; children: ReactNode; 'data-slot': string },
+  ) => ReactNode;
   onSelectTask?: (task: InboxTaskView) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
@@ -75,6 +80,8 @@ export function InboxList({
   items,
   runInfo,
   now,
+  projectTitles,
+  renderTaskLink,
   onSelectTask,
   onLoadMore,
   hasMore = false,
@@ -100,7 +107,8 @@ export function InboxList({
   const tasks = items.filter((item) => item.kind === 'human_task');
 
   const renderTaskRow = (task: InboxTaskView) => {
-    const isClickable = !!onSelectTask;
+    const isClickable = !!onSelectTask || !!renderTaskLink;
+    const project = projectTitles?.get(task.project_id);
     const executionHeading = task.execution_title || task.execution_id;
     const info = runInfo?.get(task.execution_id);
 
@@ -118,6 +126,7 @@ export function InboxList({
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-fg-muted">
             <span className="font-medium text-fg">{executionHeading}</span>
+            {project && <span>{project}</span>}
             {info?.summary ? <span>{info.summary}</span> : null}
             {info?.startedAtMs && now != null ? (
               <span>{startedAgo(info.startedAtMs, now)}</span>
@@ -147,7 +156,14 @@ export function InboxList({
         'cursor-pointer hover:bg-surface-raised hover:border-border-focus focus-visible:bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
     );
 
-    if (isClickable) {
+    if (renderTaskLink) {
+      return renderTaskLink(task, {
+        className: baseClass,
+        children: content,
+        'data-slot': 'inbox-item-row',
+      });
+    }
+    if (onSelectTask) {
       return (
         <button
           key={task.step_run_id}

@@ -766,24 +766,48 @@ pub fn claim_limit_summary() -> String {
     )
 }
 
-/// A function attempt whose claims keep being lost fails at once with
-/// `function.claim_limit` instead of staying ready until its deadline.
-/// Called only when the claim was refused before any write could be
-/// dispatched under it (an unkeyed function, or a receipt still reserved).
-pub async fn fail_lost_function<S: SessionStore>(
-    work: ActorWork<S>,
-    sr: &StepRunId,
-) -> Result<(), ActorError> {
-    if attempt_claims(&work.snapshot.events, sr) < FUNCTION_CLAIMS_PER_ATTEMPT {
-        return Err(ActorError::rejected("step.not_claimable"));
+/// Only these refusals are terminal. In particular a second claimant for
+/// the same work must wait while the original owner is active.
+pub fn refusal_summary(code: &str) -> Option<String> {
+    let message = match code {
+        "function.claim_limit" => return Some(claim_limit_summary()),
+        "receipt.fingerprint_conflict" => {
+            "Key already used for different work. Start a new run with a fresh key or change the key."
+        }
+        "receipt.result_expired" => {
+            "The saved result expired. Verify the original operation before starting a new run with a fresh key."
+        }
+        "receipt.outcome_unknown" => {
+            "The original operation's outcome is unknown. Ask an operator to resolve its receipt before trying again."
+        }
+        _ => return None,
+    };
+    Some(format!("{code}: {message}"))
+}
+
+/// No claim exists to append a log. Project receipt failures into the paged
+/// step log in the same commit, independently of author evidence policies.
+pub fn system_failure_log(event: &runbook_engine::EventEnvelope) -> Option<(&StepRunId, &str)> {
+    let Event::StepReported {
+        step_run_id,
+        report,
+    } = &event.event
+    else {
+        return None;
+    };
+    if event.actor != ActorRef::System || report.status != runbook_model::ReportStatus::Failed {
+        return None;
     }
-    fail_ready_function(work, sr, claim_limit_summary()).await
+    let summary = report.summary.as_deref()?;
+    summary
+        .starts_with("receipt.")
+        .then_some((step_run_id, summary))
 }
 
 /// Record a platform failure for a ready function step that no runner
 /// claimed. A failure is never transient, so the author's retry policy
 /// does not apply; `on_failure` does.
-async fn fail_ready_function<S: SessionStore>(
+pub async fn fail_ready_function<S: SessionStore>(
     mut work: ActorWork<S>,
     sr: &StepRunId,
     summary: String,

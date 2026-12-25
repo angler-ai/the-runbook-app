@@ -1283,3 +1283,10 @@ fn native_webhook_methods_fail_closed_on_the_memory_store() {
         Ok(())
     });
 }
+
+#[test]
+fn refusal_log_is_atomic() {
+    run(runbook_store_conformance::functions::refusal_log_is_atomic(
+        &MemoryFactory,
+    ));
+}

@@ -112,7 +112,7 @@ export function FunctionStepFields({ pointer, raw }: { pointer: string; raw: Raw
     : readOnly || !access.canWrite
       ? 'Project authoring access is required to test drafts.'
       : access.policy.data?.policy.enabled === false
-        ? 'Enable the function beta in project settings.'
+        ? 'Enable functions in project settings.'
         : available.reason ||
           (runner.data &&
           (!selected || selected.status === 'retired' || !available.canServe(selected))

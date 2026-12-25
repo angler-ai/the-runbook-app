@@ -9,6 +9,8 @@ import {
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, expect, test, vi } from 'vitest';
+import { ApiError } from '../../api/client';
+import { functionError } from './api';
 import { App } from '../../App';
 import { endSession } from '../../api/session-end';
 import { registerStepUpHandler } from '../../api/step-up';
@@ -909,4 +911,10 @@ test('separates source, code, privilege and policy changes and says why a review
   expect(
     await screen.findByText(/A referenced function has a newer library version\./),
   ).toBeVisible();
+});
+
+test('the legacy disabled error points to the current functions setting', () => {
+  expect(functionError(new ApiError({ code: 'function.beta_disabled', status: 403 }))).toBe(
+    'Enable functions in project settings.',
+  );
 });

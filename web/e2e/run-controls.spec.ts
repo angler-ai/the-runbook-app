@@ -17,6 +17,7 @@ import {
   browserTokenFile,
   controlTokenFile,
   expect,
+  expectSignedIn,
   signIn,
   signInWithFile,
   test,
@@ -91,11 +92,10 @@ async function cancelRun(stack: E2EState, exe: string) {
 test.describe('run controls and step actions', () => {
   const started: string[] = [];
 
-  test.beforeAll(async () => {
-    const stack = loadState();
+  async function publish(stack: E2EState, source: string) {
     const dir = mkdtempSync(join(tmpdir(), 'runbook-e2e-'));
     const file = join(dir, `${RUNBOOK}.yaml`);
-    writeFileSync(file, SOURCE);
+    writeFileSync(file, source);
     await asPersonOk(
       stack,
       stack.editor,
@@ -108,7 +108,9 @@ test.describe('run controls and step actions', () => {
       ['publish', RUNBOOK, '--project', stack.project],
       'editor',
     );
-  });
+  }
+
+  test.beforeAll(async () => publish(loadState(), SOURCE));
 
   test.afterAll(async () => {
     const stack = loadState();
@@ -128,13 +130,21 @@ test.describe('run controls and step actions', () => {
     const exe = await start(stack, 'report');
     const measure = await stepRunOf(stack, exe, 'measure');
     await signIn(page, stack, 'alice');
-    await page.goto(`/x/${exe}`);
+    await page.goto(`/x/${exe}?view=steps`);
 
     await test.step('Alice claims the step and reports an output with a summary', async () => {
       const panel = actions(page, measure);
       await panel.getByRole('button', { name: 'Claim this step' }).click();
       await panel.getByRole('textbox', { name: /error_rate/ }).fill('0.004');
       await panel.getByRole('textbox', { name: /^Summary/ }).fill('Below the 1% budget');
+      for (const name of ['Graph', 'Document', 'Steps']) {
+        await page.getByRole('tab', { name, exact: true }).click();
+        await expect(page.getByRole('tabpanel', { name, exact: true })).toBeVisible();
+      }
+      await expect(panel.getByRole('textbox', { name: /error_rate/ })).toHaveValue('0.004');
+      await expect(panel.getByRole('textbox', { name: /^Summary/ })).toHaveValue(
+        'Below the 1% budget',
+      );
       await panel.getByRole('button', { name: 'Done' }).click();
       await expect(section(page, measure).getByText('Succeeded')).toBeVisible();
       await expect(panel.getByRole('alert')).toHaveCount(0);
@@ -173,8 +183,8 @@ test.describe('run controls and step actions', () => {
   }) => {
     const exe = await start(stack, 'controls');
     await signInWithFile(page, controlTokenFile(stack));
-    await expect(page).toHaveURL(/\/tasks$/);
-    await page.goto(`/x/${exe}`);
+    await expectSignedIn(page);
+    await page.goto(`/x/${exe}?view=steps`);
     await expect(page.getByRole('heading', { name: 'Controls controls' })).toBeVisible();
 
     await test.step('Pause', async () => {
@@ -201,7 +211,13 @@ test.describe('run controls and step actions', () => {
     });
 
     await test.step('Rerun opens a new run with the same inputs', async () => {
+      await publish(stack, SOURCE.replace('Web controls', 'Web controls updated'));
       await page.getByRole('button', { name: 'Rerun' }).click();
+      const dialog = page.getByRole('alertdialog', { name: /Rerun/ });
+      await expect(dialog.getByText('tag=controls')).toBeVisible();
+      await expect(dialog.getByRole('radio', { name: 'Latest (v2)' })).toBeChecked();
+      await dialog.getByRole('radio', { name: 'Same as this run (v1)' }).check();
+      await dialog.getByRole('button', { name: 'Start rerun' }).click();
       await expect(page).not.toHaveURL(new RegExp(`/x/${exe}$`));
       await expect(page).toHaveURL(/\/x\/exe_[0-9A-Z]+$/);
       const rerun = /\/x\/(exe_[0-9A-Z]+)$/.exec(page.url())?.[1] as string;
@@ -209,9 +225,48 @@ test.describe('run controls and step actions', () => {
       await expect(page.getByRole('heading', { name: 'Controls controls' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
       const res = await apiGet(stack, browserTokenFile(stack, 'alice'), `/v1/executions/${rerun}`);
-      const view = (await res.json()) as { inputs: Record<string, unknown> };
+      const view = (await res.json()) as {
+        runbook_version: number;
+        inputs: Record<string, unknown>;
+      };
+      expect(view.runbook_version).toBe(1);
       expect(view.inputs).toMatchObject({ tag: 'controls' });
     });
+  });
+
+  test('a project admin releases another person’s claim with a reason', async ({ page, stack }) => {
+    const exe = await start(stack, 'release');
+    const measure = await stepRunOf(stack, exe, 'measure');
+    await asPersonOk(stack, 'alice', ['step', 'claim', measure, '--session', `cli-${exe}`]);
+    const role = (value: string) =>
+      asPersonOk(stack, 'owner', [
+        'project',
+        'member',
+        'add',
+        stack.projectId,
+        stack.users.bob,
+        '--role',
+        value,
+      ]);
+    await role('admin');
+    try {
+      await signIn(page, stack, 'bob');
+      await page.goto(`/x/${exe}?view=steps`);
+      const panel = actions(page, measure);
+      await panel.getByRole('button', { name: 'Release Alice’s claim' }).click();
+      const dialog = page.getByRole('alertdialog');
+      const confirm = dialog.getByRole('button', { name: 'Release claim' });
+      await expect(confirm).toBeDisabled();
+      await dialog.getByLabel('Reason (required)').fill('Alice is off shift');
+      const released = page.waitForResponse((r) =>
+        r.url().endsWith(`/step-runs/${measure}/release`),
+      );
+      await confirm.click();
+      expect((await released).ok()).toBe(true);
+      await expect(panel.getByRole('button', { name: 'Claim this step' })).toBeVisible();
+    } finally {
+      await role('operator');
+    }
   });
 
   test('a stream that keeps failing falls back to polling, and the page still follows the run', async ({
@@ -227,7 +282,7 @@ test.describe('run controls and step actions', () => {
       streamAttempts += 1;
       await route.abort('failed');
     });
-    await page.goto(`/x/${exe}`);
+    await page.goto(`/x/${exe}?view=steps`);
     await expect(
       actions(page, measure).getByRole('button', { name: 'Claim this step' }),
     ).toBeVisible();

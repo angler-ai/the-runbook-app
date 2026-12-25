@@ -15,11 +15,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../ui/primitives/select';
-import { useMe } from '../../api/hooks';
+import { useMe, useProjects } from '../../api/hooks';
 import { useOrgContext } from '../context/OrgContext';
 import { useDirectoryNames } from '../context/names';
 import { formatRelativeTime } from '../../lib/format';
 import {
+  friendlyAdminError,
   useAddTeamMember,
   useInvitations,
   useOrganizationUsers,
@@ -61,6 +62,14 @@ import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { toast } from 'sonner';
 import { ApiError } from '../../api/client';
 
+type AdminAction = {
+  title: string;
+  description: string;
+  label: string;
+  destructive?: boolean;
+  run: () => Promise<unknown>;
+};
+
 type SettingsSearch = AnalyticsSearch & { tab?: string };
 export function OrganizationAdminPage({
   search,
@@ -96,9 +105,40 @@ export function OrganizationAdminPage({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [createTokenOpen, setCreateTokenOpen] = useState(false);
+  const [action, setAction] = useState<AdminAction>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  async function confirm(action: AdminAction) {
+    setPending(true);
+    setError('');
+    try {
+      await action.run();
+      setAction(undefined);
+    } catch (problem) {
+      setError(friendlyAdminError(problem));
+    } finally {
+      setPending(false);
+    }
+  }
   const [resetTarget, setResetTarget] = useState<DirectoryUserView | null>(null);
 
   const orgId = org?.id;
+  const projects = useProjects(orgId);
+  function projectName(id: string) {
+    return (
+      <span key={id} title={id}>
+        {projects.data?.find((p) => p.id === id)?.title || id}
+      </span>
+    );
+  }
+  function projectNames(ids?: string[] | null) {
+    return ids?.map((id, i) => (
+      <span key={id}>
+        {i ? ', ' : ''}
+        {projectName(id)}
+      </span>
+    ));
+  }
   const runner = useRunnerStatus(me.data?.org.id);
   const isOwnerOrAdmin = me.data?.org.role === 'owner' || me.data?.org.role === 'admin';
   const isOwner = me.data?.org.role === 'owner';
@@ -145,6 +185,14 @@ export function OrganizationAdminPage({
   const updateUserMutation = useUpdateOrganizationUser(orgId);
   const revokeInvitationMutation = useRevokeInvitation(orgId);
   const revokeTokenMutation = useRevokeToken();
+  function revokeToken(token: { id: string; name: string }) {
+    setAction({
+      title: `Revoke ${token.name}?`,
+      label: 'Revoke',
+      description: 'Automations using this token will no longer be able to authenticate with it.',
+      run: () => revokeTokenMutation.mutateAsync(token.id),
+    });
+  }
 
   const users = usersQuery.data ?? [];
   const invitations = (invitationsQuery.data ?? []).filter((i) => i.state === 'pending');
@@ -356,9 +404,18 @@ export function OrganizationAdminPage({
                                   size="sm"
                                   disabled={updateUserMutation.isPending}
                                   onClick={() =>
-                                    void updateUserMutation.mutateAsync({
-                                      userId: user.id,
-                                      active: !user.active,
+                                    setAction({
+                                      title: `${user.active ? 'Deactivate' : 'Reactivate'} ${user.name}?`,
+                                      label: user.active ? 'Deactivate' : 'Reactivate',
+                                      destructive: user.active,
+                                      description: user.active
+                                        ? 'This member will lose access to this organization until reactivated.'
+                                        : 'This member will regain access with their existing permissions.',
+                                      run: () =>
+                                        updateUserMutation.mutateAsync({
+                                          userId: user.id,
+                                          active: !user.active,
+                                        }),
                                     })
                                   }
                                 >
@@ -431,7 +488,7 @@ export function OrganizationAdminPage({
                                     key={g.project}
                                     className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs text-fg-muted font-mono"
                                   >
-                                    {g.project} ({g.role})
+                                    {projectName(g.project)} ({g.role})
                                   </span>
                                 ))}
                               </div>
@@ -447,7 +504,15 @@ export function OrganizationAdminPage({
                               variant="secondary"
                               size="sm"
                               disabled={revokeInvitationMutation.isPending}
-                              onClick={() => void revokeInvitationMutation.mutateAsync(inv.id)}
+                              onClick={() =>
+                                setAction({
+                                  title: `Revoke the invitation for ${inv.email}?`,
+                                  label: 'Revoke',
+                                  description:
+                                    'The recipient will no longer be able to join with this invitation.',
+                                  run: () => revokeInvitationMutation.mutateAsync(inv.id),
+                                })
+                              }
                               aria-label={`Revoke invitation for ${inv.email}`}
                             >
                               Revoke
@@ -503,6 +568,7 @@ export function OrganizationAdminPage({
                 <TeamCard
                   key={team.id}
                   team={team}
+                  setAction={setAction}
                   orgId={orgId}
                   allUsers={users}
                   nameOf={nameOf}
@@ -608,7 +674,7 @@ export function OrganizationAdminPage({
                         </div>
                       </td>
                       <td className="px-4 py-3 text-fg">
-                        {token.projects?.join(', ') ?? 'All projects'}
+                        {projectNames(token.projects) ?? 'All projects'}
                       </td>
                       <td className="px-4 py-3">
                         <span className="inline-flex rounded border border-border px-2 py-0.5 font-mono text-2xs capitalize text-fg">
@@ -640,7 +706,7 @@ export function OrganizationAdminPage({
                           variant="secondary"
                           size="sm"
                           disabled={revokeTokenMutation.isPending}
-                          onClick={() => void revokeTokenMutation.mutateAsync(token.id)}
+                          onClick={() => revokeToken(token)}
                           aria-label={`Revoke ${token.name}`}
                         >
                           Revoke
@@ -715,7 +781,7 @@ export function OrganizationAdminPage({
                         <td className="px-4 py-3 text-fg">
                           {token.all_projects
                             ? 'All projects'
-                            : (token.projects?.join(', ') ?? 'No projects')}
+                            : (projectNames(token.projects) ?? 'No projects')}
                         </td>
                         <td className="px-4 py-3 text-fg-muted">
                           {token.last_used_at_ms
@@ -730,7 +796,7 @@ export function OrganizationAdminPage({
                             variant="secondary"
                             size="sm"
                             disabled={revokeTokenMutation.isPending}
-                            onClick={() => void revokeTokenMutation.mutateAsync(token.id)}
+                            onClick={() => revokeToken(token)}
                             aria-label={`Revoke ${token.name}`}
                           >
                             Revoke
@@ -757,6 +823,24 @@ export function OrganizationAdminPage({
         </TabsContent>
       </Tabs>
 
+      {action && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !pending) {
+              setAction(undefined);
+              setError('');
+            }
+          }}
+          title={action.title}
+          description={action.description}
+          confirmLabel={action.label}
+          destructive={action.destructive ?? true}
+          pending={pending}
+          error={error}
+          onConfirm={() => void confirm(action)}
+        />
+      )}
       <ConfirmDialog
         open={resetTarget !== null}
         onOpenChange={(open) => (open ? undefined : setResetTarget(null))}
@@ -783,11 +867,13 @@ export function OrganizationAdminPage({
 }
 
 function TeamCard({
+  setAction,
   team,
   orgId,
   allUsers,
   nameOf,
 }: {
+  setAction: (action: AdminAction) => void;
   team: TeamView;
   orgId: string | undefined;
   allUsers: DirectoryUserView[];
@@ -806,10 +892,9 @@ function TeamCard({
     [allUsers, members],
   );
 
-  async function handleAdd() {
+  function handleAdd() {
     if (!selectedUser) return;
-    await addMemberMutation.mutateAsync(selectedUser);
-    setSelectedUser('');
+    addMemberMutation.mutate(selectedUser, { onSuccess: () => setSelectedUser('') });
   }
 
   return (
@@ -821,7 +906,10 @@ function TeamCard({
         </div>
         <div className="flex items-center gap-2 pt-2 sm:pt-0">
           <Select value={selectedUser} onValueChange={setSelectedUser}>
-            <SelectTrigger className="w-48 text-xs">
+            <SelectTrigger
+              aria-label={`Choose a member for ${team.title}`}
+              className="w-48 text-xs"
+            >
               <SelectValue placeholder="Add member..." />
             </SelectTrigger>
             <SelectContent>
@@ -835,7 +923,7 @@ function TeamCard({
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => void handleAdd()}
+            onClick={handleAdd}
             disabled={!selectedUser || addMemberMutation.isPending}
             aria-label={`Add user to ${team.title}`}
           >
@@ -845,6 +933,11 @@ function TeamCard({
       </div>
 
       <div className="pt-3">
+        {addMemberMutation.isError && (
+          <p role="alert" className="text-sm text-danger">
+            {friendlyAdminError(addMemberMutation.error)}
+          </p>
+        )}
         <span className="text-2xs font-medium text-fg-muted uppercase tracking-wider">
           Members ({members.length})
         </span>
@@ -857,7 +950,15 @@ function TeamCard({
               <span>{nameOf(m.user_id)}</span>
               <button
                 type="button"
-                onClick={() => void removeMemberMutation.mutateAsync(m.user_id)}
+                onClick={() =>
+                  setAction({
+                    title: `Remove ${nameOf(m.user_id)} from ${team.title}?`,
+                    label: 'Remove',
+                    description:
+                      'This removes their team membership but keeps their organization account.',
+                    run: () => removeMemberMutation.mutateAsync(m.user_id),
+                  })
+                }
                 disabled={removeMemberMutation.isPending}
                 className="text-fg-muted hover:text-fg"
                 aria-label={`Remove ${nameOf(m.user_id)} from ${team.title}`}

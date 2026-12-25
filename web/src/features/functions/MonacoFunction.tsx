@@ -64,7 +64,11 @@ export default function MonacoFunction(props: Props) {
           model: modified,
           readOnly: current.readOnly,
         });
-    if (before && 'getModifiedEditor' in editor) editor.setModel({ original: before, modified });
+    if (before && 'getModifiedEditor' in editor) {
+      editor.setModel({ original: before, modified });
+      editor.getOriginalEditor().updateOptions({ ariaLabel: 'Original function source' });
+      editor.getModifiedEditor().updateOptions({ ariaLabel: 'Proposed function source' });
+    }
     if (!('getModifiedEditor' in editor)) {
       codeEditor.current = editor;
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () =>

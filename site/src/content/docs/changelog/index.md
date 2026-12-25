@@ -8,6 +8,61 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.5.1
+
+Released 2026-12-25.
+
+Fixes across runs, analytics, functions and runner environments. It adds
+core migration 0070. The runner has no migrations.
+
+- **Analytics.** Runs that cost $0 now count toward the runner groups,
+  agents and models they used. People-only runs show **No runner**.
+  Spending and cost per paying run stay the same. Core migration 0070
+  lets the analytics worker rebuild older reports in batches while run
+  detail is still available. Archived detail is not restored.
+- **Operation keys.** A function that reuses a key for different work
+  fails immediately with `receipt.fingerprint_conflict`. The step summary
+  and log explain how to proceed. An expired result or an unknown prior
+  outcome also stops a new claimant. Check the original operation before
+  retrying. A matching request still waits for an active owner.
+- **Sandbox images.** On startup the runner creates a new version of each
+  Environment that follows the installation image and has an outdated
+  digest. Custom images stay pinned. **Update to latest** and the cluster
+  approval warning now also appear for installation images. Existing
+  agent versions and in-flight steps keep their original pins. Keep the
+  old digest available and approved until those steps finish and you
+  have published new agent versions using the updated Environment.
+  A new sandbox using a withdrawn digest still fails the approval check.
+- **Rerun asks first.** **Rerun** opens a dialog that shows the original
+  inputs. If a newer version is published you can choose it or the
+  original one, and the newer one is selected. Input values whose name
+  looks like a credential are masked.
+- **Release someone else's claim.** A project admin can release a step or
+  approval another person is holding. The reason is required and
+  recorded.
+- **Typed work is kept.** Report notes and approval comments survive a
+  switch between Steps, Graph and Document. They are held in memory for
+  that run, person and claim, and are gone after a page reload.
+- **Runs.** A failed run shows its reason at the top. Evidence works on a
+  phone, and uploaded files can be downloaded from **Steps**. Links from
+  the Inbox and Home open the step that needs attention. Approval choices
+  no longer suggest one answer over another.
+- **Links to the wrong project** now show that the project is missing or
+  out of reach instead of opening another project.
+- **Confirmation and unsaved work.** Removing a project member and changing
+  organization settings that affect other people ask for confirmation.
+  Runner forms, including Environments, warn before you leave with
+  unsaved changes.
+- **Accessibility.** The names screen readers and voice control use for the
+  project, account and tag buttons now match the text on them, and problem
+  paths in the builder are easier to read.
+
+To roll back to 0.5.0, leave migration 0070 in place and set
+`RUNBOOK_ALLOW_NEWER_SCHEMA=true`. The update script sets it during rollback.
+The runner needs no database migration. Environments that moved to the
+0.5.1 sandbox image stay on it, so keep that digest approved after a
+rollback.
+
 ## 0.5.0
 
 Released 2026-12-25.

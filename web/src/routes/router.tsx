@@ -448,7 +448,8 @@ const runnerCostsRoute = createRoute({
       project: search.projects,
       runner_group: undefined,
       view: undefined,
-      split: undefined,
+      split:
+        search.split === 'project' || search.split === 'runner_group' ? undefined : search.split,
     });
     return {
       ...filters,

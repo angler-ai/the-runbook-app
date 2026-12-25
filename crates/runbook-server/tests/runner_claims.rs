@@ -565,6 +565,52 @@ async fn runner_without_decision_contract_still_refused() {
     .await;
 }
 
+/// The lease ending keeps its fixed code and names the admin and reason.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn admin_release_of_a_decision_lease_records_who_and_why() {
+    with_fixture(async |f| {
+        let run = setup_decision(f).await;
+        advertise_decisions(f, &run.reg, &run.reg.runner).await;
+        let claimed = claim(f, &run.reg.claim, &run.check).await;
+        assert_eq!(claimed.status, 200, "{}", claimed.code());
+        let released = f
+            .call(
+                "POST",
+                &format!("/v1/step-runs/{}/release", run.check),
+                &f.token,
+                json!({"reason":"The agent is stuck"}),
+            )
+            .await;
+        assert_eq!(released.status, 200, "{}", released.body);
+        let me = f.call("GET", "/v1/me", &f.token, Value::Null).await;
+        let rows = f
+            .sql()
+            .await
+            .client()
+            .query(
+                "SELECT body FROM runbook.execution_event WHERE execution_id = $1",
+                &[&run.exe],
+            )
+            .await
+            .unwrap();
+        let ended = rows
+            .iter()
+            .map(|r| serde_json::from_str::<Value>(r.get(0)).unwrap())
+            .find(|e| e["event"]["type"] == "DecisionLeaseEnded")
+            .unwrap();
+        assert_eq!(ended["event"]["reason"], "admin_released", "{ended}");
+        assert_eq!(ended["event"]["note"], "The agent is stuck", "{ended}");
+        assert!(ended["event"]["released_by"].is_string(), "{ended}");
+        assert_eq!(
+            ended["event"]["released_by"], me.body["user"]["id"],
+            "{}",
+            me.body
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL; owned databases only"]
 async fn grant_renewal_refuses_agent_kind_change_mid_lease() {
@@ -1427,6 +1473,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             let mut body = json!({"step_run_id":step,"claim":claim,"status":"succeeded","outputs":outputs,"logs":[],"evidence":[]});
             if function {
                 body["function"] = json!({"protocol_version":1,"exit_code":0});
+                body["cost"] = json!({"compute_usd":0});
             }
             f.call("POST", &format!("/v1/step-runs/{step}/report"), &reg.claim, body).await
         };
@@ -1530,6 +1577,11 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         let new_runner = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
             json!({"session_id":"new","actor":{"kind":"agent","agent_name":"new-worker"},"function_protocol_version":1})).await;
         assert_eq!(new_runner.status,200,"{}",new_runner.body);
+        let second = f.start(&f.token,id).await;
+        let waiting_step = choose(&second, "ship").await;
+        let waiting = native_claim(&waiting_step, "waiting").await;
+        assert_eq!(waiting.code(), "receipt.waiting", "{}", waiting.body);
+        assert_eq!(execution(f, &second).await["steps"][3]["status"], "ready");
         let artifact = f.call("GET",&format!("/v1/step-runs/{step}/function-artifact?claim_id={}&generation={}",
             new_runner.body["id"].as_str().unwrap(),new_runner.body["generation"]),&reg.claim, Value::Null).await;
         assert_eq!(artifact.status,200,"{}",artifact.body);
@@ -1629,13 +1681,77 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         assert_eq!(receipts.status,200,"{}",receipts.body);
         assert_eq!(receipts.body["items"][0]["state"],"completed");
         beat(2, "b", "available").await;
-        let second = f.start(&f.token,id).await;
-        let step = choose(&second, "ship").await;
+        let step = waiting_step;
         let replayed = f.call("POST",&format!("/v1/step-runs/{step}/claim"),&reg.claim,
             json!({"session_id":"replay","actor":{"kind":"agent","agent_name":"replay-worker"},"function_protocol_version":1})).await;
         assert_eq!(replayed.code(),"receipt.replayed","{}",replayed.body);
         let view = execution(f,&second).await;
         assert_eq!(view["steps"][3]["status"],"succeeded");
+
+        // The native function reported zero and the agent omitted cost.
+        // Recreate an old worker's same-sequence facts and empty queue.
+        let refresh = async || runbook_store_postgres::analytics::refresh(&f.config.database,None,100).await.unwrap();
+        refresh().await;
+        let db = f.sql().await;
+        let sql = db.client();
+        for marker in ["NULL", "sequence-1"] {
+            sql.batch_execute(&format!("UPDATE runbook.analytics_run SET membership_sequence={marker};
+                DELETE FROM runbook.analytics_cost; DELETE FROM runbook.analytics_due")).await.unwrap();
+            assert!(refresh().await.refreshed > 0);
+            let rows = sql.query("SELECT step_id,runner_group_id,agent_id,model_micro_usd+compute_micro_usd
+                FROM runbook.analytics_cost WHERE execution_id=$1 ORDER BY step_id",&[&second]).await.unwrap();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0].get::<_,String>(2),"agt_1");
+            assert_eq!(rows[1].get::<_,String>(0),"measure");
+            for row in rows {
+                assert_eq!(row.get::<_,String>(1),reg.group);
+                assert_eq!(row.get::<_,i64>(3),0);
+            }
+        }
+        drop(db);
+
+        // A new claimant cannot resolve the original owner's unknown outcome.
+        let saved: String = f.sql().await.client().query_one(
+            "SELECT body FROM runbook.operation_receipt WHERE runbook_id=$1", &[&id]).await.unwrap().get(0);
+        for (code, change) in [
+            ("receipt.result_expired", json!({"expires_at_ms":null})),
+            ("receipt.outcome_unknown", json!({"state":"outcome_unknown","expires_at_ms":null})),
+        ] {
+            f.sql().await.client().execute("UPDATE runbook.operation_receipt
+                SET body=($1::text::jsonb || $2::text::jsonb)::text WHERE runbook_id=$3",
+                &[&saved,&change.to_string(),&id]).await.unwrap();
+            let rejected = f.start(&f.token,id).await;
+            let step = choose(&rejected,"ship").await;
+            let refused = native_claim(&step,"refused").await;
+            assert_eq!(refused.code(),code,"{}",refused.body);
+            let view = execution(f,&rejected).await;
+            assert_eq!(view["steps"][3]["status"],"failed");
+            assert!(view["steps"][3]["summary"].as_str().unwrap().starts_with(code));
+        }
+        f.sql().await.client().execute("UPDATE runbook.operation_receipt SET body=$1 WHERE runbook_id=$2",
+            &[&saved,&id]).await.unwrap();
+
+        // Simulate a receipt saved by an earlier version of this function.
+        let original: String = f.sql().await.client().query_one(
+            "UPDATE runbook.operation_receipt SET body=jsonb_set(body::jsonb,'{fingerprint}',$1::text::jsonb)::text
+             WHERE runbook_id=$2 RETURNING body", &[&json!(vec![0;32]).to_string(), &id]).await.unwrap().get(0);
+        let conflict = f.start(&f.token, id).await;
+        let step = choose(&conflict, "ship").await;
+        let refused = native_claim(&step, "different-work").await;
+        assert_eq!(refused.code(), "receipt.fingerprint_conflict", "{}", refused.body);
+        let view = execution(f, &conflict).await;
+        let failed = &view["steps"][3];
+        assert_eq!(failed["status"], "failed", "{failed}");
+        assert_eq!(failed["attempt"],1);
+        assert!(failed["claim"].is_null());
+        assert_eq!(event_count(f, &conflict, "StepClaimed").await, 2);
+        assert_eq!(event_count(f, &conflict, "FunctionSendStarted").await, 0);
+        assert!(failed["summary"].as_str().unwrap().starts_with(
+            "receipt.fingerprint_conflict: Key already used for different work. Start a new run"));
+        let log = f.call("GET", &format!("/v1/step-runs/{step}/logs"), &f.token, Value::Null).await;
+        assert_eq!(log.body["lines"][0]["line"], failed["summary"], "{}", log.body);
+        assert_eq!(f.sql().await.client().query_one(
+            "SELECT body FROM runbook.operation_receipt WHERE runbook_id=$1", &[&id]).await.unwrap().get::<_,String>(0), original);
 
         let held = f.start(&f.token, id).await;
         let step = choose(&held, "hold").await;

@@ -1,3 +1,4 @@
+import { inputValue } from './inputValue';
 // UI-3: the run as a document (the user's "reads like a Confluence doc").
 // One paper page: the title, an outcome line and who ran it, then every
 // step as a section in runbook order, nested as the runbook nests them,
@@ -473,6 +474,8 @@ function StepItem({
           className="mt-[3px]"
         />
         <Heading
+          id={section.step_run_id + '-heading'}
+          tabIndex={-1}
           className={cn(
             'min-w-0 flex-1 font-semibold leading-snug text-fg',
             item.depth === 0 ? 'text-lg' : 'text-base',
@@ -497,6 +500,7 @@ function StepItem({
           printNote={printNote}
           header={header}
         />
+        <div className="print:hidden" id={'document-actions-' + section.step_run_id} />
         {item.children.length > 0 ? (
           <div className="mt-2 border-l border-border pl-4">
             <Items
@@ -607,9 +611,7 @@ export function RunDocumentView({ doc, outline, names, documentAt, now }: RunDoc
               <div key={key} className="contents">
                 <dt className="font-mono text-xs leading-6 text-fg-muted">{key}</dt>
                 <dd className="min-w-0 break-words font-mono text-xs leading-6 text-fg">
-                  {typeof value === 'object' && value !== null
-                    ? JSON.stringify(value)
-                    : String(value)}
+                  {inputValue(key, value)}
                 </dd>
               </div>
             ))}

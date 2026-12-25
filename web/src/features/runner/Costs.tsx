@@ -1,12 +1,11 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useAnalyticsBreakdown, useAnalyticsSeries, useAnalyticsSummary } from '../analytics/api';
-import { Controls, selectClass } from '../analytics/Controls';
+import { Controls, labels, SplitControl } from '../analytics/Controls';
 import {
   analyticsFilters,
   validateAnalyticsSearch,
   dateRange,
   type AnalyticsSearch,
-  type Bucket,
 } from '../analytics/filters';
 import { money } from '../analytics/format';
 import { costColumns, Notes, ReportTable, Result, Tiles } from '../analytics/Reports';
@@ -22,15 +21,15 @@ export function Costs({ org, group }: { org: string; group: string }) {
     project: projects,
     runner_group: undefined,
     view: undefined,
-    split: undefined,
   });
   const filters = { ...analyticsFilters(search), runner_group: [group] };
+  const split = search.split ?? 'runbook';
   const bucket = search.bucket ?? 'day';
   const summary = useAnalyticsSummary(org, filters);
   const current = useAnalyticsSummary(org, { ...filters, ...dateRange('this') });
   const previous = useAnalyticsSummary(org, { ...filters, ...dateRange('last') });
-  const series = useAnalyticsSeries(org, filters, bucket);
-  const table = useAnalyticsBreakdown(org, filters, 'runbook');
+  const series = useAnalyticsSeries(org, filters, bucket, split);
+  const table = useAnalyticsBreakdown(org, filters, split);
   function onChange({ project: ids, ...next }: AnalyticsSearch) {
     void navigate({
       to: '/runner/$runner/costs',
@@ -66,25 +65,20 @@ export function Costs({ org, group }: { org: string; group: string }) {
                 </Result>
               )}
             </Result>
-            <label className="flex w-fit items-center gap-2 whitespace-nowrap text-sm">
-              Group by
-              <select
-                className={selectClass}
-                value={bucket}
-                onChange={(e) => onChange({ ...search, bucket: e.target.value as Bucket })}
-              >
-                <option value="day">Day</option>
-                <option value="month">Month</option>
-              </select>
-            </label>
+            <SplitControl
+              search={search}
+              onChange={onChange}
+              split={split}
+              options={['runbook', 'agent', 'model']}
+            />
             <Result query={series}>
               {(points) => <CostsTrend data={points} filters={filters} />}
             </Result>
             <Result query={table}>
               {(rows) => (
                 <ReportTable
-                  title="Cost by runbook"
-                  dimension="Runbook"
+                  title={'Cost by ' + labels[split].toLowerCase()}
+                  dimension={labels[split]}
                   columns={costColumns}
                   data={rows}
                 />

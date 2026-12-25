@@ -1,3 +1,5 @@
+import { useUnsavedForms } from '../runner/useUnsavedForms';
+import { useDirectoryNames } from '../context/names';
 import { useQueries } from '@tanstack/react-query';
 import { useParams, useNavigate, useSearch, Navigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
@@ -84,6 +86,7 @@ export function AgentAudit({
   path: string;
   projectAdmin: boolean;
 }) {
+  const { nameOf } = useDirectoryNames(true);
   const [after, setAfter] = useState('0');
   const audit = useRunnerQuery<
     Items<{ seq: string; at: string; action: string; actor: { id?: string } }>
@@ -104,7 +107,11 @@ export function AgentAudit({
         columns={['Time', 'Action', 'Actor']}
         rows={entries.map((item) => ({
           id: item.seq,
-          cells: [new Date(item.at).toLocaleString(), item.action, item.actor?.id ?? '—'],
+          cells: [
+            new Date(item.at).toLocaleString(),
+            item.action,
+            item.actor?.id ? <span title={item.actor.id}>{nameOf(item.actor.id)}</span> : '—',
+          ],
         }))}
       />
       <div className="flex gap-2">
@@ -519,7 +526,11 @@ function AgentDetail({
   projectAdmin: boolean;
 }) {
   const navigate = useNavigate();
+  const checks = useUnsavedForms();
   const selectedTab = detailTabs.some(([id]) => id === tab) ? tab : 'activity';
+  // Keep the form mounted after the first visit without loading the tool picker on every agent.
+  const [visitedConfiguration, setVisitedConfiguration] = useState(false);
+  if (selectedTab === 'configuration' && !visitedConfiguration) setVisitedConfiguration(true);
   const activity = useRunnerQuery<ActivityData>(
     status,
     `${path}/activity`,
@@ -563,7 +574,7 @@ function AgentDetail({
       onValueChange={(value) =>
         void navigate({
           to: '.',
-          search: { tab: value, connection: guidedConnection } as never,
+          search: { project: slug, tab: value, connection: guidedConnection } as never,
           replace: true,
         })
       }
@@ -584,7 +595,11 @@ function AgentDetail({
           decisions={decisionRows(activity.data?.recent ?? [], decisionReports)}
         />
       </TabsContent>
-      <TabsContent value="configuration">
+      <TabsContent
+        value="configuration"
+        forceMount={visitedConfiguration || undefined}
+        hidden={selectedTab !== 'configuration'}
+      >
         {guidedConnection && !guided && (
           <p role="status" className="mb-2 text-sm text-fg-muted">
             The requested connection must be shared with this project before you can grant its
@@ -592,6 +607,7 @@ function AgentDetail({
           </p>
         )}
         <AgentConfiguration
+          checks={checks}
           agent={agent}
           guided={guided}
           projectSlug={slug}

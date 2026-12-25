@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { test, expect } from 'vitest';
+import { test, expect, vi } from 'vitest';
 import { BarChart } from './BarChart';
 
 test.each([0, 1, 31, 366])('renders %i buckets with a table alternative', async (n) => {
@@ -33,4 +33,35 @@ test('stacked series show values on hover and keyboard focus', () => {
   fireEvent.mouseLeave(bar);
   fireEvent.focus(bar);
   expect(screen.getByRole('tooltip')).toHaveTextContent('Passed 3');
+});
+
+test('labels each month with its year when space allows and rounds the upper bound', () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      notify: (entries: unknown[]) => void;
+      constructor(notify: (entries: unknown[]) => void) {
+        this.notify = notify;
+      }
+      observe() {
+        this.notify([{ contentRect: { width: 500 } }]);
+      }
+      disconnect() {}
+    },
+  );
+  try {
+    render(
+      <BarChart
+        monthly
+        title="Costs"
+        series={[{ label: 'Cost' }]}
+        rows={['09', '10', '11', '12'].map((m) => ({ date: '2026-' + m + '-01', values: [123] }))}
+      />,
+    );
+    for (const month of ['Sep', 'Oct', 'Nov', 'Dec'])
+      expect(screen.getByText(month + ' 2026')).toBeVisible();
+    expect(screen.getByText('200')).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

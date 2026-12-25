@@ -419,7 +419,7 @@ test('agent_on_anthropic_group_limits_profiles_and_shows_limits', async () => {
   const groupSelect = screen.getByLabelText('Runner group');
   // The provider types name the Anthropic runner's platform.
   expect(
-    within(groupSelect).getByRole('option', { name: 'Claude group (Anthropic (Claude API))' }),
+    within(groupSelect).getByRole('option', { name: 'Anthropic (Claude API)' }),
   ).toBeInTheDocument();
   const profileSelect = screen.getByLabelText('Default model profile');
   await waitFor(() =>

@@ -1,22 +1,20 @@
-import { useEffect, useRef, useState, type DragEvent, type ChangeEvent } from 'react';
+import {
+  useEffectEvent,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type ChangeEvent,
+} from 'react';
 import { Download, ExternalLink, FileText, RefreshCw, Trash2, UploadCloud } from 'lucide-react';
 import { ApiError, type Schemas } from '../../../api/client';
 import { Button } from '../../../ui/primitives/button';
 import { cn } from '../../../ui/primitives/cn';
 import { friendlyError } from '../gating';
-import {
-  formatBytes,
-  uploadEvidenceFile,
-  validateEvidenceFile,
-} from './upload';
+import { formatBytes, uploadEvidenceFile, validateEvidenceFile } from './upload';
 
 export type UploadStatus =
-  | 'validating'
-  | 'requesting_slot'
-  | 'uploading'
-  | 'finalizing'
-  | 'ready'
-  | 'error';
+  'validating' | 'requesting_slot' | 'uploading' | 'finalizing' | 'ready' | 'error';
 
 export interface EvidenceUploadItem {
   id: string;
@@ -58,12 +56,23 @@ export function EvidenceAttachment({
     itemsRef.current = items;
   }, [items]);
 
+  const interruptUploads = useEffectEvent((controllers: Map<string, AbortController>) => {
+    if (controllers.size)
+      onItemsChange(
+        itemsRef.current.map((item) =>
+          controllers.has(item.id)
+            ? { ...item, status: 'error', error: 'Upload interrupted. Retry to attach this file.' }
+            : item,
+        ),
+      );
+  });
   useEffect(() => {
     const controllers = controllersRef.current;
     return () => {
       for (const controller of controllers.values()) {
         controller.abort();
       }
+      interruptUploads(controllers);
       controllers.clear();
     };
   }, []);
@@ -252,9 +261,7 @@ export function EvidenceAttachment({
         >
           Attach Evidence
         </label>
-        <span className="text-2xs text-fg-muted">
-          PNG, JPEG, WebP, GIF, and documents
-        </span>
+        <span className="text-2xs text-fg-muted">PNG, JPEG, WebP, GIF, and documents</span>
       </div>
 
       <input
@@ -306,9 +313,7 @@ export function EvidenceAttachment({
       {items.length > 0 && (
         <ul className="grid gap-2 pt-1" data-testid="evidence-items-list">
           {items.map((item) => {
-            const isImage =
-              item.mime.startsWith('image/') ||
-              Boolean(item.evidence?.thumbnail_url);
+            const isImage = item.mime.startsWith('image/') || Boolean(item.evidence?.thumbnail_url);
 
             return (
               <li
@@ -398,10 +403,7 @@ export function EvidenceAttachment({
                     )}
 
                     {item.status === 'error' && (
-                      <p
-                        className="text-2xs text-status-failed-fg font-medium pt-0.5"
-                        role="alert"
-                      >
+                      <p className="text-2xs text-status-failed-fg font-medium pt-0.5" role="alert">
                         {item.error || 'Upload failed'}
                       </p>
                     )}
@@ -431,7 +433,10 @@ export function EvidenceAttachment({
                     disabled={disabled}
                     aria-label={`Remove ${item.file.name}`}
                   >
-                    <Trash2 className="size-3.5 text-fg-muted hover:text-fg-danger" aria-hidden="true" />
+                    <Trash2
+                      className="size-3.5 text-fg-muted hover:text-fg-danger"
+                      aria-hidden="true"
+                    />
                     <span className="sr-only">Remove</span>
                   </Button>
                 </div>

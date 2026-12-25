@@ -99,7 +99,7 @@ export function SearchPage({
               {data.runbooks.map((hit) => (
                 <li key={hit.runbook_id} className="py-2">
                   <Link
-                    className="text-accent hover:underline"
+                    className="text-accent underline"
                     to="/p/$project/runbooks/$rb/editor"
                     params={{ project: hit.project_slug, rb: hit.runbook_id }}
                   >
@@ -122,11 +122,7 @@ export function SearchPage({
             <ul className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
               {data.runs.map((hit) => (
                 <li key={hit.id} className="flex flex-wrap items-center gap-2">
-                  <Link
-                    className="text-accent hover:underline"
-                    to="/x/$exe"
-                    params={{ exe: hit.id }}
-                  >
+                  <Link className="text-accent underline" to="/x/$exe" params={{ exe: hit.id }}>
                     {hit.title || hit.id}
                   </Link>
                   <StatusPill status={hit.status} />
@@ -151,7 +147,7 @@ export function SearchPage({
                 <li key={hit.step_run_id} className="py-2">
                   <button
                     type="button"
-                    className="text-accent hover:underline"
+                    className="text-accent underline"
                     onClick={() =>
                       void navigate({ to: '/x/$exe', params: { exe: hit.execution_id } })
                     }
@@ -176,7 +172,7 @@ export function SearchPage({
               {data.memory.map((hit) => (
                 <li key={hit.memory_id} className="py-2">
                   <Link
-                    className="text-accent hover:underline"
+                    className="text-accent underline"
                     to="/p/$project/memory"
                     params={{ project: hit.project_slug }}
                   >
@@ -198,7 +194,7 @@ export function SearchPage({
               {data.skills.map((hit) => (
                 <li key={`${hit.project_id}-${hit.name}`} className="py-2">
                   <Link
-                    className="text-accent hover:underline"
+                    className="text-accent underline"
                     to="/p/$project/skills"
                     params={{ project: hit.project_slug }}
                   >

@@ -6,6 +6,7 @@ import { securityCodeMessage } from '../mfa/messages';
 
 export interface Capabilities {
   canAct: boolean;
+  canAdminRelease?: boolean;
   /** Pause, resume and cancel (D27). */
   canControl: boolean;
   /** The role allows control but the token lacks executions:admin: say so. */
@@ -28,6 +29,11 @@ export function capabilities(me: MeView | undefined, projectRole?: string | null
   const scopes = new Set(me?.credential.scopes ?? []);
   const roleRuns = projectRole === undefined ? undefined : RUN_ROLES.has(projectRole ?? '');
   return {
+    canAdminRelease:
+      projectRole === 'admin' &&
+      !!me?.user &&
+      me.credential.actor_kind === 'human' &&
+      scopes.has('executions:act'),
     canAct: scopes.has('executions:act') && roleRuns !== false,
     canControl: scopes.has('executions:admin') && roleRuns === true,
     controlNeedsScope: !scopes.has('executions:admin') && roleRuns === true,

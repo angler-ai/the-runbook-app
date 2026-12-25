@@ -933,6 +933,8 @@ async fn analytics_lag_defers_retention_unless_parked() {
             .await
             .unwrap();
         let c = db.client();
+        c.execute("UPDATE runbook.analytics_run SET membership_sequence=NULL", &[]).await.unwrap();
+        assert_eq!(f.archive(91).await.archive.live_deleted, 0);
         assert_eq!(
             c.execute("INSERT INTO runbook.analytics_due SELECT execution_id,org_id,project_id,sequence,0,0 FROM runbook.analytics_run", &[])
                 .await
@@ -1015,7 +1017,7 @@ async fn analytics_owner_reads_costless_runs_after_retention() {
             assert_eq!(reply.status, 200, "{}", reply.text);
             match route {
                 "summary" => assert_eq!(reply.body["current"]["succeeded"], 1),
-                "series" => assert_eq!(reply.body["points"][0]["label"], "Unknown runner"),
+                "series" => assert_eq!(reply.body["points"][0]["label"], "No runner"),
                 _ => {
                     let item = &reply.body["items"][0];
                     assert_eq!(item["label"], if params == "&by=step" { "ship" } else { "Deploy" });

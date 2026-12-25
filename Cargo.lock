@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-api"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-contract"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "jsonschema",
  "runbook-model",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-engine"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "runbook-expr",
  "runbook-model",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-expr"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cel-core",
  "serde",
@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-mcp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "jsonschema",
  "regex",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-model"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "schemars",
@@ -2810,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-redact-wasm"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "runbook-core",
  "serde_json",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-report-pdf"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "pulldown-cmark",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-server"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-spec"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-store-conformance"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "runbook-core",
  "runbook-engine",
@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-store-objects"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytes",
  "futures",
@@ -2923,7 +2923,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-store-postgres"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "futures-util",
  "native-tls",
@@ -2944,7 +2944,7 @@ dependencies = [
 
 [[package]]
 name = "runbook-web-wasm"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "runbook-api",
  "runbook-model",

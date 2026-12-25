@@ -4,7 +4,13 @@ import { filterChip } from '../../ui/lists/DataTable';
 import { createContext, useContext, useState, type ComponentProps } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { runnerQueryOptions, type Items, type RunnerStatus } from './api';
+import {
+  useRunnerQuery,
+  useRunnerStatus,
+  runnerQueryOptions,
+  type Items,
+  type RunnerStatus,
+} from './api';
 import type { ProjectView } from '../../api/hooks';
 import { runnerDisplayName } from './presentation';
 
@@ -44,6 +50,18 @@ export function runnerRoots(status: RunnerStatus, providerTypes?: readonly strin
       runners: status.runners.filter((runner) => runner.group_id === group.id),
     };
   });
+}
+
+export function useRunnerTitles(org?: string) {
+  const { data: status } = useRunnerStatus(org);
+  const providers = useRunnerQuery<Items<{ type: string }>>(status, '/providers');
+  const roots = status
+    ? runnerRoots(
+        status,
+        providers.data?.items.map(({ type }) => type),
+      )
+    : [];
+  return new Map(roots.map((root) => [root.key, root.title]));
 }
 
 interface RootContext {
