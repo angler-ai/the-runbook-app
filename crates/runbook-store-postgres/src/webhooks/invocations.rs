@@ -702,6 +702,7 @@ impl PostgresWebhooks {
         self.transaction(async |c| {
             let (org,project)=tenant(&invocation.scope);
             let body=encode(cost)?;
+            // Migration 0069 mirrors the first insert into analytics, including old replicas.
             let changed=c.execute("INSERT INTO runbook.function_invocation_compute(invocation_id,claim_id,runner_id,body,org_id,project_id)
                 SELECT i.invocation_id,a.claim_id,a.runner_id,$6,i.org_id,i.project_id FROM runbook.function_invocation i
                 JOIN runbook.function_invocation_attempt a USING(invocation_id)

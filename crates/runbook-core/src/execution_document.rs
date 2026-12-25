@@ -510,6 +510,22 @@ pub fn call_of(step: &StepState) -> Option<runbook_model::StepCallView> {
     })
 }
 
+pub(crate) fn step_kind(state: &ExecutionState, step: &StepState) -> Option<&'static str> {
+    state.node(&step.step_id).map(|node| match &node.kind {
+        NodeKind::Task(_) => "task",
+        NodeKind::Approval(_) => "approval",
+        NodeKind::Group(_) => "group",
+        NodeKind::Parallel { .. } => "parallel",
+        NodeKind::Foreach(_) => "foreach",
+        NodeKind::Loop(_) => "loop",
+        NodeKind::Switch(_) => "switch",
+        NodeKind::Wait(_) => "wait",
+        NodeKind::Set(_) => "set",
+        NodeKind::End(_) => "end",
+        NodeKind::Call(_) => "call",
+    })
+}
+
 fn section(
     state: &ExecutionState,
     step: &StepState,
@@ -520,22 +536,7 @@ fn section(
         path: path_of(step),
         title: runbook_engine::step_title(state, step).unwrap_or_else(|| step.step_id.clone()),
         status: step.status,
-        kind: state.node(&step.step_id).map(|node| {
-            match &node.kind {
-                runbook_spec::ir::NodeKind::Task(_) => "task",
-                runbook_spec::ir::NodeKind::Approval(_) => "approval",
-                runbook_spec::ir::NodeKind::Group(_) => "group",
-                runbook_spec::ir::NodeKind::Parallel { .. } => "parallel",
-                runbook_spec::ir::NodeKind::Foreach(_) => "foreach",
-                runbook_spec::ir::NodeKind::Loop(_) => "loop",
-                runbook_spec::ir::NodeKind::Switch(_) => "switch",
-                runbook_spec::ir::NodeKind::Wait(_) => "wait",
-                runbook_spec::ir::NodeKind::Set(_) => "set",
-                runbook_spec::ir::NodeKind::End(_) => "end",
-                runbook_spec::ir::NodeKind::Call(_) => "call",
-            }
-            .to_owned()
-        }),
+        kind: step_kind(state, step).map(str::to_owned),
         completed_at_ms: step.finished_at_ms,
         verdict: step.verdict,
         actor: step.actor.clone(),

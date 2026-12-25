@@ -780,6 +780,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/analytics/breakdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Organization analytics breakdown for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values. */
+        get: operations["get_v1_orgs_org_analytics_breakdown"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/analytics/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Organization analytics series for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values. */
+        get: operations["get_v1_orgs_org_analytics_series"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/analytics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Organization analytics summary for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values. */
+        get: operations["get_v1_orgs_org_analytics_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/git-publish-policy": {
         parameters: {
             query?: never;
@@ -3624,6 +3675,125 @@ export interface components {
             reason: string;
             step_run_id: components["schemas"]["StepRunId"];
             to: components["schemas"]["StepRecord"];
+        };
+        AnalyticsBreakdown: {
+            by: string;
+            items: components["schemas"]["AnalyticsItem"][];
+            truncated: boolean;
+        };
+        AnalyticsItem: {
+            /** Format: double */
+            approval_wait_p50_ms?: number | null;
+            /** Format: uint64 */
+            attempts?: number | null;
+            /** Format: uint64 */
+            cached_tokens: number;
+            /** Format: uint64 */
+            cancelled: number;
+            /** Format: double */
+            compute_usd: number;
+            /** Format: double */
+            cost_per_run_usd?: number | null;
+            /** Format: double */
+            duration_p50_ms?: number | null;
+            /** Format: double */
+            duration_p95_ms?: number | null;
+            /** Format: uint64 */
+            failed: number;
+            /** Format: uint64 */
+            input_tokens: number;
+            key: string;
+            label: string;
+            /** Format: double */
+            model_usd: number;
+            /** Format: uint64 */
+            output_tokens: number;
+            project_id?: string | null;
+            project_label?: string | null;
+            runbook_id?: string | null;
+            runbook_label?: string | null;
+            /** Format: uint64 */
+            runs: number;
+            /** Format: double */
+            share: number;
+            /** Format: uint64 */
+            step_failures?: number | null;
+            /** Format: uint64 */
+            step_runs?: number | null;
+            /** Format: uint64 */
+            succeeded: number;
+            /** Format: double */
+            success_rate?: number | null;
+            /** Format: double */
+            total_usd: number;
+        };
+        AnalyticsPeriod: {
+            /** Format: double */
+            approval_wait_p50_ms?: number | null;
+            /** Format: uint64 */
+            cached_tokens: number;
+            /** Format: uint64 */
+            cancelled: number;
+            /** Format: double */
+            compute_usd: number;
+            /** Format: double */
+            cost_per_run_usd?: number | null;
+            /** Format: double */
+            duration_p50_ms?: number | null;
+            /** Format: double */
+            duration_p95_ms?: number | null;
+            /** Format: uint64 */
+            failed: number;
+            /** Format: uint64 */
+            finished: number;
+            /** Format: uint64 */
+            input_tokens: number;
+            /** Format: double */
+            model_usd: number;
+            /** Format: uint64 */
+            output_tokens: number;
+            /** Format: uint64 */
+            runs: number;
+            /** Format: uint64 */
+            succeeded: number;
+            /** Format: double */
+            success_rate?: number | null;
+            /** Format: double */
+            total_usd: number;
+            /** Format: double */
+            untied_usd: number;
+        };
+        AnalyticsPoint: {
+            /** Format: uint64 */
+            cancelled: number;
+            /** Format: double */
+            compute_usd: number;
+            date: string;
+            /** Format: uint64 */
+            failed: number;
+            key?: string | null;
+            label?: string | null;
+            /** Format: double */
+            model_usd: number;
+            /** Format: uint64 */
+            runs: number;
+            /** Format: uint64 */
+            succeeded: number;
+            /** Format: double */
+            total_usd: number;
+        };
+        AnalyticsSeries: {
+            bucket: string;
+            points: components["schemas"]["AnalyticsPoint"][];
+            split?: string | null;
+        };
+        AnalyticsSummary: {
+            current: components["schemas"]["AnalyticsPeriod"];
+            data_since?: string | null;
+            from: string;
+            previous: components["schemas"]["AnalyticsPeriod"];
+            to: string;
+            tz: string;
         };
         /**
          * @description One Anthropic vault in an agent's project: its name and the key of each
@@ -11332,6 +11502,246 @@ export interface operations {
             };
             /** @description Stable problem details and X-Request-ID. */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_analytics_breakdown: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                tz?: string;
+                project?: string[];
+                runbook?: string[];
+                runner_group?: string[];
+                agent?: string[];
+                model?: string[];
+                status?: ("queued" | "running" | "waiting" | "paused" | "succeeded" | "failed" | "cancelled")[];
+                start_kind?: ("person" | "agent" | "token" | "schedule" | "webhook" | "call" | "other")[];
+                by: "project" | "runbook" | "runner_group" | "agent" | "model" | "step" | "start_kind" | "status";
+                sort?: "runs" | "succeeded" | "failed" | "cancelled" | "success_rate" | "duration_p50_ms" | "duration_p95_ms" | "model_usd" | "compute_usd" | "total_usd" | "cost_per_run_usd" | "share" | "input_tokens" | "output_tokens" | "cached_tokens" | "step_runs" | "step_failures" | "attempts" | "approval_wait_p50_ms";
+                order?: "asc" | "desc";
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization analytics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsBreakdown"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid analytics parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Analytics unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_analytics_series: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                tz?: string;
+                project?: string[];
+                runbook?: string[];
+                runner_group?: string[];
+                agent?: string[];
+                model?: string[];
+                status?: ("queued" | "running" | "waiting" | "paused" | "succeeded" | "failed" | "cancelled")[];
+                start_kind?: ("person" | "agent" | "token" | "schedule" | "webhook" | "call" | "other")[];
+                bucket: "day" | "month";
+                split?: "project" | "runbook" | "runner_group" | "agent" | "model";
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization analytics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsSeries"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid analytics parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Analytics unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_analytics_summary: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                tz?: string;
+                project?: string[];
+                runbook?: string[];
+                runner_group?: string[];
+                agent?: string[];
+                model?: string[];
+                status?: ("queued" | "running" | "waiting" | "paused" | "succeeded" | "failed" | "cancelled")[];
+                start_kind?: ("person" | "agent" | "token" | "schedule" | "webhook" | "call" | "other")[];
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization analytics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsSummary"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid analytics parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Analytics unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

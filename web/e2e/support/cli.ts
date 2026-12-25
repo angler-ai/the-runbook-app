@@ -72,20 +72,22 @@ export async function asPersonOk(
  */
 export async function mintToken(
   state: Pick<E2EState, 'cli' | 'pilotDir' | 'apiURL' | 'project'>,
-  who: Person,
+  who: Person | 'owner',
   file: string,
   options: {
     name: string;
     scopes: string[];
     agent?: boolean;
     expires?: string;
-    seed?: 'seed' | 'seed-web' | 'seed-editor' | 'seed-control';
+    seed?: 'seed' | 'seed-web' | 'seed-editor' | 'seed-control' | 'pat';
+    organizationWide?: boolean;
   },
 ): Promise<string> {
   const seed = readSecret(join(state.pilotDir, `${who}.${options.seed ?? 'seed'}`));
   const args = ['token', 'create', '--host', state.apiURL, '--name', options.name];
   for (const scope of options.scopes) args.push('--scope', scope);
-  args.push('--project', state.project, '--expires', options.expires ?? '1d', '--json');
+  if (!options.organizationWide) args.push('--project', state.project);
+  args.push('--expires', options.expires ?? '1d', '--json');
   if (options.agent) args.push('--agent');
   const result = await exec(
     state.cli,

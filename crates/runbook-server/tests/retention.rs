@@ -163,12 +163,15 @@ impl Fixture {
         call(&self.app, Some(&self.owner), method, path, body, key).await
     }
     fn drainer(&self, offset_days: i64) -> Drainer {
+        self.drainer_with(offset_days, 64)
+    }
+    fn drainer_with(&self, offset_days: i64, batch: usize) -> Drainer {
         let mut config = self.config.clone();
         config.retention.test_clock_offset_ms = offset_days * DAY_MS;
         Drainer::new(
             config,
             DrainSettings {
-                batch: 64,
+                batch,
                 lease_ms: 30_000,
                 idle: Duration::from_millis(10),
             },
@@ -177,7 +180,8 @@ impl Fixture {
     async fn drain(&self) {
         let mut drainer = self.drainer(0);
         for _ in 0..20 {
-            if !drainer.drain_once().await.unwrap().busy() {
+            let busy = drainer.drain_once().await.unwrap().busy();
+            if !drainer.analytics_once().await.unwrap().busy() && !busy {
                 break;
             }
         }
@@ -859,7 +863,8 @@ async fn the_archive_swap_holds_under_races_on_postgres() {
             inflated(&bytes).contains("second fix"),
             "the file holds every amendment"
         );
-        // Retention only relies on a stored file.
+        // Bring facts up to the same revision as the amended file.
+        f.drain().await;
         assert!(f.archive(91).await.archive.live_deleted >= 1);
         let _ = f.file(today).await;
     })
@@ -915,4 +920,129 @@ async fn a_purge_during_a_rewrite_takes_the_run_out_on_postgres() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn analytics_lag_defers_retention_unless_parked() {
+    with_fixture(retention(90), async |f| {
+        let ready = f.finished_run(1).await;
+        let parked = f.finished_run(2).await;
+        f.archive(1).await;
+        let db = runbook_store_postgres::PostgresStore::connect(&f.config.database)
+            .await
+            .unwrap();
+        let c = db.client();
+        assert_eq!(
+            c.execute("INSERT INTO runbook.analytics_due SELECT execution_id,org_id,project_id,sequence,0,0 FROM runbook.analytics_run", &[])
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(f.archive(91).await.archive.live_deleted, 0);
+        c.execute(
+            "UPDATE runbook.analytics_due SET failures=5 WHERE execution_id=$1",
+            &[&parked.as_str()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.archive(91).await.archive.live_deleted, 0);
+        c.execute("UPDATE runbook.analytics_due SET failures=6 WHERE failures=5", &[])
+            .await
+            .unwrap();
+        assert_eq!(f.archive(91).await.archive.live_deleted, 1);
+        assert!(f.store().tombstone(&parked).await.unwrap().is_some());
+        assert!(f.store().tombstone(&ready).await.unwrap().is_none());
+        f.drain().await;
+        assert_eq!(f.archive(91).await.archive.live_deleted, 1);
+        assert_eq!(
+            c.query_one("SELECT count(*) FROM runbook.analytics_run", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            2
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn runs_waiting_for_analytics_do_not_hold_up_later_ones() {
+    with_fixture(retention(90), async |f| {
+        // Retention takes the oldest first.
+        let waiting = f.finished_run(1).await;
+        let ready = f.finished_run(2).await;
+        f.archive(1).await;
+        let db = runbook_store_postgres::PostgresStore::connect(&f.config.database)
+            .await
+            .unwrap();
+        db.client()
+            .execute(
+                "INSERT INTO runbook.analytics_due SELECT execution_id,org_id,project_id,sequence,0,0
+                 FROM runbook.analytics_run WHERE execution_id=$1",
+                &[&waiting.as_str()],
+            )
+            .await
+            .unwrap();
+        let stats = f.drainer_with(91, 1).archive_once().await.unwrap().archive;
+        assert_eq!((stats.live_deleted, stats.live_skipped), (1, 1));
+        assert!(f.store().tombstone(&ready).await.unwrap().is_some());
+        assert!(f.store().tombstone(&waiting).await.unwrap().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn analytics_owner_reads_costless_runs_after_retention() {
+    with_fixture(retention(90), async |f| {
+        f.finished_run(1).await;
+        let date = runbook_core::archives::date_of(f.today().await);
+        f.archive(1).await;
+        assert_eq!(f.archive(91).await.archive.live_deleted, 1);
+        for (route, params) in [
+            ("summary", ""),
+            ("series", "&bucket=day&split=runner_group"),
+            ("breakdown", "&by=runbook"),
+            ("breakdown", "&by=step"),
+        ] {
+            let path = format!(
+                "/v1/orgs/{}/analytics/{route}?from={date}&to={date}&status=failed&status=succeeded{params}",
+                f.scope.org_id
+            );
+            let reply = f.owner("GET", &path, Value::Null, None).await;
+            assert_eq!(reply.status, 200, "{}", reply.text);
+            match route {
+                "summary" => assert_eq!(reply.body["current"]["succeeded"], 1),
+                "series" => assert_eq!(reply.body["points"][0]["label"], "Unknown runner"),
+                _ => {
+                    let item = &reply.body["items"][0];
+                    assert_eq!(item["label"], if params == "&by=step" { "ship" } else { "Deploy" });
+                    assert_eq!(item["runbook_id"], f.runbook.as_str());
+                    assert_eq!(item["runbook_label"], "Deploy");
+                }
+            }
+        }
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "owned Postgres database"]
+async fn only_the_analytics_worker_processes_backfill() {
+    with_fixture(retention(90), async |f| {
+        f.finished_run(1).await;
+        let db = runbook_store_postgres::PostgresStore::connect(&f.config.database).await.unwrap();
+        let c = db.client();
+        c.batch_execute("INSERT INTO runbook.analytics_due SELECT execution_id,org_id,project_id,sequence,0,0 FROM runbook.analytics_run; DELETE FROM runbook.analytics_run").await.unwrap();
+        f.drainer(0).drain_once().await.unwrap();
+        assert!(c.query("SELECT 1 FROM runbook.analytics_run",&[]).await.unwrap().is_empty());
+        let worker = runbook_server::drain::DrainWorker::start_analytics(f.config.clone()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while c.query("SELECT 1 FROM runbook.analytics_run",&[]).await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(worker.finish(std::time::Instant::now()+Duration::from_secs(1)).await);
+    }).await;
 }

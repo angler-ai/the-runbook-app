@@ -1,8 +1,13 @@
 import type { RunnerRoot } from './roots';
 
-export function sectionsFor(kind: RunnerRoot['kind']) {
+export function sectionsFor(kind: RunnerRoot['kind'], costs: boolean) {
   return [
-    ['Monitoring', ['overview', 'budgets', 'audit']],
+    [
+      'Monitoring',
+      costs
+        ? (['overview', 'costs', 'budgets', 'audit'] as const)
+        : (['overview', 'budgets', 'audit'] as const),
+    ],
     ['Agents', ['agents', 'proposals']],
     [
       'Integrations',
@@ -16,6 +21,7 @@ export function sectionsFor(kind: RunnerRoot['kind']) {
 
 export const runnerPageLabels: Record<string, string> = {
   overview: 'Overview',
+  costs: 'Costs',
   budgets: 'Budgets',
   audit: 'Audit',
   agents: 'Agents',

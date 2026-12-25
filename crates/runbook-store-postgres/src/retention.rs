@@ -209,6 +209,17 @@ impl RunStore for PostgresExecutionStore {
         if reason.trim().is_empty() {
             return Err(StoreError::InvalidBatch("store.deletion_reason_required"));
         }
+        // Fetch immutable input before locking the head. Missing or slow
+        // object storage must not prevent a person from deleting a run.
+        let retention = reason == runbook_core::archives::RETENTION_REASON;
+        let seed = if retention {
+            None
+        } else {
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.analytics_seed(id))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        };
         let mut conn = self.pool.get().await.map_err(connection)?;
         conn.begin(READ_COMMITTED).await.map_err(db)?;
         let result = async {
@@ -251,9 +262,14 @@ impl RunStore for PostgresExecutionStore {
             // ARC2: retention deletes live detail only while the run's file
             // is current and holds this revision (rechecked here, under the
             // head lock, not from the job's earlier snapshot).
-            let retention = reason == runbook_core::archives::RETENTION_REASON;
+            if let Some(seed) = seed {
+                self.refresh_before_delete(c, id, head.projection.sequence, seed).await?;
+            }
             if retention
-                && !crate::archives::archived_current(c, &self.scope, id, head.revision).await?
+                && (!crate::archives::archived_current(c, &self.scope, id, head.revision).await?
+                    || c.query_opt("SELECT 1 FROM runbook.analytics_due d JOIN runbook.execution_start x USING(execution_id)
+                      WHERE d.execution_id=$1 AND d.failures<$2",
+                      &[&id.as_str(), &crate::analytics::PARKED]).await.map_err(db)?.is_some())
             {
                 return Err(StoreError::InvalidBatch("archive.not_current"));
             }

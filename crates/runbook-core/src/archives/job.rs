@@ -600,7 +600,11 @@ pub async fn run_once<S: ArchiveStore, D: DirectoryStore, R: ReportSource>(
                 }
                 match store.delete_execution(id, RETENTION_REASON).await {
                     Ok(_) => stats.live_deleted += 1,
-                    Err(StoreError::InvalidBatch("archive.not_current")) => stats.live_skipped += 1,
+                    // Still live, so it fills the window until it is current.
+                    Err(StoreError::InvalidBatch("archive.not_current")) => {
+                        stats.live_skipped += 1;
+                        kept += 1;
+                    }
                     Err(error) => stats.fail(&error),
                 }
             }

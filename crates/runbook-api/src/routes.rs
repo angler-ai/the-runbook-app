@@ -887,6 +887,27 @@ pub const MANIFEST: &[Route] = &[
     ),
     api(
         "GET",
+        runbook_model::analytics_api::ROUTES[0].path,
+        Area::Analytics,
+        Kind::Public,
+        Mfa::Standard("Reads organization analytics as an owner or admin"),
+    ),
+    api(
+        "GET",
+        runbook_model::analytics_api::ROUTES[1].path,
+        Area::Analytics,
+        Kind::Public,
+        Mfa::Standard("Reads organization analytics as an owner or admin"),
+    ),
+    api(
+        "GET",
+        runbook_model::analytics_api::ROUTES[2].path,
+        Area::Analytics,
+        Kind::Public,
+        Mfa::Standard("Reads organization analytics as an owner or admin"),
+    ),
+    api(
+        "GET",
         "/v1/orgs/{org}/security",
         Area::OrgSecurity,
         Kind::Public,

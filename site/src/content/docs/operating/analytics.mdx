@@ -1,0 +1,69 @@
+---
+title: Analytics and runner costs
+description: Compare run outcomes, find expensive runbooks and understand how reported costs are counted.
+sidebar:
+  order: 7.5
+---
+
+Organization owners and admins can open **Organization settings → Analytics**
+to see all projects. Open **Monitoring → Costs** on a runner to see that
+runner group's share. Both pages use the same data. To compare them, choose
+the same dates and runner group in Analytics.
+
+## Read the numbers
+
+- **Overview** compares the selected dates with the same number of calendar
+  days immediately before them. Success rate divides successes by successes
+  plus failures. Cancellations are excluded. A blank rate means neither
+  outcome occurred.
+- **Runbooks** shows run counts, durations and spending. Duration starts when
+  execution begins, so time in the queue is excluded. The 95th percentile
+  shows how long all but the slowest 5% took.
+- **Costs** groups spend by runner group, project, runbook, agent or model.
+  The chart shows the eight largest groups and combines the rest under Other.
+  A run can use several groups. Adding their run counts can count it twice.
+- **Reliability** groups retries and iterations by source step within a
+  runbook. Check failure counts, attempts and median approval wait to find
+  steps worth investigating.
+
+Dates include both endpoints in the time zone shown on the page. Each run
+counts on the day it was created. A runner that reports after midnight adds
+spend to the next day. A later correction changes the amount on the original
+report day. This can change a past total.
+
+**Cost per run** divides spending tied to runs by the number of distinct runs
+with charges in the period. For example, if two runs cost $3 and $5 and a
+webhook function costs $1, total spend is $9 and cost per run is $4. The
+webhook charge appears under **Not tied to a run** in the runbook breakdown.
+Filtering by runbook, status or start kind excludes it. Compute can remain
+zero until you configure compute rates.
+
+## History and access
+
+After an upgrade, the server processes runs that still have live detail.
+Older archived runs may be missing. An unfinished run can take a minute to
+refresh. Finished runs become eligible on the next background pass.
+[Retention](/operating/retention/) leaves analytics available after run
+detail expires. Deleted resources may appear by ID.
+
+**Rolling upgrades from 0.4.2.** An older replica's retention job can delete
+an expiring run before the backfill reaches it. That run may be missing from
+analytics. Pause retention on older replicas during the rollout to avoid this
+gap.
+
+If a run fails to refresh, the server retries after 1 minute, 5 minutes,
+30 minutes, 2 hours and 6 hours. If all five retries fail, the server logs
+the run ID and parks it. Retention can then delete the live detail, leaving
+analytics incomplete. Until that happens, the server retries daily and
+clears the parked status on success. Check access to the database and
+object store if many runs are missing at once.
+
+The API exposes `summary`, `series` and `breakdown` under
+`/v1/orgs/{org}/analytics/`. Use a credential with execution read access
+and no project restriction. Use `from` and `to` to select at most 731
+calendar days, including both endpoints. The API defaults to UTC. For example,
+this request groups charges by day in Los Angeles.
+
+```http
+GET /v1/orgs/{org}/analytics/series?from=2026-11-01&to=2026-11-30&tz=America%2FLos_Angeles&bucket=day
+```

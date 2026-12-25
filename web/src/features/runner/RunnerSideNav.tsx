@@ -15,6 +15,8 @@ import {
   type RunnerRoot,
 } from './roots';
 
+import { useMe } from '../../api/hooks';
+import { canReadAnalytics } from '../analytics/api';
 import { runnerPageLabels, sectionsFor } from './navigation';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -207,9 +209,10 @@ export function RunnerPageLinks({
   page: string;
   project?: string;
 }) {
+  const costs = canReadAnalytics(useMe().data);
   return (
     <nav aria-label="Runner pages" className="mb-3 grid gap-2">
-      {sectionsFor(root.kind).map(([section, ids]) => (
+      {sectionsFor(root.kind, costs).map(([section, ids]) => (
         <div role="group" aria-label={section} key={section} className="grid gap-0.5">
           <SidebarSectionLabel>{section}</SidebarSectionLabel>
           {ids.map((id) => (

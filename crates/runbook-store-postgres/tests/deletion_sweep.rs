@@ -199,6 +199,7 @@ async fn deleted_run_leaves_only_its_tombstone() {
             AdmissionState::Admitted
         );
 
+        runbook_store_postgres::analytics::refresh(&f.config, None, 10).await?;
         let target = exe(1).to_string();
         let before = mentions(f, &target).await;
         let populated: BTreeSet<&str> = before.keys().map(String::as_str).collect();
@@ -249,6 +250,9 @@ async fn deleted_run_leaves_only_its_tombstone() {
             // The run's tombstone, plus the step-run tombstone that keeps its
             // log link answering 410 instead of 404 (F46, migration 0024).
             BTreeMap::from([
+                // Content-free organization facts outlive even manual deletion.
+                ("analytics_run".to_owned(), 1),
+                ("analytics_step".to_owned(), 1),
                 ("step_run_tombstone".to_string(), 1),
                 ("tombstone".to_string(), 1)
             ]),

@@ -63,6 +63,21 @@ Webhook delivery logs are purged after 90 days, and idempotency records
 after 24 hours. Memory keeps a bounded number of revisions per entry.
 </Aside>
 
+## Analytics history
+
+[Organization analytics](/operating/analytics/) keeps IDs, versions, start
+kinds, statuses, timestamps, durations, attempt counts, approval waits, model
+profiles, token counts and costs for the life of the organization. These
+facts survive manual deletion and all three retention windows. They contain
+no starter identity, title, inputs, outputs, fields, tags, logs, summaries
+or error text.
+
+Live retention waits until the latest revision has been processed. After
+an initial failure and five failed retries the server logs the run ID and
+allows retention to proceed. It still retries daily while the run is live.
+Manual deletion attempts a final refresh. If that refresh fails, deletion
+still proceeds and the run's analytics may be incomplete.
+
 ## Runner step detail
 
 Runner transcripts, tool calls and usage detail follow the separate

@@ -341,6 +341,417 @@
         ],
         "type": "object"
       },
+      "AnalyticsBreakdown": {
+        "properties": {
+          "by": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsItem"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "by",
+          "truncated",
+          "items"
+        ],
+        "type": "object"
+      },
+      "AnalyticsItem": {
+        "properties": {
+          "approval_wait_p50_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempts": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cached_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cancelled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "compute_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_per_run_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "duration_p50_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "duration_p95_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "model_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runbook_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runbook_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "share": {
+            "format": "double",
+            "type": "number"
+          },
+          "step_failures": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "step_runs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "succeeded": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "success_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total_usd": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "runs",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "model_usd",
+          "compute_usd",
+          "total_usd",
+          "share",
+          "input_tokens",
+          "output_tokens",
+          "cached_tokens"
+        ],
+        "type": "object"
+      },
+      "AnalyticsPeriod": {
+        "properties": {
+          "approval_wait_p50_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cached_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cancelled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "compute_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_per_run_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "duration_p50_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "duration_p95_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "finished": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "success_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "untied_usd": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "runs",
+          "finished",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "model_usd",
+          "compute_usd",
+          "total_usd",
+          "input_tokens",
+          "output_tokens",
+          "cached_tokens",
+          "untied_usd"
+        ],
+        "type": "object"
+      },
+      "AnalyticsPoint": {
+        "properties": {
+          "cancelled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "compute_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "date": {
+            "type": "string"
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "runs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_usd": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "date",
+          "runs",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "model_usd",
+          "compute_usd",
+          "total_usd"
+        ],
+        "type": "object"
+      },
+      "AnalyticsSeries": {
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsPoint"
+            },
+            "type": "array"
+          },
+          "split": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "points"
+        ],
+        "type": "object"
+      },
+      "AnalyticsSummary": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/AnalyticsPeriod"
+          },
+          "data_since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/AnalyticsPeriod"
+          },
+          "to": {
+            "type": "string"
+          },
+          "tz": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "tz",
+          "current",
+          "previous"
+        ],
+        "type": "object"
+      },
       "AnthropicVaultEntry": {
         "description": "One Anthropic vault in an agent's project: its name and the key of each\ncredential it holds (an MCP server URL or an environment variable's\n`secret_name`). Two vaults a runbook selects can't share a key. Not\nsecret.",
         "properties": {
@@ -17856,6 +18267,795 @@
         ],
         "summary": "Public pilot directory operation",
         "x-implementation": "implemented"
+      }
+    },
+    "/v1/orgs/{org}/analytics/breakdown": {
+      "get": {
+        "description": "Organization analytics breakdown for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values.",
+        "operationId": "get_v1_orgs_org_analytics_breakdown",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runbook",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runner_group",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "waiting",
+                  "paused",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_kind",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "person",
+                  "agent",
+                  "token",
+                  "schedule",
+                  "webhook",
+                  "call",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "by",
+            "required": true,
+            "schema": {
+              "enum": [
+                "project",
+                "runbook",
+                "runner_group",
+                "agent",
+                "model",
+                "step",
+                "start_kind",
+                "status"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "total_usd",
+              "enum": [
+                "runs",
+                "succeeded",
+                "failed",
+                "cancelled",
+                "success_rate",
+                "duration_p50_ms",
+                "duration_p95_ms",
+                "model_usd",
+                "compute_usd",
+                "total_usd",
+                "cost_per_run_usd",
+                "share",
+                "input_tokens",
+                "output_tokens",
+                "cached_tokens",
+                "step_runs",
+                "step_failures",
+                "attempts",
+                "approval_wait_p50_ms"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsBreakdown"
+                }
+              }
+            },
+            "description": "Organization analytics"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid analytics parameters",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Analytics unavailable",
+            "x-error-codes": [
+              "storage.unavailable",
+              "analytics.query_timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/analytics/series": {
+      "get": {
+        "description": "Organization analytics series for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values.",
+        "operationId": "get_v1_orgs_org_analytics_series",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runbook",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runner_group",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "waiting",
+                  "paused",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_kind",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "person",
+                  "agent",
+                  "token",
+                  "schedule",
+                  "webhook",
+                  "call",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": true,
+            "schema": {
+              "enum": [
+                "day",
+                "month"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "split",
+            "required": false,
+            "schema": {
+              "enum": [
+                "project",
+                "runbook",
+                "runner_group",
+                "agent",
+                "model"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsSeries"
+                }
+              }
+            },
+            "description": "Organization analytics"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid analytics parameters",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Analytics unavailable",
+            "x-error-codes": [
+              "storage.unavailable",
+              "analytics.query_timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/analytics/summary": {
+      "get": {
+        "description": "Organization analytics summary for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values.",
+        "operationId": "get_v1_orgs_org_analytics_summary",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runbook",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runner_group",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "waiting",
+                  "paused",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_kind",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "person",
+                  "agent",
+                  "token",
+                  "schedule",
+                  "webhook",
+                  "call",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsSummary"
+                }
+              }
+            },
+            "description": "Organization analytics"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid analytics parameters",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Analytics unavailable",
+            "x-error-codes": [
+              "storage.unavailable",
+              "analytics.query_timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
       }
     },
     "/v1/orgs/{org}/git-publish-policy": {

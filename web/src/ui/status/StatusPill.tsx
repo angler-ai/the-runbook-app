@@ -96,6 +96,10 @@ const statusConfigs: Record<AnyStatus, StatusConfig> = {
   },
 };
 
+export function statusLabel(status: AnyStatus) {
+  return statusConfigs[status].label;
+}
+
 export interface StatusPillProps {
   status: AnyStatus;
   label?: string;

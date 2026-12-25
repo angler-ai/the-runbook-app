@@ -12,6 +12,7 @@ fn route_contract_has_no_private_api() {
         .chain(runbook_model::TOKEN_ROUTES)
         .chain(runbook_model::ME_ROUTES)
         .chain(runbook_model::MFA_ROUTES)
+        .chain(&runbook_model::analytics_api::ROUTES)
         .chain(runbook_model::STEP_LOG_ROUTES)
         .chain(runbook_model::MEMORY_ROUTES)
         .chain(runbook_model::EVIDENCE_ROUTES)

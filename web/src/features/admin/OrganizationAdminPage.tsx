@@ -1,8 +1,10 @@
 import { GitPublishPolicy } from '../git/GitPublishPolicy';
 import { useRunnerStatus } from '../runner/api';
 import { SetupCard } from '../runner/presentation';
-import { useMemo, useState } from 'react';
-import { useSearch } from '@tanstack/react-router';
+import { useEffect, useRef, useMemo, useState } from 'react';
+import { AnalyticsTab } from '../analytics/AnalyticsTab';
+import { canReadAnalytics } from '../analytics/api';
+import type { AnalyticsSearch } from '../analytics/filters';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Button } from '../../ui/primitives/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/primitives/tabs';
@@ -37,6 +39,7 @@ import { CreateTeamDialog } from './CreateTeamDialog';
 import { CreateServiceTokenDialog } from './CreateServiceTokenDialog';
 import { CreateGitSyncTokenDialog } from './CreateGitSyncTokenDialog';
 import {
+  ChartColumn,
   FolderKanban,
   Key,
   Lock,
@@ -58,25 +61,38 @@ import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { toast } from 'sonner';
 import { ApiError } from '../../api/client';
 
-export function OrganizationAdminPage() {
+type SettingsSearch = AnalyticsSearch & { tab?: string };
+export function OrganizationAdminPage({
+  search,
+  onChange,
+}: {
+  search?: SettingsSearch;
+  onChange?: (next: SettingsSearch) => void;
+}) {
   const me = useMe();
   const { org } = useOrgContext();
   const { nameOf } = useDirectoryNames();
 
-  let initialTab = 'members';
-  try {
-    const search = useSearch({ strict: false }) as { tab?: string };
-    if (
-      search?.tab &&
-      ['members', 'projects', 'runners', 'teams', 'tokens', 'security'].includes(search.tab)
-    ) {
-      initialTab = search.tab;
-    }
-  } catch {
-    // Router context fallback
-  }
-
-  const [tab, setTab] = useState(initialTab);
+  const [localTab, setLocalTab] = useState('members');
+  const analytics = canReadAnalytics(me.data);
+  const selected = search?.tab ?? localTab;
+  const tab = [
+    'members',
+    'projects',
+    'runners',
+    'teams',
+    'tokens',
+    'security',
+    ...(analytics ? ['analytics'] : []),
+  ].includes(selected)
+    ? selected
+    : 'members';
+  const analyticsTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (tab === 'analytics')
+      analyticsTrigger.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [tab, me.isLoading]);
+  const setTab = (tab: string) => (onChange ? onChange({ tab }) : setLocalTab(tab));
   const [inviteOpen, setInviteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [createTokenOpen, setCreateTokenOpen] = useState(false);
@@ -208,6 +224,12 @@ export function OrganizationAdminPage() {
               <span>Runners</span>
             </TabsTrigger>
           ) : null}
+          {analytics && (
+            <TabsTrigger ref={analyticsTrigger} value="analytics" className="gap-2">
+              <ChartColumn className="size-4" />
+              Analytics
+            </TabsTrigger>
+          )}
           <TabsTrigger value="teams" className="gap-2">
             <Shield className="size-4" />
             <span>Teams</span>
@@ -229,6 +251,16 @@ export function OrganizationAdminPage() {
             </TabsTrigger>
           ) : null}
         </TabsList>
+
+        {analytics && me.data && (
+          <TabsContent value="analytics" className="pt-0">
+            <AnalyticsTab
+              org={me.data.org.id}
+              search={search ?? {}}
+              onChange={(next) => onChange?.({ ...next, tab: 'analytics' })}
+            />
+          </TabsContent>
+        )}
 
         {/* Members & Invitations Tab */}
         <TabsContent value="members" className="grid gap-8">
@@ -691,9 +723,7 @@ export function OrganizationAdminPage() {
                             : 'Never'}
                         </td>
                         <td className="px-4 py-3 text-fg-muted">
-                          {token.expires_at_ms
-                            ? formatRelativeTime(token.expires_at_ms)
-                            : 'Never'}
+                          {token.expires_at_ms ? formatRelativeTime(token.expires_at_ms) : 'Never'}
                         </td>
                         <td className="px-4 py-3 text-right">
                           <Button

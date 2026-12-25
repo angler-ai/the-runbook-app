@@ -1,0 +1,202 @@
+//! Organization analytics wire contract.
+use crate::PublicRoute;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+pub const ROUTES: [PublicRoute; 3] = [
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/analytics/summary",
+        request: None,
+        response: Some("AnalyticsSummary"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/analytics/series",
+        request: None,
+        response: Some("AnalyticsSeries"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/analytics/breakdown",
+        request: None,
+        response: Some("AnalyticsBreakdown"),
+        status: 200,
+    },
+];
+pub const FILTERS: [&str; 7] = [
+    "project",
+    "runbook",
+    "runner_group",
+    "agent",
+    "model",
+    "status",
+    "start_kind",
+];
+pub const DIMENSIONS: [&str; 8] = [
+    "project",
+    "runbook",
+    "runner_group",
+    "agent",
+    "model",
+    "step",
+    "start_kind",
+    "status",
+];
+pub const SORTS: [&str; 19] = [
+    "runs",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "success_rate",
+    "duration_p50_ms",
+    "duration_p95_ms",
+    "model_usd",
+    "compute_usd",
+    "total_usd",
+    "cost_per_run_usd",
+    "share",
+    "input_tokens",
+    "output_tokens",
+    "cached_tokens",
+    "step_runs",
+    "step_failures",
+    "attempts",
+    "approval_wait_p50_ms",
+];
+pub const START_KINDS: [&str; 7] = [
+    "person", "agent", "token", "schedule", "webhook", "call", "other",
+];
+pub const STATUSES: [&str; 7] = [
+    "queued",
+    "running",
+    "waiting",
+    "paused",
+    "succeeded",
+    "failed",
+    "cancelled",
+];
+#[derive(Clone)]
+pub struct AnalyticsQuery {
+    pub from: String,
+    pub to: String,
+    pub tz: String,
+    /// In FILTERS order. Empty lists do not restrict results.
+    pub filters: [Vec<String>; 7],
+    pub bucket: Option<String>,
+    pub split: Option<String>,
+    pub by: Option<String>,
+    pub sort: String,
+    pub asc: bool,
+    pub limit: usize,
+}
+impl Default for AnalyticsQuery {
+    fn default() -> Self {
+        Self {
+            from: String::new(),
+            to: String::new(),
+            tz: "UTC".into(),
+            filters: Default::default(),
+            bucket: None,
+            split: None,
+            by: None,
+            sort: "total_usd".into(),
+            asc: false,
+            limit: 100,
+        }
+    }
+}
+impl AnalyticsQuery {
+    pub fn valid_dates(&self) -> bool {
+        let parse = |v: &str| {
+            v.parse::<chrono::NaiveDate>()
+                .ok()
+                .filter(|d| v.len() == 10 && !v.starts_with("0000") && d.to_string() == v)
+        };
+        matches!((parse(&self.from),parse(&self.to)),(Some(a),Some(b)) if (0..731).contains(&(b-a).num_days()))
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsSummary {
+    pub from: String,
+    pub to: String,
+    pub tz: String,
+    pub current: AnalyticsPeriod,
+    pub previous: AnalyticsPeriod,
+    pub data_since: Option<String>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsPeriod {
+    pub runs: u64,
+    pub finished: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub success_rate: Option<f64>,
+    pub duration_p50_ms: Option<f64>,
+    pub duration_p95_ms: Option<f64>,
+    pub model_usd: f64,
+    pub compute_usd: f64,
+    pub total_usd: f64,
+    pub cost_per_run_usd: Option<f64>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub untied_usd: f64,
+    pub approval_wait_p50_ms: Option<f64>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsSeries {
+    pub bucket: String,
+    pub split: Option<String>,
+    pub points: Vec<AnalyticsPoint>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsPoint {
+    pub date: String,
+    pub key: Option<String>,
+    pub label: Option<String>,
+    pub runs: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub model_usd: f64,
+    pub compute_usd: f64,
+    pub total_usd: f64,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsBreakdown {
+    pub by: String,
+    pub truncated: bool,
+    pub items: Vec<AnalyticsItem>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsItem {
+    pub key: String,
+    pub label: String,
+    pub runbook_id: Option<String>,
+    pub runbook_label: Option<String>,
+    pub project_id: Option<String>,
+    pub project_label: Option<String>,
+    pub runs: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub success_rate: Option<f64>,
+    pub duration_p50_ms: Option<f64>,
+    pub duration_p95_ms: Option<f64>,
+    pub model_usd: f64,
+    pub compute_usd: f64,
+    pub total_usd: f64,
+    pub cost_per_run_usd: Option<f64>,
+    pub share: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub step_runs: Option<u64>,
+    pub step_failures: Option<u64>,
+    pub attempts: Option<u64>,
+    pub approval_wait_p50_ms: Option<f64>,
+}
