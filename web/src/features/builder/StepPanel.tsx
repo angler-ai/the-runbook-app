@@ -10,7 +10,7 @@ import { parseDocument } from 'yaml';
 import { useVersionSource } from '../runbooks/hooks';
 import { KindIcon, kindWord } from '../../ui/graph/RunbookNodeComponent';
 import { TemplateText } from '../../ui/graph/TemplateText';
-import { Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import type { OutlineNode } from '../../ui/types';
 import { useBuilder, type BuilderApi } from './context';
 import {
@@ -1593,9 +1593,9 @@ export function DeclarationsEditor({
                     onRename={(next) => api.edit(() => renameKey(api.source, mapPath, name, next))}
                   />
                   <select
+                    className={nativeSelectClasses}
                     aria-label={`${title}: type of ${name}`}
                     value={type}
-                    className="h-8 rounded-md border border-border-input bg-surface px-2 text-sm text-fg focus-visible:outline-2 focus-visible:outline-accent"
                     onChange={(e) => {
                       const type = e.target.value;
                       api.edit(() => {

@@ -157,7 +157,7 @@ export function InviteMemberDialog({ open, onOpenChange }: InviteMemberDialogPro
                     return (
                       <div
                         key={g.project}
-                        className="flex items-center justify-between rounded border border-border bg-surface-raised px-2.5 py-1 text-xs"
+                        className="flex items-center justify-between rounded border border-border bg-surface px-2.5 py-1 text-xs"
                       >
                         <span className="font-medium text-fg">{proj?.title ?? g.project}</span>
                         <div className="flex items-center gap-2">
@@ -213,7 +213,7 @@ export function InviteMemberDialog({ open, onOpenChange }: InviteMemberDialogPro
                 <Button
                   type="button"
                   variant="secondary"
-                  size="sm"
+
                   onClick={handleAddGrant}
                   disabled={!selectedProject}
                   aria-label="Add project grant"

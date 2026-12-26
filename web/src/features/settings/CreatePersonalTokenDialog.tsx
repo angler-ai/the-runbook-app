@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../ui/primitives/dialog';
-import { Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
 import { useOrgContext } from '../context/OrgContext';
 import { friendlySettingsError, useCreatePersonalToken, type TokenSecretView } from './hooks';
@@ -246,12 +246,12 @@ export function CreatePersonalTokenDialog({
             <div className="grid gap-1.5">
               <Label htmlFor="token-expiry">Expiration</Label>
               <select
+                className={nativeSelectClasses}
                 id="token-expiry"
                 value={expiryValue}
                 onChange={(e) => setExpiry(e.target.value)}
                 disabled={createMutation.isPending}
                 aria-describedby={choices.limitMs !== null ? 'token-expiry-limit' : undefined}
-                className="flex h-9 w-full rounded-md border border-border bg-surface px-3 py-1 text-sm text-fg"
               >
                 {choices.options.map((opt) => (
                   <option key={opt.value} value={opt.value}>

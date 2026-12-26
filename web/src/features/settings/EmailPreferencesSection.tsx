@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 // NOTIFY1: how much notification email the signed-in person wants.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -47,11 +48,8 @@ export function EmailPreferencesSection() {
   });
 
   return (
-    <section aria-labelledby="email-preferences-heading" className="grid gap-3">
-      <div>
-        <h2 id="email-preferences-heading" className="text-lg font-semibold">
-          Notification email
-        </h2>
+    <FramedCard title="Notification email" bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere">
+      <div className="grid gap-1">
         <p className="text-sm text-fg-muted">
           When run activity needs you, we can say so by email as well as in My tasks.
         </p>
@@ -81,6 +79,6 @@ export function EmailPreferencesSection() {
           </label>
         ))}
       </fieldset>
-    </section>
+    </FramedCard>
   );
 }

@@ -177,7 +177,9 @@ it('requires a vault receipt before sealing to the ID from a create reply', asyn
   request.mockResolvedValueOnce(row);
   fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
   fireEvent.change(screen.getByLabelText('Credential type'), { target: { value: 'mcp-bearer' } });
-  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New credential' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'New credential' },
+  });
   fireEvent.change(screen.getByLabelText('MCP server URL'), {
     target: { value: 'https://mcp.example' },
   });

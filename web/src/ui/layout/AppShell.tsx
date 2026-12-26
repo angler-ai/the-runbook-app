@@ -1,16 +1,11 @@
-// UI-1: the app frame in Shelf's layout: a 232px tinted sidebar (brand,
-// project, nav, account at the foot), a quiet 56px header with breadcrumbs
-// and search, and the page on a white canvas. Below `lg` the sidebar is a
-// drawer; from `lg` up it can be collapsed (remembered in this browser) to a
-// narrow rail of icons.
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Menu, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
 import { cn } from '../primitives/cn';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../primitives/sheet';
 
 export interface AppShellProps {
-  /** Sidebar content: brand, project switcher, navigation, account. */
-  sidebar: ReactNode;
+  /** A render function places the single search trigger below the project on desktop. */
+  sidebar: ReactNode | ((search: ReactNode) => ReactNode);
   /** From `lg` up, what a collapsed sidebar leaves: a narrow rail of icons. */
   rail?: ReactNode;
   /** Breadcrumb slot in the header. */
@@ -38,7 +33,17 @@ function readCollapsed(): boolean {
   }
 }
 
-/** Shelf's search trigger: quiet, with the shortcut in a mono key cap. */
+// Keep one mounted palette (and one hotkey listener) across both layouts.
+const drawerQuery = '(width < 64rem)';
+function subscribeDrawer(change: () => void) {
+  const query = window.matchMedia(drawerQuery);
+  query.addEventListener('change', change);
+  return () => query.removeEventListener('change', change);
+}
+function usesDrawer() {
+  return window.matchMedia(drawerQuery).matches;
+}
+
 export function SearchTrigger({
   onClick,
   className,
@@ -52,16 +57,14 @@ export function SearchTrigger({
       onClick={onClick}
       data-slot="command-palette-trigger"
       className={cn(
-        'inline-flex h-8 items-center gap-2 rounded-md border border-border bg-surface px-2.5 text-xs text-fg-muted transition-colors duration-[120ms] select-none hover:border-border-strong hover:text-fg md:w-56',
+        'inline-flex size-11 items-center justify-center gap-2 rounded-md text-base text-fg-muted transition-colors hover:bg-hover hover:text-fg sm:size-[34px] lg:w-full lg:border lg:border-edge lg:bg-surface lg:px-2.5 lg:shadow-card lg:hover:bg-hover',
         className,
       )}
       aria-label="Search ⌘K (open command palette)"
     >
-      <Search className="size-3.5 shrink-0" aria-hidden="true" />
-      <span className="hidden md:inline">Search</span>
-      <kbd className="ml-auto hidden rounded border border-border px-1.5 py-0.5 font-mono text-2xs leading-none text-fg-muted sm:inline">
-        ⌘K
-      </kbd>
+      <Search className="size-4 shrink-0" aria-hidden="true" />
+      <span className="hidden lg:inline">Search</span>
+      <kbd className="ml-auto hidden font-sans text-xs lg:inline">⌘K</kbd>
     </button>
   );
 }
@@ -80,6 +83,12 @@ export function AppShell({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const sidebarId = useId();
+  const drawer = useSyncExternalStore(subscribeDrawer, usesDrawer);
+  const showRail = Boolean(rail && collapsed);
+  const search = searchTrigger ?? <SearchTrigger onClick={onSearchClick} />;
+  const inSidebar = typeof sidebar === 'function' && !drawer && !showRail;
+  const renderSidebar = (trigger: ReactNode) =>
+    typeof sidebar === 'function' ? sidebar(trigger) : sidebar;
 
   useEffect(() => {
     try {
@@ -94,19 +103,19 @@ export function AppShell({
       data-slot="app-shell"
       className={cn('flex min-h-dvh min-w-0 bg-canvas text-fg', className)}
     >
-      {/* Desktop sidebar (232px, Shelf) */}
+      {/* Desktop sidebar */}
       <aside
         id={sidebarId}
         data-slot="app-shell-sidebar"
         className={cn(
           'sticky top-0 z-20 self-start hidden h-dvh w-(--rb-sidebar-width) shrink-0 flex-col overflow-y-auto border-r border-border bg-sidebar',
-          rail && collapsed ? 'lg:hidden' : 'lg:flex',
+          showRail ? 'lg:hidden' : 'lg:flex',
         )}
       >
-        {sidebar}
+        {!showRail && renderSidebar(inSidebar ? search : null)}
       </aside>
       {/* Collapsed, from lg up: the rail keeps the navigation one click away. */}
-      {rail && collapsed ? (
+      {showRail ? (
         <aside
           data-slot="app-shell-rail"
           aria-label="Navigation"
@@ -120,7 +129,7 @@ export function AppShell({
       <Sheet open={mobileDrawerOpen} onOpenChange={setMobileDrawerOpen}>
         <SheetContent
           side="left"
-          className="w-[264px] max-w-[85%] gap-0 bg-sidebar p-0 lg:hidden"
+          className="w-[264px] max-w-[85%] gap-0 bg-sidebar p-0 lg:hidden max-sm:[&>button:last-child]:top-1.5"
           // Following a link navigates (client-side, so nothing reloads): the
           // drawer must not stay open over the new page (U20).
           onClick={(event) => {
@@ -132,7 +141,7 @@ export function AppShell({
           <SheetHeader className="sr-only">
             <SheetTitle>Navigation Menu</SheetTitle>
           </SheetHeader>
-          <div className="flex h-full flex-col overflow-y-auto">{sidebar}</div>
+          <div className="flex h-full flex-col overflow-y-auto">{renderSidebar(null)}</div>
         </SheetContent>
       </Sheet>
 
@@ -140,7 +149,7 @@ export function AppShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <header
           data-slot="app-shell-topbar"
-          className="sticky top-0 z-10 flex h-(--rb-header-height) items-center justify-between gap-3 border-b border-border bg-canvas px-4 lg:px-6"
+          className="sticky top-0 z-10 flex h-(--rb-header-height) items-center justify-between gap-2 border-b border-border bg-canvas px-4 lg:px-7"
         >
           <div className="flex min-w-0 items-center gap-2">
             <button
@@ -168,13 +177,13 @@ export function AppShell({
                 )}
               </button>
             )}
-            <div data-slot="app-shell-breadcrumbs" className="min-w-0 truncate text-xs">
+            <div data-slot="app-shell-breadcrumbs" className="min-w-0 truncate text-base">
               {breadcrumbs}
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {searchTrigger ?? <SearchTrigger onClick={onSearchClick} />}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+            {!inSidebar && search}
             {topBarActions}
           </div>
         </header>
@@ -182,7 +191,7 @@ export function AppShell({
         <main
           data-slot="app-shell-content"
           className={cn(
-            'min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-7',
+            'min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-7 lg:py-[26px]',
             bottomAction && 'pb-24 sm:pb-6',
           )}
         >

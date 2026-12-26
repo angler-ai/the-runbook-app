@@ -19,11 +19,7 @@ import {
   SelectValue,
 } from '../../ui/primitives/select';
 import { useOrgContext } from '../context/OrgContext';
-import {
-  friendlyAdminError,
-  useCreateGitSyncToken,
-  type TokenSecretView,
-} from './hooks';
+import { friendlyAdminError, useCreateGitSyncToken, type TokenSecretView } from './hooks';
 import { Check, Copy } from 'lucide-react';
 
 export interface CreateGitSyncTokenDialogProps {
@@ -128,12 +124,12 @@ export function CreateGitSyncTokenDialog({ open, onOpenChange }: CreateGitSyncTo
                   id="git-sync-token-secret"
                   readOnly
                   value={createdSecret.secret}
-                  className="font-mono text-xs select-all bg-surface-raised"
+                  className="font-mono text-xs select-all bg-surface"
                 />
                 <Button
                   type="button"
                   variant="secondary"
-                  size="sm"
+
                   onClick={() => void handleCopy()}
                   aria-label="Copy token secret"
                 >

@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Button } from '../../ui/primitives/button';
-import { Input, fieldClasses } from '../../ui/primitives/input';
+import { Input, nativeSelectClasses } from '../../ui/primitives/input';
 import {
   Dialog,
   DialogContent,
@@ -18,11 +18,12 @@ import {
   DialogTitle,
 } from '../../ui/primitives/dialog';
 import { runnerError } from './api';
-import { Field, panel } from './presentation';
+import { FramedCard } from '../../ui/layout';
+import { Field } from './presentation';
 import type { EgressRule, Limits, Project, Share } from './resources';
 
 // The same heights as Input, so a select and an input line up in one row.
-export const selectClasses = fieldClasses + ' h-11 sm:h-9';
+export const selectClasses = nativeSelectClasses;
 export const textLink = 'font-medium text-accent underline-offset-4 hover:underline';
 
 export function Problem({ children }: { children?: ReactNode }) {
@@ -267,20 +268,44 @@ export function FormSection({
   description,
   children,
   id,
+  headingLevel,
+  nested = false,
+  flush = false,
 }: {
   title: string;
   description?: string;
   children: ReactNode;
   id?: string;
+  headingLevel?: 2 | 3;
+  nested?: boolean;
+  flush?: boolean;
 }) {
+  const hint = description && (
+    <p className={flush ? 'px-4 pt-4 text-sm text-fg-muted' : 'text-sm text-fg-muted'}>
+      {description}
+    </p>
+  );
+  if (nested)
+    return (
+      <section
+        id={id}
+        className="grid min-w-0 scroll-mt-[calc(var(--rb-header-height)+1rem)] gap-2"
+      >
+        <h3 className="font-medium">{title}</h3>
+        {hint}
+        {children}
+      </section>
+    );
   return (
-    <section id={id} className={panel + ' grid min-w-0 gap-4 sm:p-5'}>
-      <div>
-        <h2 className="font-semibold">{title}</h2>
-        {description && <p className="mt-1 text-sm text-fg-muted">{description}</p>}
-      </div>
+    <FramedCard
+      id={id}
+      title={title}
+      headingLevel={headingLevel}
+      bodyClassName={flush ? 'grid gap-4' : 'grid gap-4 p-4'}
+    >
+      {hint}
       {children}
-    </section>
+    </FramedCard>
   );
 }
 
@@ -415,11 +440,13 @@ export const budgetFields = [
 ] as const;
 
 export function BudgetFields({
+  children,
   initial,
   prefix = '',
   keys = budgetFields.map(([key]) => key),
 }: {
   initial?: Limits;
+  children?: ReactNode;
   prefix?: string;
   keys?: (keyof Limits)[];
 }) {
@@ -437,6 +464,7 @@ export function BudgetFields({
             />
           </Field>
         ))}
+      {children}
     </div>
   );
 }
@@ -490,15 +518,21 @@ export function EgressFields({
     <div className="grid gap-2">
       {rows.map((rule, index) => (
         <div key={rule.key} className="grid grid-cols-[minmax(0,1fr)_6rem_auto] items-end gap-2">
-          <Field label={index === 0 ? 'Host' : 'Host ' + (index + 1)}>
+          <label className="grid min-w-0 gap-1 text-sm font-medium">
+            <span className={index ? 'sr-only' : undefined}>
+              {index === 0 ? 'Host' : 'Host ' + (index + 1)}
+            </span>
             <Input name={name + ':host'} defaultValue={rule.host} placeholder="api.example.com" />
-          </Field>
-          <Field label="Access">
+          </label>
+          <label className="grid min-w-0 gap-1 text-sm font-medium">
+            <span className={index ? 'sr-only' : undefined}>
+              {index === 0 ? 'Access' : 'Access ' + (index + 1)}
+            </span>
             <select name={name + ':label'} className={selectClasses} defaultValue={rule.label}>
               <option value="read">Read</option>
               <option value="write">Write</option>
             </select>
-          </Field>
+          </label>
           <Button
             type="button"
             variant="secondary"
@@ -513,7 +547,6 @@ export function EgressFields({
       <Button
         type="button"
         variant="secondary"
-        size="sm"
         className="w-fit"
         onClick={() =>
           setRows([...rows, { key: id + crypto.randomUUID(), host: '', label: 'read' }])

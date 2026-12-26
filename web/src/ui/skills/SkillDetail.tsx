@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import type { ReactNode } from 'react';
 import type { components } from '../../api/schema';
 import { cn } from '../primitives/cn';
@@ -65,7 +66,7 @@ export function SkillDetail({
               <div className="flex min-w-0 flex-wrap items-center gap-2 mt-0.5">
                 <span
                   data-slot="provenance-tag"
-                  className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-raised border border-border text-fg-muted"
+                  className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface border border-border text-fg-muted"
                 >
                   <GitBranch className="size-2.5 shrink-0" aria-hidden="true" />
                   <span>{provenance}</span>
@@ -88,35 +89,29 @@ export function SkillDetail({
       </div>
 
       {/* SKILL.md View - Renders as PLAIN TEXT in a <pre> per Plan A10 rules */}
-      <section aria-labelledby="skill-instructions-heading" className="flex flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <FileCode className="size-3.5 text-accent" aria-hidden="true" />
-          <h4 id="skill-instructions-heading" className="text-xs font-semibold text-fg">
-            SKILL.md Instructions
-          </h4>
-        </div>
-
+      <FramedCard
+        title={<>SKILL.md Instructions</>}
+        headingLevel={3}
+        icon={<FileCode />}
+        bodyClassName="p-4"
+      >
         <pre
           data-slot="skill-markdown"
-          className="p-4 rounded-lg bg-surface border border-border text-xs font-mono text-fg whitespace-pre-wrap break-words overflow-x-auto selection:bg-accent/20 max-h-[360px]"
+          className="text-xs font-mono text-fg whitespace-pre-wrap break-words overflow-x-auto selection:bg-accent/20 max-h-[360px]"
         >
           {skillMarkdown || 'No SKILL.md provided.'}
         </pre>
-      </section>
+      </FramedCard>
 
       {/* File List */}
-      <section aria-labelledby="skill-files-heading" className="flex flex-col gap-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileCode className="size-3.5 text-fg-muted" aria-hidden="true" />
-            <h4 id="skill-files-heading" className="text-xs font-semibold text-fg">
-              Files ({skill.files.length})
-            </h4>
-          </div>
-        </div>
-
+      <FramedCard
+        title={<>Files ({skill.files.length})</>}
+        headingLevel={3}
+        icon={<FileCode />}
+        bodyClassName="p-4"
+      >
         {skill.files.length === 0 ? (
-          <p className="text-2xs text-fg-muted py-2">No files in this skill package.</p>
+          <p className="text-2xs text-fg-muted">No files in this skill package.</p>
         ) : (
           <div role="list" aria-label="Skill files" className="flex flex-col gap-1.5">
             {skill.files.map((file) => (
@@ -126,8 +121,8 @@ export function SkillDetail({
                     type="button"
                     onClick={() => onOpenFile(file.path)}
                     className={cn(
-                      'w-full flex items-center justify-between p-2.5 rounded-lg border border-border bg-surface text-xs text-left transition-colors',
-                      'hover:bg-surface-raised hover:border-fg-muted/30 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent',
+                      'w-full flex items-center justify-between gap-2 text-xs wrap-anywhere text-left transition-colors',
+                      'hover:bg-surface hover:border-fg-muted/30 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent',
                     )}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -145,7 +140,7 @@ export function SkillDetail({
                     </div>
                   </button>
                 ) : (
-                  <div className="flex items-center justify-between p-2.5 rounded-lg border border-border bg-surface text-xs">
+                  <div className="flex items-center justify-between gap-2 text-xs wrap-anywhere">
                     <div className="flex items-center gap-2 min-w-0">
                       <FileCode className="size-4 text-fg-muted shrink-0" aria-hidden="true" />
                       <span className="font-mono text-xs text-fg truncate">{file.path}</span>
@@ -165,17 +160,15 @@ export function SkillDetail({
             ))}
           </div>
         )}
-      </section>
+      </FramedCard>
 
       {/* Version History */}
-      <section aria-labelledby="skill-history-heading" className="flex flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <History className="size-3.5 text-fg-muted" aria-hidden="true" />
-          <h4 id="skill-history-heading" className="text-xs font-semibold text-fg">
-            Version History
-          </h4>
-        </div>
-
+      <FramedCard
+        title={<>Version History</>}
+        headingLevel={3}
+        icon={<History />}
+        bodyClassName="p-4"
+      >
         <div role="list" aria-label="Version history" className="flex flex-col gap-1.5">
           {history && history.length > 0 ? (
             history.map((h) => (
@@ -183,7 +176,7 @@ export function SkillDetail({
                 key={h.hash}
                 role="listitem"
                 data-slot="skill-history-item"
-                className="flex items-center justify-between p-2.5 rounded-lg border border-border bg-surface text-xs"
+                className="flex items-center justify-between gap-2 text-xs wrap-anywhere"
               >
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-fg">{h.version}</span>
@@ -196,7 +189,7 @@ export function SkillDetail({
             <div
               role="listitem"
               data-slot="skill-history-item"
-              className="flex items-center justify-between p-2.5 rounded-lg border border-border bg-surface text-xs"
+              className="flex items-center justify-between gap-2 text-xs wrap-anywhere"
             >
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-fg">{provenance}</span>
@@ -206,19 +199,17 @@ export function SkillDetail({
             </div>
           )}
         </div>
-      </section>
+      </FramedCard>
 
       {/* Used by */}
-      <section aria-labelledby="skill-usages-heading" className="flex flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <BookOpen className="size-3.5 text-fg-muted" aria-hidden="true" />
-          <h4 id="skill-usages-heading" className="text-xs font-semibold text-fg">
-            Used by ({skill.usages.length})
-          </h4>
-        </div>
-
+      <FramedCard
+        title={<>Used by ({skill.usages.length})</>}
+        headingLevel={3}
+        icon={<BookOpen />}
+        bodyClassName="p-4"
+      >
         {skill.usages.length === 0 ? (
-          <p className="text-2xs text-fg-muted py-2">Not used by any runbooks.</p>
+          <p className="text-2xs text-fg-muted">Not used by any runbooks.</p>
         ) : (
           <div role="list" aria-label="Used by runbooks" className="flex flex-col gap-2">
             {skill.usages.map((usage) => {
@@ -228,7 +219,7 @@ export function SkillDetail({
                   key={`${usage.runbook_id}-${usage.version_id}`}
                   role="listitem"
                   data-slot="skill-usage-item"
-                  className="flex flex-col gap-1.5 p-3 rounded-lg border border-border bg-surface text-xs"
+                  className="flex flex-col gap-1.5 text-xs"
                 >
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -260,7 +251,7 @@ export function SkillDetail({
                     {usage.step_ids.map((stepId) => (
                       <span
                         key={stepId}
-                        className="px-1.5 py-0.5 rounded bg-surface-raised border border-border font-mono text-2xs text-fg"
+                        className="px-1.5 py-0.5 rounded bg-surface border border-border font-mono text-2xs text-fg"
                       >
                         {stepId}
                       </span>
@@ -271,7 +262,7 @@ export function SkillDetail({
             })}
           </div>
         )}
-      </section>
+      </FramedCard>
     </div>
   );
 }

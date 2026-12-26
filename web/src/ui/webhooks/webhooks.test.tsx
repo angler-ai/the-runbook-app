@@ -87,9 +87,9 @@ describe('DeliveryTable', () => {
 
     // Statuses
     const table = within(screen.getByRole('table', { name: 'Webhook deliveries' }));
-    expect(table.getByText('delivered')).toBeInTheDocument();
-    expect(table.getByText('retrying')).toBeInTheDocument();
-    expect(table.getByText('secret_unavailable')).toBeInTheDocument();
+    expect(table.getByText('Delivered').closest('[data-slot=status-pill]')).toBeInTheDocument();
+    expect(table.getByText('Retrying')).toBeInTheDocument();
+    expect(table.getByText('Secret unavailable')).toBeInTheDocument();
 
     // Attempts and response codes
     expect(screen.getByText('200')).toBeInTheDocument();

@@ -50,7 +50,7 @@ export function OrgRunnersTab({
   /** The runner status is being fetched again (after a save, or its interval). */
   refreshing: boolean;
 }) {
-  const { org, projects } = useOrgContext();
+  const { org, projects, archivedProjects, isLoading, retryProjects } = useOrgContext();
   const providers = useRunnerQuery<Items<{ type: string }>>(
     status,
     '/providers',
@@ -100,8 +100,15 @@ export function OrgRunnersTab({
             group={group}
             name={name}
             projects={projects}
-            disabled={!canEdit || save.isPending || refreshing}
-            onAll={(all) => apply(group.id, all ? { all: true } : { project_ids: group.projects })}
+            disabled={
+              !canEdit || save.isPending || refreshing || isLoading || Boolean(retryProjects)
+            }
+            onAll={(all) => {
+              // Either snapshot can be newer. Keep every project, including archived ones.
+              const ids = new Set(group.projects);
+              for (const project of [...projects, ...archivedProjects]) ids.add(project.id);
+              apply(group.id, all ? { all: true } : { project_ids: [...ids] });
+            }}
             onProject={(project, on) => {
               if (on) {
                 apply(group.id, { project_ids: [...group.projects, project.id] });
@@ -160,7 +167,7 @@ function RunnerAccess({
     <div
       role="group"
       aria-labelledby={`${id}-name`}
-      className="grid gap-3 rounded-lg border border-border bg-surface p-4"
+      className="grid gap-3 rounded-lg bg-surface p-4 shadow-card ring-1 ring-edge"
     >
       <h3 id={`${id}-name`} className="text-sm font-semibold text-fg">
         {name}
@@ -182,24 +189,26 @@ function RunnerAccess({
           </p>
         </div>
       </div>
-      <ul aria-label={`Projects that can use ${name}`} className="grid gap-2 sm:grid-cols-2">
-        {projects.map((project) => {
-          const on = group.all_projects || group.projects.includes(project.id);
-          return (
-            <li key={project.id} className="flex items-center gap-3">
-              <Checkbox
-                id={`${id}-${project.id}`}
-                checked={on}
-                disabled={disabled}
-                onCheckedChange={(checked) => onProject(project, checked === true)}
-              />
-              <label htmlFor={`${id}-${project.id}`} className="text-sm text-fg">
-                {project.title}
-              </label>
-            </li>
-          );
-        })}
-      </ul>
+      {!group.all_projects && (
+        <ul aria-label={`Projects that can use ${name}`} className="grid gap-2 sm:grid-cols-2">
+          {projects.map((project) => {
+            const on = group.projects.includes(project.id);
+            return (
+              <li key={project.id} className="flex items-center gap-3">
+                <Checkbox
+                  id={`${id}-${project.id}`}
+                  checked={on}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => onProject(project, checked === true)}
+                />
+                <label htmlFor={`${id}-${project.id}`} className="text-sm text-fg">
+                  {project.title}
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

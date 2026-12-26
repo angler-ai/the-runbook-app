@@ -1,3 +1,5 @@
+import { StatusPill } from '../../ui/status/StatusPill';
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { GitPublishPolicy } from '../git/GitPublishPolicy';
 import { useRunnerStatus } from '../runner/api';
 import { SetupCard } from '../runner/presentation';
@@ -208,8 +210,8 @@ export function OrganizationAdminPage({
     return (
       <div className="w-full">
         <PageHeader
-          title="Organization administration"
-          description={`Organization settings, access, and credentials for ${org?.title ?? 'the organization'}.`}
+          title="Organization settings"
+          description={`Manage access and credentials for ${org?.title ?? 'the organization'}.`}
         />
         <div className="mt-8 flex justify-center py-12 text-sm text-fg-muted">
           Loading organization details…
@@ -222,7 +224,7 @@ export function OrganizationAdminPage({
     return (
       <div className="w-full">
         <PageHeader
-          title="Organization administration"
+          title="Organization settings"
           description="Manage members, teams, and service tokens."
         />
         <div
@@ -244,8 +246,8 @@ export function OrganizationAdminPage({
   return (
     <div className="w-full">
       <PageHeader
-        title="Organization administration"
-        description={`Organization settings, access, and credentials for ${org?.title ?? 'the organization'}.`}
+        title="Organization settings"
+        description={`Manage access and credentials for ${org?.title ?? 'the organization'}.`}
       />
 
       {runner.data?.status === 'none' && (
@@ -254,11 +256,11 @@ export function OrganizationAdminPage({
         </div>
       )}
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
-        <TabsList className="mb-6">
+        <TabsList className="mb-1">
           <TabsTrigger value="members" className="gap-2">
             <Users className="size-4" />
             <span>Members & Invitations</span>
-            <span className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs font-mono text-fg-muted">
+            <span className="rounded border border-border px-1.5 py-0.5 text-xs tabular-nums text-fg-muted">
               {users.length}
             </span>
           </TabsTrigger>
@@ -281,14 +283,14 @@ export function OrganizationAdminPage({
           <TabsTrigger value="teams" className="gap-2">
             <Shield className="size-4" />
             <span>Teams</span>
-            <span className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs font-mono text-fg-muted">
+            <span className="rounded border border-border px-1.5 py-0.5 text-xs tabular-nums text-fg-muted">
               {teams.length}
             </span>
           </TabsTrigger>
           <TabsTrigger value="tokens" className="gap-2">
             <Key className="size-4" />
             <span>Service Tokens</span>
-            <span className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs font-mono text-fg-muted">
+            <span className="rounded border border-border px-1.5 py-0.5 text-xs tabular-nums text-fg-muted">
               {serviceTokens.length}
             </span>
           </TabsTrigger>
@@ -301,7 +303,7 @@ export function OrganizationAdminPage({
         </TabsList>
 
         {analytics && me.data && (
-          <TabsContent value="analytics" className="pt-0">
+          <TabsContent value="analytics" className="pt-3">
             <AnalyticsTab
               org={me.data.org.id}
               search={search ?? {}}
@@ -313,7 +315,10 @@ export function OrganizationAdminPage({
         {/* Members & Invitations Tab */}
         <TabsContent value="members" className="grid gap-8">
           {!hasProjectAdminScope ? (
-            <div role="status" className="rounded-md border border-border bg-surface p-6 text-sm">
+            <div
+              role="status"
+              className="rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge"
+            >
               <h3 className="font-semibold text-fg">
                 Sign in with email or Google to manage organization settings
               </h3>
@@ -325,68 +330,62 @@ export function OrganizationAdminPage({
           ) : (
             <>
               {/* Members section */}
-              <div className="grid gap-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-sm font-semibold text-fg">Members</h2>
-                    <p className="text-xs text-fg-muted">
-                      Users who belong to {org?.title ?? 'the organization'}.
-                    </p>
-                  </div>
-                  <Button onClick={() => setInviteOpen(true)} size="sm" className="gap-1.5">
+              <FramedCard
+                title="Members"
+                action={
+                  <Button onClick={() => setInviteOpen(true)} className="gap-1.5">
                     <Mail className="size-3.5" />
                     <span>Invite member</span>
                   </Button>
-                </div>
-
-                <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+                }
+              >
+                <p className="px-4 py-3 text-sm text-fg-muted">
+                  Users who belong to {org?.title ?? 'the organization'}.
+                </p>
+                <div className="min-w-0 overflow-x-auto">
+                  <table role="table" aria-label="Members" className="console-table">
+                    <thead role="rowgroup">
+                      <tr role="row" className="border-b border-border text-fg-muted">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           User
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           Role
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           Status
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold text-right">
+                        <th
+                          role="columnheader"
+                          scope="col"
+                          className="px-4 py-2.5 font-semibold text-right"
+                        >
                           Actions
                         </th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody role="rowgroup">
                       {users.map((user) => (
-                        <tr
-                          key={user.id}
-                          className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
-                        >
-                          <td className="px-4 py-3">
+                        <tr role="row" key={user.id} className="transition-colors">
+                          <td role="cell" data-label="User" className="px-4 py-3">
                             <div className="flex flex-col">
                               <span className="font-medium text-fg">{user.name}</span>
                               <span className="font-mono text-2xs text-fg-muted">{user.id}</span>
                             </div>
                           </td>
-                          <td className="px-4 py-3">
-                            <span className="inline-flex rounded border border-border px-2 py-0.5 font-mono text-2xs capitalize text-fg">
+                          <td role="cell" data-label="Role" className="px-4 py-3">
+                            <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
                               {user.role}
                             </span>
                           </td>
-                          <td className="px-4 py-3">
-                            {user.active ? (
-                              <span className="inline-flex items-center rounded-full bg-verdict-pass-bg px-2 py-0.5 text-2xs font-medium text-verdict-pass-fg">
-                                Active
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-full bg-verdict-fail-bg px-2 py-0.5 text-2xs font-medium text-verdict-fail-fg">
-                                Deactivated
-                              </span>
-                            )}
+                          <td role="cell" data-label="Status" className="px-4 py-3">
+                            <StatusPill
+                              status={user.active ? 'succeeded' : 'paused'}
+                              label={user.active ? 'Active' : 'Deactivated'}
+                            />
                           </td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="flex justify-end gap-2">
+                          <td role="cell" data-label="Actions" className="px-4 py-3 text-right">
+                            <div className="flex flex-wrap justify-end gap-2">
                               {isOwner && user.id !== me.data?.user?.id ? (
                                 <Button
                                   variant="secondary"
@@ -427,8 +426,12 @@ export function OrganizationAdminPage({
                         </tr>
                       ))}
                       {users.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} className="px-4 py-6 text-center text-fg-muted">
+                        <tr role="row">
+                          <td
+                            role="cell"
+                            colSpan={4}
+                            className="px-4 py-6 text-center text-fg-muted"
+                          >
                             No members found.
                           </td>
                         </tr>
@@ -436,57 +439,60 @@ export function OrganizationAdminPage({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </FramedCard>
 
               {/* Pending Invitations section */}
-              <div className="grid gap-4 border-t border-border pt-6">
-                <div>
-                  <h2 className="text-sm font-semibold text-fg">Pending invitations</h2>
-                  <p className="text-xs text-fg-muted">
-                    Invitations sent by email awaiting redemption.
-                  </p>
-                </div>
-
-                <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+              <FramedCard title="Pending invitations">
+                <p className="px-4 py-3 text-sm text-fg-muted">
+                  Invitations sent by email awaiting redemption.
+                </p>
+                <div className="min-w-0 overflow-x-auto">
+                  <table role="table" aria-label="Pending invitations" className="console-table">
+                    <thead role="rowgroup">
+                      <tr role="row" className="border-b border-border text-fg-muted">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           Email
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           Role
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           Project grants
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                           Expires
                         </th>
-                        <th scope="col" className="px-4 py-2.5 font-semibold text-right">
+                        <th
+                          role="columnheader"
+                          scope="col"
+                          className="px-4 py-2.5 font-semibold text-right"
+                        >
                           Actions
                         </th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody role="rowgroup">
                       {invitations.map((inv) => (
-                        <tr
-                          key={inv.id}
-                          className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
-                        >
-                          <td className="px-4 py-3 font-medium text-fg">{inv.email}</td>
-                          <td className="px-4 py-3">
-                            <span className="inline-flex rounded border border-border px-2 py-0.5 font-mono text-2xs capitalize text-fg">
+                        <tr role="row" key={inv.id} className="transition-colors">
+                          <td
+                            role="cell"
+                            data-label="Email"
+                            className="px-4 py-3 font-medium text-fg"
+                          >
+                            {inv.email}
+                          </td>
+                          <td role="cell" data-label="Role" className="px-4 py-3">
+                            <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
                               {inv.role}
                             </span>
                           </td>
-                          <td className="px-4 py-3">
+                          <td role="cell" data-label="Project grants" className="px-4 py-3">
                             {inv.projects.length > 0 ? (
                               <div className="flex flex-wrap gap-1">
                                 {inv.projects.map((g) => (
                                   <span
                                     key={g.project}
-                                    className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs text-fg-muted font-mono"
+                                    className="rounded bg-surface px-1.5 py-0.5 text-2xs text-fg-muted font-mono"
                                   >
                                     {projectName(g.project)} ({g.role})
                                   </span>
@@ -496,10 +502,10 @@ export function OrganizationAdminPage({
                               <span className="text-fg-muted">—</span>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-fg-muted">
+                          <td role="cell" data-label="Expires" className="px-4 py-3 text-fg-muted">
                             {formatRelativeTime(inv.expires_at_ms)}
                           </td>
-                          <td className="px-4 py-3 text-right">
+                          <td role="cell" data-label="Actions" className="px-4 py-3 text-right">
                             <Button
                               variant="secondary"
                               size="sm"
@@ -521,8 +527,12 @@ export function OrganizationAdminPage({
                         </tr>
                       ))}
                       {invitations.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="px-4 py-6 text-center text-fg-muted">
+                        <tr role="row">
+                          <td
+                            role="cell"
+                            colSpan={5}
+                            className="px-4 py-6 text-center text-fg-muted"
+                          >
                             No pending invitations.
                           </td>
                         </tr>
@@ -530,57 +540,78 @@ export function OrganizationAdminPage({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </FramedCard>
             </>
           )}
         </TabsContent>
 
         {/* Teams Tab */}
         <TabsContent value="teams" className="grid gap-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-fg">Teams</h2>
-              <p className="text-xs text-fg-muted">
-                Group members into operational and review teams.
-              </p>
-            </div>
-            {hasProjectAdminScope ? (
-              <Button onClick={() => setCreateTeamOpen(true)} size="sm" className="gap-1.5">
-                <Plus className="size-3.5" />
-                <span>New team</span>
-              </Button>
-            ) : null}
-          </div>
-
-          {!hasProjectAdminScope ? (
-            <div role="status" className="rounded-md border border-border bg-surface p-6 text-sm">
-              <h3 className="font-semibold text-fg">
-                Sign in with email or Google to manage organization settings
-              </h3>
-              <p className="mt-1 text-fg-muted">
-                You are currently signed in with a personal access token. Managing organization
-                settings requires signing in with email or Google.
-              </p>
-            </div>
-          ) : (
-            <div className="grid gap-4">
-              {teams.map((team) => (
-                <TeamCard
-                  key={team.id}
-                  team={team}
-                  setAction={setAction}
-                  orgId={orgId}
-                  allUsers={users}
-                  nameOf={nameOf}
-                />
-              ))}
-              {teams.length === 0 ? (
-                <div className="rounded-lg border border-border bg-surface p-8 text-center text-fg-muted text-xs">
-                  No teams created yet. Click &ldquo;New team&rdquo; to create your first team.
-                </div>
-              ) : null}
-            </div>
-          )}
+          <FramedCard
+            title="Teams"
+            action={
+              hasProjectAdminScope ? (
+                <Button onClick={() => setCreateTeamOpen(true)} className="gap-1.5">
+                  <Plus className="size-3.5" />
+                  <span>New team</span>
+                </Button>
+              ) : null
+            }
+          >
+            <p className="px-4 py-3 text-sm text-fg-muted">
+              Group members into operational and review teams.
+            </p>
+            {!hasProjectAdminScope ? (
+              <div
+                role="status"
+                className="rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge"
+              >
+                <h3 className="font-semibold text-fg">
+                  Sign in with email or Google to manage organization settings
+                </h3>
+                <p className="mt-1 text-fg-muted">
+                  You are currently signed in with a personal access token. Managing organization
+                  settings requires signing in with email or Google.
+                </p>
+              </div>
+            ) : (
+              <table role="table" className="console-table" aria-label="Teams">
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th role="columnheader" scope="col">
+                      Team
+                    </th>
+                    <th role="columnheader" scope="col">
+                      Members
+                    </th>
+                    <th role="columnheader" scope="col" className="text-right">
+                      Add member
+                    </th>
+                  </tr>
+                </thead>
+                <tbody role="rowgroup">
+                  {teams.map((team) => (
+                    <TeamRow
+                      key={team.id}
+                      team={team}
+                      setAction={setAction}
+                      orgId={orgId}
+                      allUsers={users}
+                      nameOf={nameOf}
+                    />
+                  ))}
+                  {teams.length === 0 && (
+                    <tr role="row">
+                      <td role="cell" colSpan={3} className="text-center text-fg-muted">
+                        No teams created yet. Click &ldquo;New team&rdquo; to create your first
+                        team.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+          </FramedCard>
         </TabsContent>
 
         <TabsContent value="security">
@@ -605,193 +636,106 @@ export function OrganizationAdminPage({
 
         {/* Service Tokens Tab */}
         <TabsContent value="tokens" className="grid gap-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-fg">Service tokens</h2>
-              <p className="text-xs text-fg-muted">
-                Project-scoped credentials for automation, CI/CD, and scripts.
-              </p>
-            </div>
-            {hasTokensManageScope ? (
-              <Button onClick={() => setCreateTokenOpen(true)} size="sm" className="gap-1.5">
-                <Plus className="size-3.5" />
-                <span>New service token</span>
-              </Button>
-            ) : null}
-          </div>
-
-          {!hasTokensManageScope ? (
-            <div role="status" className="rounded-md border border-border bg-surface p-6 text-sm">
-              <h3 className="font-semibold text-fg">
-                Sign in with email or Google to manage service tokens
-              </h3>
-              <p className="mt-1 text-fg-muted">
-                You are currently signed in with a personal access token. Managing service tokens
-                requires signing in with email or Google.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
-                    <th scope="col" className="px-4 py-2.5 font-semibold">
-                      Name
-                    </th>
-                    <th scope="col" className="px-4 py-2.5 font-semibold">
-                      Project
-                    </th>
-                    <th scope="col" className="px-4 py-2.5 font-semibold">
-                      Role
-                    </th>
-                    <th scope="col" className="px-4 py-2.5 font-semibold">
-                      Scopes
-                    </th>
-                    <th scope="col" className="px-4 py-2.5 font-semibold">
-                      Last used
-                    </th>
-                    <th scope="col" className="px-4 py-2.5 font-semibold">
-                      Expires
-                    </th>
-                    <th scope="col" className="px-4 py-2.5 font-semibold text-right">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {serviceTokens.map((token) => (
-                    <tr
-                      key={token.id}
-                      className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
-                    >
-                      <td className="px-4 py-3 font-medium text-fg">
-                        <div className="flex flex-col">
-                          <span>{token.name}</span>
-                          <span className="font-mono text-2xs text-fg-muted">{token.id}</span>
-                          {serviceTokensNeedProof && token.fresh_mfa_at_issue !== true ? (
-                            <TokenReplacementBadge guidance="Create a new service token here (you will confirm it is you), move the pipeline to it, then revoke this one." />
-                          ) : null}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-fg">
-                        {projectNames(token.projects) ?? 'All projects'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="inline-flex rounded border border-border px-2 py-0.5 font-mono text-2xs capitalize text-fg">
-                          {token.role ?? 'default'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap gap-1 max-w-xs">
-                          {token.scopes.map((s) => (
-                            <span
-                              key={s}
-                              className="rounded bg-surface-raised px-1 py-0.5 font-mono text-2xs text-fg-muted"
-                            >
-                              {s}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-fg-muted">
-                        {token.last_used_at_ms
-                          ? formatRelativeTime(token.last_used_at_ms)
-                          : 'Never'}
-                      </td>
-                      <td className="px-4 py-3 text-fg-muted">
-                        {token.expires_at_ms ? formatRelativeTime(token.expires_at_ms) : 'Never'}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={revokeTokenMutation.isPending}
-                          onClick={() => revokeToken(token)}
-                          aria-label={`Revoke ${token.name}`}
-                        >
-                          Revoke
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                  {serviceTokens.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-6 text-center text-fg-muted">
-                        No service tokens configured.
-                      </td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {hasTokensManageScope ? (
-            <>
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-fg">Git sync tokens</h2>
-                  <p className="text-xs text-fg-muted">
-                    Read-only credentials for mirroring published runbooks to Git. They cannot
-                    publish or change anything.
-                  </p>
-                </div>
-                <Button
-                  onClick={() => setCreateGitSyncTokenOpen(true)}
-                  size="sm"
-                  className="gap-1.5"
-                >
+          <FramedCard
+            title="Service tokens"
+            action={
+              hasTokensManageScope && (
+                <Button onClick={() => setCreateTokenOpen(true)} className="gap-1.5">
                   <Plus className="size-3.5" />
-                  <span>New Git sync token</span>
+                  <span>New service token</span>
                 </Button>
+              )
+            }
+          >
+            <p className="px-4 py-3 text-sm text-fg-muted">
+              Project-scoped credentials for automation, CI/CD, and scripts.
+            </p>
+            {!hasTokensManageScope ? (
+              <div
+                role="status"
+                className="rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge"
+              >
+                <h3 className="font-semibold text-fg">
+                  Sign in with email or Google to manage service tokens
+                </h3>
+                <p className="mt-1 text-fg-muted">
+                  You are currently signed in with a personal access token. Managing service tokens
+                  requires signing in with email or Google.
+                </p>
               </div>
-              <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
-                      <th scope="col" className="px-4 py-2.5 font-semibold">
+            ) : (
+              <div className="min-w-0 overflow-x-auto">
+                <table role="table" aria-label="Service tokens" className="console-table">
+                  <thead role="rowgroup">
+                    <tr role="row" className="border-b border-border text-fg-muted">
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                         Name
                       </th>
-                      <th scope="col" className="px-4 py-2.5 font-semibold">
-                        Coverage
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                        Project
                       </th>
-                      <th scope="col" className="px-4 py-2.5 font-semibold">
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                        Role
+                      </th>
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                        Scopes
+                      </th>
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                         Last used
                       </th>
-                      <th scope="col" className="px-4 py-2.5 font-semibold">
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                         Expires
                       </th>
-                      <th scope="col" className="px-4 py-2.5 font-semibold text-right">
+                      <th
+                        role="columnheader"
+                        scope="col"
+                        className="px-4 py-2.5 font-semibold text-right"
+                      >
                         Actions
                       </th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {gitSyncTokens.map((token) => (
-                      <tr
-                        key={token.id}
-                        className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
-                      >
-                        <td className="px-4 py-3 font-medium text-fg">
+                  <tbody role="rowgroup">
+                    {serviceTokens.map((token) => (
+                      <tr role="row" key={token.id} className="transition-colors">
+                        <td role="cell" data-label="Name" className="px-4 py-3 font-medium text-fg">
                           <div className="flex flex-col">
                             <span>{token.name}</span>
                             <span className="font-mono text-2xs text-fg-muted">{token.id}</span>
+                            {serviceTokensNeedProof && token.fresh_mfa_at_issue !== true ? (
+                              <TokenReplacementBadge guidance="Create a new service token here (you will confirm it is you), move the pipeline to it, then revoke this one." />
+                            ) : null}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-fg">
-                          {token.all_projects
-                            ? 'All projects'
-                            : (projectNames(token.projects) ?? 'No projects')}
+                        <td role="cell" data-label="Project" className="px-4 py-3 text-fg">
+                          {projectNames(token.projects) ?? 'All projects'}
                         </td>
-                        <td className="px-4 py-3 text-fg-muted">
+                        <td role="cell" data-label="Role" className="px-4 py-3">
+                          <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
+                            {token.role ?? 'default'}
+                          </span>
+                        </td>
+                        <td role="cell" data-label="Scopes" className="px-4 py-3">
+                          <div className="flex flex-wrap gap-1 max-w-xs">
+                            {token.scopes.map((s) => (
+                              <span
+                                key={s}
+                                className="rounded bg-surface px-1 py-0.5 font-mono text-2xs text-fg-muted"
+                              >
+                                {s}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td role="cell" data-label="Last used" className="px-4 py-3 text-fg-muted">
                           {token.last_used_at_ms
                             ? formatRelativeTime(token.last_used_at_ms)
                             : 'Never'}
                         </td>
-                        <td className="px-4 py-3 text-fg-muted">
+                        <td role="cell" data-label="Expires" className="px-4 py-3 text-fg-muted">
                           {token.expires_at_ms ? formatRelativeTime(token.expires_at_ms) : 'Never'}
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td role="cell" data-label="Actions" className="px-4 py-3 text-right">
                           <Button
                             variant="secondary"
                             size="sm"
@@ -804,16 +748,123 @@ export function OrganizationAdminPage({
                         </td>
                       </tr>
                     ))}
-                    {gitSyncTokens.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="px-4 py-6 text-center text-fg-muted">
-                          No Git sync tokens configured.
+                    {serviceTokens.length === 0 ? (
+                      <tr role="row">
+                        <td role="cell" colSpan={7} className="px-4 py-6 text-center text-fg-muted">
+                          No service tokens configured.
                         </td>
                       </tr>
                     ) : null}
                   </tbody>
                 </table>
               </div>
+            )}
+          </FramedCard>
+
+          {hasTokensManageScope ? (
+            <>
+              <FramedCard
+                title="Git sync tokens"
+                action={
+                  <Button
+                    onClick={() => setCreateGitSyncTokenOpen(true)}
+
+                    className="gap-1.5"
+                  >
+                    <Plus className="size-3.5" />
+                    <span>New Git sync token</span>
+                  </Button>
+                }
+              >
+                <p className="px-4 py-3 text-sm text-fg-muted">
+                  Read-only credentials for mirroring published runbooks to Git. They cannot publish
+                  or change anything.
+                </p>
+                <div className="min-w-0 overflow-x-auto">
+                  <table role="table" aria-label="Git sync tokens" className="console-table">
+                    <thead role="rowgroup">
+                      <tr role="row" className="border-b border-border text-fg-muted">
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                          Name
+                        </th>
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                          Coverage
+                        </th>
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                          Last used
+                        </th>
+                        <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                          Expires
+                        </th>
+                        <th
+                          role="columnheader"
+                          scope="col"
+                          className="px-4 py-2.5 font-semibold text-right"
+                        >
+                          Actions
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody role="rowgroup">
+                      {gitSyncTokens.map((token) => (
+                        <tr role="row" key={token.id} className="transition-colors">
+                          <td
+                            role="cell"
+                            data-label="Name"
+                            className="px-4 py-3 font-medium text-fg"
+                          >
+                            <div className="flex flex-col">
+                              <span>{token.name}</span>
+                              <span className="font-mono text-2xs text-fg-muted">{token.id}</span>
+                            </div>
+                          </td>
+                          <td role="cell" data-label="Coverage" className="px-4 py-3 text-fg">
+                            {token.all_projects
+                              ? 'All projects'
+                              : (projectNames(token.projects) ?? 'No projects')}
+                          </td>
+                          <td
+                            role="cell"
+                            data-label="Last used"
+                            className="px-4 py-3 text-fg-muted"
+                          >
+                            {token.last_used_at_ms
+                              ? formatRelativeTime(token.last_used_at_ms)
+                              : 'Never'}
+                          </td>
+                          <td role="cell" data-label="Expires" className="px-4 py-3 text-fg-muted">
+                            {token.expires_at_ms
+                              ? formatRelativeTime(token.expires_at_ms)
+                              : 'Never'}
+                          </td>
+                          <td role="cell" data-label="Actions" className="px-4 py-3 text-right">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={revokeTokenMutation.isPending}
+                              onClick={() => revokeToken(token)}
+                              aria-label={`Revoke ${token.name}`}
+                            >
+                              Revoke
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                      {gitSyncTokens.length === 0 ? (
+                        <tr role="row">
+                          <td
+                            role="cell"
+                            colSpan={5}
+                            className="px-4 py-6 text-center text-fg-muted"
+                          >
+                            No Git sync tokens configured.
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              </FramedCard>
               <p className="text-xs text-fg-muted">
                 Revoking a Git sync token stops mirroring for every project it covers until CI
                 stores a new one.
@@ -866,7 +917,7 @@ export function OrganizationAdminPage({
   );
 }
 
-function TeamCard({
+function TeamRow({
   setAction,
   team,
   orgId,
@@ -898,54 +949,20 @@ function TeamCard({
   }
 
   return (
-    <div className="rounded-lg border border-border bg-surface p-4">
-      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between border-b border-border pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-fg">{team.title}</h3>
-          <p className="font-mono text-2xs text-fg-muted">{team.slug}</p>
-        </div>
-        <div className="flex items-center gap-2 pt-2 sm:pt-0">
-          <Select value={selectedUser} onValueChange={setSelectedUser}>
-            <SelectTrigger
-              aria-label={`Choose a member for ${team.title}`}
-              className="w-48 text-xs"
-            >
-              <SelectValue placeholder="Add member..." />
-            </SelectTrigger>
-            <SelectContent>
-              {availableUsers.map((u) => (
-                <SelectItem key={u.id} value={u.id}>
-                  {u.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={handleAdd}
-            disabled={!selectedUser || addMemberMutation.isPending}
-            aria-label={`Add user to ${team.title}`}
-          >
-            <UserPlus className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      <div className="pt-3">
-        {addMemberMutation.isError && (
-          <p role="alert" className="text-sm text-danger">
-            {friendlyAdminError(addMemberMutation.error)}
-          </p>
-        )}
-        <span className="text-2xs font-medium text-fg-muted uppercase tracking-wider">
-          Members ({members.length})
+    <tr role="row">
+      <td role="cell" data-label="Team">
+        <p className="font-medium">{team.title}</p>
+        <p className="font-mono text-xs text-fg-muted">{team.slug}</p>
+      </td>
+      <td role="cell" data-label="Members" className="max-md:col-span-full">
+        <span className="mb-1 block text-xs text-fg-muted tabular-nums">
+          {members.length} {members.length === 1 ? 'member' : 'members'}
         </span>
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
           {members.map((m) => (
             <span
               key={m.user_id}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-raised px-2.5 py-1 text-xs text-fg"
+              className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs text-fg"
             >
               <span>{nameOf(m.user_id)}</span>
               <button
@@ -971,7 +988,41 @@ function TeamCard({
             <span className="text-xs text-fg-muted italic">No team members yet.</span>
           ) : null}
         </div>
-      </div>
-    </div>
+      </td>
+      <td role="cell" data-label="Add member" className="text-right max-md:col-span-full">
+        {' '}
+        <div className="flex items-center justify-end gap-2">
+          <Select value={selectedUser} onValueChange={setSelectedUser}>
+            <SelectTrigger
+              aria-label={`Choose a member for ${team.title}`}
+              className="w-48 min-w-0 text-sm"
+            >
+              <SelectValue placeholder="Add member..." />
+            </SelectTrigger>
+            <SelectContent>
+              {availableUsers.map((u) => (
+                <SelectItem key={u.id} value={u.id}>
+                  {u.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            size="icon"
+            variant="secondary"
+            onClick={handleAdd}
+            disabled={!selectedUser || addMemberMutation.isPending}
+            aria-label={`Add user to ${team.title}`}
+          >
+            <UserPlus className="size-3.5" />
+          </Button>
+        </div>
+        {addMemberMutation.isError && (
+          <p role="alert" className="text-sm text-danger">
+            {friendlyAdminError(addMemberMutation.error)}
+          </p>
+        )}
+      </td>
+    </tr>
   );
 }

@@ -3,7 +3,9 @@ import { api, type Schemas } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
 import { formatDuration } from '../../lib/format';
 import { dollars } from '../execution/RunnerStep';
-import { panel, Rows } from '../runner/presentation';
+import { StatusPill, type AnyStatus } from '../../ui/status/StatusPill';
+import { FramedCard } from '../../ui/layout';
+import { sentenceCase, Rows } from '../runner/presentation';
 
 type RunReport = Schemas['ExecutionDocumentView'];
 
@@ -136,14 +138,14 @@ const stateWords: Record<AgentDecisionRow['state'], string> = {
 
 export function AgentDecisions({ rows, project }: { rows: AgentDecisionRow[]; project?: string }) {
   return (
-    <div className="grid gap-2">
-      <h3 className="text-sm font-semibold">Recent approval decisions</h3>
+    <FramedCard title="Recent approval decisions">
       {rows.length === 0 ? (
-        <p className="text-fg-muted">
+        <p className="p-4 text-fg-muted">
           This agent has not decided or abstained on an approval lately.
         </p>
       ) : (
         <Rows
+          framed
           label="Recent approval decisions"
           columns={['Approval', 'Outcome', 'Reason', 'Transcript']}
           rows={rows.map((row, index) => ({
@@ -157,13 +159,24 @@ export function AgentDecisions({ rows, project }: { rows: AgentDecisionRow[]; pr
                 {row.approval} · {row.runTitle}
               </a>,
               <span key="outcome">
-                {stateWords[row.state]}
-                {row.state === 'decided' && row.detail ? `: ${row.detail}` : ''}
+                <StatusPill
+                  status={
+                    row.state === 'decided'
+                      ? 'succeeded'
+                      : row.state === 'reviewing'
+                        ? 'running'
+                        : 'skipped'
+                  }
+                  label={stateWords[row.state]}
+                />
+                {row.state === 'decided' && row.detail && (
+                  <span className="mt-1 block">{row.detail}</span>
+                )}
                 {row.model ? (
                   <span className="block text-xs text-fg-muted">{row.model}</span>
                 ) : null}
               </span>,
-              <span key="reason" className="grid gap-0.5">
+              <span key="reason" className="grid min-w-0 gap-0.5 wrap-anywhere">
                 {row.state === 'abstained' ? row.detail : (row.comment ?? '—')}
                 {row.evidence.length > 0 ? (
                   <span className="font-mono text-xs text-fg-muted">
@@ -186,7 +199,7 @@ export function AgentDecisions({ rows, project }: { rows: AgentDecisionRow[]; pr
           }))}
         />
       )}
-    </div>
+    </FramedCard>
   );
 }
 
@@ -209,6 +222,8 @@ export function Activity({
     ['Success rate', rate(activity?.success_rate)],
     ['Median step duration', activity?.p50_ms == null ? '—' : formatDuration(activity.p50_ms)],
     ['Running', activity?.running ?? '—'],
+  ];
+  const details = [
     ['Idle stops', activity?.idle_stops ?? '—'],
     ['Lease losses', activity?.lease_losses ?? '—'],
     ['Busy time (24 hours)', busy],
@@ -218,13 +233,26 @@ export function Activity({
     <div className="grid gap-4">
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {metrics.map(([label, value]) => (
-          <div className={panel} key={label}>
+          <div
+            className="flex min-w-0 flex-col justify-between rounded-lg border border-edge bg-surface p-4 shadow-card"
+            key={label}
+          >
             <dt className="text-sm text-fg-muted">{label}</dt>
-            <dd className="mt-1 text-lg font-semibold">{value}</dd>
+            <dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+        {details.map(([label, value]) => (
+          <div className="flex flex-wrap items-baseline gap-x-2 px-[17px]" key={label}>
+            <dt className="text-fg-muted">{label}</dt>
+            <dd className="font-medium tabular-nums">{value}</dd>
           </div>
         ))}
       </dl>
       <Rows
+        title="Recent steps"
+        numericColumns={['Cost']}
         label="Recent steps"
         columns={['Step', 'Status', 'Cost', 'Transcript']}
         rows={(activity?.recent ?? []).map((step) => ({
@@ -240,7 +268,11 @@ export function Activity({
             ) : (
               (step.title ?? step.step_run_id)
             ),
-            step.status ?? '—',
+            step.status ? (
+              <StatusPill status={step.status as AnyStatus} label={sentenceCase(step.status)} />
+            ) : (
+              '—'
+            ),
             step.cost_usd == null ? '—' : dollars(step.cost_usd),
             project ? (
               <a

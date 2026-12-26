@@ -2,6 +2,7 @@
 // A6 table's Load more, rows link to the live document. A runbook's Runs
 // tab reuses this with the runbook filter locked.
 import { Link } from '@tanstack/react-router';
+import { useNow } from '../home/hooks';
 import { ApiError } from '../../api/client';
 import { useRunbooks } from '../../api/hooks';
 import { useDirectoryNames } from '../context/names';
@@ -27,6 +28,7 @@ export function ExecutionList({
   lockedRunbook,
 }: ExecutionListProps) {
   const names = useDirectoryNames();
+  const now = useNow();
   const { resolveProject } = useOrgContext();
   const project = resolveProject(projectRef);
   const effective: ExecutionFilters = lockedRunbook
@@ -52,72 +54,80 @@ export function ExecutionList({
     .flatMap((page) => page.items)
     .map((entry) => toTableRow(entry, slugById));
 
+  const filtersBar = (
+    <FilterBar
+      className="contents"
+      statuses={filters.statuses}
+      onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
+      runbook={lockedRunbook ?? filters.runbook}
+      onRunbookChange={
+        lockedRunbook ? undefined : (runbook) => onFiltersChange({ ...filters, runbook })
+      }
+      runbookOptions={lockedRunbook ? undefined : runbookOptions}
+      tags={filters.tags}
+      onTagsChange={(tags) => onFiltersChange({ ...filters, tags })}
+      onReset={() => onFiltersChange({ statuses: [], runbook: '', tags: [] })}
+    />
+  );
+  const statusContent =
+    search.isLoading || search.isError ? (
+      <>
+        {search.isLoading ? (
+          <div aria-busy="true" className="grid gap-2">
+            <p role="status" className="sr-only">
+              Loading executions…
+            </p>
+            <Skeleton className="h-24 w-full" />
+          </div>
+        ) : null}
+        {unknownRunbook ? (
+          <EmptyState
+            title={`No runbook “${effective.runbook}” in this project`}
+            description="It may have been renamed or removed."
+            action={
+              lockedRunbook ? undefined : (
+                <Button
+                  variant="secondary"
+                  onClick={() => onFiltersChange({ ...filters, runbook: '' })}
+                >
+                  Show all runbooks
+                </Button>
+              )
+            }
+          />
+        ) : null}
+        {search.isError && !unknownRunbook ? (
+          <ErrorState
+            message="Executions could not be loaded."
+            code={search.error instanceof ApiError ? search.error.code : undefined}
+            requestId={
+              search.error instanceof ApiError ? (search.error.requestId ?? undefined) : undefined
+            }
+            onRetry={() => void search.refetch()}
+          />
+        ) : null}
+      </>
+    ) : undefined;
   return (
-    <div className="grid min-w-0 gap-3">
-      <FilterBar
-        statuses={filters.statuses}
-        onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
-        runbook={lockedRunbook ?? filters.runbook}
-        onRunbookChange={
-          lockedRunbook ? undefined : (runbook) => onFiltersChange({ ...filters, runbook })
-        }
-        runbookOptions={lockedRunbook ? undefined : runbookOptions}
-        tags={filters.tags}
-        onTagsChange={(tags) => onFiltersChange({ ...filters, tags })}
-        onReset={() => onFiltersChange({ statuses: [], runbook: '', tags: [] })}
-      />
-      {search.isLoading ? (
-        <div aria-busy="true" className="grid gap-2">
-          <p role="status" className="sr-only">
-            Loading executions…
-          </p>
-          <Skeleton className="h-24 w-full" />
-        </div>
-      ) : null}
-      {unknownRunbook ? (
-        <EmptyState
-          title={`No runbook “${effective.runbook}” in this project`}
-          description="It may have been renamed or removed."
-          action={
-            lockedRunbook ? undefined : (
-              <Button
-                variant="secondary"
-                onClick={() => onFiltersChange({ ...filters, runbook: '' })}
-              >
-                Show all runbooks
-              </Button>
-            )
-          }
-        />
-      ) : null}
-      {search.isError && !unknownRunbook ? (
-        <ErrorState
-          message="Executions could not be loaded."
-          code={search.error instanceof ApiError ? search.error.code : undefined}
-          requestId={
-            search.error instanceof ApiError ? (search.error.requestId ?? undefined) : undefined
-          }
-          onRetry={() => void search.refetch()}
-        />
-      ) : null}
-      {search.data ? (
-        <ExecutionTable
-          executions={rows}
-          nameOf={names.nameOf}
-          hasMore={Boolean(search.hasNextPage)}
-          isLoadingMore={search.isFetchingNextPage}
-          onLoadMore={() => void search.fetchNextPage()}
-          renderTitle={(execution) => (
-            <Link
-              to="/x/$exe"
-              params={{ exe: execution.id }}
-              className="font-semibold text-fg hover:text-accent hover:underline"
-            >
-              {execution.title}
-            </Link>
-          )}
-        />
-      ) : null}
-    </div>
+    <ExecutionTable
+      filters={filtersBar}
+      statusContent={statusContent}
+      now={now}
+      executions={rows}
+      nameOf={names.nameOf}
+      hasMore={Boolean(search.hasNextPage)}
+      isLoadingMore={search.isFetchingNextPage}
+      onLoadMore={() => void search.fetchNextPage()}
+      renderTitle={(execution) => (
+        <Link
+          to="/x/$exe"
+          params={{ exe: execution.id }}
+          title={execution.title}
+          className="line-clamp-2 min-h-11 content-center wrap-anywhere font-medium text-fg hover:text-accent hover:underline sm:min-h-0"
+        >
+          {execution.title}
+        </Link>
+      )}
+    />
   );
 }

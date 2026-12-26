@@ -21,16 +21,25 @@ import { useInbox } from '../inbox/hooks';
 import { PaletteHost } from '../palette/PaletteHost';
 import { CreateProjectDialog } from '../admin/CreateProjectDialog';
 import { StartRunDialog } from '../start/StartRunDialog';
-import { BookOpen, Brain, Code, House, Inbox, Play, Sparkles, Webhook } from 'lucide-react';
+import {
+  Activity,
+  BookOpen,
+  Braces,
+  CircleHelp,
+  Database,
+  House,
+  Inbox,
+  Sparkles,
+  Webhook,
+} from 'lucide-react';
 import {
   AppShell,
-  BrandLockup,
   BrandMark,
+  PageHeader,
   type RenderLinkProps,
   Breadcrumbs,
   ErrorState,
   SidebarNav,
-  SidebarSectionLabel,
   Skeleton,
   type BreadcrumbItem,
   type SidebarNavItem,
@@ -47,6 +56,7 @@ import { OrgProvider, useOrgContext } from './OrgContext';
 import { pickProject, rememberProject, useLastProject } from './currentProject';
 
 import { useRunnerQuery, useRunnerStatus, type Items } from '../runner/api';
+import { RunnerCrumb } from '../runner/RunnerHeader';
 import { runnerPageLabels } from '../runner/navigation';
 import { runnerRoots } from '../runner/roots';
 import { RunnerModeNav, RunnerPageLinks, RunnerSideNav } from '../runner/RunnerSideNav';
@@ -135,6 +145,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
   // Every way out (sign-out, a 401, the refusal below) drops the cache, so
   // the next person never renders from the last one's `me`, inbox or runs.
   useEffect(() => onSessionEnd(() => queryClient.clear()), [queryClient]);
+  const [runnerDetail, setRunnerDetail] = useState<string>();
   const [signingOut, setSigningOut] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -237,82 +248,66 @@ function ShellChrome({ children }: { children?: ReactNode }) {
         )
       : [];
   const [, , runnerKey, runnerPage] = pathname.split('/');
+  const fallback = runnerDetailFallback(pathname);
   const root = runnerCrumbs.find(({ key }) => key === runnerKey);
-  const items: SidebarNavItem[] = [
-    ...(current
-      ? [
-          {
-            id: 'home',
-            label: 'Home',
-            href: `/p/${current.slug}`,
-            icon: House,
-            active: pathname === home || pathname === `${home}/`,
-          },
-          {
-            id: 'runbooks',
-            label: 'Runbooks',
-            href: `/p/${current.slug}/runbooks`,
-            icon: BookOpen,
-            active: pathname.startsWith(`/p/${current.slug}/runbooks`),
-          },
-          {
-            id: 'executions',
-            label: 'Runs',
-            href: `/p/${current.slug}/executions`,
-            icon: Play,
-            active:
-              pathname.startsWith(`/p/${current.slug}/executions`) || pathname.startsWith('/x/'),
-          },
-          {
-            id: 'skills',
-            label: 'Skills',
-            href: `/p/${current.slug}/skills`,
-            icon: Sparkles,
-            active: pathname.startsWith(`/p/${current.slug}/skills`),
-          },
-          ...(functions
-            ? [
-                {
-                  id: 'functions',
-                  label: 'Functions',
-                  href: `/p/${current.slug}/functions`,
-                  icon: Code,
-                  active:
-                    pathname.startsWith(`/p/${current.slug}/functions`) ||
-                    pathname.startsWith(`/p/${current.slug}/receipts`),
-                },
-              ]
-            : []),
-          {
-            id: 'webhooks',
-            label: 'Webhooks',
-            href: `/p/${current.slug}/webhooks`,
-            icon: Webhook,
-            active: pathname.startsWith(`/p/${current.slug}/webhooks`),
-          },
-          {
-            id: 'memory',
-            label: 'Memory',
-            href: `/p/${current.slug}/memory`,
-            icon: Brain,
-            active: pathname.startsWith(`/p/${current.slug}/memory`),
-          },
-        ]
-      : []),
-    {
-      id: 'tasks',
-      label: 'Inbox',
-      href: '/tasks',
-      icon: Inbox,
-      active: pathname === '/tasks',
-      ...(inboxCount !== undefined ? { count: inboxCount } : {}),
-    },
-  ];
+  const items: SidebarNavItem[] = [];
+  if (home)
+    items.push({
+      id: 'home',
+      label: 'Home',
+      href: home,
+      icon: House,
+      active: pathname === home || pathname === home + '/',
+    });
+  items.push({
+    id: 'tasks',
+    label: 'Inbox',
+    href: '/tasks',
+    icon: Inbox,
+    active: pathname === '/tasks',
+    count: inboxCount,
+  });
+  if (home) {
+    const projectItem = (
+      group: string,
+      id: keyof typeof PROJECT_ROUTES,
+      label: string,
+      icon: typeof House,
+    ): SidebarNavItem => {
+      const href = PROJECT_ROUTES[id].replace('/p/$project', home);
+      return {
+        group,
+        id,
+        label,
+        href,
+        icon,
+        active:
+          pathname.startsWith(href) ||
+          (id === 'executions' && pathname.startsWith('/x/')) ||
+          (id === 'functions' && pathname.startsWith(home + '/receipts')),
+      };
+    };
+    items.push(
+      projectItem('Run', 'executions', 'Runs', Activity),
+      projectItem('Run', 'runbooks', 'Runbooks', BookOpen),
+    );
+    if (functions) items.push(projectItem('Build', 'functions', 'Functions', Braces));
+    items.push(
+      projectItem('Build', 'skills', 'Skills', Sparkles),
+      projectItem('Build', 'memory', 'Memory', Database),
+      projectItem('Build', 'webhooks', 'Webhooks', Webhook),
+    );
+  }
 
-  const renderNavLink = ({ item, className, children }: RenderLinkProps) => {
+  const renderNavLink = ({ item, className, children, title }: RenderLinkProps) => {
     if (item.id === 'tasks') {
       return (
-        <Link to="/tasks" className={className} aria-current={item.active ? 'page' : undefined}>
+        <Link
+          to="/tasks"
+          title={title}
+          className={className}
+          aria-current={item.active ? 'page' : undefined}
+        >
           {children}
         </Link>
       );
@@ -323,6 +318,8 @@ function ShellChrome({ children }: { children?: ReactNode }) {
     return (
       <Link
         to={to}
+        title={title}
+        activeOptions={{ exact: true }}
         params={{ project: current.slug }}
         className={className}
         aria-current={item.active ? 'page' : undefined}
@@ -333,113 +330,109 @@ function ShellChrome({ children }: { children?: ReactNode }) {
   };
 
   const orgTitle = org?.title ?? me.data?.org.title ?? '';
-  const sidebar = (
-    <div className="flex h-full flex-col px-3">
-      {root && runner.data ? (
-        <RunnerModeNav
-          status={runner.data}
-          roots={runnerCrumbs}
-          root={root}
-          project={current?.slug}
-          back={workspaceHref ?? storedWorkspace ?? home ?? '/tasks'}
-        />
-      ) : (
-        <div className="flex h-14 shrink-0 items-center px-1.5">
-          {current ? (
-            <Link
-              to="/p/$project"
-              params={{ project: current.slug }}
-              className="rounded-md"
-              aria-label="The Runbook: home"
-            >
-              <BrandLockup />
-            </Link>
-          ) : (
-            <Link to="/tasks" className="rounded-md" aria-label="The Runbook: inbox">
-              <BrandLockup />
-            </Link>
-          )}
-        </div>
-      )}
-      <ProjectSwitcher
-        orgTitle={orgTitle}
-        current={current}
-        projects={projects}
-        onSelect={(slug) => {
-          rememberProject(orgId, slug);
-          if (root) {
-            const detail =
-              runnerPage !== 'overview' &&
-              Boolean(params.agent || params.step || params.environment || params.connection);
-            void navigate({
-              to: (detail
-                ? `/runner/${encodeURIComponent(root.key)}/${runnerPage}`
-                : pathname) as '/',
-              search: {
-                ...(detail || runnerPage === 'overview' ? {} : location.search),
-                project: slug,
-              } as never,
-            });
-          } else {
-            const to = switchTarget(pathname, current?.slug, slug);
-            if (to) void navigate({ to });
-          }
-        }}
-        onNewProject={() => setCreateProjectOpen(true)}
+  const projectSwitcher = (compact = false) => (
+    <ProjectSwitcher
+      compact={compact}
+      orgTitle={orgTitle}
+      current={current}
+      projects={projects}
+      onSelect={(slug) => {
+        rememberProject(orgId, slug);
+        if (root) {
+          const detail =
+            runnerPage !== 'overview' &&
+            Boolean(params.agent || params.step || params.environment || params.connection);
+          void navigate({
+            to: (detail
+              ? `/runner/${encodeURIComponent(root.key)}/${runnerPage}`
+              : pathname) as '/',
+            search: {
+              ...(detail || runnerPage === 'overview' ? {} : location.search),
+              project: slug,
+            } as never,
+          });
+        } else {
+          const to = switchTarget(pathname, current?.slug, slug);
+          if (to) void navigate({ to });
+        }
+      }}
+      onNewProject={() => setCreateProjectOpen(true)}
+    />
+  );
+  const account = (compact = false) => (
+    <div className="mt-auto flex h-[52px] shrink-0 items-center justify-center border-t border-border px-2.5">
+      <UserMenu
+        compact={compact}
+        userId={me.data?.user?.id}
+        name={me.data?.user?.name ?? 'Signed in'}
+        role={me.data?.org.role ?? undefined}
+        signingOut={signingOut}
+        onSignOut={() => void onSignOut()}
       />
-      {root ? (
-        <div className="mt-3">
-          <RunnerPageLinks root={root} page={runnerPage ?? 'overview'} project={current?.slug} />
-        </div>
-      ) : (
-        <>
-          <SidebarSectionLabel className="mt-5">Workspace</SidebarSectionLabel>
-          <SidebarNav ariaLabel="Primary" items={items} renderLink={renderNavLink} />
-          {runnerReader && (
-            <RunnerSideNav status={runner.data} pathname={pathname} project={current?.slug} />
-          )}
-        </>
-      )}
-
-      <div className="mt-auto border-t border-border py-3">
-        <UserMenu
-          userId={me.data?.user?.id}
-          name={me.data?.user?.name ?? 'Signed in'}
-          role={me.data?.org.role ?? undefined}
-          signingOut={signingOut}
-          onSignOut={() => void onSignOut()}
+    </div>
+  );
+  const brand = (
+    <Link
+      to={current ? '/p/$project' : '/tasks'}
+      {...(current ? { params: { project: current.slug } } : {})}
+      activeOptions={{ exact: true }}
+      className="flex size-11 shrink-0 items-center justify-center rounded-md sm:size-9"
+      aria-label={current ? 'The Runbook: home' : 'The Runbook: inbox'}
+      title="The Runbook"
+    >
+      <BrandMark className="size-7" />
+    </Link>
+  );
+  const navigation = (compact = false) => (
+    <>
+      <SidebarNav compact={compact} ariaLabel="Primary" items={items} renderLink={renderNavLink} />
+      {runnerReader && (
+        <RunnerSideNav
+          compact={compact}
+          status={runner.data}
+          pathname={pathname}
+          project={current?.slug}
         />
+      )}
+    </>
+  );
+  const sidebar = (search: ReactNode) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-14 shrink-0 items-center border-b border-border pl-2 pr-14 lg:pr-2.5">
+        {brand}
+        {projectSwitcher()}
       </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-3 pb-4">
+        {search && <div className="mb-2.5">{search}</div>}
+        {root && runner.data ? (
+          <>
+            <RunnerModeNav
+              status={runner.data}
+              roots={runnerCrumbs}
+              root={root}
+              project={current?.slug}
+              back={workspaceHref ?? storedWorkspace ?? home ?? '/tasks'}
+            />
+            <RunnerPageLinks root={root} page={runnerPage ?? 'overview'} project={current?.slug} />
+          </>
+        ) : (
+          navigation()
+        )}
+      </div>
+      {account()}
     </div>
   );
 
-  // The collapsed sidebar, from lg up: the mark, the navigation as icons and
-  // the account, each named for screen readers and in a tooltip.
   const rail = (
-    <div className="flex h-full flex-col items-center gap-1 py-2.5">
-      <Link
-        to={current ? '/p/$project' : '/tasks'}
-        {...(current ? { params: { project: current.slug } } : {})}
-        className="mb-3 flex size-9 items-center justify-center rounded-md"
-        aria-label={current ? 'The Runbook: home' : 'The Runbook: inbox'}
-        title="The Runbook"
-      >
-        <BrandMark />
-      </Link>
-      <SidebarNav compact ariaLabel="Primary" items={items} renderLink={renderNavLink} />
-      {runnerReader && (
-        <RunnerSideNav compact status={runner.data} pathname={pathname} project={current?.slug} />
-      )}
-      <div className="mt-auto pt-2">
-        <UserMenu
-          userId={me.data?.user?.id}
-          compact
-          name={me.data?.user?.name ?? 'Signed in'}
-          role={me.data?.org.role ?? undefined}
-          signingOut={signingOut}
-          onSignOut={() => void onSignOut()}
-        />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-14 shrink-0 items-center justify-center border-b border-border">
+        {brand}
       </div>
+      <div className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto py-3">
+        {projectSwitcher(true)}
+        {navigation(true)}
+      </div>
+      {account(true)}
     </div>
   );
 
@@ -460,7 +453,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
         rail={root ? undefined : rail}
         breadcrumbs={
           <Breadcrumbs
-            showAncestorsOnMobile={Boolean(root)}
+            showAncestorsOnMobile={Boolean(root || fallback)}
             items={shellBreadcrumbs(
               pathname,
               current,
@@ -468,6 +461,8 @@ function ShellChrome({ children }: { children?: ReactNode }) {
               crumbRun,
               runnerCrumbs,
               params.function,
+              runnerDetail,
+              location.search.connection,
             )}
             renderLink={({ href, className, children }) => (
               <Link to={href} className={className}>
@@ -475,6 +470,18 @@ function ShellChrome({ children }: { children?: ReactNode }) {
               </Link>
             )}
           />
+        }
+        topBarActions={
+          <a
+            href="https://docs.therunbook.app/"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex size-11 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg sm:size-8"
+            aria-label="Help (opens in a new tab)"
+            title="Help"
+          >
+            <CircleHelp className="size-[17px]" aria-hidden="true" />
+          </a>
         }
         searchTrigger={
           <PaletteHost
@@ -492,7 +499,10 @@ function ShellChrome({ children }: { children?: ReactNode }) {
           (pathname.startsWith('/p/') && params.project ? (
             <ProjectGate projectRef={params.project} />
           ) : (
-            <Outlet />
+            <RunnerCrumb.Provider value={setRunnerDetail}>
+              {fallback && !runnerDetail && <PageHeader title={fallback} />}
+              <Outlet />
+            </RunnerCrumb.Provider>
           ))}
         {current ? (
           <StartRunDialog
@@ -532,6 +542,16 @@ export function switchTarget(
   return `/p/${to}`;
 }
 
+// A detail route needs a heading and parent link even if its query never resolves.
+function runnerDetailFallback(pathname: string) {
+  const [, section, , page, item, agent] = pathname.split('/');
+  if (section !== 'runner' || !item) return;
+  if (page === 'agents' && agent) return 'Agent';
+  if (page === 'connections') return 'Connection';
+  if (page === 'environments') return 'Environment';
+  return undefined;
+}
+
 /** A catalog row as the breadcrumbs read it. */
 interface CrumbRunbook {
   runbook_id: string;
@@ -560,6 +580,8 @@ export function shellBreadcrumbs(
   run?: CrumbRun,
   runners: readonly { key: string; title: string }[] = [],
   functionName?: string,
+  runnerDetail?: string,
+  guidedConnection?: string,
 ): BreadcrumbItem[] {
   if (pathname === '/tasks') return [{ label: 'Inbox' }];
   if (pathname === '/search') {
@@ -571,13 +593,22 @@ export function shellBreadcrumbs(
     // The runner's name, linking to its root, then the page.
     const [, , key, page] = pathname.split('/');
     const root = runners.find((item) => item.key === key);
-    if (!root) return [{ label: 'Runner', href: '/runner' }];
+    const detail = runnerDetail ?? runnerDetailFallback(pathname);
+    if (!root && !detail) return [{ label: 'Runner', href: '/runner' }];
+    const base = '/runner/' + (root ? encodeURIComponent(root.key) : key);
+    const search = project ? `?project=${encodeURIComponent(project.slug)}` : '';
     return [
       {
-        label: root.title,
-        href: `/runner/${encodeURIComponent(root.key)}/overview${project ? `?project=${encodeURIComponent(project.slug)}` : ''}`,
+        label: root?.title ?? 'Runner',
+        href: `${base}/overview${search}`,
       },
-      { label: runnerPageLabels[page ?? ''] ?? 'Overview' },
+      {
+        label: runnerPageLabels[page ?? ''] ?? 'Overview',
+        ...(detail && {
+          href: `${base}/${page}${search}${page === 'agents' && guidedConnection && project ? '&connection=' + encodeURIComponent(guidedConnection) : ''}`,
+        }),
+      },
+      ...(detail ? [{ label: detail }] : []),
     ];
   }
   if (pathname.startsWith('/settings/organization')) {
@@ -590,7 +621,7 @@ export function shellBreadcrumbs(
     return [{ label: 'Profile' }];
   }
   if (pathname.startsWith('/x/')) {
-    // Project › Runbooks › the runbook › this run, each but the last linked.
+    // Runs › the runbook › this run, each but the last linked.
     if (!project) return [{ label: run?.title ?? 'Run' }];
     const base = `/p/${project.slug}`;
     const row = run
@@ -605,16 +636,10 @@ export function shellBreadcrumbs(
           ? `Run · ${run.summary}`
           : 'Run';
     return [
-      { label: project.title, href: base },
+      { label: 'Runs', href: `${base}/executions` },
       ...(runbookName
-        ? [
-            { label: 'Runbooks', href: `${base}/runbooks` },
-            {
-              label: runbookName,
-              href: `${base}/runbooks/${row?.runbook_id ?? run?.runbook_slug}`,
-            },
-          ]
-        : [{ label: 'Runs', href: `${base}/executions` }]),
+        ? [{ label: runbookName, href: `${base}/runbooks/${row?.runbook_id ?? run?.runbook_slug}` }]
+        : []),
       { label: runLabel },
     ];
   }
@@ -658,6 +683,11 @@ export function shellBreadcrumbs(
       functionName ? { label: 'Functions', href: `${base}/functions` } : { label: 'Functions' },
     );
     if (functionName) crumbs.push({ label: functionName });
+  } else if (pathname.startsWith(`${base}/publish-proposals`)) {
+    const list = `${base}/publish-proposals`;
+    if (pathname.startsWith(`${list}/`)) {
+      crumbs.push({ label: 'Publication approvals', href: list }, { label: 'Proposal' });
+    } else crumbs.push({ label: 'Publication approvals' });
   } else if (pathname.startsWith(`${base}/receipts`)) {
     crumbs.push({ label: 'Operation receipts' });
   } else if (pathname.startsWith(`${base}/skills`)) {

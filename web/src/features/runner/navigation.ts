@@ -3,19 +3,18 @@ import type { RunnerRoot } from './roots';
 export function sectionsFor(kind: RunnerRoot['kind'], costs: boolean) {
   return [
     [
-      'Monitoring',
+      'This runner',
       costs
-        ? (['overview', 'costs', 'budgets', 'audit'] as const)
-        : (['overview', 'budgets', 'audit'] as const),
+        ? (['overview', 'agents', 'proposals', 'costs', 'audit'] as const)
+        : (['overview', 'agents', 'proposals', 'audit'] as const),
     ],
-    ['Agents', ['agents', 'proposals']],
     [
-      'Integrations',
+      'Resources',
       kind === 'anthropic'
-        ? (['connections', 'credentials', 'vaults'] as const)
-        : (['connections', 'credentials'] as const),
+        ? (['connections', 'credentials', 'vaults', 'models'] as const)
+        : (['connections', 'credentials', 'models'] as const),
     ],
-    ['Configuration', ['models', 'environments', 'policy']],
+    ['Shared settings', ['environments', 'budgets', 'policy']],
   ] as const;
 }
 

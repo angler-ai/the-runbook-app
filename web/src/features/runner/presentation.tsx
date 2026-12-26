@@ -1,4 +1,6 @@
-import { DataTable, type DataTableProps } from '../../ui/lists/DataTable';
+import { FramedCard } from '../../ui/layout/FramedCard';
+import { cn } from '../../ui/primitives/cn';
+import { DataTable, stackedCell, type DataTableProps } from '../../ui/lists/DataTable';
 import { useQuery } from '@tanstack/react-query';
 import { fromBase64Url } from './encoding';
 import type { ReactNode } from 'react';
@@ -106,21 +108,43 @@ export function OfflineBanner({ offline, children }: { offline: boolean; childre
   );
 }
 
-export function Rows({
-  label,
-  columns,
-  rows,
-  stackOnMobile = false,
-  table,
-  filters,
-}: {
+interface RowsProps {
+  title?: ReactNode;
+  framed?: boolean;
+  action?: ReactNode;
+  numericColumns?: string[];
+  rightAlignedColumns?: string[];
+  fixed?: boolean;
   label: string;
   columns: string[];
   rows: DataTableProps['rows'];
   table?: true | Omit<DataTableProps, 'rows' | 'columns' | 'label' | 'filters'>;
   filters?: ReactNode;
   stackOnMobile?: boolean;
-}) {
+}
+export function Rows(props: RowsProps) {
+  return props.title ? (
+    <FramedCard title={props.title} action={props.action}>
+      <TableRows {...props} />
+    </FramedCard>
+  ) : (
+    <TableRows {...props} />
+  );
+}
+function TableRows({
+  title,
+  framed = Boolean(title),
+  numericColumns = [],
+  rightAlignedColumns = [],
+  fixed,
+  label,
+  columns,
+  rows,
+  stackOnMobile = true,
+  table,
+  filters,
+}: RowsProps) {
+  const alignRight = [...numericColumns, ...rightAlignedColumns];
   if (table || filters)
     return (
       <DataTable
@@ -128,56 +152,72 @@ export function Rows({
         columns={columns}
         rows={rows}
         filters={filters}
+        framed={framed}
+        numericColumns={alignRight}
         {...(table === true ? {} : table)}
       />
     );
-  if (!rows.length) return <p className="text-fg-muted">Nothing to show yet.</p>;
+  if (!rows.length)
+    return <p className={cn('text-fg-muted', framed && 'p-4')}>Nothing to show yet.</p>;
   return (
     <div
       role="region"
       aria-label={label}
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- allow keyboard scrolling
       tabIndex={0}
-      className="overflow-x-auto rounded-lg border border-border bg-surface"
+      className={cn(
+        'min-w-0 overflow-x-auto rounded-lg bg-surface',
+        !framed && 'border border-edge shadow-card',
+      )}
     >
       <table
         role="table"
-        className={`w-full text-left text-sm ${stackOnMobile ? 'block sm:table' : ''}`}
+        className={cn(
+          'w-full text-left text-base leading-5 tabular-nums',
+          fixed && 'table-fixed',
+          stackOnMobile && 'max-md:stacked-table',
+        )}
         aria-label={label}
       >
-        <thead className={`bg-surface-raised ${stackOnMobile ? 'sr-only sm:not-sr-only' : ''}`}>
+        <thead role="rowgroup" className="text-xs leading-4 text-fg-muted">
           <tr role="row">
             {columns.map((column) => (
-              <th role="columnheader" className="p-3 font-medium" scope="col" key={column}>
+              <th
+                role="columnheader"
+                className={cn(
+                  'whitespace-nowrap px-2 py-[9px] font-medium sm:px-4',
+                  (column === 'Actions' ||
+                    column === 'Transcript' ||
+                    alignRight.includes(column)) &&
+                    'text-right',
+                )}
+                scope="col"
+                key={column}
+              >
                 {column}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className={stackOnMobile ? 'block sm:table-row-group' : undefined}>
+        <tbody role="rowgroup">
           {rows.map(({ id, cells }) => (
             <tr
               role="row"
-              className={`border-t border-border ${stackOnMobile ? 'grid grid-cols-2 gap-x-3 gap-y-3 p-3 first:border-t-0 sm:table-row sm:first:border-t' : ''}`}
+              className="border-t border-border hover:bg-hover focus-within:bg-hover"
               key={id}
             >
               {cells.map((cell, index) => (
                 <td
+                  role="cell"
                   key={columns[index]}
-                  className={
-                    stackOnMobile
-                      ? `min-w-0 align-top sm:p-3 ${index === 0 ? 'col-span-2 border-b border-border pb-3 sm:border-b-0' : ''}`
-                      : 'p-3 align-top'
-                  }
-                >
-                  {stackOnMobile && index > 0 && (
-                    <span
-                      aria-hidden
-                      className="mb-1 block text-xs font-medium text-fg-muted sm:hidden"
-                    >
-                      {columns[index]}
-                    </span>
+                  {...stackedCell(columns[index]!, index)}
+                  className={cn(
+                    'px-2 py-[11px] align-middle sm:px-4',
+                    (columns[index] === 'Actions' || columns[index] === 'Transcript') &&
+                      'text-right md:[&>div]:justify-end',
+                    alignRight.includes(columns[index]!) && 'text-right',
                   )}
+                >
                   {cell}
                 </td>
               ))}
@@ -191,7 +231,7 @@ export function Rows({
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="grid gap-1 text-sm font-medium">
+    <label className="grid min-w-0 gap-1 text-sm font-medium has-[input]:max-w-md has-[select]:max-w-md">
       {label}
       {children}
     </label>

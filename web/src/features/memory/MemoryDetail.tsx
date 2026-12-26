@@ -1,3 +1,4 @@
+import { MemoryStatusPill } from './MemoryStatusPill';
 import { useState } from 'react';
 import { Archive, Check, History, Lock, Pencil, RotateCcw, Unlock, X } from 'lucide-react';
 import { formatRelativeTime } from '../../lib/format';
@@ -57,25 +58,6 @@ export function MemoryDetail({
 
   const writer = formatMemoryWriter(entry.last_writer, entry.source, nameOf);
 
-  const fallbackStatus = {
-    label: 'Active',
-    className: 'bg-verdict-pass-bg text-verdict-pass-fg border-verdict-pass-border',
-  };
-
-  const statusVariant: Record<string, { label: string; className: string }> = {
-    active: fallbackStatus,
-    proposed: {
-      label: 'Proposed',
-      className: 'bg-verdict-warn-bg text-verdict-warn-fg border-verdict-warn-border',
-    },
-    archived: {
-      label: 'Archived',
-      className: 'bg-surface-raised text-fg-muted border-border',
-    },
-  };
-
-  const statusInfo = statusVariant[entry.status] ?? fallbackStatus;
-
   const revisions = (revisionsQuery.data?.pages ?? []).flatMap((p) => p.items);
   const pruned = revisionsQuery.data?.pages[0]?.pruned ?? entry.revisions_pruned ?? 0;
 
@@ -85,16 +67,13 @@ export function MemoryDetail({
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              data-slot="memory-status-badge"
-              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${statusInfo.className}`}
-            >
-              {statusInfo.label}
+            <span data-slot="memory-status-badge">
+              <MemoryStatusPill status={entry.status} />
             </span>
             {entry.locked ? (
               <span
                 data-slot="memory-locked-badge"
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-raised px-2 py-0.5 text-xs font-medium text-fg-muted"
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-xs font-medium text-fg-muted"
               >
                 <Lock className="size-3" aria-hidden="true" />
                 Locked
@@ -228,7 +207,7 @@ export function MemoryDetail({
             {entry.tags.map((tag) => (
               <span
                 key={tag}
-                className="inline-flex items-center rounded bg-surface-raised px-1.5 py-0.5 font-mono text-2xs text-fg-muted border border-border"
+                className="inline-flex items-center rounded bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg-muted border border-border"
               >
                 #{tag}
               </span>
@@ -238,7 +217,7 @@ export function MemoryDetail({
       </div>
 
       {/* Full body markdown content */}
-      <div className="rounded-lg border border-border bg-surface-raised p-4">
+      <div className="rounded-lg border border-border bg-surface p-4">
         <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-fg-muted">
           Content
         </h4>
@@ -287,7 +266,7 @@ export function MemoryDetail({
                   <div className="flex flex-col gap-0.5">
                     <div className="flex items-center gap-2">
                       <span className="font-mono font-medium text-fg">r{rev.revision}</span>
-                      <span className="rounded bg-surface-raised px-1.5 py-0.2 font-mono text-2xs uppercase text-fg-muted border border-border">
+                      <span className="rounded bg-surface px-1.5 py-0.2 font-mono text-2xs uppercase text-fg-muted border border-border">
                         {rev.action}
                       </span>
                       <span className="font-medium text-fg">{revWriter.label}</span>

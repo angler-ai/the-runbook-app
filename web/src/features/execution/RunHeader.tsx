@@ -1,14 +1,11 @@
-import { inputValue } from './inputValue';
-// UI-3: the run page's header: what ran (the runbook and version, linked),
-// how it is going (status, progress, time), who started it and how, its
-// inputs and fields folded, and the actions this person may take.
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight } from 'lucide-react';
+import { FramedCard, PageHeader } from '../../ui/layout';
+import { inputValue } from './inputValue';
 import type { Schemas } from '../../api/client';
 import { cn } from '../../ui/primitives/cn';
-import { MonoRef, StatusPill } from '../../ui/status';
+import { StatusPill } from '../../ui/status';
 import { useOrgContext } from '../context/OrgContext';
 import type { DirectoryNames } from '../context/names';
 import { runbookQueryOptions } from '../editor/hooks';
@@ -36,7 +33,6 @@ export function needsAttentionBecause(reason: 'outcome_unknown' | 'unclaimed'): 
     : 'no agent or runner has claimed it';
 }
 
-/** Who started the run and through what, as words. */
 /** Why a run ended, in words; nothing when the status says it all. */
 export function stoppedBecause(reason: string | null | undefined): string | null {
   switch (reason) {
@@ -59,20 +55,20 @@ export function stoppedBecause(reason: string | null | undefined): string | null
 }
 
 export function startedBy(header: ExecutionView, names: DirectoryNames): string | null {
-  if (header.parent) return 'Called by a parent run';
+  if (header.parent) return 'Parent run';
   if (!header.created_by) return null;
   const actor = principalActor(header.created_by, names.nameOf);
   switch (actor.kind) {
     case 'person':
-      return `Started by ${actor.label}`;
+      return actor.label;
     case 'agent':
-      return `Started by agent ${actor.label}`;
+      return `Agent ${actor.label}`;
     case 'service':
-      return 'Started by a service token (API, CLI or webhook)';
+      return 'Service token (API, CLI or webhook)';
     case 'run':
-      return 'Started by a parent run';
+      return 'Parent run';
     default:
-      return `Started by ${actor.label}`;
+      return actor.label;
   }
 }
 
@@ -123,7 +119,7 @@ function Progress({ done, total, skipped }: { done: number; total: number; skipp
     `${Math.min(done, total)} of ${total} steps` + (skipped ? `, ${skipped} skipped` : '');
   const percent = total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0;
   return (
-    <span className="inline-flex items-center gap-2">
+    <span className="inline-flex flex-wrap items-center gap-2">
       <span
         role="progressbar"
         aria-valuemin={0}
@@ -137,128 +133,49 @@ function Progress({ done, total, skipped }: { done: number; total: number; skipp
           style={{ width: `${percent}%` }}
         />
       </span>
-      <span className="font-mono text-2xs text-fg-muted">{label}</span>
+      <span className="text-xs tabular-nums text-fg-muted">{label}</span>
     </span>
   );
 }
 
-export interface RunHeaderProps {
-  header: ExecutionView;
-  names: DirectoryNames;
-  live: LiveStatus;
-  terminal: boolean;
-  actions: ReactNode;
-  failure?: ReactNode;
-  skipped?: number;
-}
-
 export function RunHeader({
   header,
-  names,
   live,
   terminal,
   actions,
-  failure,
-  skipped = 0,
-}: RunHeaderProps) {
-  const { projects } = useOrgContext();
-  const project = projects.find((p) => p.id === header.project_id);
-  const runbook = useQuery({
-    ...runbookQueryOptions(header.runbook_id ?? ''),
-    enabled: Boolean(header.runbook_id),
-    staleTime: 60_000,
-    retry: false,
-  });
-  const latest = runbook.data?.latest_version ?? null;
-  const now = useNow(15_000, !terminal);
-  const start = header.started_at_ms ?? header.created_at_ms ?? null;
-  const end = header.completed_at_ms ?? null;
-  const who = startedBy(header, names);
-  const inputs = Object.entries(header.inputs);
-  const fields = Object.entries(header.fields);
-  const runbookLabel = header.runbook_slug ?? header.runbook_id ?? 'runbook';
-  const version = header.runbook_version != null ? `v${header.runbook_version}` : 'preview version';
-  const older = header.runbook_version != null && latest != null && latest > header.runbook_version;
-
+}: {
+  header: ExecutionView;
+  live: LiveStatus;
+  terminal: boolean;
+  actions: ReactNode;
+}) {
   return (
-    <header data-slot="run-header" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-        {project && header.runbook_id ? (
-          <Link
-            to="/p/$project/runbooks/$rb"
-            params={{ project: project.slug, rb: header.runbook_id }}
-            className="font-mono text-fg underline-offset-2 hover:underline"
+    <header data-slot="run-header">
+      <PageHeader
+        className="mb-3"
+        title={header.title}
+        status={
+          <>
+            <StatusPill status={header.status} />
+            <LiveIndicator status={live} terminal={terminal} />
+          </>
+        }
+        actions={
+          <div
+            data-slot="run-actions"
+            className="flex min-w-0 flex-wrap items-center gap-2 print:hidden"
           >
-            {runbookLabel}
-          </Link>
-        ) : (
-          <MonoRef>{runbookLabel}</MonoRef>
-        )}
-        <span className="font-mono">{version}</span>
-        {older ? (
-          <span
-            data-slot="older-version"
-            className="rounded-sm border border-border px-1.5 py-px text-2xs"
-          >
-            Older version · latest is v{latest}
-          </span>
-        ) : null}
-        <ChevronRight className="size-3" aria-hidden="true" />
-        <MonoRef className="text-2xs">{header.id}</MonoRef>
-      </div>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <h1 className="min-w-0 text-xl font-semibold tracking-tight text-fg sm:text-2xl">
-          {header.title}
-        </h1>
-        <LiveIndicator status={live} terminal={terminal} />
-      </div>
-      {failure}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-fg-muted">
-        <StatusPill status={header.status} />
-        {header.progress && header.progress.total > 0 ? (
-          <Progress
-            skipped={skipped}
-            done={Math.max(0, header.progress.done - skipped)}
-            total={header.progress.total}
-          />
-        ) : null}
-        {who ? <span>{who}</span> : null}
-        {header.status === 'queued' ? (
-          <span>
-            Waiting for a concurrency slot
-            {header.created_at_ms != null ? ` · queued ${clock(header.created_at_ms)}` : ''}
-          </span>
-        ) : start != null ? (
-          <span>
-            {clock(start)}
-            {' · '}
-            <span className="font-mono text-xs">
-              {end != null ? duration(end - start) : `${duration(now - start)} so far`}
-            </span>
-          </span>
-        ) : null}
-        {stoppedBecause(header.terminal_reason) ? (
-          <span data-testid="terminal-reason" className="text-fg">
-            Stopped: {stoppedBecause(header.terminal_reason)}
-          </span>
-        ) : null}
-        {header.parent ? (
-          <a
-            href={`/x/${header.parent.execution_id}`}
-            className="text-accent underline-offset-2 hover:underline"
-          >
-            Parent run (step {header.parent.step})
-          </a>
-        ) : null}
-        {header.rerun_of ? (
-          <a
-            href={`/x/${header.rerun_of}`}
-            className="text-accent underline-offset-2 hover:underline"
-          >
-            Rerun of an earlier run
-          </a>
-        ) : null}
-      </div>
+            {actions}
+          </div>
+        }
+      />
+    </header>
+  );
+}
+
+export function RunNotices({ header }: { header: ExecutionView }) {
+  return (
+    <>
       {header.attention_steps?.length ? (
         <div
           className="rounded-md border border-warning px-3 py-2 text-sm"
@@ -292,51 +209,144 @@ export function RunHeader({
           </ul>
         </div>
       ) : null}
-      {inputs.length + fields.length > 0 ? (
-        <details data-slot="run-inputs" className="group text-sm">
-          <summary className="flex min-w-0 cursor-pointer select-none items-center gap-1 text-xs font-medium text-fg-muted hover:text-fg">
-            <ChevronRight
-              className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
-              aria-hidden="true"
+    </>
+  );
+}
+
+function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[82px_minmax(0,1fr)] gap-2">
+      <dt className="text-fg-muted">{label}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+export function RunDetails({
+  header,
+  names,
+  terminal,
+  skipped,
+}: {
+  header: ExecutionView;
+  names: DirectoryNames;
+  terminal: boolean;
+  skipped: number;
+}) {
+  const { projects } = useOrgContext();
+  const project = projects.find((p) => p.id === header.project_id);
+  const runbook = useQuery({
+    ...runbookQueryOptions(header.runbook_id ?? ''),
+    enabled: Boolean(header.runbook_id),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const latest = runbook.data?.latest_version ?? null;
+  const now = useNow(15_000, !terminal);
+  const start = header.started_at_ms ?? header.created_at_ms ?? null;
+  const end = header.completed_at_ms ?? null;
+  const who = startedBy(header, names);
+  const inputs = Object.entries(header.inputs);
+  const fields = Object.entries(header.fields);
+  const runbookLabel =
+    runbook.data?.title || (header.runbook_slug ?? header.runbook_id ?? 'runbook');
+  const version = header.runbook_version != null ? `v${header.runbook_version}` : 'preview version';
+  const older = header.runbook_version != null && latest != null && latest > header.runbook_version;
+
+  return (
+    <div className="min-w-0 space-y-[18px] wrap-anywhere print:order-first">
+      <FramedCard title="Details" bodyClassName="px-4 py-3.5 text-sm leading-5">
+        <dl className="space-y-2">
+          <Detail label="Runbook">
+            {project && header.runbook_id ? (
+              <Link
+                to="/p/$project/runbooks/$rb"
+                params={{ project: project.slug, rb: header.runbook_id }}
+                className="text-accent underline-offset-2 hover:underline"
+              >
+                {runbookLabel}
+              </Link>
+            ) : (
+              runbookLabel
+            )}
+          </Detail>
+          <Detail label="Version">
+            {version}
+            {older ? (
+              <span data-slot="older-version" className="block text-xs text-fg-muted">
+                Older version · latest is v{latest}
+              </span>
+            ) : null}
+          </Detail>
+          {who ? <Detail label="Started by">{who}</Detail> : null}
+          {header.status === 'queued' ? (
+            <Detail label="Queued">
+              Waiting for a concurrency slot
+              {header.created_at_ms != null ? ` · queued ${clock(header.created_at_ms)}` : ''}
+            </Detail>
+          ) : start != null ? (
+            <>
+              <Detail label="Started">{clock(start)}</Detail>
+              <Detail label="Duration">
+                {end != null
+                  ? duration(end - start)
+                  : terminal
+                    ? 'Unknown'
+                    : `${duration(now - start)} so far`}
+              </Detail>
+            </>
+          ) : null}
+          {header.parent ? (
+            <Detail label="Parent">
+              <a href={`/x/${header.parent.execution_id}`} className="text-accent hover:underline">
+                Parent run (step {header.parent.step})
+              </a>
+            </Detail>
+          ) : null}
+          {header.rerun_of ? (
+            <Detail label="Source">
+              <a href={`/x/${header.rerun_of}`} className="text-accent hover:underline">
+                Rerun of an earlier run
+              </a>
+            </Detail>
+          ) : null}
+          <Detail label="Run ID">
+            <span className="font-mono text-xs">{header.id}</span>
+          </Detail>
+        </dl>
+        {header.progress && header.progress.total > 0 ? (
+          <div className="mt-3 border-t border-border pt-2">
+            <Progress
+              skipped={skipped}
+              done={Math.max(0, header.progress.done - skipped)}
+              total={header.progress.total}
             />
-            <span className="shrink-0 whitespace-nowrap">
-              {inputs.length} {inputs.length === 1 ? 'input' : 'inputs'}
-              {fields.length > 0
-                ? ` and ${fields.length} ${fields.length === 1 ? 'field' : 'fields'}`
-                : ''}
-            </span>
-            <span className="ml-1 min-w-0 flex-1 truncate font-mono font-normal">
-              {inputs
-                .slice(0, 3)
-                .map(([k, v]) => `${k}=${inputValue(k, v)}`)
-                .join('  ')}
-            </span>
-          </summary>
-          <dl className="mt-2 grid max-w-3xl grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded-md border border-border bg-surface px-3 py-2">
-            {inputs.map(([k, v]) => (
-              <div key={`i-${k}`} className="contents">
-                <dt className="font-mono text-xs leading-6 text-fg-muted">{k}</dt>
-                <dd className="min-w-0 break-words font-mono text-xs leading-6 text-fg">
-                  {inputValue(k, v)}
-                </dd>
-              </div>
-            ))}
-            {fields.map(([k, v]) => (
-              <div key={`f-${k}`} className="contents">
-                <dt className="font-mono text-xs leading-6 text-fg-muted">
-                  {k} <span className="font-sans">(field)</span>
-                </dt>
-                <dd className="min-w-0 break-words font-mono text-xs leading-6 text-fg">
-                  {inputValue(k, v)}
-                </dd>
-              </div>
-            ))}
+          </div>
+        ) : null}
+        {header.status !== 'failed' && stoppedBecause(header.terminal_reason) ? (
+          <p data-testid="terminal-reason" className="mt-2">
+            Stopped: {stoppedBecause(header.terminal_reason)}
+          </p>
+        ) : null}
+      </FramedCard>
+      {inputs.length + fields.length > 0 ? (
+        <FramedCard title="Inputs" bodyClassName="px-4 py-3.5">
+          <dl data-slot="run-inputs" className="space-y-2.5 text-xs leading-5">
+            {[...inputs, ...fields].map(([key, value], index) => {
+              const field = index >= inputs.length;
+              return (
+                <div key={`${field}-${key}`}>
+                  <dt className="text-fg-muted">
+                    {key}
+                    {field ? ' (field)' : ''}
+                  </dt>
+                  <dd className="break-words font-mono">{inputValue(key, value)}</dd>
+                </div>
+              );
+            })}
           </dl>
-        </details>
+        </FramedCard>
       ) : null}
-      <div data-slot="run-actions" className="flex flex-wrap items-center gap-2 print:hidden">
-        {actions}
-      </div>
-    </header>
+    </div>
   );
 }

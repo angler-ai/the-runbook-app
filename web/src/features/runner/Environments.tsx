@@ -1,5 +1,6 @@
+import { RunnerSlot, RunnerDetailHeader, AllRunnersBadge } from './RunnerHeader';
 import { useFormDraft, useUnsavedForms } from './useUnsavedForms';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { RunnerLink, useRunnerNavigate, useRunnerRoot } from './roots';
@@ -23,7 +24,7 @@ import {
 } from './api';
 import { saveCredentialSecrets, verifyCredentialReceipt } from './seal';
 import type { Credential } from './Credentials';
-import { Field, Rows, list, panel } from './presentation';
+import { Field, Rows, list } from './presentation';
 import {
   BudgetFields,
   EgressFields,
@@ -147,13 +148,20 @@ function VariableFields({
   return (
     <div className="grid gap-2">
       {rows.map((row, index) => (
-        <div key={row.id} className="flex flex-wrap items-end gap-2">
-          <div className="min-w-28 flex-1">
+        <div
+          key={row.id}
+          className={
+            credentials
+              ? 'grid min-w-0 items-end gap-2 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto]'
+              : 'grid min-w-0 items-end gap-2 sm:grid-cols-[repeat(2,minmax(0,1fr))_auto]'
+          }
+        >
+          <div className="min-w-0">
             <Field label={`Variable name ${index + 1}`}>
               <Input name={name + ':name'} defaultValue={row.key} placeholder="EXAMPLE_VAR" />
             </Field>
           </div>
-          <div className="min-w-36 flex-1">
+          <div className="min-w-0">
             {credentials ? (
               <Field label={`Credential ${index + 1}`}>
                 <select className={selectClasses} name={name + ':value'} defaultValue={row.value}>
@@ -208,7 +216,7 @@ function VariableFields({
       <Button
         type="button"
         variant="secondary"
-        size="sm"
+
         className="w-fit"
         onClick={() =>
           setRows([...rows, { id: crypto.randomUUID(), key: '', value: '', file: undefined }])
@@ -351,21 +359,22 @@ export function Environments({
 }) {
   const environments = useRunnerQuery<Items<Environment>>(status, '/environments');
   return (
-    <div className="grid gap-5">
+    <div className="grid min-w-0 gap-4">
       {editable && (
-        <div className="flex justify-end">
+        <RunnerSlot>
           <Button asChild>
             <RunnerLink to="/runner/environments/new">
               <Plus aria-hidden /> New environment
             </RunnerLink>
           </Button>
-        </div>
+        </RunnerSlot>
       )}
       <Problem>{environments.error && runnerError(environments.error)}</Problem>
       {environments.data &&
         (environments.data.items.length ? (
           <Rows
             label="Environments"
+            numericColumns={['Version']}
             stackOnMobile
             columns={['Environment', 'Image', 'Size', 'Version']}
             rows={environments.data.items.map((item) => ({
@@ -382,8 +391,8 @@ export function Environments({
                     <p className="mt-1 text-xs text-fg-muted">{item.description}</p>
                   )}
                 </div>,
-                <div className="min-w-40 break-all">
-                  {item.image ?? 'Installation default'}
+                <div className="min-w-0 wrap-anywhere text-xs">
+                  {item.image ? <code>{item.image}</code> : 'Installation default'}
                   {!item.image_approved && (
                     <div className="mt-1">
                       <StatusPill status="waiting" label="Not yet approved for this cluster" />
@@ -391,7 +400,7 @@ export function Environments({
                   )}
                 </div>,
                 <span className="capitalize">{item.size}</span>,
-                <span className="font-mono">v{item.version}</span>,
+                <span className="tabular-nums">v{item.version}</span>,
               ],
             }))}
           />
@@ -418,6 +427,7 @@ export function EnvironmentPage({
   id: string;
   org?: string;
 }) {
+  const { scoped } = useRunnerRoot();
   const hash = useLocation({ select: (location) => location.hash });
   const query = useQuery({
     ...runnerQueryOptions<Environment>(status, `/environments/${id}`, id !== 'new'),
@@ -430,13 +440,21 @@ export function EnvironmentPage({
   const registries = useRunnerQuery<Items<string>>(status, '/environment-registries');
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials', editable);
   useEffect(() => {
-    if (query.data && hash === 'environment-budgets')
+    if ((query.data || id === 'new') && hash.startsWith('environment-'))
       document.getElementById(hash)?.scrollIntoView?.();
-  }, [hash, query.data]);
+  }, [hash, query.data, id]);
   if (query.error) return <Problem>{runnerError(query.error)}</Problem>;
   if (id !== 'new' && !query.data) return <p role="status">Loading environment…</p>;
   return (
     <div className="grid gap-4">
+      {query.data && (
+        <RunnerDetailHeader
+          title={query.data.name}
+          status={scoped && <AllRunnersBadge />}
+          description={query.data.description}
+          className="mb-1"
+        />
+      )}
       {query.data && (
         <AnthropicEnvironmentKeys
           status={status}
@@ -477,7 +495,6 @@ function AnthropicEnvironmentKeys({
   org?: string;
   environment: Environment;
 }) {
-  const heading = useId();
   const providers = useRunnerQuery<
     Items<{ id: string; name?: string; type: string; project_id?: string | null }>
   >(status, '/providers');
@@ -488,16 +505,10 @@ function AnthropicEnvironmentKeys({
   const providerName = (id: string) =>
     providers.data?.items.find((provider) => provider.id === id)?.name ?? id;
   return (
-    <section aria-labelledby={heading} className={panel + ' grid min-w-0 gap-4 sm:p-5'}>
-      <div>
-        <h2 id={heading} className="font-semibold">
-          Anthropic environment
-        </h2>
-        <p className="mt-1 text-sm text-fg-muted">
-          Self-hosted sandboxes need an environment key from the Claude Console for each Anthropic
-          environment.
-        </p>
-      </div>
+    <FormSection
+      title="Anthropic environment"
+      description="Self-hosted sandboxes need an environment key from the Claude Console for each Anthropic environment."
+    >
       {states.length ? (
         states.map((state) => (
           <div key={state.provider_id} className="grid gap-2">
@@ -526,7 +537,7 @@ function AnthropicEnvironmentKeys({
           this environment with a Claude API provider.
         </p>
       )}
-    </section>
+    </FormSection>
   );
 }
 
@@ -619,7 +630,7 @@ function EnvironmentKeyState({
           <StatusPill status="succeeded" label="Ready" />
           <code className="text-xs break-all">{id}</code>
           {editable && !replacing && (
-            <Button type="button" variant="secondary" size="sm" onClick={() => setReplacing(true)}>
+            <Button type="button" variant="secondary" onClick={() => setReplacing(true)}>
               Replace key
             </Button>
           )}
@@ -862,19 +873,22 @@ function EnvironmentForm({
           pending={mutation.isPending}
         />
       )}
-      <nav aria-label="Environment sections" className="flex flex-wrap gap-3 text-sm">
-        <a className={textLink} href="#environment-image">
-          Image
-        </a>
-        <a className={textLink} href="#environment-setup">
-          Setup
-        </a>
-        <a className={textLink} href="#environment-credentials">
-          Credentials
-        </a>
-        <a className={textLink} href="#environment-budgets">
-          Budgets
-        </a>
+      <nav
+        aria-label="Environment sections"
+        className="min-w-0 overflow-x-auto border-b border-border"
+      >
+        <ul className="flex flex-wrap items-center gap-x-4 text-sm font-medium">
+          {['Image', 'Setup', 'Credentials', 'Budgets'].map((label) => (
+            <li key={label}>
+              <a
+                href={'#environment-' + label.toLowerCase()}
+                className="flex h-11 items-center text-fg-muted hover:text-accent sm:h-[34px]"
+              >
+                {label}
+              </a>
+            </li>
+          ))}
+        </ul>
       </nav>
       <fieldset
         {...draft.fields}
@@ -882,16 +896,18 @@ function EnvironmentForm({
         className="grid min-w-0 gap-4"
       >
         <FormSection title="Environment details">
-          <Field label="Environment name">
-            <Input name="name" defaultValue={environment?.name} />
-          </Field>
-          <Field label="Description">
-            <Input name="description" defaultValue={environment?.description} />
-          </Field>
+          <div className="grid items-end gap-3 sm:grid-cols-2">
+            <Field label="Environment name">
+              <Input name="name" defaultValue={environment?.name} />
+            </Field>
+            <Field label="Description">
+              <Input name="description" defaultValue={environment?.description} />
+            </Field>
+          </div>
         </FormSection>
         {hasAnthropicGroup && (
           <FormSection
-            title="Sandbox"
+            title="Sandbox location"
             description="Where the Anthropic runner runs built-in tools for agents in this environment."
           >
             <Field label="Sandbox">
@@ -944,7 +960,9 @@ function EnvironmentForm({
                 />
               </Field>
               <p className="text-xs text-fg-muted">
-                Allowed registries {registries?.join(', ') || 'none'}.{' '}
+                {registries?.length
+                  ? `Allowed registries include ${registries.join(', ')}.`
+                  : 'No allowed registries.'}{' '}
                 <RunnerLink to="/runner/environments" className={textLink}>
                   Registry settings
                 </RunnerLink>
@@ -964,7 +982,7 @@ function EnvironmentForm({
                   <Button
                     type="button"
                     variant="secondary"
-                    size="sm"
+
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(environment.image_digest!);
@@ -1062,7 +1080,7 @@ function EnvironmentForm({
           title="Agent defaults"
           description="Agents can narrow these sandbox limits and host permissions."
         >
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid items-end gap-3 sm:grid-cols-2">
             <Field label="Sandbox size">
               <select
                 name="size"
@@ -1102,13 +1120,11 @@ function EnvironmentForm({
           <BudgetFields initial={environment?.budgets} />
         </FormSection>
       </fieldset>
-      {editable && (
-        <div className="sticky bottom-0 z-10 flex flex-wrap gap-2 border-t border-border bg-bg py-2">
-          <Button type="submit" disabled={mutation.isPending}>
-            {environment ? 'Save environment' : 'Create environment'}
-          </Button>
-          {environment && !environment.is_default && (
+      {editable && environment && !environment.is_default && (
+        <FormSection title="Remove environment">
+          <div className="flex flex-wrap gap-2">
             <Button
+              disabled={mutation.isPending}
               type="button"
               variant={deleting ? 'destructive' : 'secondary'}
               onClick={async () => {
@@ -1128,12 +1144,19 @@ function EnvironmentForm({
             >
               {deleting ? 'Confirm delete' : 'Delete environment'}
             </Button>
-          )}
-          {deleting && (
-            <Button type="button" variant="secondary" onClick={() => setDeleting(false)}>
-              Cancel
-            </Button>
-          )}
+            {deleting && (
+              <Button type="button" variant="secondary" onClick={() => setDeleting(false)}>
+                Cancel
+              </Button>
+            )}
+          </div>
+        </FormSection>
+      )}
+      {editable && (
+        <div className="sticky bottom-0 z-10 flex w-full justify-end border-t border-border bg-canvas py-3">
+          <Button type="submit" disabled={mutation.isPending}>
+            {environment ? 'Save environment' : 'Create environment'}
+          </Button>
         </div>
       )}
       <Problem>{error}</Problem>

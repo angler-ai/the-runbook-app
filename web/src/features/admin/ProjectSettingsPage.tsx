@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { PublishPolicySettings } from '../functions/PublishPolicySettings';
 import { FunctionPolicy } from '../functions/FunctionPolicy';
@@ -115,7 +116,10 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
         {me.data.credential.scopes?.includes('runbooks:read') ? (
           <GitStatusSection key={currentProject.id} project={currentProject.id} />
         ) : null}
-        <div role="status" className="mt-6 rounded-md border border-border bg-surface p-6 text-sm">
+        <div
+          role="status"
+          className="mt-6 rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge"
+        >
           <h3 className="font-semibold text-fg">
             Sign in with email or Google to manage project settings
           </h3>
@@ -136,11 +140,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
       />
 
       <div className="grid gap-6">
-        <section
-          aria-label="Project name and image"
-          className="rounded-lg border border-border bg-surface p-6"
-        >
-          <h2 className="mb-4 text-sm font-semibold text-fg">Name and image</h2>
+        <FramedCard title="Name and image" bodyClassName="p-4">
           <ProjectProfileForm
             key={currentProject.id + currentProject.title}
             projectId={currentProject.id}
@@ -148,7 +148,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
             title={currentProject.title}
             canEdit={canManage && hasProjectAdminScope}
           />
-        </section>
+        </FramedCard>
         <GitStatusSection key={currentProject.id} project={currentProject.id} />
         <FunctionPolicy
           key={currentProject.id}
@@ -159,22 +159,19 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           project={currentProject.id}
           canManage={canManage && hasProjectAdminScope}
         />
-        <div className="rounded-lg border border-border bg-surface p-6">
-          <SlackSection projectRef={currentProject.slug} />
-        </div>
-        <div className="rounded-lg border border-border bg-surface p-6">
-          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between border-b border-border pb-4">
+        <SlackSection projectRef={currentProject.slug} />
+        <FramedCard title="Project members">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4">
             <div>
-              <h2 className="text-sm font-semibold text-fg">Project members</h2>
               <p className="text-xs text-fg-muted">
                 Users with direct role assignments in this project.
               </p>
             </div>
 
             {canManage ? (
-              <div className="flex items-center gap-2 pt-2 sm:pt-0">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Select value={selectedUser} onValueChange={setSelectedUser}>
-                  <SelectTrigger className="w-48 text-xs" aria-label="Select user to add">
+                  <SelectTrigger className="w-full sm:w-48 text-sm" aria-label="Select user to add">
                     <SelectValue placeholder="Select user..." />
                   </SelectTrigger>
                   <SelectContent>
@@ -200,7 +197,6 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
                   </SelectContent>
                 </Select>
                 <Button
-                  size="sm"
                   onClick={() => void handleAddMember()}
                   disabled={!selectedUser || grantMutation.isPending}
                   aria-label="Add project member"
@@ -213,13 +209,13 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           </div>
 
           {error ? (
-            <p role="alert" className="mt-3 text-xs text-verdict-fail-fg font-medium">
+            <p role="alert" className="mt-3 px-4 text-xs text-verdict-fail-fg font-medium">
               {error}
             </p>
           ) : null}
 
           {!canManage ? (
-            <div className="mt-4 rounded border border-border bg-surface-raised p-3 text-xs text-fg-muted flex items-center gap-2">
+            <div className="mt-4 px-4 text-xs text-fg-muted flex items-center gap-2">
               <Shield className="size-4 shrink-0 text-fg-muted" />
               <span>
                 You have read-only access to project membership. Ask a project administrator to
@@ -228,36 +224,37 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
             </div>
           ) : null}
 
-          <div className="mt-4 overflow-x-auto rounded-lg border border-border bg-surface">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
-                  <th scope="col" className="px-4 py-2.5 font-semibold">
+          <div className="mt-4 min-w-0 overflow-x-auto">
+            <table role="table" aria-label="Project members" className="console-table">
+              <thead role="rowgroup">
+                <tr role="row" className="border-b border-border text-fg-muted">
+                  <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                     User
                   </th>
-                  <th scope="col" className="px-4 py-2.5 font-semibold">
+                  <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                     Role
                   </th>
                   {canManage ? (
-                    <th scope="col" className="px-4 py-2.5 font-semibold text-right">
+                    <th
+                      role="columnheader"
+                      scope="col"
+                      className="px-4 py-2.5 font-semibold text-right"
+                    >
                       Actions
                     </th>
                   ) : null}
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 {members.map((member) => (
-                  <tr
-                    key={member.user_id}
-                    className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
-                  >
-                    <td className="px-4 py-3">
+                  <tr role="row" key={member.user_id} className="transition-colors">
+                    <td role="cell" data-label="User" className="px-4 py-3">
                       <div className="flex flex-col">
                         <span className="font-medium text-fg">{nameOf(member.user_id)}</span>
                         <span className="font-mono text-2xs text-fg-muted">{member.user_id}</span>
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td role="cell" data-label="Role" className="px-4 py-3">
                       {canManage ? (
                         <Select
                           value={member.role}
@@ -280,13 +277,13 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
                           </SelectContent>
                         </Select>
                       ) : (
-                        <span className="inline-flex rounded border border-border px-2 py-0.5 font-mono text-2xs capitalize text-fg">
+                        <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
                           {member.role}
                         </span>
                       )}
                     </td>
                     {canManage ? (
-                      <td className="px-4 py-3 text-right">
+                      <td role="cell" data-label="Actions" className="px-4 py-3 text-right">
                         <Button
                           variant="secondary"
                           size="sm"
@@ -305,8 +302,12 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
                   </tr>
                 ))}
                 {members.length === 0 ? (
-                  <tr>
-                    <td colSpan={canManage ? 3 : 2} className="px-4 py-6 text-center text-fg-muted">
+                  <tr role="row">
+                    <td
+                      role="cell"
+                      colSpan={canManage ? 3 : 2}
+                      className="px-4 py-6 text-center text-fg-muted"
+                    >
                       No members assigned to this project yet.
                     </td>
                   </tr>
@@ -314,7 +315,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
               </tbody>
             </table>
           </div>
-        </div>
+        </FramedCard>
       </div>
       {removal?.projectId === currentProject.id && (
         <ConfirmDialog

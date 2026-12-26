@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { useState } from 'react';
 import { Archive, Download, Loader2, AlertCircle } from 'lucide-react';
 import { ApiError } from '../../api/client';
@@ -71,10 +72,9 @@ export function RunbookArchivesTab({ runbookId }: RunbookArchivesTabProps) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+    <FramedCard title="Daily archives">
+      <div className="px-4 py-3">
         <div>
-          <h2 className="text-sm font-semibold text-fg">Daily archives</h2>
           <p className="text-xs text-fg-muted">
             Deterministic daily ZIP archives containing execution manifests, reports, and portable
             contexts.
@@ -92,42 +92,36 @@ export function RunbookArchivesTab({ runbookId }: RunbookArchivesTabProps) {
         </div>
       ) : null}
 
-      <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-        <table
-          className="w-full border-collapse text-left text-xs"
-          aria-label="Daily archives table"
-        >
-          <thead>
-            <tr className="border-b border-border bg-surface-raised font-medium text-fg-muted">
-              <th scope="col" className="px-4 py-2.5 font-semibold">
+      <div className="min-w-0 overflow-x-auto">
+        <table role="table" className="console-table" aria-label="Daily archives table">
+          <thead role="rowgroup">
+            <tr role="row" className="border-b border-border text-fg-muted">
+              <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                 Date
               </th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">
+              <th role="columnheader" scope="col" className="text-right">
                 Runs
               </th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">
+              <th role="columnheader" scope="col" className="text-right">
                 Size
               </th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">
+              <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                 SHA-256
               </th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">
+              <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                 Written
               </th>
-              <th scope="col" className="px-4 py-2.5 font-semibold text-right">
+              <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold text-right">
                 Actions
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {items.map((archive) => {
               const isDownloading = downloadingDate === archive.date;
               return (
-                <tr
-                  key={archive.date}
-                  className="border-b border-border/60 last:border-b-0 hover:bg-surface-raised/40 transition-colors"
-                >
-                  <td className="px-4 py-3">
+                <tr role="row" key={archive.date} className="transition-colors">
+                  <td role="cell" data-label="Date" className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <span className="font-mono font-medium text-fg">{archive.date}</span>
                       {archive.stale ? (
@@ -140,19 +134,23 @@ export function RunbookArchivesTab({ runbookId }: RunbookArchivesTabProps) {
                       ) : null}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-fg">
+                  <td role="cell" data-label="Runs" className="text-right tabular-nums">
                     {archive.run_count} {archive.run_count === 1 ? 'run' : 'runs'}
                   </td>
-                  <td className="px-4 py-3 font-mono text-2xs text-fg-muted">
+                  <td role="cell" data-label="Size" className="text-right tabular-nums">
                     {formatBytes(archive.size_bytes)}
                   </td>
-                  <td className="px-4 py-3 font-mono text-2xs text-fg-muted">
+                  <td
+                    role="cell"
+                    data-label="SHA-256"
+                    className="px-4 py-3 font-mono text-2xs text-fg-muted"
+                  >
                     <span title={archive.sha256}>{archive.sha256.slice(0, 12)}…</span>
                   </td>
-                  <td className="px-4 py-3 text-fg-muted">
+                  <td role="cell" data-label="Written" className="px-4 py-3 text-fg-muted">
                     {formatRelativeTime(archive.written_at_ms)}
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td role="cell" data-label="Actions" className="px-4 py-3 text-right">
                     <Button
                       variant="secondary"
                       size="sm"
@@ -174,6 +172,6 @@ export function RunbookArchivesTab({ runbookId }: RunbookArchivesTabProps) {
           </tbody>
         </table>
       </div>
-    </div>
+    </FramedCard>
   );
 }

@@ -1,3 +1,7 @@
+import { useMe } from '../../api/hooks';
+import { useMyProjectRole } from '../execution/hooks';
+import { projectAllowed } from '../runner/presentation';
+import { RunnerLink } from '../runner/roots';
 import { selectClasses } from '../runner/runnerForms';
 import { DataTable, useTablePreference } from '../../ui/lists/DataTable';
 import type { ReactNode } from 'react';
@@ -9,6 +13,7 @@ import {
 } from '../runner/roots';
 import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
+import { TablePreferenceScope } from '../../ui/lists/TablePreferenceScope';
 import { GitPullRequest } from 'lucide-react';
 import { EmptyState } from '../../ui/layout';
 import { useDirectoryNames } from '../context/names';
@@ -71,6 +76,7 @@ export function ProposalList({
   before,
   nameOf,
   filters,
+  pendingOnly,
   loading,
 }: {
   items: Proposal[];
@@ -81,6 +87,7 @@ export function ProposalList({
   /** A person's display name for a user ID. */
   nameOf?: (id: string) => string;
   filters?: ReactNode;
+  pendingOnly?: boolean;
   loading?: boolean;
 }) {
   const [acks, setAcks] = useState<Record<string, boolean>>({});
@@ -88,7 +95,10 @@ export function ProposalList({
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
   // People show by name; an agent or other proposer by its id.
   const who = (id?: string) => (id?.startsWith('usr_') && nameOf ? nameOf(id) : id);
-  const [proposalStatus, setProposalStatus] = useTablePreference<string>('proposals.status', '');
+  const [proposalStatus, setProposalStatus] = useTablePreference<string>(
+    'proposals.status',
+    pendingOnly ? 'open' : '',
+  );
   return (
     <div className="grid min-w-0 gap-3">
       <DataTable
@@ -97,7 +107,6 @@ export function ProposalList({
         loading={loading}
         filters={
           <>
-            {filters}
             <label className="flex items-center gap-2 text-sm">
               Status
               <select
@@ -113,6 +122,7 @@ export function ProposalList({
                 ))}
               </select>
             </label>
+            {filters}
           </>
         }
         emptyState={
@@ -262,40 +272,76 @@ export function ProposalList({
   );
 }
 
+export function PendingProposals({ status, project }: { status: RunnerStatus; project?: string }) {
+  const query = useRunnerQuery<Items<Proposal>>(status, '/proposals');
+  const { root, roots } = useRunnerRoot();
+  const groupOf = useProposalGroups(status, query.data?.items);
+  const count = query.data?.items.filter(
+    (item) =>
+      item.status === 'open' &&
+      (!project || (item.project_id ?? item.diff.project_id) === project) &&
+      proposalShown(groupOf(item), root, roots),
+  ).length;
+  if (query.error)
+    return (
+      <p role="alert" className="text-danger">
+        {runnerError(query.error)}
+      </p>
+    );
+  return count ? (
+    <RunnerLink
+      to="/runner/proposals"
+      search={{ tab: project ? 'project' : 'all' }}
+      className="w-fit text-sm font-medium text-accent hover:underline"
+    >
+      {count} {count === 1 ? 'proposal' : 'proposals'} waiting for review
+    </RunnerLink>
+  ) : null;
+}
 export function Proposals({
   status,
   canDecide,
   canReviewProjectCredentials = false,
-  project,
-  before,
+  allProjects,
+  pendingOnly,
 }: {
   status: RunnerStatus;
   canDecide: boolean;
   canReviewProjectCredentials?: boolean;
-  project?: string;
-  before?: (item: Proposal) => Row | undefined;
+  allProjects?: boolean;
+  pendingOnly?: boolean;
 }) {
   const query = useRunnerQuery<Items<Proposal>>(status, '/proposals');
   const { nameOf } = useDirectoryNames();
   const mutation = useRunnerMutation(status);
-  const { root, roots } = useRunnerRoot();
-  const scope = useProjectTableScope();
-  const projectId = project ?? scope.project?.id;
+  const { root, roots, admin } = useRunnerRoot();
+  const scope = useProjectTableScope(allProjects);
+  const projectId = scope.project?.id;
+  // Project admins could review their project's proposals on the former embedded list.
+  const me = useMe();
+  const role = useMyProjectRole(!canDecide ? projectId : undefined, me.data?.user?.id);
+  const projectAdmin =
+    role === 'admin' &&
+    projectAllowed(status, projectId) &&
+    !scope.project?.archived &&
+    me.data?.credential.actor_kind === 'human' &&
+    me.data.credential.scopes?.includes('runner:admin');
   const groupOf = useProposalGroups(status, query.data?.items);
-  const items = (query.data?.items ?? []).filter(
-    (item) =>
-      (!projectId || (item.project_id ?? item.diff.project_id) === projectId) &&
-      // Several runners: agent proposals for this runner's agents; others apply to all.
-      proposalShown(groupOf(item), root, roots),
+  const proposals = (query.data?.items ?? []).filter((item) =>
+    proposalShown(groupOf(item), root, roots),
   );
+  const inScope = (item: Proposal) =>
+    !projectId || (item.project_id ?? item.diff.project_id) === projectId;
+  const items = proposals.filter(inScope);
+  const hidden = admin
+    ? proposals.filter((item) => !inScope(item) && item.status === 'open').length
+    : 0;
   const paths = [
     ...new Set(
-      !before
-        ? items.flatMap((item) => {
-            const path = item.status === 'open' ? proposalResource(item) : undefined;
-            return path ? [path] : [];
-          })
-        : [],
+      items.flatMap((item) => {
+        const path = item.status === 'open' ? proposalResource(item) : undefined;
+        return path ? [path] : [];
+      }),
     ),
   ];
   const baseline = useQueries({
@@ -308,39 +354,51 @@ export function Proposals({
       </p>
     );
   return (
-    <ProposalList
-      items={items}
-      filters={project ? undefined : scope.filter}
-      loading={query.isPending}
-      nameOf={nameOf}
-      before={
-        before ??
-        ((item) => {
-          if (item.kind === 'group.projects') {
-            const group = status.groups.find(({ id }) => id === item.target_id);
-            if (!group) return undefined;
-            return group.all_projects ? { all: true } : { project_ids: group.projects };
-          }
-          const current = baseline[paths.indexOf(proposalResource(item) ?? '')]?.data;
-          if (!current) return undefined;
-          const previous =
-            item.kind === 'agent.change' && current.config && typeof current.config === 'object'
-              ? { ...current.config, ...current }
-              : current;
-          return Object.fromEntries(
-            Object.keys(proposalChange(item)).map((key) => [key, previous[key]]),
-          );
-        })
-      }
-      canDecide={canDecide && status.status === 'online'}
-      canReviewProjectCredentials={canReviewProjectCredentials && status.status === 'online'}
-      decide={async (id, action, unrestrictedAck) => {
-        await mutation.mutateAsync({
-          path: `/proposals/${id}/${action}`,
-          method: 'POST',
-          ...(unrestrictedAck && { body: { unrestricted_ack: true } }),
-        });
-      }}
-    />
+    <div className="grid min-w-0 gap-3">
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={scope.showAll}
+          className="w-fit text-sm font-medium text-accent hover:underline"
+        >
+          {hidden} open {hidden === 1 ? 'proposal' : 'proposals'} in other projects
+        </button>
+      )}
+      {/* A saved search or status must not hide work counted by the runner links. */}
+      <TablePreferenceScope.Provider value={undefined}>
+        <ProposalList
+          items={items}
+          filters={scope.filter}
+          pendingOnly={pendingOnly}
+          loading={query.isPending}
+          nameOf={nameOf}
+          before={(item) => {
+            if (item.kind === 'group.projects') {
+              const group = status.groups.find(({ id }) => id === item.target_id);
+              if (!group) return undefined;
+              return group.all_projects ? { all: true } : { project_ids: group.projects };
+            }
+            const current = baseline[paths.indexOf(proposalResource(item) ?? '')]?.data;
+            if (!current) return undefined;
+            const previous =
+              item.kind === 'agent.change' && current.config && typeof current.config === 'object'
+                ? { ...current.config, ...current }
+                : current;
+            return Object.fromEntries(
+              Object.keys(proposalChange(item)).map((key) => [key, previous[key]]),
+            );
+          }}
+          canDecide={Boolean(canDecide || projectAdmin) && status.status === 'online'}
+          canReviewProjectCredentials={canReviewProjectCredentials && status.status === 'online'}
+          decide={async (id, action, unrestrictedAck) => {
+            await mutation.mutateAsync({
+              path: `/proposals/${id}/${action}`,
+              method: 'POST',
+              ...(unrestrictedAck && { body: { unrestricted_ack: true } }),
+            });
+          }}
+        />
+      </TablePreferenceScope.Provider>
+    </div>
   );
 }

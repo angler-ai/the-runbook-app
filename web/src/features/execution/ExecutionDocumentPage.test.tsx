@@ -2501,7 +2501,7 @@ describe('walkthrough fixes: the My tasks count stays current (#10)', () => {
     await waitFor(() => expect(myTasksCount()).toBe('1'));
     const actions = await screen.findByTestId(/actions-/);
     await vote(user, actions, /keep deployment/i);
-    await waitFor(() => expect(myTasksCount()).toBe('0'));
+    await waitFor(() => expect(myTasksCount()).toBeUndefined());
   });
 
   it('re-reads the inbox when a live event arrives for the run on screen', async () => {
@@ -2533,7 +2533,7 @@ describe('walkthrough fixes: the My tasks count stays current (#10)', () => {
       ),
     );
     renderDoc();
-    await waitFor(() => expect(myTasksCount()).toBe('0'));
+    await waitFor(() => expect(myTasksCount()).toBeUndefined());
     await waitFor(() => expect(myTasksCount()).toBe('1'));
   });
 });

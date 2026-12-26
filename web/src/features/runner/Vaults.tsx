@@ -1,3 +1,4 @@
+import { RunnerSlot } from './RunnerHeader';
 // Settings › Runner › Anthropic › Vaults (design §6.6). A project's own
 // Anthropic vaults hold the credentials Runbook writes there (each up to 20;
 // `default` is created on first use), and a runbook picks the vaults its
@@ -165,12 +166,6 @@ export function Vaults({
 
   return (
     <div className="grid gap-6">
-      <p className="text-sm text-fg-muted">
-        Credentials for the Anthropic runner can live in an Anthropic vault instead of Runbook’s.
-        Runbook writes the secret there and keeps no copy. A runbook lists the vaults its Anthropic
-        steps use in <code className="font-mono">vaults</code>, and its project’s{' '}
-        <code className="font-mono">default</code> vault is used when it names none.
-      </p>
       {anthropic.length > 1 && (
         <Field label="Provider">
           <select
@@ -201,8 +196,10 @@ export function Vaults({
                   Project vaults
                 </h2>
                 <p className="text-sm text-fg-muted">
-                  Runbook creates these in the provider’s workspace and owns them. Each holds up to{' '}
-                  {VAULT_LIMIT} credentials.
+                  Runbook creates and owns these vaults in the provider’s workspace. Each holds up
+                  to {VAULT_LIMIT} credentials. Runbook keeps no copy of the secrets. Anthropic
+                  steps use the vaults listed in <code>vaults</code> or the project’s{' '}
+                  <code>default</code> vault when none are listed.
                 </p>
               </div>
               {projects.map((project) => {
@@ -223,7 +220,7 @@ export function Vaults({
                       {editable && (
                         <Button
                           variant="secondary"
-                          size="sm"
+
                           aria-label={`New vault in ${project.title}`}
                           disabled={locked}
                           onClick={() => open({ kind: 'create', project })}
@@ -233,6 +230,8 @@ export function Vaults({
                       )}
                     </div>
                     <Rows
+                      fixed
+                      numericColumns={['Credentials']}
                       label={`${project.title} vaults`}
                       stackOnMobile
                       columns={['Name', 'Credentials', 'Actions']}
@@ -254,7 +253,7 @@ export function Vaults({
                         ...owned.map((vault) => ({
                           id: vault.id,
                           cells: [
-                            <span className="font-mono">{vault.name}</span>,
+                            <span className="font-mono wrap-anywhere">{vault.name}</span>,
                             <span>
                               {count(vault)}
                               {vault.credential_count >= VAULT_LIMIT && (
@@ -314,23 +313,26 @@ export function Vaults({
                   </p>
                 </div>
                 {editable && owner && (
-                  <Button
-                    disabled={locked || !linkable.length}
-                    onClick={() => open({ kind: 'link' })}
-                  >
-                    Link a vault
-                  </Button>
+                  <RunnerSlot>
+                    <Button
+                      disabled={locked || !linkable.length}
+                      onClick={() => open({ kind: 'link' })}
+                    >
+                      Link a vault
+                    </Button>
+                  </RunnerSlot>
                 )}
               </div>
               {linked.length ? (
                 <Rows
+                  numericColumns={['Credentials']}
                   label="Linked Console vaults"
                   stackOnMobile
                   columns={['Name', 'Console vault', 'Credentials', 'Projects', 'Actions']}
                   rows={linked.map((vault) => ({
                     id: vault.id,
                     cells: [
-                      <span className="font-mono">{vault.name}</span>,
+                      <span className="font-mono wrap-anywhere">{vault.name}</span>,
                       vault.display_name,
                       <div className="grid gap-1">
                         <span>{count(vault)}</span>

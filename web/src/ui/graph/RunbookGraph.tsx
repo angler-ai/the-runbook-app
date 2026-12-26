@@ -43,6 +43,7 @@ import { EmptyState } from '../layout/EmptyState';
 import { cn } from '../primitives/cn';
 
 export interface RunbookGraphProps {
+  hideBudget?: boolean;
   outline: Outline;
   className?: string;
   /** Fill the screen's height below the graph's top (the page's main graph). */
@@ -488,13 +489,13 @@ function GraphCanvas(props: RunbookGraphProps) {
           </button>
         ) : null}
         <div className="flex min-w-0 flex-1 flex-col">
-          {outline.stepBudget != null && (
+          {!props.hideBudget && outline.stepBudget != null && (
             <div
               data-slot="step-budget-badge"
-              className="flex shrink-0 items-center justify-end gap-1.5 border-b border-border bg-surface-raised px-3 py-1.5 text-2xs text-fg-muted"
+              className="flex shrink-0 items-center justify-end gap-1.5 border-b border-border bg-surface px-4 py-1.5 text-2xs text-fg-muted"
             >
               <span>Step budget:</span>
-              <span className="font-mono font-medium text-fg">{outline.stepBudget} max</span>
+              <span className="tabular-nums font-medium text-fg">{outline.stepBudget} max</span>
             </div>
           )}
           <div className="relative min-h-0 flex-1">

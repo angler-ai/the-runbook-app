@@ -1,4 +1,3 @@
-import { inputValue } from './inputValue';
 // UI-3: the run as a document (the user's "reads like a Confluence doc").
 // One paper page: the title, an outcome line and who ran it, then every
 // step as a section in runbook order, nested as the runbook nests them,
@@ -408,7 +407,7 @@ function Items({
         if (item.kind === 'iteration') {
           return (
             <div key={`it-${item.key}-${i}`} data-slot="doc-iteration" className="mt-3">
-              <p className="text-xs font-semibold uppercase tracking-wider text-fg-muted">
+              <p className="text-xs font-medium text-fg-muted">
                 {item.label}
               </p>
               <div className="mt-1 border-l border-border pl-4">
@@ -531,9 +530,6 @@ export function RunDocumentView({ doc, outline, names, documentAt, now }: RunDoc
   const outcome = outcomeOf(doc, now ?? documentAt);
   const items = documentItems(outline, doc);
   const people = participants(doc, names.nameOf);
-  const starter = header.created_by ? principalActor(header.created_by, names.nameOf) : null;
-  const started = header.started_at_ms ?? header.created_at_ms;
-  const inputs = Object.entries(header.inputs);
   // A closed log prints as where to read it (a printout cannot open it).
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   const runUrl = `${header.web_url || `${origin}/x/${header.id}`}?view=document`;
@@ -542,24 +538,10 @@ export function RunDocumentView({ doc, outline, names, documentAt, now }: RunDoc
     <article
       data-slot="run-document"
       aria-label={`${header.title}, as a document`}
-      className="w-full rounded-lg border border-border bg-surface px-5 py-7 shadow-card sm:px-12 sm:py-10 print:max-w-none print:border-0 print:p-0 print:shadow-none"
+      className="w-full rounded-lg border border-edge bg-surface p-4 shadow-card sm:p-6 print:max-w-none print:border-0 print:p-0 print:shadow-none"
     >
       <header className="border-b border-border pb-6">
-        <p className="text-xs font-medium uppercase tracking-wider text-fg-muted">
-          Run report
-          {header.runbook_slug ? (
-            <>
-              {' · '}
-              <span className="font-mono normal-case tracking-normal">
-                {header.runbook_slug}
-                {header.runbook_version != null ? ` v${header.runbook_version}` : ' (preview)'}
-              </span>
-            </>
-          ) : null}
-        </p>
-        <h2 className="mt-2 text-2xl font-semibold leading-tight tracking-tight text-fg">
-          {header.title}
-        </h2>
+        <h2 className="text-xs font-medium text-fg-muted">Run report</h2>
         <p
           data-slot="doc-outcome"
           className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[15px] text-fg"
@@ -575,23 +557,11 @@ export function RunDocumentView({ doc, outline, names, documentAt, now }: RunDoc
             </>
           ) : null}
         </p>
-        <p data-slot="doc-who" className="mt-2 text-sm text-fg-muted">
-          {starter ? (
-            <>
-              Started by <span className="text-fg">{starter.label}</span>
-            </>
-          ) : (
-            'Started'
-          )}
-          {started ? ` on ${dateTime(started)}` : ''}
-          {people.length > 0 ? (
-            <>
-              {'. Worked on by '}
-              <span className="text-fg">{people.join(', ')}</span>
-            </>
-          ) : null}
-          .
-        </p>
+        {people.length > 0 ? (
+          <p data-slot="doc-who" className="mt-2 text-sm text-fg-muted">
+            Worked on by <span className="text-fg">{people.join(', ')}</span>.
+          </p>
+        ) : null}
         {header.superseded_by ? (
           <p data-slot="doc-superseded" className="mt-2 text-sm text-fg">
             Cancelled: replaced by{' '}
@@ -604,18 +574,6 @@ export function RunDocumentView({ doc, outline, names, documentAt, now }: RunDoc
             </Link>
             , started by {principalActor(header.superseded_by.started_by, names.nameOf).label}
           </p>
-        ) : null}
-        {inputs.length > 0 ? (
-          <dl className="mt-4 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-            {inputs.map(([key, value]) => (
-              <div key={key} className="contents">
-                <dt className="font-mono text-xs leading-6 text-fg-muted">{key}</dt>
-                <dd className="min-w-0 break-words font-mono text-xs leading-6 text-fg">
-                  {inputValue(key, value)}
-                </dd>
-              </div>
-            ))}
-          </dl>
         ) : null}
       </header>
       <div className="pt-6">

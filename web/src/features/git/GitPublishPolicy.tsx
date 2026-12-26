@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, type Schemas } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
@@ -35,13 +36,11 @@ export function GitPublishPolicy({ org }: { org: string }) {
   });
   const value = policy.data;
   return (
-    <section
-      aria-labelledby="git-policy-title"
-      className="mt-6 grid gap-3 rounded-lg border border-border bg-surface p-6 text-sm"
+    <FramedCard
+      title="Publishing from Git needs approval"
+      className="mt-6"
+      bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere"
     >
-      <h2 id="git-policy-title" className="font-semibold">
-        Publishing from Git needs approval
-      </h2>
       <p className="text-fg-muted">
         Approval is required by default. CI pushes wait for a project publisher to review them.
       </p>
@@ -53,7 +52,7 @@ export function GitPublishPolicy({ org }: { org: string }) {
       {policy.isError ? (
         <p role="alert">
           The Git publishing policy could not be loaded.{' '}
-          <Button size="sm" variant="secondary" onClick={() => void policy.refetch()}>
+          <Button variant="secondary" onClick={() => void policy.refetch()}>
             Retry
           </Button>
         </p>
@@ -62,7 +61,6 @@ export function GitPublishPolicy({ org }: { org: string }) {
         <div className="flex flex-wrap items-center gap-3">
           <p role="status">{value.policy.mode === 'required' ? 'Required' : 'Off'}</p>
           <Button
-            size="sm"
             variant="secondary"
             disabled={!value.etag || update.isPending || policy.isFetching}
             onClick={() => {
@@ -84,6 +82,6 @@ export function GitPublishPolicy({ org }: { org: string }) {
             : 'The Git publishing policy could not be changed.'}
         </p>
       ) : null}
-    </section>
+    </FramedCard>
   );
 }

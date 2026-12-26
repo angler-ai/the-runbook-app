@@ -2,6 +2,7 @@
 // of the run's scalar inputs (or indexed fields), e.g.
 // `customer=Northwind Goods`. Identity, never instructions or secrets:
 // scalars only, at most two, each clipped.
+import { inputValue } from './inputValue';
 import { useQueries } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
@@ -36,12 +37,13 @@ function scalar(value: unknown): string | undefined {
 }
 
 /** Up to two `key=value` scalar entries; undefined when there are none. */
-export function dataSummary(data: Data | undefined | null): string | undefined {
+export function dataSummary(data: Data | undefined | null, title?: string): string | undefined {
   if (!data) return undefined;
   const parts: string[] = [];
   for (const [key, value] of Object.entries(data)) {
+    if (value === title) continue;
     const shown = scalar(value);
-    if (shown !== undefined && shown !== '') parts.push(`${key}=${shown}`);
+    if (shown !== undefined && shown !== '') parts.push(`${key}=${inputValue(key, shown)}`);
     if (parts.length === 2) break;
   }
   return parts.length > 0 ? parts.join(' · ') : undefined;
@@ -120,7 +122,7 @@ export function useRunIdentities(
     if (!view) return;
     const stepId = stepOf?.(id);
     out.set(id, {
-      summary: dataSummary(view.inputs) ?? dataSummary(view.fields),
+      summary: dataSummary(view.inputs, view.title) ?? dataSummary(view.fields, view.title),
       startedAtMs: view.started_at_ms ?? view.created_at_ms ?? undefined,
       assigned: stepId ? assignedLabel(view, stepId, names) : undefined,
       agentDecides: stepId ? approvalAgentOf(view, stepId) : undefined,

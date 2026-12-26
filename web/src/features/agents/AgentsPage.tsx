@@ -1,7 +1,7 @@
 import { useUnsavedForms } from '../runner/useUnsavedForms';
 import { useDirectoryNames } from '../context/names';
 import { useQueries } from '@tanstack/react-query';
-import { useParams, useNavigate, useSearch, Navigate } from '@tanstack/react-router';
+import { useLocation, useParams, useNavigate, useSearch, Navigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { useMe } from '../../api/hooks';
@@ -54,7 +54,14 @@ import { Bindings } from './AgentBindings';
 import { AgentConfiguration, type Agent } from './AgentConfiguration';
 import { Versions, type AgentVersion } from './AgentVersions';
 import { DataTable } from '../../ui/lists/DataTable';
-import { Proposals } from './Proposals';
+import { RunnerSlot, RunnerDetailHeader } from '../runner/RunnerHeader';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '../../ui/primitives/dropdown-menu';
+import { PendingProposals } from './Proposals';
 import { TemplateForm } from './Templates';
 
 type Profile = {
@@ -101,7 +108,7 @@ export function AgentAudit({
     );
   const entries = audit.data?.items ?? [];
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 gap-3">
       <Rows
         label="Agent audit"
         columns={['Time', 'Action', 'Actor']}
@@ -273,36 +280,23 @@ function ProjectAgents({
             ...(guidedConnection && { connection: guidedConnection }),
           } as never
         }
+        hash
         replace
       />
     );
   }
   return (
-    <div className="grid w-full gap-4">
+    <div className="grid w-full min-w-0 gap-4">
       {!online && <OfflineBanner offline>{null}</OfflineBanner>}
       {selectedId ? (
-        <div className="grid gap-3">
-          <RunnerLink
-            to={`/runner/agents/${project.slug}`}
-            search={guidedConnection ? { connection: guidedConnection } : {}}
-            className="w-fit text-sm font-medium text-accent underline-offset-4 hover:underline"
-          >
-            {project.title} agents
-          </RunnerLink>
-          {selected && (
-            <div>
-              <h2 className="text-lg font-semibold">{selected.name}</h2>
-              {selected.description && (
-                <p className="text-sm text-fg-muted">{selected.description}</p>
-              )}
-            </div>
-          )}
+        <div className="grid min-w-0 gap-3">
           {selected ? (
             <AgentDetail
               key={selected.id}
               agent={selected}
               status={status}
               path={`${path}/${selected.id}`}
+              projectTitle={project.title}
               slug={project.slug}
               tab={tab}
               cost={cost?.get(selected.id) ?? (cost ? 0 : undefined)}
@@ -329,7 +323,7 @@ function ProjectAgents({
           )}
         </div>
       ) : (
-        <div className="grid gap-4">
+        <div className="grid min-w-0 gap-4">
           {guided && (
             <section className="rounded-lg border border-border bg-surface p-4">
               <h2 className="font-semibold">
@@ -342,8 +336,7 @@ function ProjectAgents({
               </p>
             </section>
           )}
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <span />
+          <RunnerSlot>
             {admin && (
               <Button disabled={!online} onClick={() => setNewAgent(!newAgent)}>
                 {newAgent ? (
@@ -355,7 +348,7 @@ function ProjectAgents({
                 )}
               </Button>
             )}
-          </div>
+          </RunnerSlot>
           {newAgent && admin && (
             <TemplateForm
               groups={groups}
@@ -372,6 +365,7 @@ function ProjectAgents({
                   body: input,
                 })) as { id: string };
                 await runnerNavigate(`/runner/agents/${project.slug}/${result.id}`, {
+                  hash: guidedConnection ? 'agent-tools' : undefined,
                   search: guidedConnection
                     ? { tab: 'configuration', connection: guidedConnection }
                     : {},
@@ -380,7 +374,9 @@ function ProjectAgents({
               }}
             />
           )}
+          <PendingProposals status={status} project={project.id} />
           <DataTable
+            numericColumns={['Running', 'Success rate', '7-day cost']}
             label="Project agents"
             filters={toolbar}
             loading={listQuery.isLoading}
@@ -407,6 +403,7 @@ function ProjectAgents({
                   <div className="grid justify-items-start gap-1">
                     <RunnerLink
                       to={`/runner/agents/${project.slug}/${agent.id}`}
+                      hash={guidedConnection ? 'agent-tools' : undefined}
                       search={
                         guidedConnection
                           ? { tab: 'configuration', connection: guidedConnection }
@@ -445,30 +442,6 @@ function ProjectAgents({
               };
             })}
           />
-          <section className="grid gap-3">
-            <h2 className="font-semibold">Proposals</h2>
-            <Proposals
-              status={status}
-              canDecide={admin}
-              project={project.id}
-              before={(item) => {
-                const current = agents.find((agent) => agent.id === item.target_id);
-                if (!current) return undefined;
-                const previous: Row = {
-                  ...current.config,
-                  name: current.name,
-                  status: current.status,
-                  group_id: current.group_id,
-                  description: current.description,
-                };
-                return Object.fromEntries(
-                  Object.keys(item.diff)
-                    .filter((key) => key !== 'project_id')
-                    .map((key) => [key, previous[key]]),
-                );
-              }}
-            />
-          </section>
         </div>
       )}
     </div>
@@ -489,6 +462,7 @@ function AgentMetric({
 }
 
 function AgentDetail({
+  projectTitle,
   agent,
   status,
   path,
@@ -507,6 +481,7 @@ function AgentDetail({
   edit,
   projectAdmin,
 }: {
+  projectTitle: string;
   agent: Agent;
   status: RunnerStatus;
   path: string;
@@ -527,7 +502,12 @@ function AgentDetail({
 }) {
   const navigate = useNavigate();
   const checks = useUnsavedForms();
-  const selectedTab = detailTabs.some(([id]) => id === tab) ? tab : 'activity';
+  const hash = useLocation({ select: (location) => location.hash });
+  const selectedTab = hash.startsWith('agent-')
+    ? 'configuration'
+    : detailTabs.some(([id]) => id === tab)
+      ? tab
+      : 'activity';
   // Keep the form mounted after the first visit without loading the tool picker on every agent.
   const [visitedConfiguration, setVisitedConfiguration] = useState(false);
   if (selectedTab === 'configuration' && !visitedConfiguration) setVisitedConfiguration(true);
@@ -559,6 +539,21 @@ function AgentDetail({
   const save = async (body: Row) => {
     await mutation.mutateAsync({ path, method: 'PATCH', body });
   };
+  const [archive, setArchive] = useState(false);
+  const [notice, setNotice] = useState<{ error: boolean; text: string }>();
+  async function operate(action: 'pause' | 'archive') {
+    setNotice(undefined);
+    try {
+      await mutation.mutateAsync({
+        path: action === 'pause' ? `${path}/pause` : path,
+        method: action === 'pause' ? 'POST' : 'DELETE',
+      });
+      setArchive(false);
+      setNotice({ error: false, text: action === 'pause' ? 'Agent paused.' : 'Agent archived.' });
+    } catch (error) {
+      setNotice({ error: true, text: runnerError(error) });
+    }
+  }
   const manage = admin && status.status === 'online';
   const tools = agent.ceiling?.tools ?? [];
   const credentialBindings = agent.config?.credentials ?? [];
@@ -569,156 +564,240 @@ function AgentDetail({
       </p>
     ) : null;
   return (
-    <Tabs
-      value={selectedTab}
-      onValueChange={(value) =>
-        void navigate({
-          to: '.',
-          search: { project: slug, tab: value, connection: guidedConnection } as never,
-          replace: true,
-        })
-      }
-    >
-      <TabsList aria-label="Agent details">
-        {detailTabs.map(([id, label]) => (
-          <TabsTrigger key={id} value={id}>
-            {label}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      <TabsContent value="activity">
-        {readError(activity.error)}
-        <Activity
-          activity={activity.data}
-          cost={cost}
-          project={slug}
-          decisions={decisionRows(activity.data?.recent ?? [], decisionReports)}
-        />
-      </TabsContent>
-      <TabsContent
-        value="configuration"
-        forceMount={visitedConfiguration || undefined}
-        hidden={selectedTab !== 'configuration'}
+    <>
+      <RunnerDetailHeader
+        className="mb-1"
+        title={agent.name}
+        status={
+          <StatusPill
+            status={agent.status === 'active' ? 'succeeded' : 'paused'}
+            label={sentenceCase(agent.status)}
+          />
+        }
+        description={
+          <>
+            {agent.description}
+            <span className="mt-1 block text-xs">Project · {projectTitle}</span>
+          </>
+        }
+        actions={
+          manage &&
+          agent.status !== 'archived' &&
+          (archive ? (
+            <>
+              <Button
+                variant="destructive"
+                disabled={mutation.isPending}
+                onClick={() => void operate('archive')}
+              >
+                Confirm archive
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={mutation.isPending}
+                onClick={() => setArchive(false)}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              {agent.status === 'active' && (
+                <Button
+                  variant="secondary"
+                  disabled={mutation.isPending}
+                  onClick={() => void operate('pause')}
+                >
+                  Pause agent
+                </Button>
+              )}
+              {agent.status === 'paused' && (
+                <Button asChild variant="secondary">
+                  <RunnerLink
+                    to={`/runner/agents/${slug}/${agent.id}`}
+                    search={{ tab: 'configuration', connection: guidedConnection }}
+                    hash="agent-status"
+                  >
+                    Resume agent
+                  </RunnerLink>
+                </Button>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="secondary" disabled={mutation.isPending}>
+                    More
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem destructive onSelect={() => setArchive(true)}>
+                    Archive agent
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          ))
+        }
+      />
+      {notice && (
+        <p
+          role={notice.error ? 'alert' : 'status'}
+          className={notice.error ? 'text-danger' : 'text-success'}
+        >
+          {notice.text}
+        </p>
+      )}
+      {hash === 'agent-status' && manage && agent.status === 'paused' && (
+        <p role="status">
+          To resume this agent, change Status to Active and save the configuration.
+        </p>
+      )}
+      <Tabs
+        className="min-w-0"
+        value={selectedTab}
+        onValueChange={(value) =>
+          void navigate({
+            to: '.',
+            search: { project: slug, tab: value, connection: guidedConnection } as never,
+            replace: true,
+          })
+        }
       >
-        {guidedConnection && !guided && (
-          <p role="status" className="mb-2 text-sm text-fg-muted">
-            The requested connection must be shared with this project before you can grant its
-            tools.
-          </p>
-        )}
-        <AgentConfiguration
-          checks={checks}
-          agent={agent}
-          guided={guided}
-          projectSlug={slug}
-          canEdit={edit}
-          admin={admin}
-          groups={groups}
-          profiles={profiles}
-          providerTypes={providerTypes}
-          environments={environments}
-          connections={connections}
-          projectId={projectId}
-          status={status}
-          credentials={(credentials.data?.items ?? []).filter(
-            (item) => item.status !== 'revoked' && sharedWith(item.sharing, projectId),
+        <TabsList aria-label="Agent details">
+          {detailTabs.map(([id, label]) => (
+            <TabsTrigger key={id} value={id}>
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="activity">
+          {readError(activity.error)}
+          <Activity
+            activity={activity.data}
+            cost={cost}
+            project={slug}
+            decisions={decisionRows(activity.data?.recent ?? [], decisionReports)}
+          />
+        </TabsContent>
+        <TabsContent
+          value="configuration"
+          forceMount={visitedConfiguration || undefined}
+          hidden={selectedTab !== 'configuration'}
+        >
+          {guidedConnection && !guided && (
+            <p role="status" className="mb-2 text-sm text-fg-muted">
+              The requested connection must be shared with this project before you can grant its
+              tools.
+            </p>
           )}
-          save={save}
-          operate={async (action) => {
-            await mutation.mutateAsync({
-              path: action === 'pause' ? `${path}/pause` : path,
-              method: action === 'pause' ? 'POST' : 'DELETE',
-            });
-          }}
-        />
-      </TabsContent>
-      <TabsContent value="tools">
-        {readError(calls.error)}
-        <Bindings
-          kind="tools"
-          editable={false}
-          initial={agent.config?.mcp ?? []}
-          rows={tools.map((tool) => {
-            const matching = calls.data?.items.filter(
-              (call) => call.tool === tool.name && call.server_id === tool.server_id,
-            );
-            return {
-              id: `${tool.server_id}/${tool.name}`,
-              cells: [
-                <>
-                  <span className="font-medium">{tool.name}</span>
-                  <p className="text-xs text-fg-muted">
-                    {connections.find((item) => item.id === tool.server_id)?.name ??
-                      'Unavailable connection'}
-                  </p>
-                </>,
-                tool.label,
-                matching?.length ?? '—',
-                matching?.filter((call) => call.error).length ?? '—',
-              ],
-            };
-          })}
-        />
-        {calls.data?.archived && (
-          <section className="mt-4 grid gap-2" aria-label="Archived tool calls">
-            <h3 className="text-sm font-medium">Archived tool calls</h3>
-            <ul className="grid gap-2">
-              {calls.data.items
-                .filter((call) => call.archived)
-                .map((call) => (
-                  <li key={call.id} className="rounded-md border border-border p-3 text-sm">
-                    <p>
-                      {call.tool} · {call.error ? 'Failed' : 'Succeeded'}
-                    </p>
-                    <RunnerLink
-                      to={`/runner/agents/${encodeURIComponent(slug)}/transcripts/${encodeURIComponent(call.step_run_id)}`}
-                      search={{ claim_id: undefined }}
-                      className="font-medium text-accent underline-offset-4 hover:underline"
-                    >
-                      {call.step_run_id}
-                    </RunnerLink>
+          <AgentConfiguration
+            anchor={selectedTab === 'configuration' ? hash : undefined}
+            checks={checks}
+            agent={agent}
+            guided={guided}
+            projectSlug={slug}
+            canEdit={edit && !mutation.isPending}
+            admin={admin}
+            groups={groups}
+            profiles={profiles}
+            providerTypes={providerTypes}
+            environments={environments}
+            connections={connections}
+            projectId={projectId}
+            status={status}
+            credentials={(credentials.data?.items ?? []).filter(
+              (item) => item.status !== 'revoked' && sharedWith(item.sharing, projectId),
+            )}
+            save={save}
+          />
+        </TabsContent>
+        <TabsContent value="tools">
+          {readError(calls.error)}
+          <Bindings
+            kind="tools"
+            editable={false}
+            initial={agent.config?.mcp ?? []}
+            rows={tools.map((tool) => {
+              const matching = calls.data?.items.filter(
+                (call) => call.tool === tool.name && call.server_id === tool.server_id,
+              );
+              return {
+                id: `${tool.server_id}/${tool.name}`,
+                cells: [
+                  <>
+                    <span className="font-medium">{tool.name}</span>
                     <p className="text-xs text-fg-muted">
-                      Archived on {call.archived_at}; read-only.
+                      {connections.find((item) => item.id === tool.server_id)?.name ??
+                        'Unavailable connection'}
                     </p>
-                  </li>
-                ))}
-            </ul>
-          </section>
-        )}
-      </TabsContent>
-      <TabsContent value="credentials">
-        {readError(credentials.error)}
-        <Bindings
-          kind="credentials"
-          editable={manage}
-          initial={credentialBindings}
-          choices={(credentials.data?.items ?? []).filter(
-            (item) => item.status !== 'revoked' && sharedWith(item.sharing, projectId),
+                  </>,
+                  tool.label,
+                  matching?.length ?? '—',
+                  matching?.filter((call) => call.error).length ?? '—',
+                ],
+              };
+            })}
+          />
+          {calls.data?.archived && (
+            <section className="mt-4 grid gap-2" aria-label="Archived tool calls">
+              <h3 className="text-sm font-medium">Archived tool calls</h3>
+              <ul className="grid gap-2">
+                {calls.data.items
+                  .filter((call) => call.archived)
+                  .map((call) => (
+                    <li key={call.id} className="rounded-md border border-border p-3 text-sm">
+                      <p>
+                        {call.tool} · {call.error ? 'Failed' : 'Succeeded'}
+                      </p>
+                      <RunnerLink
+                        to={`/runner/agents/${encodeURIComponent(slug)}/transcripts/${encodeURIComponent(call.step_run_id)}`}
+                        search={{ claim_id: undefined }}
+                        className="font-medium text-accent underline-offset-4 hover:underline"
+                      >
+                        {call.step_run_id}
+                      </RunnerLink>
+                      <p className="text-xs text-fg-muted">
+                        Archived on {call.archived_at}; read-only.
+                      </p>
+                    </li>
+                  ))}
+              </ul>
+            </section>
           )}
-          save={async (bindings) => save({ credentials: bindings })}
-          rows={credentialBindings.map((binding) => {
-            const record = credentials.data?.items.find(({ id }) => id === binding.credential_id);
-            const name =
-              record?.name ??
-              agent.ceiling?.credentials?.find(({ id }) => id === binding.credential_id)?.name;
-            return {
-              id: `${binding.credential_id}/${binding.delivery}`,
-              cells: [
-                name ?? 'Unavailable credential',
-                binding.delivery,
-                record ? destination(record) : '—',
-              ],
-            };
-          })}
-        />
-      </TabsContent>
-      <TabsContent value="versions">
-        {readError(versions.error)}
-        <Versions versions={versions.data?.items ?? []} />
-      </TabsContent>
-      <TabsContent value="audit">
-        <AgentAudit status={status} path={path} projectAdmin={projectAdmin} />
-      </TabsContent>
-    </Tabs>
+        </TabsContent>
+        <TabsContent value="credentials">
+          {readError(credentials.error)}
+          <Bindings
+            kind="credentials"
+            editable={manage}
+            initial={credentialBindings}
+            choices={(credentials.data?.items ?? []).filter(
+              (item) => item.status !== 'revoked' && sharedWith(item.sharing, projectId),
+            )}
+            save={async (bindings) => save({ credentials: bindings })}
+            rows={credentialBindings.map((binding) => {
+              const record = credentials.data?.items.find(({ id }) => id === binding.credential_id);
+              const name =
+                record?.name ??
+                agent.ceiling?.credentials?.find(({ id }) => id === binding.credential_id)?.name;
+              return {
+                id: `${binding.credential_id}/${binding.delivery}`,
+                cells: [
+                  name ?? 'Unavailable credential',
+                  binding.delivery,
+                  record ? destination(record) : '—',
+                ],
+              };
+            })}
+          />
+        </TabsContent>
+        <TabsContent value="versions">
+          {readError(versions.error)}
+          <Versions versions={versions.data?.items ?? []} />
+        </TabsContent>
+        <TabsContent value="audit">
+          <AgentAudit status={status} path={path} projectAdmin={projectAdmin} />
+        </TabsContent>
+      </Tabs>
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { RunnerSlot } from './RunnerHeader';
 import { useState } from 'react';
 import { DataTable } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
@@ -44,10 +45,12 @@ export function Audit({ status }: { status: RunnerStatus }) {
   return (
     <div className="grid gap-3">
       {query.data?.chain?.ok != null && (
-        <StatusPill
-          status={query.data.chain.ok ? 'succeeded' : 'failed'}
-          label={query.data.chain.ok ? 'Audit chain verified' : 'Audit chain failed verification'}
-        />
+        <RunnerSlot slot="status">
+          <StatusPill
+            status={query.data.chain.ok ? 'succeeded' : 'failed'}
+            label={query.data.chain.ok ? 'Audit chain verified' : 'Audit chain failed verification'}
+          />
+        </RunnerSlot>
       )}
       <DataTable
         label="Runner audit"

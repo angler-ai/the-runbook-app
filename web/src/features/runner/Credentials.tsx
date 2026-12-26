@@ -1,3 +1,4 @@
+import { RunnerSlot, RunnerDetailHeader } from './RunnerHeader';
 import {
   CREDENTIAL_TYPES,
   type CredentialType,
@@ -47,7 +48,7 @@ import {
   bindsToGroup,
   credentialReaches,
   placement,
-  SharedBadge,
+  SharedWith,
   UnusedBadge,
   useRunnerRoot,
   useProjectTableScope,
@@ -283,12 +284,15 @@ export function Credentials({
   }
   return (
     <div className="grid gap-4">
+      {selectedCredential && (
+        <RunnerDetailHeader title={credential?.name ?? 'Connection'} className="mb-1" />
+      )}
       {(editable || (projectWrite && anthropicRoot)) && !selectedCredential && !providerKey && (
-        <div className="flex justify-end">
+        <RunnerSlot>
           <Button disabled={busy} onClick={() => choose('new')}>
             <Plus aria-hidden /> Add credential
           </Button>
-        </div>
+        </RunnerSlot>
       )}
       {!selectedCredential && !providerKey && (
         <Rows
@@ -310,15 +314,22 @@ export function Credentials({
                   variant="link"
                   size="inline"
                   disabled={pending}
+                  className="max-w-48 truncate text-left"
+                  title={row.name}
                   onClick={() => choose(row.id)}
                 >
                   {row.name}
                 </Button>
-                <SharedBadge with={placed(row).shared} />
+                <SharedWith with={placed(row).shared} />
                 <UnusedBadge unused={placed(row).unused} />
               </div>,
               CREDENTIAL_TYPES[row.type as keyof typeof CREDENTIAL_TYPES]?.title ?? row.type,
-              <span className="break-all">{destination(row)}</span>,
+              <span
+                className="block wrap-anywhere font-mono text-xs md:max-w-48 md:truncate xl:max-w-72"
+                title={destination(row)}
+              >
+                {destination(row)}
+              </span>,
               inAnthropicVault(row)
                 ? 'Anthropic vault'
                 : row.delivery.map((mode) => deliveryNames[mode] ?? mode).join(', '),
@@ -335,10 +346,12 @@ export function Credentials({
                 label={row.status.replaceAll('_', ' ')}
                 className="capitalize"
               />,
-              Object.values(row.secret_meta)
-                .map(({ fingerprint }) => fingerprint)
-                .filter(Boolean)
-                .join(', ') || '—',
+              <span className="font-mono text-xs wrap-anywhere">
+                {Object.values(row.secret_meta)
+                  .map(({ fingerprint }) => fingerprint)
+                  .filter(Boolean)
+                  .join(', ') || '—'}
+              </span>,
             ],
           }))}
         />
@@ -350,7 +363,9 @@ export function Credentials({
       )}
       {selected && (!selectedCredential || credential) && (
         <section className={panel}>
-          <h2 className="mb-3 font-semibold">{credential?.name ?? 'Add credential'}</h2>
+          <h2 className="mb-3 font-semibold">
+            {selectedCredential ? 'Sign-in and endpoints' : (credential?.name ?? 'Add credential')}
+          </h2>
           {selected === 'new' && !providerKey && (
             <Field label="Credential type">
               <select

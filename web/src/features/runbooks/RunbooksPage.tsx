@@ -202,7 +202,6 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
   return (
     <>
       <PageHeader
-        eyebrow={project?.title}
         title="Runbooks"
         count={countLabel}
         description="Checks and procedures your agents and people run, with how each last went."
@@ -247,7 +246,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Search runbooks"
                 placeholder="Search title, slug, description or tag"
-                className="h-11 w-full rounded-md border border-border-input bg-surface pr-10 pl-9 text-sm text-fg placeholder:text-fg-muted sm:h-9"
+                className="h-11 w-full rounded-md border border-border-input bg-surface pr-10 pl-9 text-sm text-fg placeholder:text-fg-muted sm:h-[34px]"
               />
               <kbd
                 aria-hidden="true"
@@ -260,7 +259,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
               <DropdownMenu>
                 <DropdownMenuTrigger
                   className={cn(
-                    'inline-flex h-11 items-center gap-1.5 rounded-md border px-3 text-sm sm:h-9',
+                    'inline-flex h-11 items-center gap-2 rounded-md border px-3 text-sm sm:h-[34px]',
                     tags.length
                       ? 'border-accent-line bg-accent-subtle text-accent'
                       : 'border-border-input bg-surface text-fg hover:bg-hover',
@@ -271,7 +270,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
                 >
                   <Tag className="size-3.5" aria-hidden="true" />
                   Tags{' '}
-                  {tags.length ? <span className="font-mono text-2xs">{tags.length}</span> : null}
+                  {tags.length ? <span className="tabular-nums text-xs">{tags.length}</span> : null}
                   <ChevronDown className="size-3.5 opacity-70" aria-hidden="true" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
@@ -316,7 +315,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
               role="group"
               aria-label="Filter by last run"
               aria-describedby={loadedNote ? countsNoteId : undefined}
-              className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5"
+              className="flex flex-wrap gap-1 pb-0.5"
             >
               {HEALTH_FILTERS.map((option) => {
                 const pressed = effectiveHealth === option.value;
@@ -327,14 +326,16 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
                     aria-pressed={pressed}
                     onClick={() => setHealth(option.value)}
                     className={cn(
-                      'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors duration-[120ms]',
+                      'inline-flex h-11 sm:h-[34px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors duration-[120ms]',
                       pressed
                         ? 'border-accent-line bg-accent-subtle font-medium text-accent'
                         : 'border-border text-fg-muted hover:bg-hover hover:text-fg',
                     )}
                   >
                     {option.label}
-                    <span className="font-mono text-2xs tabular-nums">{counts[option.value]}</span>
+                    {counts[option.value] > 0 && (
+                      <span className="text-xs tabular-nums">{counts[option.value]}</span>
+                    )}
                   </button>
                 );
               })}

@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 // SLACK1: where this project's Slack messages go. With the server's Slack
 // app (stage 2) a channel ID, whose approval requests carry one button per
 // option; without it, an incoming-webhook URL (stage 1), which is
@@ -27,8 +28,7 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
   const [notifyRunStarted, setNotifyRunStarted] = useState<boolean | null>(null);
   const preferenceChanged =
     notifyRunStarted !== null && notifyRunStarted !== (query.data?.notify_run_started ?? false);
-  const canSave =
-    value.trim().length > 0 || (query.data?.configured === true && preferenceChanged);
+  const canSave = value.trim().length > 0 || (query.data?.configured === true && preferenceChanged);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const save = useMutation({
@@ -58,8 +58,8 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
         value.trim().length === 0
           ? 'Could not save run-start notifications. Try again.'
           : app
-          ? 'That channel ID was not accepted. Copy it from the channel’s details in Slack (it starts with C or G).'
-          : 'That URL was not accepted. Paste a full https://hooks.slack.com/ URL.',
+            ? 'That channel ID was not accepted. Copy it from the channel’s details in Slack (it starts with C or G).'
+            : 'That URL was not accepted. Paste a full https://hooks.slack.com/ URL.',
       ),
   });
   const remove = useMutation({
@@ -83,11 +83,11 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
       : null;
 
   return (
-    <section aria-labelledby="project-slack-heading" className="grid gap-3">
-      <div>
-        <h2 id="project-slack-heading" className="text-sm font-semibold text-fg">
-          Slack notifications
-        </h2>
+    <FramedCard
+      title="Slack notifications"
+      bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere [&_select]:max-w-md [&_input]:max-w-md"
+    >
+      <div className="grid gap-1">
         <p className="text-xs text-fg-muted">
           {app
             ? 'Posts approvals needed, handoffs, reminders and failed runs to one channel. Approval requests have a button per option: a click votes as the person whose Slack email matches their account here. Invite the app to the channel first (/invite in the channel).'
@@ -101,7 +101,7 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+
             disabled={remove.isPending}
             onClick={() => {
               setError(null);
@@ -154,6 +154,6 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
       </form>
       {saved ? <p role="status">Slack setting saved.</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-    </section>
+    </FramedCard>
   );
 }

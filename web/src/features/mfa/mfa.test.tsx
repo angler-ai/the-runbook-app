@@ -797,7 +797,7 @@ describe('Settings › Organization › Security', () => {
     await user.click(await screen.findByRole('radio', { name: 'Everyone' }));
     await user.click(screen.getByRole('checkbox', { name: /authenticator apps/i }));
     await user.click(screen.getByRole('button', { name: 'Save security settings' }));
-    const locked = await screen.findByRole('list', { name: 'Members locked out' });
+    const locked = await screen.findByRole('table', { name: 'Members locked out' });
     expect(within(locked).getByText('Grace (grace@example.test)')).toBeInTheDocument();
     expect(within(locked).getByText(/only factors this policy disallows/i)).toBeInTheDocument();
     expect(previews).toHaveLength(1);
@@ -850,7 +850,7 @@ describe('Settings › Organization › Security', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Passkeys' }));
     release();
     await waitFor(() => expect(save).toBeEnabled());
-    expect(screen.queryByRole('list', { name: 'Members locked out' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Members locked out' })).not.toBeInTheDocument();
     expect(puts).toEqual([]);
   });
 
@@ -873,9 +873,9 @@ describe('Settings › Organization › Security', () => {
       await screen.findByText(/cannot set up an authenticator app first/i),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('radio', { name: 'Owners and admins' }));
-    expect(screen.queryByRole('list', { name: 'Members locked out' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Members locked out' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save security settings' }));
-    await screen.findByRole('list', { name: 'Members locked out' });
+    await screen.findByRole('table', { name: 'Members locked out' });
     expect(previews).toHaveLength(2);
     expect(puts).toEqual([]);
   });

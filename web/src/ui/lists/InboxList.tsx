@@ -2,8 +2,9 @@ import { useState, type ReactNode } from 'react';
 import type { components } from '../../api/schema';
 import { cn } from '../primitives/cn';
 import { EmptyState } from '../layout/EmptyState';
-import { Button } from '../primitives/button';
-import { Inbox, CheckCircle2, ShieldAlert, ChevronRight, Loader2, Bot } from 'lucide-react';
+import { FramedCard } from '../layout/FramedCard';
+import { Button, buttonVariants } from '../primitives/button';
+import { Inbox, UserRound, ShieldCheck, Loader2, Bot } from 'lucide-react';
 import { formatRelativeTime } from '../../lib/format';
 
 export type InboxTaskView = components['schemas']['InboxTaskView'];
@@ -25,7 +26,12 @@ function pathAdds(path: string, title: string): boolean {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return leaf.length > 0 && flat !== leaf && !flat.startsWith(leaf);
+  return (
+    leaf.length > 0 &&
+    flat !== leaf &&
+    !flat.startsWith(leaf) &&
+    (path.includes('.') || !flat.endsWith('_' + leaf))
+  );
 }
 
 export interface InboxRunInfo {
@@ -112,19 +118,30 @@ export function InboxList({
     const executionHeading = task.execution_title || task.execution_id;
     const info = runInfo?.get(task.execution_id);
 
+    const approval = task.kind === 'approval';
+    const Icon = approval ? ShieldCheck : UserRound;
     const content = (
       <>
-        <div className="flex flex-col gap-1 min-w-0 text-left">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-xs text-fg">{task.title}</span>
+        <span
+          className={cn(
+            'inline-flex h-[22px] items-center gap-1 justify-self-start rounded px-2 text-xs font-medium',
+            approval
+              ? 'bg-status-waiting-bg text-status-waiting-fg'
+              : 'bg-status-running-bg text-status-running-fg',
+          )}
+        >
+          <Icon aria-hidden="true" className="size-3" />
+          {approval ? 'Approval' : 'Your step'}
+        </span>
+        <div className="flex flex-col gap-0.5 min-w-0 text-left">
+          <div className="flex flex-wrap items-center gap-x-2">
+            <span className="font-medium text-base text-fg">{task.title}</span>
             {pathAdds(task.path, task.title) ? (
-              <span className="font-mono text-2xs text-fg-muted px-1.5 py-0.2 rounded bg-surface-raised border border-border">
-                {task.path}
-              </span>
+              <span className="font-mono text-xs text-fg-muted">{task.path}</span>
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-fg-muted">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-muted">
             <span className="font-medium text-fg">{executionHeading}</span>
             {project && <span>{project}</span>}
             {info?.summary ? <span>{info.summary}</span> : null}
@@ -136,7 +153,7 @@ export function InboxList({
           {task.kind === 'approval' && info?.agentDecides ? (
             <div
               data-slot="inbox-agent-decides"
-              className="flex items-center gap-1 text-2xs text-fg-muted"
+              className="flex items-center gap-1 text-xs text-fg-muted"
             >
               <Bot className="size-3 shrink-0" aria-hidden="true" />
               <span>{inboxAgentText(info.agentDecides, clock)}</span>
@@ -144,16 +161,24 @@ export function InboxList({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {isClickable && <ChevronRight className="size-4 text-fg-muted" aria-hidden="true" />}
-        </div>
+        {isClickable && (
+          <span
+            className={buttonVariants({
+              variant: approval ? 'primary' : 'secondary',
+              size: 'sm',
+              className: 'col-start-2 row-start-1 row-span-2 sm:col-start-3 sm:row-span-1',
+            })}
+          >
+            {approval ? 'Review' : 'Open'}
+          </span>
+        )}
       </>
     );
 
     const baseClass = cn(
-      'p-3.5 flex items-center justify-between gap-3 border border-border rounded-lg bg-surface transition-colors w-full',
+      'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[108px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-3 transition-colors w-full wrap-anywhere',
       isClickable &&
-        'cursor-pointer hover:bg-surface-raised hover:border-border-focus focus-visible:bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+        'cursor-pointer hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
     );
 
     if (renderTaskLink) {
@@ -185,36 +210,21 @@ export function InboxList({
   };
 
   return (
-    <div data-slot="inbox-list" className={cn('flex flex-col gap-6', className)}>
-      {/* Approvals Group */}
-      {approvals.length > 0 && (
-        <section aria-labelledby="inbox-approvals-heading" className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-verdict-warn-fg">
-            <ShieldAlert className="size-4" aria-hidden="true" />
-            <h3
-              id="inbox-approvals-heading"
-              className="text-xs uppercase tracking-wider font-semibold"
-            >
-              Approvals ({approvals.length})
-            </h3>
-          </div>
-          <div className="flex flex-col gap-2">{approvals.map(renderTaskRow)}</div>
-        </section>
+    <div data-slot="inbox-list" className={cn('flex min-w-0 flex-col gap-[18px]', className)}>
+      {[
+        { label: 'Approvals', rows: approvals },
+        { label: 'Tasks', rows: tasks },
+      ].map(({ label, rows }) =>
+        rows.length > 0 ? (
+          <FramedCard
+            key={label}
+            title={`${label} (${rows.length})`}
+            bodyClassName="divide-y divide-border overflow-hidden"
+          >
+            {rows.map(renderTaskRow)}
+          </FramedCard>
+        ) : null,
       )}
-
-      {/* Tasks Group */}
-      {tasks.length > 0 && (
-        <section aria-labelledby="inbox-tasks-heading" className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-accent">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
-            <h3 id="inbox-tasks-heading" className="text-xs uppercase tracking-wider font-semibold">
-              Tasks ({tasks.length})
-            </h3>
-          </div>
-          <div className="flex flex-col gap-2">{tasks.map(renderTaskRow)}</div>
-        </section>
-      )}
-
       {/* Cursor paging: Load more button */}
       {hasMore && onLoadMore && (
         <div className="flex justify-center pt-2">

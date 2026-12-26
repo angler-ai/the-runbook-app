@@ -1,3 +1,5 @@
+import { Popover, PopoverContent, PopoverTrigger } from '../../ui/primitives/popover';
+import { CircleHelp, ChevronRight } from 'lucide-react';
 import {
   functionsUnavailableMessage,
   functionApi,
@@ -1130,20 +1132,69 @@ function EditorSession({
       <PageHeader
         title={isNew ? 'New runbook' : 'Editor'}
         description={
-          <span>
-            {title}
-            {isNew ? (
-              docId ? (
-                <span className="font-mono text-fg-muted"> · {docId}</span>
-              ) : null
-            ) : runbook ? (
-              <span className="font-mono text-fg-muted">
-                {' '}
-                · {runbook.slug}
-                {runbook.latest_version != null ? `@${runbook.latest_version}` : ''}
+          <>
+            <span>
+              {title}
+              {isNew ? (
+                docId ? (
+                  <span className="font-mono text-fg-muted"> · {docId}</span>
+                ) : null
+              ) : runbook ? (
+                <span className="font-mono text-fg-muted">
+                  {' '}
+                  · {runbook.slug}
+                  {runbook.latest_version != null ? `@${runbook.latest_version}` : ''}
+                </span>
+              ) : null}
+            </span>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums">
+              <p role="status" aria-live="polite">
+                {isNew
+                  ? 'Not saved yet. Saving creates the runbook as a draft; publishing is separate.'
+                  : dirty
+                    ? 'Unsaved changes.'
+                    : gitManaged && working
+                      ? 'Working draft for Git.'
+                      : `Saved, revision ${base.revision}.`}
+                {dirty && canPublish ? (
+                  <span id={publishHintId}> Save before publishing.</span>
+                ) : null}
+              </p>
+              <div data-testid="builder-summary">
+                {builderRead.ok && (
+                  <span>
+                    {builderRead.model.steps.length}{' '}
+                    {builderRead.model.steps.length === 1 ? 'step' : 'steps'} ·{' '}
+                  </span>
+                )}
+                <span data-testid="step-budget">
+                  {stepBudget != null
+                    ? `Step budget: at most ${stepBudget} step runs (provisional).`
+                    : compiled.validate
+                      ? 'Step budget: unknown until the runbook compiles.'
+                      : 'Step budget: checking…'}
+                </span>
+              </div>
+              <span>
+                {shown.length
+                  ? `${shown.length} ${shown.length === 1 ? 'problem' : 'problems'}`
+                  : fromServer
+                    ? 'Server checks passed'
+                    : compiled.error || context.isError
+                      ? 'Checks unavailable'
+                      : !compiled.validate
+                        ? 'Checking…'
+                        : context.data?.gaps.length
+                          ? 'Partial checks'
+                          : 'Browser checks passed'}
               </span>
-            ) : null}
-          </span>
+              {stepBudget != null && stepCap != null && stepBudget > stepCap ? (
+                <p role="note" data-testid="step-cap-warning" className="text-warning-text">
+                  Over this server’s limit of {stepCap} steps per run: a run that reaches it stops.
+                </p>
+              ) : null}
+            </div>
+          </>
         }
         actions={
           readOnly && !canPublish && !canPropose ? undefined : (
@@ -1288,31 +1339,6 @@ function EditorSession({
         </p>
       ) : null}
 
-      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-        <p role="status" aria-live="polite">
-          {isNew
-            ? 'Not saved yet. Saving creates the runbook as a draft; publishing is separate.'
-            : dirty
-              ? 'Unsaved changes.'
-              : gitManaged && working
-                ? 'Working draft for Git.'
-                : `Saved, revision ${base.revision}.`}
-          {dirty && canPublish ? <span id={publishHintId}> Save before publishing.</span> : null}
-        </p>
-        <p data-testid="step-budget">
-          {stepBudget != null
-            ? `Step budget: at most ${stepBudget} step runs (provisional).`
-            : compiled.validate
-              ? 'Step budget: unknown until the runbook compiles.'
-              : 'Step budget: checking…'}
-        </p>
-        {stepBudget != null && stepCap != null && stepBudget > stepCap ? (
-          <p role="note" data-testid="step-cap-warning" className="text-warning-text">
-            Over this server’s limit of {stepCap} steps per run: a run that reaches it stops.
-          </p>
-        ) : null}
-      </div>
-
       {conflict ? (
         <div
           role="alert"
@@ -1426,7 +1452,6 @@ function EditorSession({
             onEdit={onBuilderEdit}
             readOnly={readOnly}
             diagnostics={shown}
-            stepBudget={stepBudget}
             directory={directory}
             callTargets={callTargets}
             selected={selected}
@@ -1514,79 +1539,101 @@ function DiagnosticsPanel({
 }) {
   const headingId = useId();
   const count = diagnostics.length;
+  const issues =
+    count > 0 || Boolean(!fromServer && (compilerError || contextFailed || gaps.length));
+  const [panel, setPanel] = useState({ issues, expanded: issues });
+  if (panel.issues !== issues) setPanel({ issues, expanded: issues });
+  const { expanded } = panel;
   return (
     <section aria-labelledby={headingId} className="mb-4 grid gap-2" data-testid="diagnostics">
-      <h2 id={headingId} className="text-base font-semibold">
-        {fromServer ? 'Server diagnostics' : 'Provisional diagnostics'}{' '}
-        <span className="font-normal text-fg-muted">({count})</span>
-      </h2>
-      <p className="text-sm text-fg-muted">
-        {fromServer
-          ? `From the server for revision ${serverRevision ?? '?'}. These are authoritative.`
-          : 'From the browser compiler, as you type. They are provisional: saving or publishing gets the server’s diagnostics, which replace them. Calls to other runbooks are checked only when the server validates.'}
-      </p>
-      {!fromServer && compilerError ? (
-        <p role="alert" className="text-sm">
-          Browser checks are unavailable ({compilerError}). Save the draft to get the server’s
-          diagnostics.
-        </p>
-      ) : null}
-      {!fromServer && contextFailed ? (
-        <p className="text-sm text-fg-muted">
-          The directory could not be read, so browser checks are paused. Save the draft to get the
-          server’s diagnostics.
-        </p>
-      ) : null}
-      {!fromServer && gaps.length > 0 ? (
-        <p className="text-sm text-fg-muted">
-          Browser checks cannot read {gaps.map((gap) => GAP_TEXT[gap]).join(', or ')}.
-        </p>
-      ) : null}
-      {count > 0 ? (
-        <ul className="grid gap-1 text-sm" aria-label="Problems">
-          {diagnostics.map((d, i) => {
-            const step = stepOf(d);
-            return (
-              <li
-                key={`${d.code}-${d.path}-${i}`}
-                className="flex flex-wrap items-baseline gap-x-2"
-              >
-                <span className="rounded-sm border border-border px-1 text-xs font-medium uppercase">
-                  {fromServer ? 'Server' : 'Provisional'}
-                </span>
-                <span className="font-mono text-fg-muted">
-                  {d.line ? `line ${d.line}${d.column ? `:${d.column}` : ''}` : d.path || '/'}
-                </span>
-                {/* The human message first, the code as secondary text (#11). */}
-                <span>{diagnosticMessage(d)}</span>
-                <span className="font-mono text-xs text-fg-muted">{d.code}</span>
-                <span className="flex gap-2 text-xs">
-                  <button
-                    type="button"
-                    className="font-medium text-accent hover:underline"
-                    onClick={() => onShowStep(d)}
-                  >
-                    {step ? `Show ${step}` : 'Show in settings'}
-                  </button>
-                  <button
-                    type="button"
-                    className="font-medium text-accent hover:underline"
-                    onClick={() => onShowLine(d)}
-                  >
-                    Show in YAML
-                  </button>
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      ) : checking && !fromServer ? (
-        <p className="text-sm text-fg-muted">Checking…</p>
-      ) : (
-        <p className="text-sm">
-          {fromServer ? 'The server found no problems.' : 'The browser check found no problems.'}
-        </p>
-      )}
+      <div className="flex items-center gap-2">
+        <h2 id={headingId} className="text-sm font-medium">
+          <button
+            type="button"
+            className="inline-flex min-h-11 sm:min-h-[34px] items-center gap-1 hover:text-accent"
+            aria-expanded={expanded}
+            onClick={() => setPanel({ issues, expanded: !expanded })}
+          >
+            <ChevronRight aria-hidden className={expanded ? 'size-4 rotate-90' : 'size-4'} />
+            {fromServer ? 'Server diagnostics' : 'Provisional diagnostics'}{' '}
+            <span className="font-normal text-fg-muted">({count})</span>
+          </button>
+        </h2>
+        <Popover>
+          <PopoverTrigger aria-label="About diagnostics" className="p-1 text-fg-muted">
+            <CircleHelp className="size-4" />
+          </PopoverTrigger>
+          <PopoverContent className="text-sm">
+            {fromServer
+              ? `From the server for revision ${serverRevision ?? '?'}. These are authoritative.`
+              : 'From the browser compiler, as you type. They are provisional: saving or publishing gets the server’s diagnostics, which replace them. Calls to other runbooks are checked only when the server validates.'}
+          </PopoverContent>
+        </Popover>
+      </div>
+      <div hidden={!expanded} className={expanded ? 'grid gap-2' : undefined}>
+        {!fromServer && compilerError ? (
+          <p role="alert" className="text-sm">
+            Browser checks are unavailable ({compilerError}). Save the draft to get the server’s
+            diagnostics.
+          </p>
+        ) : null}
+        {!fromServer && contextFailed ? (
+          <p className="text-sm text-fg-muted">
+            The directory could not be read, so browser checks are paused. Save the draft to get the
+            server’s diagnostics.
+          </p>
+        ) : null}
+        {!fromServer && gaps.length > 0 ? (
+          <p className="text-sm text-fg-muted">
+            Browser checks cannot read {gaps.map((gap) => GAP_TEXT[gap]).join(', or ')}.
+          </p>
+        ) : null}
+        {count > 0 ? (
+          <ul className="grid gap-1 text-sm" aria-label="Problems">
+            {diagnostics.map((d, i) => {
+              const step = stepOf(d);
+              return (
+                <li
+                  key={`${d.code}-${d.path}-${i}`}
+                  className="flex flex-wrap items-baseline gap-x-2"
+                >
+                  <span className="rounded-sm border border-border px-1 text-xs font-medium uppercase">
+                    {fromServer ? 'Server' : 'Provisional'}
+                  </span>
+                  <span className="font-mono text-fg-muted">
+                    {d.line ? `line ${d.line}${d.column ? `:${d.column}` : ''}` : d.path || '/'}
+                  </span>
+                  {/* The human message first, the code as secondary text (#11). */}
+                  <span>{diagnosticMessage(d)}</span>
+                  <span className="font-mono text-xs text-fg-muted">{d.code}</span>
+                  <span className="flex gap-2 text-xs">
+                    <button
+                      type="button"
+                      className="font-medium text-accent hover:underline"
+                      onClick={() => onShowStep(d)}
+                    >
+                      {step ? `Show ${step}` : 'Show in settings'}
+                    </button>
+                    <button
+                      type="button"
+                      className="font-medium text-accent hover:underline"
+                      onClick={() => onShowLine(d)}
+                    >
+                      Show in YAML
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : checking && !fromServer ? (
+          <p className="text-sm text-fg-muted">Checking…</p>
+        ) : (
+          <p className="text-sm">
+            {fromServer ? 'The server found no problems.' : 'The browser check found no problems.'}
+          </p>
+        )}
+      </div>
     </section>
   );
 }

@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 // The release this server runs, from /v1/meta, so anyone can tell which
 // version they are on without asking an operator.
 import { useMeta } from '../../api/hooks';
@@ -9,10 +10,7 @@ export function AboutSection() {
   const version = meta.data?.version;
 
   return (
-    <section aria-labelledby="about-heading" className="grid gap-1">
-      <h2 id="about-heading" className="text-base font-semibold text-fg">
-        About
-      </h2>
+    <FramedCard title="About" bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere">
       {meta.isError ? (
         <p className="text-sm text-fg-muted">The server's version couldn't be loaded.</p>
       ) : !version ? (
@@ -31,6 +29,6 @@ export function AboutSection() {
           </a>
         </p>
       )}
-    </section>
+    </FramedCard>
   );
 }

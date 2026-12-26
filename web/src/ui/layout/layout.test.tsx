@@ -270,3 +270,57 @@ describe('ErrorState', () => {
     await expectNoAxeViolations(container);
   });
 });
+
+it('keeps the status beside the title and the tabs after the actions', () => {
+  render(
+    <PageHeader
+      title="Orders failover"
+      status={<span>Failed</span>}
+      actions={<button>Rerun</button>}
+      tabs={<nav>Steps</nav>}
+    />,
+  );
+  const heading = screen.getByRole('heading', { name: 'Orders failover', level: 1 });
+  expect(heading.nextElementSibling).toHaveTextContent('Failed');
+  expect(
+    screen.getByRole('button').compareDocumentPosition(screen.getByRole('navigation')) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it('omits a zero inbox count and outlines the labeled search button lightly', () => {
+  render(
+    <AppShell
+      sidebar={<SidebarNav items={[{ id: 'tasks', href: '/tasks', label: 'Inbox', count: 0 }]} />}
+    >
+      Page
+    </AppShell>,
+  );
+  expect(screen.getByRole('link')).toHaveAccessibleName('Inbox');
+  expect(screen.getByRole('button', { name: /Search ⌘K/ })).toHaveClass(
+    'lg:border-edge',
+    'lg:shadow-card',
+  );
+});
+
+it('aligns header actions to the title when metadata follows', () => {
+  render(<PageHeader title="Name" description="Details" actions={<Button>Edit</Button>} />);
+  expect(screen.getByRole('button').parentElement?.parentElement).toHaveClass('sm:items-start');
+});
+
+it('uses the intrinsic heading width when wrapping actions on phones', () => {
+  render(
+    <PageHeader
+      title="release-reviewer"
+      actions={
+        <>
+          <Button>Pause agent</Button>
+          <Button>More</Button>
+        </>
+      }
+    />,
+  );
+  const group = screen.getByRole('heading').parentElement!;
+  expect(group).toHaveClass('max-sm:basis-auto', 'max-sm:max-w-full');
+  expect(group.parentElement?.parentElement).toHaveClass('flex-wrap');
+});

@@ -111,7 +111,7 @@ export function StepSection({
       data-step-id={section.step_run_id}
       id={section.step_run_id}
       className={cn(
-        'border-t border-border py-6 scroll-mt-14 flex flex-col gap-4',
+        'border-t border-border py-5 first:border-t-0 first:pt-0 last:pb-0 scroll-mt-14 flex flex-col gap-4',
         isCurrent && 'bg-accent/[0.02]',
         className,
       )}
@@ -135,7 +135,7 @@ export function StepSection({
           <FollowupTags followup={section.followup} nameOf={nameOf} teamNameOf={teamNameOf} />
         </div>
 
-        {section.verdict !== undefined && <VerdictTag verdict={section.verdict} />}
+        {section.verdict != null && <VerdictTag verdict={section.verdict} />}
       </div>
 
       {/* Actor line and metadata */}
@@ -198,9 +198,7 @@ export function StepSection({
       {/* Evidence links (HTTPS only) */}
       {evidenceList.length > 0 && (
         <div data-slot="step-evidence" className="flex flex-col gap-1.5 text-xs">
-          <span className="text-2xs font-semibold uppercase tracking-wider text-fg-muted">
-            Evidence
-          </span>
+          <span className="text-xs font-medium text-fg-muted">Evidence</span>
           {evidence ?? (
             <ul className="flex flex-col gap-1">
               {evidenceList.map((item, idx) => {
@@ -290,7 +288,7 @@ export function StepSection({
           type="button"
           onClick={toggleLogs}
           aria-expanded={logsOpen}
-          className="inline-flex items-center gap-1.5 text-xs font-mono text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent select-none"
+          className="inline-flex min-h-11 sm:min-h-0 items-center gap-1.5 text-xs text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent select-none"
         >
           {logsOpen ? (
             <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />

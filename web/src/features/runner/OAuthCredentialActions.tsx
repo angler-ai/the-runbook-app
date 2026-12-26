@@ -1,5 +1,5 @@
 import { oauthAuthorizationUrl } from '../../../../runner/packages/shared/src/oauth-binding';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Input } from '../../ui/primitives/input';
 import { Field } from './presentation';
@@ -68,6 +68,7 @@ const destinations: [string, string][] = [
 ];
 
 export function OAuthCredentialActions({
+  connectionActions,
   credential,
   install,
   org,
@@ -81,6 +82,7 @@ export function OAuthCredentialActions({
   install: string;
   org: string;
   disabled: boolean;
+  connectionActions?: ReactNode;
   handoff?: OAuthReturn;
   impact?: string;
   notify(message: string): void;
@@ -370,7 +372,8 @@ export function OAuthCredentialActions({
           <Input ref={secretInput} type="password" autoComplete="new-password" />
         </Field>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {connectionActions}
         {!confirmed && !pendingDiscovery?.registration_pending && (
           <Button
             variant="secondary"

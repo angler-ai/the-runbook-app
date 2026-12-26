@@ -10,7 +10,7 @@ export function Skeleton({ className, ...props }: SkeletonProps) {
     <div
       data-slot="skeleton"
       aria-hidden="true"
-      className={cn('animate-pulse rounded-md bg-border/60', className)}
+      className={cn('animate-pulse motion-reduce:animate-none rounded-md bg-border/60', className)}
       {...props}
     />
   );

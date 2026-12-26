@@ -1,9 +1,25 @@
 // The side nav's runners: one entry per configured runner (a runner group
 // with a runner joined), with its status and what needs a look.
 import { Link, useNavigate } from '@tanstack/react-router';
-import { ChevronDown, ExternalLink, Server } from 'lucide-react';
+import {
+  Activity,
+  Bot,
+  GitPullRequest,
+  ChartColumn,
+  ScrollText,
+  Plug,
+  KeyRound,
+  Vault,
+  Cpu,
+  Box,
+  Wallet,
+  SlidersHorizontal,
+  ChevronDown,
+  ExternalLink,
+  Server,
+} from 'lucide-react';
 import { cn } from '../../ui/primitives/cn';
-import { navRowClasses, SidebarSectionLabel } from '../../ui/layout';
+import { compactClasses, navRowClasses, SidebarSectionLabel } from '../../ui/layout';
 import { useRunnerQuery, type Items, type RunnerStatus } from './api';
 import { docs } from './presentation';
 import {
@@ -21,7 +37,7 @@ import { runnerPageLabels, sectionsFor } from './navigation';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 const badgeClasses =
-  'shrink-0 whitespace-nowrap rounded-full border border-border bg-surface-raised px-1.5 font-mono text-2xs text-fg-muted tabular-nums';
+  'shrink-0 whitespace-nowrap rounded-full border border-border bg-surface-raised px-1.5 text-2xs text-fg-muted tabular-nums';
 
 export function RunnerSideNav({
   status,
@@ -49,26 +65,29 @@ export function RunnerSideNav({
       : [];
   const roots = allRoots.filter((root) => root.runners.length > 0);
   if (!roots.length) {
-    if (compact) return null;
     return (
       <a
-        className="mt-5 inline-flex items-center gap-1 px-2.5 text-xs text-fg-muted underline-offset-4 hover:text-fg hover:underline"
+        title={compact ? 'Set up a runner' : undefined}
+        className={cn(
+          'mt-4 text-fg hover:bg-sidebar-hover',
+          compact ? compactClasses : navRowClasses,
+        )}
         href={`${docs}/setup/`}
         target="_blank"
         rel="noreferrer"
       >
-        Set up a runner
-        <ExternalLink className="size-3" aria-hidden />
+        <ExternalLink className="size-4" aria-hidden />
+        <span className={compact ? 'sr-only' : undefined}>Set up a runner</span>
         <span className="sr-only"> (opens in a new tab)</span>
       </a>
     );
   }
   return (
     <>
-      {!compact && <SidebarSectionLabel className="mt-5">Runners</SidebarSectionLabel>}
+      {!compact && <SidebarSectionLabel>Runners</SidebarSectionLabel>}
       <nav
         aria-label="Runners"
-        className={cn('flex flex-col gap-0.5', compact && 'mt-2 items-center gap-1')}
+        className={cn('flex flex-col gap-px', compact && 'mt-2 items-center gap-1')}
       >
         {roots.map((root) => {
           const online = rootOnline(status, root);
@@ -95,15 +114,13 @@ export function RunnerSideNav({
               to="/runner/$runner/overview"
               params={{ runner: root.key }}
               search={{ project }}
-              title={compact ? root.title : undefined}
+              title={root.title}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                compact
-                  ? 'relative flex size-9 items-center justify-center rounded-[5px]'
-                  : navRowClasses + ' h-auto min-h-9 py-1.5',
+                compact ? compactClasses : navRowClasses + ' py-1',
                 active
-                  ? 'bg-accent-subtle font-medium text-accent'
-                  : 'text-fg-muted hover:bg-sidebar-hover hover:text-fg',
+                  ? 'bg-accent-subtle font-medium text-accent-strong'
+                  : 'text-fg hover:bg-sidebar-hover',
               )}
             >
               {compact ? (
@@ -116,12 +133,17 @@ export function RunnerSideNav({
                 </>
               ) : (
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex items-center gap-2">
-                    {dot}
-                    <span className="min-w-0 break-words">{root.title}</span>
+                  <span className="flex items-center gap-2.5">
+                    <span className="relative shrink-0">
+                      <Server className="size-4 text-fg-muted" aria-hidden />
+                      <span className="absolute -right-0.5 -bottom-0.5 rounded-full ring-2 ring-sidebar">
+                        {dot}
+                      </span>
+                    </span>
+                    <span className="min-w-0 truncate">{root.title}</span>
                   </span>
                   {(running > 0 || pending > 0) && (
-                    <span className="ml-4 flex flex-wrap gap-1">
+                    <span className="ml-[26px] flex flex-wrap gap-1">
                       {running > 0 && <span className={badgeClasses}>{running} running</span>}
                       {pending > 0 && (
                         <span className={badgeClasses}>
@@ -157,14 +179,17 @@ export function RunnerModeNav({
   const navigate = useNavigate();
   const online = rootOnline(status, root);
   return (
-    <div role="group" aria-label={root.title} className="grid gap-2 py-3">
+    <div role="group" aria-label={root.title} className="grid gap-2">
       <Link
         to={back as '/'}
-        className="rounded-md px-2 py-1.5 text-sm text-fg-muted hover:bg-hover hover:text-fg"
+        className="flex min-h-11 items-center rounded-[7px] px-2 text-base text-fg-muted hover:bg-hover hover:text-fg sm:min-h-8"
       >
         ← Back to workspace
       </Link>
-      <div className="relative flex items-center gap-2 rounded-md border border-border bg-surface p-2 text-sm font-medium focus-within:outline-2 focus-within:outline-focus">
+      <div
+        title={root.title}
+        className="relative flex h-11 min-w-0 items-center gap-2 rounded-md border border-edge shadow-card bg-surface px-3 text-base sm:h-[34px] font-medium focus-within:outline-2 focus-within:outline-focus"
+      >
         <span
           role="img"
           aria-label={online ? 'Online' : 'Offline'}
@@ -173,13 +198,14 @@ export function RunnerModeNav({
             online ? 'bg-status-succeeded-fg' : 'border border-fg-muted',
           )}
         />
-        <span className="min-w-0 flex-1 break-words" aria-hidden="true">
+        <span className="min-w-0 flex-1 truncate" aria-hidden="true">
           {root.title}
         </span>
         <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
         <select
+          title={root.title}
           aria-label="Switch runner"
-          className="absolute inset-0 w-full cursor-pointer opacity-0"
+          className="absolute inset-0 size-full cursor-pointer opacity-0"
           value={root.key}
           onChange={(event) =>
             void navigate({
@@ -200,6 +226,20 @@ export function RunnerModeNav({
   );
 }
 
+const pageIcons = {
+  overview: Activity,
+  agents: Bot,
+  proposals: GitPullRequest,
+  costs: ChartColumn,
+  audit: ScrollText,
+  connections: Plug,
+  credentials: KeyRound,
+  vaults: Vault,
+  models: Cpu,
+  environments: Box,
+  budgets: Wallet,
+  policy: SlidersHorizontal,
+};
 export function RunnerPageLinks({
   root,
   page,
@@ -211,27 +251,34 @@ export function RunnerPageLinks({
 }) {
   const costs = canReadAnalytics(useMe().data);
   return (
-    <nav aria-label="Runner pages" className="mb-3 grid gap-2">
+    <nav aria-label="Runner pages" className="mb-3 grid">
       {sectionsFor(root.kind, costs).map(([section, ids]) => (
-        <div role="group" aria-label={section} key={section} className="grid gap-0.5">
+        <div role="group" aria-label={section} key={section} className="grid gap-px">
           <SidebarSectionLabel>{section}</SidebarSectionLabel>
-          {ids.map((id) => (
-            <Link
-              key={id}
-              to={`/runner/$runner/${id}`}
-              params={{ runner: root.key }}
-              search={{ project }}
-              aria-current={id === page ? 'page' : undefined}
-              className={cn(
-                navRowClasses,
-                id === page
-                  ? 'bg-accent-subtle font-medium text-accent'
-                  : 'text-fg-muted hover:bg-sidebar-hover hover:text-fg',
-              )}
-            >
-              {runnerPageLabels[id]}
-            </Link>
-          ))}
+          {ids.map((id) => {
+            const Icon = pageIcons[id];
+            return (
+              <Link
+                key={id}
+                to={`/runner/$runner/${id}`}
+                params={{ runner: root.key }}
+                search={{ project }}
+                aria-current={id === page ? 'page' : undefined}
+                className={cn(
+                  navRowClasses,
+                  id === page
+                    ? 'bg-accent-subtle font-medium text-accent-strong'
+                    : 'text-fg hover:bg-sidebar-hover',
+                )}
+              >
+                <Icon
+                  aria-hidden
+                  className={cn('size-4 shrink-0', id !== page && 'text-fg-muted')}
+                />{' '}
+                {runnerPageLabels[id]}
+              </Link>
+            );
+          })}
         </div>
       ))}
     </nav>

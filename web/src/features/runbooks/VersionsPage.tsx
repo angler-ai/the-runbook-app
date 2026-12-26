@@ -1,3 +1,4 @@
+import { nativeSelectClasses } from '../../ui/primitives/input';
 // Versions page (M3): cursor-paged version list; compare any two
 // versions (selects) or adjacent versions (the list's Compare action)
 // through the VersionDiffView route, with both sources for DiffView.
@@ -84,7 +85,12 @@ export function VersionsPage({
         >
           <div className="grid gap-1">
             <Label htmlFor="diff-from">Compare from</Label>
-            <select id="diff-from" value={fromValue} onChange={(e) => setFrom(e.target.value)}>
+            <select
+              className={nativeSelectClasses}
+              id="diff-from"
+              value={fromValue}
+              onChange={(e) => setFrom(e.target.value)}
+            >
               {options.map((option) => (
                 <option key={option.ref} value={option.ref}>
                   {option.label}
@@ -94,7 +100,12 @@ export function VersionsPage({
           </div>
           <div className="grid gap-1">
             <Label htmlFor="diff-to">Compare to</Label>
-            <select id="diff-to" value={toValue} onChange={(e) => setTo(e.target.value)}>
+            <select
+              className={nativeSelectClasses}
+              id="diff-to"
+              value={toValue}
+              onChange={(e) => setTo(e.target.value)}
+            >
               {options.map((option) => (
                 <option key={option.ref} value={option.ref}>
                   {option.label}

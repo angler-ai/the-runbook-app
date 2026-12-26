@@ -1,4 +1,3 @@
-import { filterChip } from '../../ui/lists/DataTable';
 // Settings › Runner has one root per runner (design §6.7): each runner group
 // gets its own nested pages at /runner/{key}/{page}, keyed by the group ID.
 import { createContext, useContext, useState, type ComponentProps } from 'react';
@@ -100,24 +99,49 @@ export function useRunnerRoot() {
   };
 }
 
-/** The all-projects view is opt-in for each project-scoped runner list. */
-export function useProjectTableScope() {
+/** Only organization admins can switch between project and all-projects lists. */
+export function useProjectTableScope(initialAll = false) {
   const { project, admin } = useRunnerRoot();
-  const [allProjects, setAllProjects] = useState(false);
+  const [allProjects, setAllProjects] = useState(initialAll);
   const all = admin && allProjects;
+
+  const buttonClass =
+    'min-w-0 truncate rounded-md px-3 h-full text-sm text-fg-muted hover:bg-hover aria-pressed:bg-accent-subtle aria-pressed:text-accent-strong aria-pressed:font-medium';
   return {
+    all,
+    showAll: () => setAllProjects(true),
     project: all ? undefined : project,
     filter:
-      admin && project ? (
-        <button
-          type="button"
-          className={filterChip}
-          aria-pressed={all}
-          onClick={() => setAllProjects(!all)}
+      project &&
+      (admin ? (
+        <div
+          role="group"
+          aria-label="Project scope"
+          className="inline-flex h-11 sm:h-[34px] min-w-0 max-w-full rounded-md bg-surface shadow-card border border-edge"
         >
-          All projects
-        </button>
-      ) : undefined,
+          <button
+            type="button"
+            title={project.title}
+            className={buttonClass}
+            aria-pressed={!all}
+            onClick={() => setAllProjects(false)}
+          >
+            {project.title}
+          </button>
+          <button
+            type="button"
+            className={buttonClass + ' shrink-0'}
+            aria-pressed={all}
+            onClick={() => setAllProjects(true)}
+          >
+            All projects
+          </button>
+        </div>
+      ) : (
+        <span className="min-w-0 truncate text-sm text-fg-muted" title={project.title}>
+          {project.title}
+        </span>
+      )),
   };
 }
 
@@ -188,10 +212,10 @@ export function bindsToGroup(root: RunnerRoot | undefined, scoped: boolean) {
 }
 
 /** "Shared with <other runner>" for an item that also serves other runners. */
-export function SharedBadge({ with: roots }: { with: RunnerRoot[] }) {
+export function SharedWith({ with: roots }: { with: RunnerRoot[] }) {
   if (!roots.length) return null;
   return (
-    <span className="inline-flex w-fit items-center rounded-full border border-border bg-surface-raised px-2 py-0.5 text-xs font-medium text-fg-muted">
+    <span className="text-xs wrap-anywhere text-fg-muted">
       Shared with {roots.map(({ title }) => title).join(' and ')}
     </span>
   );
@@ -236,9 +260,6 @@ export function UnusedBadge({ unused }: { unused: boolean }) {
     </span>
   );
 }
-
-/** Label for org-wide settings and limits shown under each runner. */
-export const ALL_RUNNERS = 'Applies to all runners';
 
 /** Online: the installation reports in and one of the runner's runners is ready. */
 export function rootOnline(status: RunnerStatus, root: RunnerRoot) {

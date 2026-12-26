@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { Link } from '@tanstack/react-router';
 import { KeyRound, ShieldCheck, Smartphone } from 'lucide-react';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
@@ -45,28 +46,16 @@ function Section({
   action?: ReactNode;
   children?: ReactNode;
 }) {
-  const id = useId();
   return (
-    <section
-      aria-labelledby={id}
-      className="grid gap-4 rounded-md border border-border bg-surface p-4"
+    <FramedCard
+      title={title}
+      icon={icon}
+      action={action}
+      bodyClassName="grid gap-4 p-4 wrap-anywhere"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex gap-3">
-          <span className="mt-0.5 text-fg-muted [&_svg]:size-5" aria-hidden="true">
-            {icon}
-          </span>
-          <div className="grid gap-1">
-            <h2 id={id} className="text-base font-semibold text-fg">
-              {title}
-            </h2>
-            <div className="text-sm text-fg-muted">{description}</div>
-          </div>
-        </div>
-        {action}
-      </div>
+      <div className="text-sm text-fg-muted">{description}</div>
       {children}
-    </section>
+    </FramedCard>
   );
 }
 
@@ -196,7 +185,10 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
     return (
       <main className="w-full">
         <PageHeader title="Security" description="Passkeys, authenticator app and backup codes." />
-        <div role="status" className="rounded-md border border-border bg-surface p-6 text-sm">
+        <div
+          role="status"
+          className="rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge"
+        >
           <h2 className="font-semibold text-fg">Sign in with email, Google or a passkey</h2>
           <p className="mt-1 text-fg-muted">
             You are signed in with a personal access token. Managing second factors needs a browser
@@ -228,7 +220,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
           className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface px-4 py-3 text-sm"
         >
           <span>An app is waiting for you to finish authorizing it.</span>
-          <Button type="button" size="sm" onClick={() => resumeAt(resume)}>
+          <Button type="button" onClick={() => resumeAt(resume)}>
             Continue authorizing
           </Button>
         </div>
@@ -273,7 +265,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
           }
           action={
             policy?.allow_passkeys !== false ? (
-              <Button type="button" size="sm" onClick={() => setAdding(true)}>
+              <Button type="button" onClick={() => setAdding(true)}>
                 Add passkey
               </Button>
             ) : null
@@ -309,7 +301,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
                       <Button
                         type="button"
                         variant="secondary"
-                        size="sm"
+
                         aria-label={`Rename ${name}`}
                         onClick={() => setRenaming(item)}
                       >
@@ -318,7 +310,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
                       <Button
                         type="button"
                         variant="secondary"
-                        size="sm"
+
                         aria-label={`Remove ${name}`}
                         disabled={lastFactorLocked || deletePasskey.isPending}
                         aria-describedby={lastFactorLocked ? 'last-factor-hint' : undefined}
@@ -349,7 +341,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
               <Button
                 type="button"
                 variant="secondary"
-                size="sm"
+
                 disabled={lastFactorLocked || disableTotp.isPending}
                 aria-describedby={lastFactorLocked ? 'last-factor-hint' : undefined}
                 onClick={() => setRemovingApp(true)}
@@ -359,7 +351,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
             ) : policy?.allow_authenticator !== false && !settingUpApp ? (
               <Button
                 type="button"
-                size="sm"
+
                 disabled={passkeyFirst}
                 aria-describedby={passkeyFirst ? 'passkey-first-hint' : undefined}
                 onClick={() => setSettingUpApp(true)}
@@ -401,7 +393,7 @@ export function AccountSecurityPage({ returnTo }: { returnTo?: string | null } =
               <Button
                 type="button"
                 variant="secondary"
-                size="sm"
+
                 disabled={regenerate.isPending}
                 onClick={() => setConfirmRegenerate(true)}
               >

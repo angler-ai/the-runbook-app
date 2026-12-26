@@ -130,3 +130,67 @@ describe('the current project', () => {
     );
   });
 });
+
+describe('console navigation', () => {
+  it('orders the groups, marks only the current destination, and keeps every link in the rail', async () => {
+    server.use(
+      ...handlers(),
+      http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { functions: true } })),
+    );
+    renderAt('/p/prod/runbooks');
+    const nav = await screen.findByRole('navigation', { name: 'Primary' });
+    await within(nav).findByRole('link', { name: 'Functions' });
+    expect(
+      within(nav)
+        .getAllByRole('heading')
+        .map((h) => h.textContent),
+    ).toEqual(['Run', 'Build']);
+    expect(
+      [...nav.querySelectorAll('h2,a')].map(
+        (el) => el.querySelector('span')?.textContent ?? el.textContent,
+      ),
+    ).toEqual([
+      'Home',
+      'Inbox',
+      'Run',
+      'Runs',
+      'Runbooks',
+      'Build',
+      'Functions',
+      'Skills',
+      'Memory',
+      'Webhooks',
+    ]);
+    expect(within(nav).getByRole('link', { current: 'page' })).toHaveAccessibleName('Runbooks');
+    const destinations = within(nav)
+      .getAllByRole('link')
+      .map((link) => link.getAttribute('href'));
+    const user = userEvent.setup();
+    const trigger = () => screen.getByRole('button', { name: /^Search ⌘K/ });
+    expect(trigger().closest('[data-slot="app-shell-sidebar"]')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Hide sidebar' }));
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    expect(
+      within(rail)
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href')),
+    ).toEqual(destinations);
+    expect(within(rail).getByRole('link', { name: 'Runs' })).toHaveAttribute('title', 'Runs');
+    expect(trigger().closest('[data-slot="app-shell-topbar"]')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Show sidebar' }));
+    expect(trigger().closest('[data-slot="app-shell-sidebar"]')).toBeTruthy();
+  });
+
+  it('omits unavailable functions and the empty runners group', async () => {
+    server.use(
+      ...handlers(),
+      http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { functions: false } })),
+    );
+    renderAt('/tasks');
+    const nav = await screen.findByRole('navigation', { name: 'Primary' });
+    await within(nav).findByRole('link', { name: 'Skills' });
+    expect(within(nav).queryByRole('link', { name: 'Functions' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Runners' })).toBeNull();
+    expect(within(nav).getByRole('link', { current: 'page' })).toHaveAccessibleName(/^Inbox/);
+  });
+});

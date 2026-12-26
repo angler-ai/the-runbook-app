@@ -270,6 +270,8 @@ export const profile = {
   verified_at: '2026-11-22T17:12:00Z',
 };
 export const policy = {
+  id: 1,
+  updated_at: '2026-11-22T17:12:00Z',
   org_concurrency: 20,
   org_cost_per_day_usd: 60,
   org_cost_per_month_usd: 1200,

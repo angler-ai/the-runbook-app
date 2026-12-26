@@ -121,12 +121,12 @@ export function StatusPill({ status, label, className }: StatusPillProps) {
       data-slot="status-pill"
       data-status={status}
       className={cn(
-        'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium select-none whitespace-nowrap',
+        'inline-flex items-center gap-1.5 px-2 h-[22px] rounded-[6px] text-xs font-medium select-none whitespace-nowrap',
         config.className,
         className,
       )}
     >
-      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+      <Icon className="size-3 shrink-0" aria-hidden="true" />
       <span>{displayLabel}</span>
     </span>
   );

@@ -2,6 +2,44 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.5.2
+
+Released 2026-12-26.
+
+A new look for the web app, clearer runner pages, and a fix for run inputs
+shown in summaries. It has no core or runner migrations.
+
+- **Secret-named inputs in summaries.** The short input summaries on Home,
+  Inbox, Search and the run breadcrumb now hide values whose name looks
+  like a credential. Earlier versions could show them to people who can read the
+  run.
+- **New look.** Every page shares one layout, with grouped navigation,
+  framed sections and matching light and dark themes. On phones, tables
+  become stacked rows with their labels.
+- **Runner pages.** The runner menu is grouped into **This runner**,
+  **Resources** and **Shared settings**. Agent, connection and environment
+  pages use their own name as the title. Links and permissions are
+  unchanged.
+- **Policy.** Limits for all runners are separate from settings for the
+  open runner. **Save limits**, **Save runner budgets** and **Save agent
+  access** each save only their own section.
+- **Runner access.** In **Organization settings → Runners**, turning off
+  **Available to all projects** keeps every current project selected. Clear
+  the projects that should lose access.
+- **Home.** Shows runs, success rate and, for people who can read
+  analytics, model spend for the last 7 days.
+- **Function receipts.** An operation that is still waiting for its
+  outputs no longer appears as succeeded.
+
+As in 0.5.1, Environments that follow the installation image move to the
+new sandbox image when the runner starts. Published agent versions keep
+their original image, so keep its digest approved until you publish them
+again.
+
+To roll back to 0.5.1, deploy the 0.5.1 images. No migration setting is
+needed. Environments that moved to the 0.5.2 sandbox image stay on it, so
+keep that digest approved after a rollback.
+
 ## 0.5.1
 
 Released 2026-12-25.

@@ -181,10 +181,7 @@ export function SkillsPage({ projectId: propProjectId }: { projectId?: string } 
       />
 
       {!canUpload ? (
-        <div
-          role="status"
-          className="mt-4 rounded-md border border-border bg-surface-raised p-4 text-sm"
-        >
+        <div role="status" className="mt-4 rounded-md border border-border bg-surface p-4 text-sm">
           <h3 className="font-semibold text-fg">Sign in with email or Google to upload skills</h3>
           <p className="mt-1 text-xs text-fg-muted">
             You are currently signed in with a personal access token. Uploading skills requires

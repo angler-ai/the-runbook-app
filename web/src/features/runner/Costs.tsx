@@ -1,6 +1,6 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useAnalyticsBreakdown, useAnalyticsSeries, useAnalyticsSummary } from '../analytics/api';
-import { Controls, labels, SplitControl } from '../analytics/Controls';
+import { Controls, labels } from '../analytics/Controls';
 import {
   analyticsFilters,
   validateAnalyticsSearch,
@@ -65,12 +65,6 @@ export function Costs({ org, group }: { org: string; group: string }) {
                 </Result>
               )}
             </Result>
-            <SplitControl
-              search={search}
-              onChange={onChange}
-              split={split}
-              options={['runbook', 'agent', 'model']}
-            />
             <Result query={series}>
               {(points) => <CostsTrend data={points} filters={filters} />}
             </Result>

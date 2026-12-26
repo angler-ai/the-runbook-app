@@ -1,3 +1,4 @@
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { profiles, type Language } from './contract';
 import type { Environment } from './api';
 
@@ -27,8 +28,8 @@ export function RuntimeFields({
       <label className="grid gap-1">
         Runtime
         <select
+          className={nativeSelectClasses}
           disabled={readOnly}
-          className="rounded-md border border-border bg-surface px-2 py-1.5"
           value={runtime}
           onChange={(event) => onRuntime(event.target.value)}
         >
@@ -43,8 +44,8 @@ export function RuntimeFields({
       <label className="grid gap-1">
         Environment
         <select
+          className={nativeSelectClasses}
           disabled={readOnly}
-          className="rounded-md border border-border bg-surface px-2 py-1.5"
           value={environment}
           onChange={(event) => onEnvironment(event.target.value)}
         >

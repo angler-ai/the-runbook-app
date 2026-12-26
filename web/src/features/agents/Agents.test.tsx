@@ -45,7 +45,6 @@ test('explains the credential requirement on the egress allow-list', () => {
       groups={[{ id: 'g', name: 'Default' }]}
       profiles={[]}
       save={async () => {}}
-      operate={async () => {}}
     />,
   );
   expect(screen.getByLabelText('Set an explicit host allow-list')).toHaveAccessibleDescription(
@@ -105,7 +104,6 @@ test('publishes checked tools only after their named credential grant is selecte
         projectId="project"
         credentials={[credential]}
         save={save}
-        operate={async () => {}}
       />
     </QueryClientProvider>,
   );
@@ -376,7 +374,8 @@ test('agent_page_lists_recent_decisions_and_abstentions', () => {
   render(<Activity activity={{ busy_ms: 0, idle_ms: 0, recent }} decisions={rows} project="web" />);
   const table = screen.getByRole('table', { name: 'Recent approval decisions' });
   expect(table).toHaveTextContent('Release gate · Release 2.4.0');
-  expect(table).toHaveTextContent('Decided: Ship it');
+  expect(within(table).getByText('Decided')).toBeVisible();
+  expect(within(table).getByText('Ship it')).toBeVisible();
   expect(table).toHaveTextContent('claude-sonnet');
   expect(table).toHaveTextContent('Canary is healthy [call 1].');
   expect(table).toHaveTextContent('Evidence: [call 1]');
@@ -411,7 +410,6 @@ test('agent_on_anthropic_group_limits_profiles_and_shows_limits', async () => {
         ]}
         providerTypes={{ prov_native: 'anthropic', prov_claude: 'anthropic-api' }}
         save={async () => {}}
-        operate={async () => {}}
       />
     </QueryClientProvider>,
   );
@@ -455,7 +453,6 @@ test('switching_to_anthropic_group_does_not_save_hidden_profile', async () => {
         ]}
         providerTypes={{ prov_native: 'anthropic', prov_claude: 'anthropic-api' }}
         save={save}
-        operate={async () => {}}
       />
     </QueryClientProvider>,
   );

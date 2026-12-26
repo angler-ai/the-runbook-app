@@ -1,3 +1,4 @@
+import { StatusPill } from '../status/StatusPill';
 import { DataTable } from '../lists/DataTable';
 import { useState } from 'react';
 import type { components } from '../../api/schema';
@@ -6,7 +7,7 @@ import { MonoRef } from '../status/MonoRef';
 import { EmptyState } from '../layout/EmptyState';
 import { Button } from '../primitives/button';
 import { formatRelativeTime, formatDuration } from '../../lib/format';
-import { Send, CheckCircle2, XCircle, RotateCw, KeyRound } from 'lucide-react';
+import { Send } from 'lucide-react';
 
 export type DeliveryView = components['schemas']['DeliveryView'];
 export type DeliveryAttemptView = components['schemas']['DeliveryAttemptView'];
@@ -43,49 +44,23 @@ export function getDeliveryStatus(delivery: DeliveryView): DeliveryStatus {
   return 'failed';
 }
 
+const deliveryLabels: Record<DeliveryStatus, string> = {
+  delivered: 'Delivered',
+  retrying: 'Retrying',
+  failed: 'Failed',
+  secret_unavailable: 'Secret unavailable',
+};
+
 function DeliveryStatusBadge({ status }: { status: DeliveryStatus }) {
-  switch (status) {
-    case 'delivered':
-      return (
-        <span
-          data-slot="delivery-status"
-          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-medium bg-verdict-pass-bg text-verdict-pass-fg border border-verdict-pass-border"
-        >
-          <CheckCircle2 className="size-3" aria-hidden="true" />
-          <span>delivered</span>
-        </span>
-      );
-    case 'retrying':
-      return (
-        <span
-          data-slot="delivery-status"
-          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-medium bg-verdict-warn-bg text-verdict-warn-fg border border-verdict-warn-border"
-        >
-          <RotateCw className="size-3" aria-hidden="true" />
-          <span>retrying</span>
-        </span>
-      );
-    case 'failed':
-      return (
-        <span
-          data-slot="delivery-status"
-          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-medium bg-verdict-fail-bg text-verdict-fail-fg border border-verdict-fail-border"
-        >
-          <XCircle className="size-3" aria-hidden="true" />
-          <span>failed</span>
-        </span>
-      );
-    case 'secret_unavailable':
-      return (
-        <span
-          data-slot="delivery-status"
-          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-medium bg-accent/10 text-accent border border-accent/30"
-        >
-          <KeyRound className="size-3" aria-hidden="true" />
-          <span>secret_unavailable</span>
-        </span>
-      );
-  }
+  return (
+    <span data-slot="delivery-status">
+      <StatusPill
+        status={status === 'delivered' ? 'succeeded' : status === 'retrying' ? 'waiting' : 'failed'}
+        label={deliveryLabels[status]}
+        className="h-auto min-h-[22px] whitespace-normal"
+      />
+    </span>
+  );
 }
 
 export function DeliveryTable({
@@ -103,6 +78,8 @@ export function DeliveryTable({
   return (
     <DataTable
       label="Webhook deliveries"
+      stackAt="compact"
+      numericColumns={['Attempts', 'Response', 'Duration']}
       filterColumns={['Status']}
       className={className}
       columns={['Event', 'Status', 'Attempts', 'Response', 'Next retry', 'Duration']}
@@ -134,7 +111,12 @@ export function DeliveryTable({
           cells: [
             <div className="grid">
               {onSelectDelivery ? (
-                <Button variant="link" size="inline" onClick={() => onSelectDelivery(delivery)}>
+                <Button
+                  variant="link"
+                  size="inline"
+                  className="min-w-0 justify-start whitespace-normal text-left wrap-anywhere"
+                  onClick={() => onSelectDelivery(delivery)}
+                >
                   {delivery.event_type}
                 </Button>
               ) : (

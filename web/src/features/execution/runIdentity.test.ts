@@ -8,6 +8,17 @@ const names = {
 };
 
 describe('dataSummary', () => {
+  it('omits the value already used as the run title', () => {
+    expect(dataSummary({ change: 'Release 2.4', region: 'west' }, 'Release 2.4')).toBe(
+      'region=west',
+    );
+  });
+  it('keeps credentials masked in Home, Inbox and breadcrumb summaries', () => {
+    expect(dataSummary({ password: 'secret', api_key: 'secret' })).toBe(
+      'password=•••• · api_key=••••',
+    );
+  });
+
   it('shows up to two scalar entries as key=value', () => {
     expect(dataSummary({ customer: 'Northwind Goods', tier: 2, region: 'eu' })).toBe(
       'customer=Northwind Goods · tier=2',

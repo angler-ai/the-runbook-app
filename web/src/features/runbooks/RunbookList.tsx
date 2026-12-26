@@ -16,7 +16,7 @@ import {
 } from '../../ui/primitives/dropdown-menu';
 import { DataTable, type DataTableProps } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
-import { displayTitle, rowHasRunData, runHealth, uniqueTags, type RunbookRow } from './catalog';
+import { displayTitle, rowHasRunData, uniqueTags, type RunbookRow } from './catalog';
 
 /** Why a row shows no run history: the caller cannot read executions. */
 export const RUN_DATA_WITHHELD = 'Run history needs executions:read';
@@ -50,15 +50,6 @@ export interface RunbookListProps {
   now?: number;
   className?: string;
 }
-
-const HEALTH_RAIL: Record<ReturnType<typeof runHealth>, string> = {
-  failing: 'bg-danger',
-  attention: 'bg-warning',
-  running: 'bg-accent',
-  passing: 'bg-mint',
-  never: 'bg-border-strong',
-  other: 'bg-border-strong',
-};
 
 /** ↑/↓ (or j/k), Home and End move between rows' titles; Enter opens. */
 function onListKeyDown(list: HTMLElement, event: KeyboardEvent) {
@@ -105,14 +96,12 @@ export function RunbookList({
     <div className="min-w-0" ref={listRef} data-slot="runbook-list">
       <DataTable
         label="Runbooks"
+        mobileSort={false}
         unsortable={['Actions']}
         searchable={false}
         cursor={cursor}
         columns={['Runbook', 'Version', 'Last run', 'Actions']}
-        className={cn(
-          'max-md:[&_thead]:sr-only max-md:[&_tr]:grid max-md:[&_tr]:grid-cols-2 max-md:[&_td:first-child]:col-span-2 max-md:[&_td:last-child]:col-span-2 [&_td]:min-w-0 [&_td]:wrap-anywhere',
-          className,
-        )}
+        className={cn('[&_td]:min-w-0 [&_td]:wrap-anywhere', className)}
         rows={rows.map((row) =>
           runbookRow({ row, links, renderLink, onStartRun, onNavigate, canWrite, now }),
         )}
@@ -131,7 +120,7 @@ function runbookRow({
   now,
 }: Omit<RunbookListProps, 'rows' | 'className'> & { row: RunbookRow }) {
   const title = displayTitle(row);
-  const health = runHealth(row);
+
   const git = row.origin === 'git';
   const tags = uniqueTags(row.tags);
   const runData = rowHasRunData(row);
@@ -146,11 +135,7 @@ function runbookRow({
       lastRun?.created_at_ms,
     ],
     cells: [
-      <div className="relative min-w-0 pl-2" data-slot="runbook-row">
-        <span
-          aria-hidden="true"
-          className={cn('absolute inset-y-1 left-0 w-[3px] rounded-r-sm', HEALTH_RAIL[health])}
-        />
+      <div className="min-w-0" data-slot="runbook-row">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
           {renderLink({
             href: links.open(row),
@@ -239,7 +224,7 @@ function runbookRow({
           <span className="text-fg-muted">Never run</span>
         )}
         {active > 0 ? (
-          <span className="inline-flex items-center gap-1.5 font-mono text-2xs text-accent">
+          <span className="inline-flex items-center gap-1.5 tabular-nums text-2xs text-accent">
             <span aria-hidden="true" className="relative flex size-1.5">
               <span className="absolute inline-flex size-full animate-ping rounded-full bg-accent opacity-60 motion-reduce:hidden" />
               <span className="relative inline-flex size-1.5 rounded-full bg-accent" />
@@ -252,7 +237,7 @@ function runbookRow({
         <Button
           variant="secondary"
           size="sm"
-          className="h-8 gap-1.5 px-2.5 sm:h-7"
+          className="h-11 gap-1.5 px-2.5 sm:h-7"
           disabled={row.latest_version == null || row.archived}
           title={row.latest_version == null ? 'Publish a version to start runs' : undefined}
           onClick={() => onStartRun(row)}
@@ -264,7 +249,7 @@ function runbookRow({
         {renderLink({
           href: links.edit(row),
           className:
-            'inline-flex size-8 items-center justify-center rounded-md text-fg-muted hover:bg-surface hover:text-fg sm:size-7',
+            'inline-flex size-11 sm:size-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface hover:text-fg sm:size-7',
           'aria-label':
             git || !canWrite ? `View the source of ${title}` : `Edit the draft of ${title}`,
           children: <PencilLine className="size-4" aria-hidden="true" />,
@@ -272,7 +257,7 @@ function runbookRow({
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label={`More actions for ${title}`}
-            className="inline-flex size-8 items-center justify-center rounded-md text-fg-muted hover:bg-surface hover:text-fg sm:size-7"
+            className="inline-flex size-11 sm:size-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface hover:text-fg sm:size-7"
           >
             <MoreHorizontal className="size-4" aria-hidden="true" />
           </DropdownMenuTrigger>

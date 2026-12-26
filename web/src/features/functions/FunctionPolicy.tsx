@@ -1,3 +1,5 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { runnerRoots } from '../runner/roots';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
@@ -44,12 +46,11 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
   });
   if (!available || !canManage || !access.browser) return null;
   return (
-    <section
+    <FramedCard
+      title="Functions"
       id="function-policy"
-      aria-label="Functions"
-      className="grid gap-3 rounded-lg border border-border bg-surface p-6 text-sm"
+      bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere [&_select]:max-w-md [&_input]:max-w-md"
     >
-      <h2 className="font-semibold">Functions</h2>
       {access.policy.isPending && <p role="status">Loading function policy…</p>}
       {access.policy.isError && <p role="alert">{functionError(access.policy.error)}</p>}
       {policy?.policy.writes_blocked && (
@@ -109,7 +110,7 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
           <label className="grid gap-1">
             Native runner group
             <select
-              className="rounded-md border border-border bg-surface p-2"
+              className={nativeSelectClasses}
               value={form.group_id ?? ''}
               onChange={(event) => {
                 setSaved(false);
@@ -130,7 +131,7 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
           <label className="grid gap-1">
             Who can publish functions
             <select
-              className="rounded-md border border-border bg-surface p-2"
+              className={nativeSelectClasses}
               value={String(form.editors_can_publish)}
               onChange={(event) => {
                 setSaved(false);
@@ -166,6 +167,6 @@ export function FunctionPolicy({ project, canManage }: { project: string; canMan
           </div>
         </form>
       )}
-    </section>
+    </FramedCard>
   );
 }

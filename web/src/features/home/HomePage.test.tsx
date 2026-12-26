@@ -6,7 +6,8 @@ import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../App';
-import { tokenStore } from '../../api/token-store';
+import { fixtureStatus } from '../../../e2e/runner/fixtures';
+import { sessionStore, tokenStore } from '../../api/token-store';
 import { createAppRouter } from '../../routes/router';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
@@ -208,6 +209,7 @@ const DOCUMENTS: Record<string, ReturnType<typeof documentOf>> = {
 };
 
 type Overrides = {
+  role?: 'admin' | 'member';
   tasks?: Parameters<typeof http.get>[1];
   report?: Parameters<typeof http.get>[1];
   runbooks?: Parameters<typeof http.get>[1];
@@ -219,12 +221,18 @@ function handlers(over: Overrides = {}) {
     http.get('*/v1/me', () =>
       HttpResponse.json({
         user: { id: 'usr_1', name: 'Alice Doe' },
-        org: { id: 'org_1', title: 'Acme', role: 'owner' },
+        org: { id: 'org_1', title: 'Acme', role: over.role ?? 'owner' },
         teams: [],
         credential: {
           kind: 'personal',
           actor_kind: 'human',
-          scopes: ['runbooks:read', 'runbooks:write', 'executions:read', 'executions:start'],
+          scopes: [
+            ...(over.role ? ['runner:read'] : []),
+            'runbooks:read',
+            'runbooks:write',
+            'executions:read',
+            'executions:start',
+          ],
           projects: null,
           expires_at_ms: Date.now() + HOUR,
         },
@@ -310,8 +318,9 @@ function handlers(over: Overrides = {}) {
   ];
 }
 
-function renderAt(path: string) {
-  tokenStore.set('trb_pat_good');
+function renderAt(path: string, cookie = false) {
+  if (cookie) sessionStore.setCookieSession();
+  else tokenStore.set('trb_pat_good');
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   return { router, ...render(<App router={router} />) };
 }
@@ -340,8 +349,18 @@ describe('Home', () => {
 
     // Running now: progress and what the run waits on.
     const running = await section(/running now/i);
+    expect(within(running).getByRole('table')).toBeInTheDocument();
+    const title = within(running).getByRole('link', { name: OPEN_RUN.title });
+    expect(title).toHaveAttribute('href', '/x/exe_run');
+    expect(title).not.toHaveClass('after:inset-0');
+    expect(within(running).getByTitle('Elapsed').closest('a')).toBeNull();
     expect(
-      await within(running).findByRole('progressbar', { name: '3 of 8 steps done' }),
+      within(running)
+        .getAllByRole('columnheader')
+        .map((el) => el.textContent),
+    ).toEqual(['Run', 'Runbook', 'Progress', 'Status', 'Time']);
+    expect(
+      await within(running).findByRole('img', { name: '3 of 8 steps done' }),
     ).toBeInTheDocument();
     expect(await within(running).findByText('Approval · team oncall')).toBeInTheDocument();
     expect(within(running).getByText('Signal · release_email_sent')).toBeInTheDocument();
@@ -351,7 +370,7 @@ describe('Home', () => {
     );
 
     // Failed: the failing step and its summary.
-    const failed = await section(/recently failed/i);
+    const failed = await section(/failed this week/i);
     expect(await within(failed).findByText('Failed at Error rate in eu-west')).toBeInTheDocument();
     expect(within(failed).getByText(/5xx rate at 4.2%/)).toBeInTheDocument();
 
@@ -389,7 +408,7 @@ describe('Home', () => {
       await within(await section(/running now/i)).findByText('Nothing is running.'),
     ).toBeInTheDocument();
     expect(
-      await within(await section(/recently failed/i)).findByText(/no failed runs/i),
+      await within(await section(/failed this week/i)).findByText(/no failed runs/i),
     ).toBeInTheDocument();
     expect(
       await within(await section(/recent activity/i)).findByText(/no runs in the last 7 days/i),
@@ -528,7 +547,7 @@ describe('Home, review round 1', () => {
     await vi.waitFor(() => expect(health()).toHaveTextContent('Runs today0'));
   });
 
-  it('bounds Recently failed to the last 7 days, and says so', async () => {
+  it('bounds Failed this week to the last 7 days, and says so', async () => {
     const failedQueries: URLSearchParams[] = [];
     server.use(
       ...handlers({
@@ -543,7 +562,7 @@ describe('Home, review round 1', () => {
       }),
     );
     renderAt('/p/prod');
-    const failed = await section(/recently failed/i);
+    const failed = await section(/failed this week/i);
     expect(await within(failed).findByText('Failed at Error rate in eu-west')).toBeInTheDocument();
     expect(within(failed).getByRole('link', { name: /Failed at Error rate/i })).toHaveAttribute(
       'href',
@@ -561,7 +580,7 @@ describe('Home, review round 1', () => {
       }),
     );
     renderAt('/p/prod');
-    const failed = await section(/recently failed/i);
+    const failed = await section(/failed this week/i);
     expect(await within(failed).findByText(/no failed runs/i)).toBeInTheDocument();
     await waitFor(() => expect(failed).toHaveTextContent(/could not be checked/i), {
       timeout: 4000,
@@ -583,7 +602,7 @@ describe('Home, review round 1', () => {
       }),
     );
     renderAt('/p/prod');
-    const failed = await section(/recently failed/i);
+    const failed = await section(/failed this week/i);
     expect(
       await within(failed).findByText(/1 runbook's last run was cancelled/i),
     ).toBeInTheDocument();
@@ -720,5 +739,122 @@ describe('Home, review round 1', () => {
     renderAt('/p/prod');
     const health = await section(/health at a glance/i);
     await waitFor(() => expect(health).toHaveTextContent('Runs today300+'));
+    const figures = screen.getByRole('region', { name: 'Weekly figures' });
+    expect(figures).toHaveTextContent('At least 300');
+    expect(figures).not.toHaveTextContent('%');
   });
+});
+
+it.each([
+  ['member', true],
+  ['admin', false],
+  ['admin', true],
+] as const)(
+  'orders the sections and gates project spend for %s with runner %s',
+  async (role, installed) => {
+    const requests: URLSearchParams[] = [];
+    let runnerRead = false;
+    server.use(
+      http.get('*/v1/orgs/:org/runner', () => {
+        runnerRead = true;
+        return HttpResponse.json({
+          ...fixtureStatus,
+          status: 'offline',
+          runners: installed ? fixtureStatus.runners : [],
+        });
+      }),
+      http.get('*/v1/orgs/:org/analytics/:report', ({ request }) => {
+        requests.push(new URL(request.url).searchParams);
+        return HttpResponse.json({
+          current: { model_usd: 18.4, runs: 3 },
+          previous: { model_usd: 13 },
+        });
+      }),
+      ...handlers({ role }),
+    );
+    renderAt('/p/prod', true);
+    const figures = await screen.findByRole('region', { name: 'Weekly figures' });
+    expect(await within(figures).findByText('50%')).toBeVisible();
+    expect(figures).toHaveTextContent('1 of 2');
+    expect(runnerRead).toBe(true);
+    const expected = role === 'admin' && installed;
+    if (expected) {
+      expect(await within(figures).findByText('$18.40')).toBeVisible();
+      expect(requests[0]?.get('project')).toBe('prj_1');
+    }
+    expect(requests).toHaveLength(expected ? 1 : 0);
+    expect(within(figures).getAllByRole('group')).toHaveLength(expected ? 3 : 2);
+    const ordered = [
+      await section(/needs you/i),
+      figures,
+      await section(/running now/i),
+      await section(/failed this week/i),
+      await section(/health at a glance/i),
+      await section(/recent activity/i),
+    ];
+    ordered
+      .slice(1)
+      .forEach((el, i) =>
+        expect(
+          ordered[i]!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy(),
+      );
+  },
+);
+
+it('does not give a rate before a run finishes, nor count a cancelled one', async () => {
+  const cancelled = { ...OPEN_RUN, id: 'exe_cancelled', status: 'cancelled' };
+  server.use(
+    ...handlers({
+      executions: () => HttpResponse.json({ items: [OPEN_RUN, cancelled], next_cursor: null }),
+    }),
+  );
+  renderAt('/p/prod');
+  expect(await screen.findByText('No finished runs')).toBeVisible();
+});
+
+it('links to older runbooks whose last run failed even when this week is clear', async () => {
+  const old = {
+    ...RUNBOOKS[2],
+    last_run: {
+      ...RUNBOOKS[2]!.last_run,
+      created_at_ms: NOW - 240 * HOUR,
+      completed_at_ms: NOW - 240 * HOUR,
+    },
+  };
+  server.use(
+    ...handlers({
+      runbooks: () => HttpResponse.json({ items: [old], next_cursor: null }),
+      executions: () => HttpResponse.json({ items: [], next_cursor: null }),
+    }),
+  );
+  renderAt('/p/prod');
+  await screen.findByText('Failing');
+  const failed = await section(/failed this week/i);
+  const link = await within(failed).findByRole('link', {
+    name: /Certificate rotation.*Its last run failed.*10d ago/,
+  });
+  expect(link).toHaveAttribute('href', '/p/prod/runbooks/rb_3');
+  expect(within(failed).getByRole('heading', { name: 'Other failing runbooks' })).toBeVisible();
+  expect(failed).not.toHaveTextContent(/every runbook/i);
+});
+
+it('adds at most three failing runbooks beyond the recent failed runs', async () => {
+  const others = Array.from({ length: 4 }, (_, index) => ({
+    ...RUNBOOKS[2],
+    runbook_id: 'other' + index,
+    title: 'Other ' + index,
+  }));
+  server.use(
+    ...handlers({
+      runbooks: () => HttpResponse.json({ items: [...RUNBOOKS, ...others], next_cursor: null }),
+    }),
+  );
+  renderAt('/p/prod');
+  const failed = await section(/failed this week/i);
+  expect(await within(failed).findByText('Failed at Error rate in eu-west')).toBeVisible();
+  expect(within(failed).getAllByText('Its last run failed')).toHaveLength(3);
+  expect(within(failed).queryByText('Certificate rotation')).toBeNull();
+  expect(within(failed).getByText('Other 2')).toBeVisible();
+  expect(within(failed).queryByText('Other 3')).toBeNull();
 });

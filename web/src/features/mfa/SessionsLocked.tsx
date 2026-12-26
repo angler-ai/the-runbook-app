@@ -20,7 +20,7 @@ export function SessionsLocked({ onVerified }: { onVerified(): void }) {
       <p className="text-fg-muted">Confirm it’s you with a second factor to see your sessions.</p>
       <Button
         type="button"
-        size="sm"
+
         variant="secondary"
         disabled={busy}
         onClick={() => {

@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { ChevronRight, KeyRound } from 'lucide-react';
 import { QueryClientContext } from '@tanstack/react-query';
 import { useContext, useEffect, useState, type FormEvent } from 'react';
@@ -75,7 +76,7 @@ export function TokenCommand() {
           </span>
         </code>
       </pre>
-      <Button type="button" variant="secondary" size="sm" onClick={() => void copy()}>
+      <Button type="button" variant="secondary" onClick={() => void copy()}>
         {copied === 'copied'
           ? 'Copied'
           : copied === 'failed'
@@ -298,8 +299,7 @@ export function SignInForm({
 
       {/* Email code sign-in flow */}
       {hasEmail ? (
-        <div className="grid gap-3 rounded-md border border-border bg-surface p-4">
-          <h2 className="text-sm font-semibold text-fg">Email code sign-in</h2>
+        <FramedCard title="Email code sign-in" bodyClassName="grid gap-3 p-4 wrap-anywhere">
           {emailStep === 'email' ? (
             <form className="grid gap-3" onSubmit={(e) => void handleSendEmailCode(e)} noValidate>
               <div className="grid gap-1.5">
@@ -379,7 +379,7 @@ export function SignInForm({
               </div>
             </form>
           )}
-        </div>
+        </FramedCard>
       ) : null}
 
       {/* Google OAuth button */}
@@ -422,7 +422,7 @@ export function SignInForm({
           method is configured, else a developers' option kept folded. */}
       {otherMethods ? (
         <details
-          className="group rounded-lg border border-border"
+          className="group rounded-lg bg-surface shadow-card ring-1 ring-edge"
           open={tokenError ? true : undefined}
         >
           <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm text-fg-muted hover:text-fg [&::-webkit-details-marker]:hidden">

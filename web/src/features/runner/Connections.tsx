@@ -1,3 +1,4 @@
+import { RunnerSlot, RunnerDetailHeader } from './RunnerHeader';
 import { DataTable } from '../../ui/lists/DataTable';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -8,7 +9,6 @@ import {
   Cable,
   CircleCheck,
   GitBranch,
-  Globe,
   ListTodo,
   Megaphone,
   Plus,
@@ -33,7 +33,7 @@ import {
 import { ConnectionTools } from './ConnectionTools';
 import { Credentials, destination, type Credential } from './Credentials';
 import { OAuthCredentialActions } from './OAuthCredentialActions';
-import { Field, panel, sentenceCase } from './presentation';
+import { Field, sentenceCase } from './presentation';
 import {
   FieldError,
   FormSection,
@@ -58,7 +58,7 @@ import {
   placement,
   UnusedBadge,
   RunnerLink,
-  SharedBadge,
+  SharedWith,
   bindsToGroup,
   useRunnerNavigate,
   useRunnerRoot,
@@ -292,13 +292,13 @@ export function Connections({ status, editable, projects }: Props) {
           </Button>
         </Problem>
       )}
-      {editable && <div className="flex sm:justify-end">{action}</div>}
+      {editable && <RunnerSlot>{action}</RunnerSlot>}
       <DataTable
         label="Connections"
         filters={filter}
         filterColumns={['Sign-in']}
         loading={query.isPending}
-        columns={['Name', 'Destination', 'Status', 'Sign-in', 'Label', 'Shared with']}
+        columns={['Name', 'Destination', 'Status', 'Sign-in', 'Access', 'Projects']}
         emptyState={
           <EmptyState
             icon={Cable}
@@ -320,18 +320,23 @@ export function Connections({ status, editable, projects }: Props) {
                 connectionStatus(credential, connection.credential_id),
               ],
               cells: [
-                <div className="grid min-w-28 gap-1">
+                <div className="grid min-w-28 justify-items-start gap-1 wrap-anywhere">
                   <RunnerLink
                     className={textLink}
                     to={`/runner/connections/${encodeURIComponent(connection.id)}`}
                   >
                     {connection.name}
                   </RunnerLink>
-                  <SharedBadge with={shared} />
+                  <SharedWith with={shared} />
                   <UnusedBadge unused={unused} />
                 </div>,
-                <span className="break-all">{connection.url}</span>,
-                <div className="grid gap-1">
+                <span
+                  className="block wrap-anywhere font-mono text-xs md:max-w-48 md:truncate xl:max-w-72"
+                  title={connection.url}
+                >
+                  {connection.url}
+                </span>,
+                <div className="grid justify-items-start gap-1">
                   <ConnectionStatusPill credential={credential} id={connection.credential_id} />
                   {credential?.oauth_status?.connected_account && (
                     <span>{connectionStatus(credential)}</span>
@@ -344,7 +349,8 @@ export function Connections({ status, editable, projects }: Props) {
                   )}
                   {connection.pinned_snapshot_id && (
                     <span className="text-xs text-fg-muted">
-                      {connection.pinned_tool_count ?? 'Pinned'} tools
+                      {connection.pinned_tool_count ?? 'Pinned'}{' '}
+                      {connection.pinned_tool_count === 1 ? 'tool' : 'tools'}
                     </span>
                   )}
                 </div>,
@@ -368,17 +374,22 @@ export function Connections({ status, editable, projects }: Props) {
               id: `host-${credential.id}`,
               values: [credential.name],
               cells: [
-                <div className="grid min-w-28 gap-1">
+                <div className="grid min-w-28 justify-items-start gap-1 wrap-anywhere">
                   <RunnerLink
                     className={textLink}
                     to={`/runner/connections/host-${encodeURIComponent(credential.id)}`}
                   >
                     {credential.name}
                   </RunnerLink>
-                  <SharedBadge with={shared} />
+                  <SharedWith with={shared} />
                   <UnusedBadge unused={unused} />
                 </div>,
-                <span className="break-all">{destination(credential)}</span>,
+                <span
+                  className="block wrap-anywhere font-mono text-xs md:max-w-48 md:truncate xl:max-w-72"
+                  title={destination(credential)}
+                >
+                  {destination(credential)}
+                </span>,
                 <StatusPill
                   status={credential.status === 'active' ? 'succeeded' : 'waiting'}
                   label={connectionStatus(credential)}
@@ -893,6 +904,40 @@ function ConnectionDetail({
     await mutation.mutateAsync({ path: credentialPath, method: 'PATCH', body: { sharing } });
     setRetrySharing(undefined);
   }
+  const connectionActions = editable && (
+    <>
+      {' '}
+      {!vaulted && (
+        <Button
+          variant="secondary"
+          disabled={
+            mutation.isPending ||
+            Boolean(connection.credential_id && credential?.status !== 'active')
+          }
+          onClick={() =>
+            void perform(async () => {
+              const response = (await mutation.mutateAsync({
+                path: credential ? credentialPath + '/test' : path + '/discover',
+                method: 'POST',
+                body: {},
+              })) as { ok?: boolean };
+              setMessage(
+                response.ok === false ? 'Connection test failed.' : 'Connection test passed.',
+              );
+            })
+          }
+        >
+          <ShieldCheck aria-hidden /> Test connection
+        </Button>
+      )}
+      {(!connection.credential_id || credential?.status === 'active') && (
+        <Button variant="secondary" onClick={() => void next('tools')}>
+          Review tools
+          <ArrowRight aria-hidden />
+        </Button>
+      )}
+    </>
+  );
   function finishSharing(sharing: Share) {
     if (credential) rememberConnection(credential.id, null);
     setSavedSharing(sharing);
@@ -901,28 +946,21 @@ function ConnectionDetail({
 
   return (
     <div className="grid gap-4">
+      <RunnerDetailHeader
+        title={connection.name}
+        description={
+          <span title={connection.url} className="block truncate">
+            {connection.url}
+          </span>
+        }
+        status={<ConnectionStatusPill credential={credential} id={connection.credential_id} />}
+        className="mb-1"
+      />
       {setupActive && editable && (
         <ConnectionProgress
           step={tab === 'share' ? 4 : tab === 'tools' ? 3 : credential?.config.issuer ? 2 : 1}
         />
       )}
-      <div
-        className={
-          panel +
-          ' grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 sm:flex sm:items-center sm:p-5'
-        }
-      >
-        <span className="grid size-11 shrink-0 place-items-center rounded-lg border border-border bg-bg text-accent">
-          <Globe className="size-5" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-lg font-semibold">{connection.name}</h2>
-          <p className="text-sm break-all text-fg-muted">{connection.url}</p>
-        </div>
-        <div className="col-start-2 justify-self-start">
-          <ConnectionStatusPill credential={credential} id={connection.credential_id} />
-        </div>
-      </div>
       <Tabs value={selectedTab} onValueChange={(value) => void next(value)}>
         <TabsList aria-label="Connection details">
           <TabsTrigger value="connection">Connection</TabsTrigger>
@@ -943,8 +981,9 @@ function ConnectionDetail({
             {credential && inAnthropicVault(credential) && (
               <VaultStorageSummary credential={credential} projects={projects} />
             )}
-            {credential?.type === 'mcp-oauth' && credential.status !== 'revoked' && (
+            {credential?.type === 'mcp-oauth' && credential.status !== 'revoked' ? (
               <OAuthCredentialActions
+                connectionActions={connectionActions}
                 credential={credential}
                 impact={shareLabel({ ...connection, sharing: credential.sharing }, projects)}
                 install={status.install_id!}
@@ -953,98 +992,70 @@ function ConnectionDetail({
                 notify={setMessage}
                 errors={setError}
               />
-            )}
-            {editable && credential?.type === 'mcp-bearer' && credential.status !== 'revoked' && (
-              <>
-                <Button
-                  className="w-fit"
-                  variant="secondary"
-                  onClick={() => setRotating(!rotating)}
-                >
-                  {rotating
-                    ? 'Cancel token entry'
-                    : vaulted
-                      ? 'Rotate bearer token'
-                      : 'Replace bearer token'}
-                </Button>
-                {rotating && (
-                  <RunnerForm
-                    className="grid gap-2"
-                    onSubmit={async (event) => {
-                      event.preventDefault();
-                      const form = event.currentTarget;
-                      const token = String(new FormData(form).get('token') ?? '');
-                      form.reset();
-                      validateSecret(token, 'Bearer token', true);
-                      await perform(async () => {
-                        const install = status.install_id!;
-                        await saveCredentialSecrets(
-                          (route, method, body) => runnerRequest(install, route, method, body),
-                          org,
-                          credential,
-                          { token },
-                          {
-                            installId: install,
-                            identityKey: await runnerVaultIdentity(org, install),
-                          },
-                        );
-                        // The vault rotates an Anthropic copy in place; there's nothing local to test.
-                        if (!vaulted)
-                          await mutation.mutateAsync({
-                            path: credentialPath + '/test',
-                            method: 'POST',
-                            body: {},
-                          });
-                        setRotating(false);
-                        setMessage('Bearer token saved.');
-                      });
-                    }}
-                  >
-                    <Field label="Bearer token">
-                      <Input type="password" name="token" autoComplete="new-password" />
-                    </Field>
-                    <Button className="w-fit" type="submit">
-                      Save token
+            ) : (
+              editable && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {credential?.type === 'mcp-bearer' && credential.status !== 'revoked' && (
+                    <Button
+                      className="w-fit"
+                      variant="secondary"
+                      onClick={() => setRotating(!rotating)}
+                    >
+                      {rotating
+                        ? 'Cancel token entry'
+                        : vaulted
+                          ? 'Rotate bearer token'
+                          : 'Replace bearer token'}
                     </Button>
-                  </RunnerForm>
-                )}
-              </>
+                  )}
+                  {connectionActions}
+                </div>
+              )
             )}
-            {editable && (
-              <div className="flex flex-wrap gap-2">
-                {!vaulted && (
-                  <Button
-                    variant="secondary"
-                    disabled={
-                      mutation.isPending ||
-                      Boolean(connection.credential_id && credential?.status !== 'active')
-                    }
-                    onClick={() =>
-                      void perform(async () => {
-                        const response = (await mutation.mutateAsync({
-                          path: credential ? credentialPath + '/test' : path + '/discover',
+            {editable &&
+              rotating &&
+              credential?.type === 'mcp-bearer' &&
+              credential.status !== 'revoked' && (
+                <RunnerForm
+                  className="grid gap-2"
+                  onSubmit={async (event) => {
+                    event.preventDefault();
+                    const form = event.currentTarget;
+                    const token = String(new FormData(form).get('token') ?? '');
+                    form.reset();
+                    validateSecret(token, 'Bearer token', true);
+                    await perform(async () => {
+                      const install = status.install_id!;
+                      await saveCredentialSecrets(
+                        (route, method, body) => runnerRequest(install, route, method, body),
+                        org,
+                        credential,
+                        { token },
+                        {
+                          installId: install,
+                          identityKey: await runnerVaultIdentity(org, install),
+                        },
+                      );
+                      // The vault rotates an Anthropic copy in place; there's nothing local to test.
+                      if (!vaulted)
+                        await mutation.mutateAsync({
+                          path: credentialPath + '/test',
                           method: 'POST',
                           body: {},
-                        })) as { ok?: boolean };
-                        setMessage(
-                          response.ok === false
-                            ? 'Connection test failed.'
-                            : 'Connection test passed.',
-                        );
-                      })
-                    }
-                  >
-                    <ShieldCheck aria-hidden /> Test connection
+                        });
+                      setRotating(false);
+                      setMessage('Bearer token saved.');
+                    });
+                  }}
+                >
+                  <Field label="Bearer token">
+                    <Input type="password" name="token" autoComplete="new-password" />
+                  </Field>
+                  <Button className="w-fit" type="submit">
+                    Save token
                   </Button>
-                )}
-                {(!connection.credential_id || credential?.status === 'active') && (
-                  <Button variant="secondary" onClick={() => void next('tools')}>
-                    Review tools
-                    <ArrowRight aria-hidden />
-                  </Button>
-                )}
-              </div>
-            )}
+                </RunnerForm>
+              )}
             <Problem>{error}</Problem>
             {message && (
               <p role="status" className="text-sm">
@@ -1226,9 +1237,6 @@ function ConnectionDetail({
           </FormSection>
         </TabsContent>
       </Tabs>
-      <RunnerLink to="/runner/connections" className={textLink + ' justify-self-start text-sm'}>
-        All connections
-      </RunnerLink>
     </div>
   );
 }

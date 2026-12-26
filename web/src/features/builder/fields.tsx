@@ -6,7 +6,7 @@ import { Plus, X } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Checkbox } from '../../ui/primitives/checkbox';
 import { cn } from '../../ui/primitives/cn';
-import { fieldClasses, Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Textarea } from '../../ui/primitives/textarea';
 
 export interface FieldProblems {
@@ -215,11 +215,11 @@ export function SelectField({
     <FieldShell id={id} label={label} hint={hint} problems={problems}>
       {(describedBy, invalid) => (
         <select
+          className={nativeSelectClasses}
           id={id}
           value={value}
           aria-describedby={describedBy}
           aria-invalid={invalid || undefined}
-          className={cn(fieldClasses, 'h-9 text-sm')}
           onChange={(e) => onChange(e.target.value)}
         >
           {options.map((o) => (

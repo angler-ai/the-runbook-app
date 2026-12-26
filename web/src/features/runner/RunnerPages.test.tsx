@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { sectionsFor } from './navigation';
+import userEvent from '@testing-library/user-event';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { BudgetTable } from './Budgets';
@@ -155,7 +157,7 @@ test.each([
   ['/runner/agents', 'Project agents', 'table'],
   ['/runner/audit', 'Runner audit', 'table'],
   ['/runner/credentials', 'Credentials', 'table'],
-  ['/runner/proposals', 'No proposals', 'heading'],
+  ['/runner/proposals', 'Proposals', 'table'],
   ['/runner/agents/operations/agent_sample?tab=configuration', 'Connections and tools', 'heading'],
 ])('renders %s from runner resources', async (path, name, role) => {
   openPage(path);
@@ -246,9 +248,11 @@ test('completed setup stays closed on a cold load with the only agent in the sec
     release();
   }
 
-  const disclosure = await screen.findByRole('button', { name: 'Setup complete' });
-  expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-  expect(screen.queryByRole('link', { name: 'A first step ran' })).toBeNull();
+  const disclosure = await screen.findByText('Runner diagnostics');
+  await waitFor(() => expect(disclosure.closest('details')).toHaveTextContent('6 of 6 complete'));
+  expect(disclosure.closest('details')).not.toHaveAttribute('open');
+  expect(screen.queryByRole('button', { name: 'Setup complete' })).toBeNull();
+  expect(within(disclosure.closest('details')!).getByText('A first step ran')).not.toBeVisible();
   expect(screen.queryByRole('combobox', { name: 'Setup project' })).toBeNull();
   await expectNoAxeViolations(document.body);
   fireEvent.click(disclosure);
@@ -267,7 +271,7 @@ test('completed setup stays closed on a cold load with the only agent in the sec
   await waitFor(() =>
     expect(router.state.location.search).toEqual({ project: secondProject.slug }),
   );
-  expect(await screen.findByRole('button', { name: 'Setup complete' })).toBeVisible();
+  expect(await screen.findByText('6 of 6 complete')).toBeVisible();
 });
 
 test('counts a tool only in the second project and a success from a different agent', async () => {
@@ -287,7 +291,8 @@ test('counts a tool only in the second project and a success from a different ag
       HttpResponse.json({ items: [fixture.fixtureProject, secondProject] }),
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'Setup complete' }));
+  fireEvent.click(await screen.findByText('Runner diagnostics'));
+  await screen.findByText('6 of 6 complete');
   expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
     'href',
     '/x/exe_old',
@@ -325,12 +330,24 @@ test('a guided setup link still requires its project, agent and connection', asy
   expect(tool.closest('li')).toHaveTextContent('Done');
   expect(tool).toHaveAttribute(
     'href',
-    `/runner/${fixture.group}/agents/operations/${fixture.agent.id}?tab=configuration&connection=warehouse`,
+    `/runner/${fixture.group}/agents/operations/${fixture.agent.id}?tab=configuration&connection=warehouse#agent-tools`,
   );
   expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
     'href',
     '/p/operations/runbooks',
   );
+});
+
+test.each([
+  ['connections', 'https://warehouse.example.test/mcp'],
+  ['connections', 'warehouse.example.test'],
+  ['credentials', 'warehouse.example.test'],
+])('wraps the full destination in stacked %s tables (%s)', async (page, host) => {
+  openPage('/runner/' + page);
+  const value = await screen.findByTitle(host);
+  expect(value).toHaveTextContent(host);
+  expect(value).toHaveClass('wrap-anywhere', 'md:truncate');
+  expect(value).not.toHaveClass('truncate');
 });
 
 test('uses a neutral sign-in pill for public connections', async () => {
@@ -487,8 +504,8 @@ test('R08 associates and focuses the invalid scoped budget field', async () => {
 test('R09 groups Runner destinations', async () => {
   openPage('/runner/overview');
   const nav = await screen.findByRole('navigation', { name: 'Runner pages' });
-  expect(within(nav).getByRole('group', { name: 'Monitoring' })).toBeInTheDocument();
-  const agents = within(nav).getByRole('group', { name: 'Agents' });
+  expect(within(nav).getByRole('group', { name: 'Resources' })).toBeInTheDocument();
+  const agents = within(nav).getByRole('group', { name: 'This runner' });
   expect(within(agents).getByRole('link', { name: 'Agents' })).toHaveAttribute(
     'href',
     `/runner/${fixture.group}/agents?project=operations`,
@@ -639,7 +656,8 @@ test('shows archived transcript entries with the read-only date', async () => {
       archived_at: '2026-11-23',
     },
   });
-  expect(await screen.findByText('Archived output')).toBeVisible();
+  const entries = await screen.findByRole('table', { name: 'Transcript entries' });
+  expect(within(entries).getByText('Archived output')).toBeVisible();
   expect(screen.getByText('Archived on 2026-11-23; read-only.')).toBeVisible();
 });
 
@@ -828,12 +846,33 @@ test('policy_shows_and_sends_anthropic_settings_only_with_an_anthropic_group', a
 
   const withAnthropic = savePolicy(anthropicStatus);
   fireEvent.click(await screen.findByRole('checkbox', { name: /Web search and fetch/ }));
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save limits' })[0]!);
+  const zone = screen.getByLabelText('Budget time zone');
+  fireEvent.change(zone, { target: { value: 'UTC' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save agent access' }));
   await waitFor(() => expect(withAnthropic).toHaveLength(1));
-  expect(withAnthropic[0]).toMatchObject({
+  expect(zone).toHaveValue('UTC');
+  expect(withAnthropic[0]).toEqual({
     anthropic_web_tools: true,
     anthropic_cloud_unrestricted_network: false,
   });
+});
+
+test('saving limits preserves server access and unsaved checkbox edits', async () => {
+  const saved = savePolicy(anthropicStatus);
+  const tools = await screen.findByRole('checkbox', { name: /Web search and fetch/ });
+  fireEvent.click(tools);
+  fireEvent.click(screen.getByRole('button', { name: 'Save limits' }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(saved[0]).toMatchObject({ org_concurrency: 20 });
+  for (const key of [
+    'id',
+    'updated_at',
+    'anthropic_web_tools',
+    'anthropic_cloud_unrestricted_network',
+  ])
+    expect(saved[0]).not.toHaveProperty(key);
+  expect(tools).toBeChecked();
+  expect(screen.queryByRole('heading', { name: /^Only / })).toBeNull();
 });
 
 test('clearing_an_organization_cap_sends_null', async () => {
@@ -893,7 +932,8 @@ test('changing_vertex_provider_to_claude_api_sends_null_cloud_fields', async () 
       return HttpResponse.json(vertexProvider);
     }),
   );
-  const card = (await screen.findByRole('heading', { name: 'Vertex Claude' })).closest('article')!;
+  const card = await screen.findByRole('region', { name: 'Vertex Claude' });
+  expect(within(card).getByRole('heading', { name: 'Vertex Claude' })).toBeVisible();
   fireEvent.click(within(card).getByRole('button', { name: /Edit/ }));
   fireEvent.change(screen.getByLabelText('Provider preset'), {
     target: { value: 'anthropic-api' },
@@ -1819,8 +1859,8 @@ test('the Anthropic checklist counts its successful step in a project shared wit
     },
     twoRunners,
   );
-  const complete = await screen.findByRole('button', { name: 'Setup complete' });
-  fireEvent.click(complete);
+  fireEvent.click(await screen.findByText('Runner diagnostics'));
+  await screen.findByText('6 of 6 complete');
   expect(screen.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
     'href',
     '/x/exe_claude',
@@ -1909,14 +1949,16 @@ test('runner_pages_show_their_runner_and_org_wide_settings', async () => {
   // Policy: org-wide sections say so; Anthropic settings only under Anthropic.
   openPage(`/runner/${fixture.group}/policy`, undefined, reads, twoRunners);
   const orgBudgets = await screen.findByRole('heading', { name: 'Organization budgets' });
-  expect(orgBudgets.closest('section')).toHaveTextContent('Applies to all runners');
-  expect(screen.queryByRole('heading', { name: 'Anthropic runner' })).toBeNull();
+  expect(orgBudgets.closest('section')?.parentElement?.closest('section')).toHaveTextContent(
+    'All runners',
+  );
+  expect(screen.queryByRole('heading', { name: 'Agent access' })).toBeNull();
   expect(await screen.findByRole('heading', { name: 'Runbook Runner budgets' })).toBeVisible();
   expect(screen.queryByRole('heading', { name: 'Anthropic (Google Cloud) budgets' })).toBeNull();
   await expectNoAxeViolations(document.body);
   cleanup();
   openPage('/runner/group_claude/policy', undefined, reads, twoRunners);
-  expect(await screen.findByRole('heading', { name: 'Anthropic runner' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'Agent access' })).toBeVisible();
   expect(
     await screen.findByRole('heading', { name: 'Anthropic (Google Cloud) budgets' }),
   ).toBeVisible();
@@ -1942,6 +1984,7 @@ test('side_nav_shows_configured_runners_with_status_dots', async () => {
   };
   openPage('/tasks', undefined, twoRunnerReads, status);
   const nav = await runnersNav();
+  expect(screen.getByRole('heading', { name: 'Runners' })).toBeVisible();
   const native = within(nav).getByRole('link', { name: /Runbook Runner/ });
   await waitFor(() =>
     expect(native).toHaveAttribute('href', `/runner/${fixture.group}/overview?project=operations`),
@@ -1973,6 +2016,7 @@ test('no_runners_shows_setup_link_only', async () => {
   const setup = await screen.findByRole('link', { name: /Set up a runner/ });
   expect(setup).toHaveAttribute('href', 'https://docs.therunbook.app/runner/setup/');
   expect(setup).toHaveAttribute('target', '_blank');
+  expect(screen.queryByRole('heading', { name: 'Runners' })).toBeNull();
   expect(screen.queryByRole('navigation', { name: 'Runners' })).toBeNull();
   await expectNoAxeViolations(document.body);
 });
@@ -2113,16 +2157,16 @@ test('proposals_page_shows_its_runner_agents', async () => {
     },
   };
   openPage(`/runner/${fixture.group}/proposals`, undefined, reads, twoRunners);
-  expect(await screen.findByRole('heading', { name: 'No proposals' })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'All projects' }));
+  expect(await screen.findByRole('button', { name: 'All projects', pressed: true })).toBeVisible();
   expect(await screen.findByText('Change runner catalog', { exact: true })).toBeVisible();
   expect(screen.queryByText('A Claude agent for reports')).toBeNull();
   cleanup();
   openPage('/runner/group_claude/proposals', undefined, reads, twoRunners);
   fireEvent.click(await screen.findByText('Review create agent'));
   expect(await screen.findByText('A Claude agent for reports')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Operations' }));
   expect(screen.queryByText('Change runner catalog', { exact: true })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'All projects' }));
+  fireEvent.click(screen.getByRole('button', { name: '1 open proposal in other projects' }));
   expect(screen.getByText('Change runner catalog', { exact: true })).toBeVisible();
   await expectNoAxeViolations(document.body);
 });
@@ -2245,7 +2289,7 @@ test('side_nav_proposal_count_matches_the_proposals_page', async () => {
   fireEvent.click(claude);
   const pages = await screen.findByRole('navigation', { name: 'Runner pages' });
   fireEvent.click(within(pages).getByRole('link', { name: 'Proposals' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'All projects' }));
+  expect(await screen.findByRole('button', { name: 'All projects', pressed: true })).toBeVisible();
   const table = await screen.findByRole('table', { name: 'Proposals' });
   expect(within(table).getAllByRole('row')).toHaveLength(4);
   await expectNoAxeViolations(document.body);
@@ -2333,7 +2377,7 @@ test('preset_oauth_settings_skip_a_changed_url', async () => {
 
 test('cross_runner_agent_redirect_keeps_the_connection', async () => {
   const router = openPage(
-    `/runner/${fixture.group}/agents/${fixture.project.slug}/${fixture.agent.id}?tab=configuration&connection=warehouse`,
+    `/runner/${fixture.group}/agents/${fixture.project.slug}/${fixture.agent.id}?tab=configuration&connection=warehouse#agent-tools`,
     undefined,
     {
       ...twoRunnerReads,
@@ -2349,6 +2393,7 @@ test('cross_runner_agent_redirect_keeps_the_connection', async () => {
       `/runner/group_claude/agents/${fixture.project.slug}/${fixture.agent.id}`,
     ),
   );
+  expect(router.state.location.hash).toBe('agent-tools');
   expect(router.state.location.search).toEqual({
     tab: 'configuration',
     connection: 'warehouse',
@@ -2458,4 +2503,284 @@ test('shows a safe status for an unknown runner function error', async () => {
   });
   expect((await screen.findAllByText(/Functions unavailable/))[0]).toBeVisible();
   expect(screen.queryByText(/limit exceeded/)).toBeNull();
+});
+
+test.each(['native', 'anthropic'] as const)(
+  'groups %s pages with and without costs access',
+  (kind) => {
+    for (const costs of [true, false])
+      expect(sectionsFor(kind, costs)).toEqual([
+        ['This runner', ['overview', 'agents', 'proposals', ...(costs ? ['costs'] : []), 'audit']],
+        [
+          'Resources',
+          ['connections', 'credentials', ...(kind === 'anthropic' ? ['vaults'] : []), 'models'],
+        ],
+        ['Shared settings', ['environments', 'budgets', 'policy']],
+      ]);
+  },
+);
+
+test.each([
+  ['agents/operations/missing', 'Agents', 'Agent'],
+  ['connections/missing', 'Connections', 'Connection'],
+  ['environments/missing', 'Environments', 'Environment'],
+])('keeps a heading and way back when %s has been deleted', async (path, parent, name) => {
+  openPage('/runner/' + fixture.group + '/' + path);
+  expect(await screen.findByText('This runner resource is unavailable.')).toBeVisible();
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(name);
+  const crumbs = within(screen.getByRole('navigation', { name: 'Breadcrumb' }));
+  expect(crumbs.getByRole('link', { name: parent })).toHaveAttribute(
+    'href',
+    '/runner/' + fixture.group + '/' + parent.toLowerCase() + '?project=operations',
+  );
+  expect(crumbs.getByText(name)).toHaveAttribute('aria-current', 'page');
+});
+
+test.each([
+  ['agents/operations/agent_sample', 'Agents', fixture.agent.name],
+  ['connections/warehouse', 'Connections', 'Warehouse catalog'],
+  ['environments/' + fixture.environment.id, 'Environments', fixture.environment.name],
+])('names the %s page and links its parent', async (path, parent, name) => {
+  openPage('/runner/' + fixture.group + '/' + path);
+  expect(await screen.findByRole('heading', { level: 1, name })).toBeVisible();
+  expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  const crumbs = within(screen.getByRole('navigation', { name: 'Breadcrumb' }));
+  expect(crumbs.getByText(name)).toHaveAttribute('aria-current', 'page');
+  expect(crumbs.getByRole('link', { name: parent })).toHaveAttribute(
+    'href',
+    '/runner/' + fixture.group + '/' + parent.toLowerCase() + '?project=operations',
+  );
+});
+
+test.each([false, true])(
+  'shows scope beside shared titles only for several runners (%s)',
+  async (multi) => {
+    openPage(
+      '/runner/' + fixture.group + '/environments',
+      undefined,
+      proxyReads,
+      multi ? twoRunners : fixture.fixtureStatus,
+    );
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Environments' });
+    expect(Boolean(within(heading.parentElement!).queryByText('All runners'))).toBe(multi);
+  },
+);
+
+test('overview and all-project agents links include pending proposals outside this project', async () => {
+  openPage('/runner/overview');
+  const review = await screen.findByRole('link', { name: 'Review 1 pending proposal' });
+  const path = review.getAttribute('href')!;
+  cleanup();
+  openPage(path);
+  expect(await screen.findByText('Change runner catalog', { exact: true })).toBeVisible();
+  cleanup();
+  openPage('/runner/agents');
+  fireEvent.click(await screen.findByRole('button', { name: 'All projects' }));
+  const waiting = await screen.findByRole('link', { name: '1 proposal waiting for review' });
+  expect(waiting).toHaveAttribute(
+    'href',
+    '/runner/' + fixture.group + '/proposals?project=operations&tab=all',
+  );
+  fireEvent.click(waiting);
+  expect(await screen.findByRole('combobox', { name: 'Status' })).toHaveValue('open');
+  expect(await screen.findByText('Change runner catalog', { exact: true })).toBeVisible();
+});
+
+test('opens only the pending proposals counted on the project agents page', async () => {
+  const proposal = { ...fixture.proposals[0], project_id: fixture.project.id };
+  openPage('/runner/agents', undefined, {
+    ...proxyReads,
+    '/proposals': {
+      items: [
+        proposal,
+        { ...proposal, id: 'done', status: 'approved' },
+        { ...proposal, id: 'other', project_id: 'other' },
+      ],
+    },
+  });
+  const waiting = await screen.findByRole('link', { name: '1 proposal waiting for review' });
+  expect(waiting).toHaveAttribute(
+    'href',
+    '/runner/' + fixture.group + '/proposals?project=operations&tab=project',
+  );
+  expect(screen.getByRole('button', { name: 'Operations', pressed: true })).toBeVisible();
+  expect(screen.queryByRole('table', { name: 'Proposals' })).toBeNull();
+  fireEvent.click(waiting);
+  const proposals = await screen.findByRole('table', { name: 'Proposals' });
+  expect(screen.getByRole('button', { name: 'Operations', pressed: true })).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Status' })).toHaveValue('open');
+  expect(within(proposals).getAllByRole('row')).toHaveLength(2);
+  expect(within(proposals).getByText('Open')).toBeVisible();
+});
+
+test('pauses and confirms archive from the agent header', async () => {
+  const user = userEvent.setup();
+  const calls: string[] = [];
+  const url = '*/v1/runners/:install/proxy/runner/v1/projects/project_sample/agents/agent_sample';
+  openPage('/runner/agents/operations/agent_sample');
+  server.use(
+    http.post(url + '/pause', () => {
+      calls.push('pause');
+      return HttpResponse.json({});
+    }),
+    http.delete(url, () => {
+      calls.push('archive');
+      return HttpResponse.json({});
+    }),
+  );
+  const pause = await screen.findByRole('button', { name: 'Pause agent' });
+  const header = within(pause.closest<HTMLElement>('[data-slot=page-header]')!);
+  await user.click(pause);
+  await waitFor(() => expect(calls).toEqual(['pause']));
+  await user.click(header.getByRole('button', { name: 'More' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Archive agent' }));
+  expect(calls).toEqual(['pause']);
+  await user.click(header.getByRole('button', { name: 'Confirm archive' }));
+  await waitFor(() => expect(calls).toEqual(['pause', 'archive']));
+});
+
+test('saves only runner limits without submitting shared policy changes', async () => {
+  const policy = savePolicy();
+  let body: unknown;
+  server.use(
+    http.patch(
+      '*/v1/runners/:install/proxy/runner/v1/groups/' + fixture.group,
+      async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({});
+      },
+    ),
+  );
+  const part = within(await screen.findByRole('region', { name: 'Runbook Runner' }));
+  const zone = screen.getByLabelText('Budget time zone');
+  fireEvent.change(zone, { target: { value: 'UTC' } });
+  fireEvent.change(part.getByLabelText('Daily cap (USD)'), { target: { value: '3' } });
+  fireEvent.click(part.getByRole('button', { name: 'Save runner budgets' }));
+  await waitFor(() =>
+    expect(body).toEqual({
+      cost_per_day_usd: 3,
+      cost_per_month_usd: null,
+      concurrency: null,
+      alert_threshold_percent: null,
+    }),
+  );
+  expect(zone).toHaveValue('UTC');
+  expect(policy).toEqual([]);
+});
+
+test('opens a paused agent at the status field without bypassing configuration review', async () => {
+  const path = '/projects/project_sample/agents/agent_sample';
+  openPage('/runner/agents/operations/agent_sample', undefined, {
+    ...proxyReads,
+    [path]: { ...fixture.agent, status: 'paused' },
+  });
+  fireEvent.click(await screen.findByRole('link', { name: 'Resume agent' }));
+  const status = await screen.findByRole('combobox', { name: 'Status' });
+  expect(status).toHaveValue('paused');
+  await waitFor(() => expect(status).toHaveFocus());
+  expect(screen.getByRole('button', { name: 'Save configuration' })).toBeVisible();
+});
+
+test('project administrators can still review proposals after following the agents link', async () => {
+  openPage('/runner/agents', undefined, {
+    ...proxyReads,
+    '/proposals': {
+      items: [
+        {
+          kind: 'agent.change',
+          id: 'change',
+          target_id: fixture.agent.id,
+          status: 'open',
+          diff: { project_id: fixture.project.id, name: 'agent2' },
+        },
+      ],
+    },
+  });
+  server.use(
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        ...fixture.fixtureMe,
+        org: { ...fixture.fixtureMe.org, role: 'member' },
+      }),
+    ),
+    http.get('*/v1/projects/:project/members', () =>
+      HttpResponse.json({ items: [{ user_id: fixture.fixtureUser.id, role: 'admin' }] }),
+    ),
+  );
+  const waiting = await screen.findByRole('link', { name: '1 proposal waiting for review' });
+  expect(waiting).toHaveAttribute(
+    'href',
+    '/runner/' + fixture.group + '/proposals?project=operations&tab=project',
+  );
+  fireEvent.click(waiting);
+  expect(await screen.findByRole('combobox', { name: 'Status' })).toHaveValue('open');
+  fireEvent.click(await screen.findByText('Review change agent'));
+  expect(await screen.findByRole('button', { name: 'Approve' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'All projects' })).toBeNull();
+});
+
+test.each([10, 11])(
+  'shows instance search and status filters only above ten rows (%s)',
+  async (count) => {
+    const last = Date.now() - 60000;
+    openPage('/runner/overview', undefined, proxyReads, {
+      ...fixture.fixtureStatus,
+      runners: Array.from({ length: count }, (_, i) => ({
+        ...fixture.fixtureStatus.runners[0],
+        id: 'worker-' + i,
+        last_heartbeat_at: last,
+      })),
+    });
+    const instances = within(await screen.findByRole('table', { name: 'Instances' }));
+    expect(instances.getAllByTitle(new Date(last).toLocaleString())[0]).toHaveTextContent('1m ago');
+    expect(
+      instances.getAllByText('Ready')[0]?.closest('[data-slot="status-pill"]'),
+    ).toBeInTheDocument();
+    expect(Boolean(screen.queryByRole('searchbox', { name: 'Search instances' }))).toBe(count > 10);
+    expect(Boolean(screen.queryByRole('combobox', { name: 'Filter instances by status' }))).toBe(
+      count > 10,
+    );
+  },
+);
+
+test('gives budgets separate frames, periods and thresholded search', () => {
+  const base = fixture.budgetRows[0]!;
+  render(
+    <BudgetTable
+      projects={[]}
+      timeZone="UTC"
+      items={[
+        base,
+        { ...base, period: 'month' },
+        { ...base, scope: 'group' },
+        ...Array.from({ length: 11 }, (_, i) => ({
+          ...base,
+          id: 'agent' + i,
+          scope: 'agent' as const,
+        })),
+      ]}
+    />,
+  );
+  for (const name of ['Organization and projects', 'This runner', 'Agents'])
+    expect(screen.getByRole('region', { name })).toBeVisible();
+  expect(screen.getAllByRole('searchbox')).toHaveLength(1);
+  const org = within(screen.getByRole('region', { name: 'Organization and projects' }));
+  expect(org.getByText('Daily')).toBeVisible();
+  expect(org.getByText('Monthly')).toBeVisible();
+  expect(org.getByRole('columnheader', { name: 'Used / cap' })).toHaveClass('text-right');
+});
+
+test('puts chain verification beside the audit title', async () => {
+  openPage('/runner/audit');
+  const chain = await screen.findByText('Audit chain verified');
+  expect(screen.getByRole('heading', { level: 1, name: 'Audit' }).parentElement).toContainElement(
+    chain,
+  );
+});
+
+test('uses singular tool count and a titled destination', async () => {
+  const row = { ...fixture.existingConnections[1]!, pinned_tool_count: 1 };
+  openPage('/runner/connections', undefined, { ...proxyReads, '/mcp-servers': { items: [row] } });
+  expect(await screen.findByText('1 tool')).toBeVisible();
+  expect(screen.getByTitle(row.url)).toHaveClass('wrap-anywhere', 'md:truncate');
 });

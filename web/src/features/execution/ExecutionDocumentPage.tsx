@@ -5,7 +5,7 @@
 // lazy logs and inline actions). One live stream refreshes all three.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RerunDialog } from './RerunDialog';
-import { Download, Radio } from 'lucide-react';
+import { CircleX, Download, Radio } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useExecutionDocument, useMe } from '../../api/hooks';
 import { ConfirmDialog } from '../../ui/actions';
@@ -25,7 +25,7 @@ import {
   UndeliveredNotice,
 } from '../../ui/execution';
 import { StepOutputDisclosures } from '../../ui/execution/StepOutputs';
-import { EmptyState, ErrorState, Skeleton, SplitPane } from '../../ui/layout';
+import { EmptyState, ErrorState, FramedCard, Skeleton, SplitPane } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import {
   capabilities,
@@ -53,7 +53,7 @@ import { StepAssignment } from './StepAssignment';
 import { useDirectoryNames, type DirectoryNames } from '../context/names';
 import { useOrgContext } from '../context/OrgContext';
 import type { CompilerBackend } from '../compile/useCompiler';
-import { RunHeader } from './RunHeader';
+import { RunHeader, RunDetails, RunNotices, stoppedBecause } from './RunHeader';
 import { RunGraphView, useRunOutline } from './RunGraphView';
 import { RunDocumentView } from './RunDocumentView';
 import { RunChecklistView } from './RunChecklistView';
@@ -418,7 +418,6 @@ function RunPage({
             </Button>
           ))
         : null}
-      {caps.canRerun && terminal ? <RerunDialog key={executionId} header={header} /> : null}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="secondary">
@@ -461,6 +460,7 @@ function RunPage({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {caps.canRerun && terminal ? <RerunDialog key={executionId} header={header} /> : null}
       {caps.controlNeedsScope && !terminal ? (
         <p className="basis-full text-xs text-fg-muted">{CONTROL_SCOPE_HINT}</p>
       ) : null}
@@ -499,9 +499,12 @@ function RunPage({
     ? (slug: string) => `/p/${projectSlug}/runbooks/${encodeURIComponent(slug)}`
     : undefined;
   const failure = header.status === 'failed' ? failingStep(doc) : null;
-  const failedId =
-    failure &&
-    doc.sections.find((s) => s.path === failure.path && s.status === failure.status)?.step_run_id;
+  const failureIndex = failure
+    ? doc.sections.findIndex((s) => s.path === failure.path && s.status === failure.status)
+    : -1;
+  const failedId = doc.sections[failureIndex]?.step_run_id;
+  const terminalReason = stoppedBecause(header.terminal_reason);
+  const reason = failure?.summary?.trim() || terminalReason || 'No reason recorded.';
   const skipped = header.steps.filter(
     (s) =>
       s.status === 'skipped' &&
@@ -558,216 +561,260 @@ function RunPage({
       // Nothing has run yet: say why instead of "Steps 0" over an empty
       // panel (walkthrough #8). A queued run waits for a concurrency slot.
       <EmptyState
-        title={header.status === 'queued' ? 'Queued: waiting for a slot' : 'No steps yet'}
+        title={
+          header.status === 'queued'
+            ? 'Queued: waiting for a slot'
+            : terminal
+              ? 'No steps ran'
+              : 'No steps yet'
+        }
         description={
           header.status === 'queued'
             ? 'This run starts when a concurrency slot frees up. Its steps appear here as it runs.'
-            : 'Steps appear here as the run reaches them.'
+            : terminal
+              ? undefined
+              : 'Steps appear here as the run reaches them.'
         }
       />
     ) : (
-      <SplitPane
-        leftWidth="md:w-64"
-        // Desktop: the rail pins below the sticky top bar (h-12) while the
-        // document scrolls, and scrolls on its own when it is taller than
-        // the window (walkthrough #3). The frame must not clip (overflow
-        // hidden would make it the sticky pane's scroller), and the divider
-        // moves to the document so it runs the full height.
-        className="overflow-visible"
-        leftClassName="md:sticky md:top-14 md:self-start md:border-r-0"
-        rightClassName="md:border-l md:border-border"
-        left={
-          <StepRail
-            className="md:max-h-[calc(100dvh-8rem)]"
-            steps={doc.sections.map((section) => {
-              const step = stepsById.get(section.step_run_id);
-              return {
-                step_run_id: section.step_run_id,
-                title: section.title,
-                path: section.path,
-                status: sectionDisplayStatus(section),
-                verdict: section.verdict,
-                needsAction:
-                  ACTIVE_STEP.has(section.status) && !isContainerSection(section) && Boolean(step),
-                followup: section.followup,
-              };
-            })}
-            selectedStepRunId={selectedStepId}
-            onSelect={(id) => {
-              setRequest(0);
-              setSelected(id);
-            }}
-            nameOf={names.nameOf}
-            teamNameOf={names.teamName}
-            onActivate={focusStep}
-          />
-        }
-        right={<div>{doc.sections.map(renderSection)}</div>}
-      />
+      <FramedCard title="Steps" count={doc.sections.length}>
+        <SplitPane
+          leftWidth="md:w-52"
+          // Desktop: the rail pins below the sticky top bar (h-14) while the
+          // document scrolls, and scrolls on its own when it is taller than
+          // the window (walkthrough #3). The frame must not clip (overflow
+          // hidden would make it the sticky pane's scroller), and the divider
+          // moves to the document so it runs the full height.
+          className="overflow-visible border-0"
+          leftClassName="p-2 sm:p-2 md:sticky md:top-14 md:self-start md:border-r-0"
+          rightClassName="p-4 sm:p-4 md:border-l md:border-border"
+          left={
+            <StepRail
+              className="md:max-h-[calc(100dvh-8rem)]"
+              steps={doc.sections.map((section) => {
+                const step = stepsById.get(section.step_run_id);
+                return {
+                  step_run_id: section.step_run_id,
+                  title: section.title,
+                  path: section.path,
+                  status: sectionDisplayStatus(section),
+                  verdict: section.verdict,
+                  needsAction:
+                    ACTIVE_STEP.has(section.status) &&
+                    !isContainerSection(section) &&
+                    Boolean(step),
+                  followup: section.followup,
+                };
+              })}
+              selectedStepRunId={selectedStepId}
+              onSelect={(id) => {
+                setRequest(0);
+                setSelected(id);
+              }}
+              nameOf={names.nameOf}
+              teamNameOf={names.teamName}
+              onActivate={focusStep}
+            />
+          }
+          right={
+            <div className="divide-y divide-border [&>div]:py-4 [&>div:first-child]:pt-0 [&>div:last-child]:pb-0">
+              {doc.sections.map(renderSection)}
+            </div>
+          }
+        />
+      </FramedCard>
     );
 
   return (
-    <div data-slot="run-page" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-      <RunHeader
-        header={header}
-        names={names}
-        live={live}
-        terminal={terminal}
-        actions={controls}
-        skipped={skipped}
-        failure={
-          failure && failedId ? (
-            <a
-              className="text-danger-text underline [overflow-wrap:anywhere]"
-              href={`?view=${view}&step=${encodeURIComponent(failedId)}`}
-              onClick={(event) => {
-                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                setSelected(failedId);
-                setRequest((n) => n + 1);
-              }}
-            >
-              Failed at {failure.title}: {failure.summary?.trim() || 'No reason recorded.'}
-            </a>
-          ) : null
-        }
-      />
-      {/* Live changes, read out politely and in batches (U11). */}
-      <div role="log" aria-live="polite" aria-label="Run updates" className="sr-only">
-        {announcements.map((entry) => (
-          <p key={entry.id}>{entry.text}</p>
-        ))}
-      </div>
-      {controlError ? <p role="alert">{controlError}</p> : null}
-      <div className="min-w-0 [overflow-wrap:anywhere]">
-        <UndeliveredNotice
-          notifications={header.notifications_not_delivered}
-          compact
-          dismissKey={executionId}
-        />
-      </div>
-      {header.status === 'queued' ? (
-        <p
-          role="note"
-          className="rounded-md border border-border bg-surface-raised px-3 py-2 text-sm text-fg-muted"
-        >
-          Queued: this run starts when a concurrency slot frees up.
-        </p>
-      ) : null}
-      {yourTurn ? (
-        <section
-          aria-label="Your turn"
-          className="flex flex-wrap items-center gap-3 rounded-md border border-accent bg-accent-subtle px-3 py-2"
-        >
-          <p className="min-w-0 flex-1 text-sm">
-            <strong className="font-medium">{yourTurn.section.title}</strong>{' '}
-            {yourTurn.action === 'continue' ? 'is yours to finish.' : 'is waiting for you.'}
-          </p>
-          {yourTurn.action === 'claim' ? (
-            <Button
-              disabled={claimStep.isPending}
-              onClick={() => {
-                claimStep.mutate(
-                  { stepRunId: yourTurn.section.step_run_id },
-                  {
-                    onSuccess: () => {
-                      goToStep(yourTurn.section.step_run_id);
-                    },
-                    onError: (error) =>
-                      setControlError(
-                        error instanceof ApiError
-                          ? friendlyError(error.code)
-                          : 'That claim failed.',
-                      ),
-                  },
-                );
-              }}
-            >
-              {claimStep.isPending ? 'Claiming…' : 'Claim'}
-            </Button>
-          ) : (
-            <Button
-              onClick={() => {
-                goToStep(yourTurn.section.step_run_id);
-              }}
-            >
-              {yourTurn.action === 'decide' ? 'Review the approval' : 'Go to the step'}
-            </Button>
-          )}
-        </section>
-      ) : null}
-      <StepDrafts
-        key={executionId + ':' + me.data?.user?.id}
-        doc={doc}
-        me={me.data}
-        documentAt={documentQuery.dataUpdatedAt}
-        active={!terminal && caps.canAct}
-      >
-        <StepOutputDisclosures key={executionId}>
-          <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
-            <TabsList aria-label="Run views" className="print:hidden">
-              {RUN_VIEWS.map((value) => (
-                <TabsTrigger key={value} value={value}>
-                  {RUN_VIEW_LABELS[value]}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            <TabsContent value="graph">
-              <RunGraphView
-                executionId={executionId}
-                doc={doc}
-                me={me.data}
-                caps={caps}
-                documentAt={documentQuery.dataUpdatedAt}
-                names={names}
-                state={outline}
-                key={destination?.step_run_id + ':' + request}
-                initialRecord={
-                  destination ? indexRecords(doc).find((r) => r.section === destination) : undefined
+    <div data-slot="run-page" className="min-w-0">
+      <RunHeader header={header} live={live} terminal={terminal} actions={controls} />
+      <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
+        <TabsList aria-label="Run views" className="print:hidden">
+          {RUN_VIEWS.map((value) => (
+            <TabsTrigger key={value} value={value}>
+              {RUN_VIEW_LABELS[value]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+
+        <div className="mt-5 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,1fr)_292px] print:grid-cols-1">
+          <div className="min-w-0 space-y-[18px] wrap-anywhere">
+            {header.status === 'failed' ? (
+              <FramedCard
+                title={
+                  failure && failedId
+                    ? `Stopped at step ${failureIndex + 1}, ${failure.title}`
+                    : 'Run failed'
                 }
-                {...(projectSlug ? { projectSlug } : {})}
-                {...(callHref ? { callHref } : {})}
-                onShowDocument={() => setView('document')}
+                icon={<CircleX className="text-danger-text" />}
+                bodyClassName="px-4 py-[18px]"
+              >
+                <p
+                  data-testid={reason === terminalReason ? 'terminal-reason' : undefined}
+                  className="text-[16px] font-medium leading-6"
+                >
+                  {reason === terminalReason ? 'Stopped: ' : null}
+                  {reason}
+                </p>
+                {terminalReason && reason !== terminalReason ? (
+                  <p className="mt-1 text-sm text-fg-muted" data-testid="terminal-reason">
+                    Stopped: {terminalReason}
+                  </p>
+                ) : null}
+                {failure && failedId ? (
+                  <div className="mt-2 flex min-h-11 items-center text-sm font-medium sm:min-h-0">
+                    <a
+                      aria-label={`Failed at ${failure.title}: ${reason}`}
+                      className="inline-flex min-h-11 items-center text-accent hover:underline sm:min-h-0"
+                      href={`?view=${view}&step=${encodeURIComponent(failedId)}`}
+                      onClick={(event) => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+                          return;
+                        event.preventDefault();
+                        setSelected(failedId);
+                        setRequest((n) => n + 1);
+                      }}
+                    >
+                      View step
+                    </a>
+                  </div>
+                ) : null}
+              </FramedCard>
+            ) : null}
+            <RunNotices header={header} />
+            {/* Live changes, read out politely and in batches (U11). */}
+            <div role="log" aria-live="polite" aria-label="Run updates" className="sr-only">
+              {announcements.map((entry) => (
+                <p key={entry.id}>{entry.text}</p>
+              ))}
+            </div>
+            {controlError ? <p role="alert">{controlError}</p> : null}
+            <div className="min-w-0 wrap-anywhere empty:hidden">
+              <UndeliveredNotice
+                notifications={header.notifications_not_delivered}
+                compact
+                dismissKey={executionId}
               />
-              {view === 'graph' ? landing : null}
-            </TabsContent>
-            <TabsContent value="document">
-              {loading ? (
-                <Skeleton className="h-[60vh]" />
-              ) : (
-                <RunDocumentView
-                  doc={doc}
-                  outline={tree}
-                  names={names}
-                  documentAt={documentQuery.dataUpdatedAt}
-                />
-              )}
-              {view === 'document' ? landing : null}
-            </TabsContent>
-            <TabsContent value="steps">
-              {stepsView}
-              {view === 'steps' ? landing : null}
-            </TabsContent>
-            <TabsContent value="checklist">
-              {loading ? (
-                <Skeleton className="h-[60vh]" />
-              ) : (
-                <RunChecklistView
-                  doc={doc}
-                  outline={tree}
-                  names={names}
-                  documentAt={documentQuery.dataUpdatedAt}
-                  executionId={executionId}
-                  me={me.data}
-                  capabilities={caps}
-                  runPaused={header.status === 'paused'}
-                />
-              )}
-              {view === 'checklist' ? landing : null}
-            </TabsContent>
-          </Tabs>
-        </StepOutputDisclosures>
-      </StepDrafts>
+            </div>
+            {header.status === 'queued' ? (
+              <p
+                role="note"
+                className="rounded-md border border-border bg-surface-raised px-3 py-2 text-sm text-fg-muted"
+              >
+                Queued: this run starts when a concurrency slot frees up.
+              </p>
+            ) : null}
+            {yourTurn ? (
+              <section
+                aria-label="Your turn"
+                className="flex flex-wrap items-center gap-3 rounded-md border border-accent bg-accent-subtle px-3 py-2"
+              >
+                <p className="min-w-0 flex-1 text-sm">
+                  <strong className="font-medium">{yourTurn.section.title}</strong>{' '}
+                  {yourTurn.action === 'continue' ? 'is yours to finish.' : 'is waiting for you.'}
+                </p>
+                {yourTurn.action === 'claim' ? (
+                  <Button
+                    disabled={claimStep.isPending}
+                    onClick={() => {
+                      claimStep.mutate(
+                        { stepRunId: yourTurn.section.step_run_id },
+                        {
+                          onSuccess: () => {
+                            goToStep(yourTurn.section.step_run_id);
+                          },
+                          onError: (error) =>
+                            setControlError(
+                              error instanceof ApiError
+                                ? friendlyError(error.code)
+                                : 'That claim failed.',
+                            ),
+                        },
+                      );
+                    }}
+                  >
+                    {claimStep.isPending ? 'Claiming…' : 'Claim'}
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={() => {
+                      goToStep(yourTurn.section.step_run_id);
+                    }}
+                  >
+                    {yourTurn.action === 'decide' ? 'Review the approval' : 'Go to the step'}
+                  </Button>
+                )}
+              </section>
+            ) : null}
+            <StepDrafts
+              key={executionId + ':' + me.data?.user?.id}
+              doc={doc}
+              me={me.data}
+              documentAt={documentQuery.dataUpdatedAt}
+              active={!terminal && caps.canAct}
+            >
+              <StepOutputDisclosures key={executionId}>
+                <TabsContent className="pt-0" value="graph">
+                  <RunGraphView
+                    executionId={executionId}
+                    doc={doc}
+                    me={me.data}
+                    caps={caps}
+                    documentAt={documentQuery.dataUpdatedAt}
+                    names={names}
+                    state={outline}
+                    key={destination?.step_run_id + ':' + request}
+                    initialRecord={
+                      destination
+                        ? indexRecords(doc).find((r) => r.section === destination)
+                        : undefined
+                    }
+                    {...(projectSlug ? { projectSlug } : {})}
+                    {...(callHref ? { callHref } : {})}
+                    onShowDocument={() => setView('document')}
+                  />
+                  {view === 'graph' ? landing : null}
+                </TabsContent>
+                <TabsContent className="pt-0" value="document">
+                  {loading ? (
+                    <Skeleton className="h-[60vh]" />
+                  ) : (
+                    <RunDocumentView
+                      doc={doc}
+                      outline={tree}
+                      names={names}
+                      documentAt={documentQuery.dataUpdatedAt}
+                    />
+                  )}
+                  {view === 'document' ? landing : null}
+                </TabsContent>
+                <TabsContent className="pt-0" value="steps">
+                  {stepsView}
+                  {view === 'steps' ? landing : null}
+                </TabsContent>
+                <TabsContent className="pt-0" value="checklist">
+                  {loading ? (
+                    <Skeleton className="h-[60vh]" />
+                  ) : (
+                    <RunChecklistView
+                      doc={doc}
+                      outline={tree}
+                      names={names}
+                      documentAt={documentQuery.dataUpdatedAt}
+                      executionId={executionId}
+                      me={me.data}
+                      capabilities={caps}
+                      runPaused={header.status === 'paused'}
+                    />
+                  )}
+                  {view === 'checklist' ? landing : null}
+                </TabsContent>
+              </StepOutputDisclosures>
+            </StepDrafts>
+          </div>
+          <RunDetails header={header} names={names} terminal={terminal} skipped={skipped} />
+        </div>
+      </Tabs>
     </div>
   );
 }

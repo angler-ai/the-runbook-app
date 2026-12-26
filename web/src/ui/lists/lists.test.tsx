@@ -278,6 +278,9 @@ describe('FilterBar', () => {
 
     const { container } = render(<FilterBarTestHarness />);
 
+    // Also used by the runbook tab and gallery outside the Runs toolbar.
+    expect(container.querySelector('[data-slot="filter-bar"]')).toHaveClass('flex', 'flex-wrap');
+
     // Toggle status 'succeeded'
     const succeededBtn = screen.getByRole('checkbox', { name: 'succeeded' });
     expect(succeededBtn).not.toBeChecked();
@@ -300,6 +303,8 @@ describe('FilterBar', () => {
 
     // Add tag
     const tagInput = screen.getByLabelText('Filter by tag');
+    expect(tagInput).toHaveAccessibleDescription(/press enter/i);
+    expect(screen.getByText('Enter')).toBeVisible();
     await user.type(tagInput, 'staging{enter}');
     expect(screen.getByText('#staging')).toBeInTheDocument();
 
@@ -348,12 +353,34 @@ describe('InboxList', () => {
     },
   ];
 
+  it('keeps distinct parent paths for tasks with the same title ending in their leaf', () => {
+    const items = ['eu.check', 'us.check', 'check'].map((path) => ({
+      ...inboxItems[0]!,
+      path,
+      title: 'Deployment check',
+      step_run_id: path,
+    }));
+    render(<InboxList items={items} />);
+    expect(screen.getByText('eu.check')).toBeVisible();
+    expect(screen.getByText('us.check')).toBeVisible();
+    expect(screen.queryByText('check')).toBeNull();
+  });
+
   it('renders grouped Approvals and Tasks, row details, handles clicks, and is axe-clean', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
 
     const { container } = render(<InboxList items={inboxItems} onSelectTask={onSelect} />);
 
+    const groups = screen.getAllByRole('region');
+    expect(groups).toHaveLength(2);
+    for (const group of groups) expect(group).toHaveAttribute('data-slot', 'framed-card');
+    expect(
+      screen.getByRole('button', { name: /Approval.*Sign off rollout.*Review/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: /Your step.*Manual data integrity check.*Open/ }),
+    ).toBeVisible();
     expect(screen.getByText(/Approvals \(1\)/)).toBeInTheDocument();
     expect(screen.getByText('Sign off rollout')).toBeInTheDocument();
     expect(screen.getByText('gate.signoff')).toBeInTheDocument();

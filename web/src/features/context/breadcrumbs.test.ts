@@ -43,6 +43,16 @@ describe('the shell breadcrumbs', () => {
       { label: 'New runbook' },
     ]);
   });
+  it('name the publication approvals pages', () => {
+    expect(shellBreadcrumbs('/p/prod/publish-proposals', project, runbooks).slice(1)).toEqual([
+      { label: 'Publication approvals' },
+    ]);
+    expect(shellBreadcrumbs('/p/prod/publish-proposals/pub_1', project, runbooks).slice(1)).toEqual([
+      { label: 'Publication approvals', href: '/p/prod/publish-proposals' },
+      { label: 'Proposal' },
+    ]);
+  });
+
   it('name organization and project settings pages', () => {
     expect(shellBreadcrumbs('/settings/organization', project, runbooks)).toEqual([
       { label: 'Settings' },
@@ -75,7 +85,8 @@ describe('the shell breadcrumbs', () => {
       ),
     ).toEqual([
       { label: 'Runbook Runner', href: '/runner/rg_native/overview?project=prod' },
-      { label: 'Agents' },
+      { label: 'Agents', href: '/runner/rg_native/agents?project=prod' },
+      { label: 'Agent' },
     ]);
     // Before the status loads, and for older addresses.
     expect(shellBreadcrumbs('/runner/models', project, runbooks)).toEqual([
@@ -112,7 +123,7 @@ const pilot = { id: 'prj_1', slug: 'pilot', title: 'Pilot' } as ProjectView;
 const catalog = [{ runbook_id: 'rb_1', slug: 'onboarding-demo', title: 'Customer onboarding' }];
 
 describe('run page breadcrumbs', () => {
-  it('name the project, the runbook and the run, linking all but the run', () => {
+  it('name Runs, the runbook and the run, linking all but the run', () => {
     expect(
       shellBreadcrumbs('/x/exe_1', pilot, catalog, {
         title: 'Customer onboarding',
@@ -121,8 +132,7 @@ describe('run page breadcrumbs', () => {
         summary: 'customer=Northwind Goods',
       }),
     ).toEqual([
-      { label: 'Pilot', href: '/p/pilot' },
-      { label: 'Runbooks', href: '/p/pilot/runbooks' },
+      { label: 'Runs', href: '/p/pilot/executions' },
       { label: 'Customer onboarding', href: '/p/pilot/runbooks/rb_1' },
       { label: 'Run · customer=Northwind Goods' },
     ]);
@@ -138,7 +148,6 @@ describe('run page breadcrumbs', () => {
 
   it('fall back to Runs › Run while the run loads', () => {
     expect(shellBreadcrumbs('/x/exe_1', pilot, catalog)).toEqual([
-      { label: 'Pilot', href: '/p/pilot' },
       { label: 'Runs', href: '/p/pilot/executions' },
       { label: 'Run' },
     ]);

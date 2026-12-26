@@ -18,7 +18,7 @@ import {
   type ProblemError,
 } from '../../ui/actions';
 import { Button } from '../../ui/primitives/button';
-import { Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
 import { Textarea } from '../../ui/primitives/textarea';
 import {
@@ -490,6 +490,7 @@ export function StepActions({
                   Check verdict, if this step is a check
                 </Label>
                 <select
+                  className={nativeSelectClasses}
                   id={`verdict-${stepRunId}`}
                   value={verdict}
                   disabled={busy}

@@ -200,7 +200,7 @@ export function ApprovalPanel({
     >
       {/* Prompt while open; once closed, the outcome and no call to action. */}
       <div>
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">
+        <h4 className="text-xs font-medium text-fg-muted">
           {open ? 'Approval required' : 'Approval'}
         </h4>
         <p className="mt-1 text-sm font-medium text-fg">
@@ -209,7 +209,7 @@ export function ApprovalPanel({
       </div>
 
       {/* Eligibility line */}
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs text-fg-muted font-mono">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-muted">
         <span>Eligible: {eligibleText}</span>
         <span>·</span>
         <span>Quorum: {approval.quorum}</span>
@@ -283,7 +283,7 @@ export function ApprovalPanel({
       {/* Recorded decisions */}
       {hasDecisions && (
         <div className="mt-2 pt-3 border-t border-border flex flex-col gap-2">
-          <span className="text-2xs font-semibold uppercase tracking-wider text-fg-muted">
+          <span className="text-xs font-medium text-fg-muted">
             Recorded Decisions ({approval.decisions.length})
           </span>
           <div className="flex flex-col gap-2">

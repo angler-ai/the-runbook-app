@@ -25,7 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../ui/primitives/dialog';
-import { Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
 import { useStartRun, useVersionForm } from './hooks';
 
@@ -254,6 +254,7 @@ function StartRunForm({
           <div className="grid gap-1">
             <Label htmlFor="start-runbook">Runbook</Label>
             <select
+              className={nativeSelectClasses}
               id="start-runbook"
               value={runbookId}
               onChange={(event) => {
@@ -271,6 +272,7 @@ function StartRunForm({
           <div className="grid gap-1">
             <Label htmlFor="start-version">Version</Label>
             <select
+              className={nativeSelectClasses}
               id="start-version"
               value={version}
               onChange={(event) => setVersionChoice({ runbookId, version: event.target.value })}

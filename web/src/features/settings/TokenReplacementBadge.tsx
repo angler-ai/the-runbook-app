@@ -31,7 +31,7 @@ export function TokenReplacementBadge({
         refused. {guidance}
       </p>
       {onReplace ? (
-        <Button type="button" size="sm" variant="secondary" className="w-fit" onClick={onReplace}>
+        <Button type="button" variant="secondary" className="w-fit" onClick={onReplace}>
           Replace token
         </Button>
       ) : null}

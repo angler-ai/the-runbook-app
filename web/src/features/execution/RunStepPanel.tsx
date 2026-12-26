@@ -54,7 +54,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 function Heading({ children }: { children: ReactNode }) {
   return (
-    <h3 className="mb-1.5 mt-4 text-2xs font-semibold uppercase tracking-wider text-fg-muted">
+    <h3 className="mb-1.5 mt-4 text-xs font-medium text-fg-muted">
       {children}
     </h3>
   );

@@ -1,3 +1,5 @@
+import { StatusPill } from '../../ui/status/StatusPill';
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { useNavigate, useParams, useSearch, Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
@@ -25,6 +27,22 @@ import {
   useReceipts,
   type Receipt,
 } from './api';
+
+function receiptTone(state: string) {
+  switch (state) {
+    case 'reserved':
+      return 'queued';
+    case 'sending':
+    case 'confirmed':
+      return 'running';
+    case 'completed':
+      return 'succeeded';
+    case 'outcome_unknown':
+      return 'waiting';
+    default:
+      return 'skipped';
+  }
+}
 
 export function ReceiptsPage() {
   const { project: projectRef } = useParams({ strict: false }) as { project: string };
@@ -74,10 +92,10 @@ export function ReceiptsPage() {
             </Link>
           )}
           {!search.receipt && (
-            <label className="flex items-center gap-2 text-sm">
+            <label className="mb-3 flex w-full items-center gap-2 text-sm sm:w-72">
               Status
               <select
-                className="rounded-md border border-border bg-surface p-2"
+                className={nativeSelectClasses}
                 value={search.state ?? ''}
                 onChange={(event) => {
                   const state = event.target.value || undefined;
@@ -138,7 +156,10 @@ export function ReceiptsPage() {
                       receipt.node_id
                     ),
                     <div>
-                      {receiptLabel(receipt.state)}
+                      <StatusPill
+                        label={receiptLabel(receipt.state)}
+                        status={receiptTone(receipt.state)}
+                      />
                       {receipt.resolution?.reason && (
                         <p className="text-xs text-fg-muted">{receipt.resolution.reason}</p>
                       )}
@@ -226,7 +247,7 @@ function ResolveReceipt({
           <label className="grid gap-1 text-sm">
             Verified outcome
             <select
-              className="rounded-md border border-border bg-surface p-2"
+              className={nativeSelectClasses}
               value={action}
               onChange={(event) =>
                 setAction(event.target.value === 'applied' ? 'applied' : 'no_effect_verified')

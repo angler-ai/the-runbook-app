@@ -52,7 +52,7 @@ From the repository root, set the variables for your install and register the ru
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.5.1
+export RUNNER_VERSION=0.5.2
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .
@@ -175,11 +175,11 @@ The same checklist is on the runner's **Overview** page for operators using the 
 
 ## Choose which projects can use each runner
 
-Each runner is available to every project in the organization, including projects created later. An organization owner or admin can turn a runner off for some projects in **Organization settings › Runners**. Each runner is listed by name (**Runbook Runner**, or **Anthropic (Claude API)** or **Anthropic (Google Cloud)**), with **Available to all projects** and a checkbox for each project.
+Each runner is available to every project in the organization, including projects created later. An organization owner or admin can turn a runner off for some projects in **Organization settings › Runners**. Each runner is listed by name (**Runbook Runner**, or **Anthropic (Claude API)** or **Anthropic (Google Cloud)**). Turn off **Available to all projects** to see a checkbox for each project.
 
 - **Turning a project off** stops new steps of that project's agents on that runner. Steps already running finish. Agents can't be created or published on the runner in that project (`agent.runner_disabled_for_project`), and the agent list marks existing ones **Runner off**.
 - **Turning a project back on**, or turning **Available to all projects** on, lets its waiting steps start again.
-- **Turning Available to all projects off** keeps the projects currently ticked. New projects then need to be ticked here.
+- **Turning Available to all projects off** keeps every current project selected. Select new projects here to give them access.
 
 Runners set up before this setting existed keep the projects they were given; tick **Available to all projects** to open them to every project. The change needs a recent second-factor check when your organization requires one, and each change is audited with who made it. The CLI (`runbook runner group projects`), the [Runbook MCP](/reference/mcp/) tool `set_runner_group_projects` and `PUT /v1/orgs/{org}/runner/groups/{g}/projects` with `{"all": true}` or `{"project_ids": [...]}` do the same.
 

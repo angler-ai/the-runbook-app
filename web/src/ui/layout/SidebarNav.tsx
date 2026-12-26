@@ -1,12 +1,11 @@
-// UI-1: Shelf's quiet nav rows: 36px, 13px muted text; hover lifts to the
-// text colour on a slightly darker tint; the current page sits on the accent's
-// subtle tint in the accent. Counts are small mono figures.
-import type { ComponentType, ReactNode } from 'react';
+import { Fragment, type ComponentType, type ReactNode } from 'react';
 import { cn } from '../primitives/cn';
 
 export interface SidebarNavItem {
   id: string;
   label: string;
+  /** Consecutive items with the same group share one heading. */
+  group?: string;
   href: string;
   icon?: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
   /** A count badge; a string such as "1000+" when the count is a lower bound. */
@@ -19,6 +18,7 @@ export interface SidebarNavItem {
 
 export interface RenderLinkProps {
   item: SidebarNavItem;
+  title?: string;
   className: string;
   children: ReactNode;
 }
@@ -32,11 +32,11 @@ export interface SidebarNavProps {
   compact?: boolean;
 }
 
-const compactClasses =
-  'relative flex size-9 items-center justify-center rounded-[5px] transition-colors duration-[120ms] select-none';
+export const compactClasses =
+  'relative flex size-9 items-center justify-center rounded-[7px] transition-colors duration-[120ms] select-none';
 
 export const navRowClasses =
-  'group flex h-9 w-full items-center gap-2.5 rounded-[5px] px-2.5 text-sm transition-colors duration-[120ms] select-none';
+  'group flex min-h-11 w-full items-center gap-2.5 rounded-[7px] px-2 text-base sm:min-h-8 transition-colors duration-[120ms] select-none';
 
 export function SidebarNav({
   items,
@@ -48,9 +48,9 @@ export function SidebarNav({
   return (
     <nav
       aria-label={ariaLabel}
-      className={cn('flex flex-col gap-0.5', compact && 'items-center gap-1', className)}
+      className={cn('flex flex-col gap-px', compact && 'items-center gap-1', className)}
     >
-      {items.map((item) => {
+      {items.map((item, index) => {
         const Icon = item.icon;
         const compactContent = (
           <>
@@ -74,16 +74,15 @@ export function SidebarNav({
           compactContent
         ) : (
           <>
-            {Icon && <Icon className="size-4 shrink-0" aria-hidden="true" />}
+            {Icon && (
+              <Icon
+                className={cn('size-4 shrink-0', !item.active && 'text-fg-muted')}
+                aria-hidden="true"
+              />
+            )}
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {item.count !== undefined && (
-              <span
-                data-slot="sidebar-nav-count"
-                className={cn(
-                  'font-mono text-2xs tabular-nums',
-                  item.active ? 'text-accent' : 'text-fg-muted',
-                )}
-              >
+            {item.count !== undefined && item.count !== 0 && (
+              <span data-slot="sidebar-nav-count" className="text-sm text-fg-muted tabular-nums">
                 {item.count}
               </span>
             )}
@@ -95,54 +94,43 @@ export function SidebarNav({
           </>
         );
 
-        if (item.disabled) {
-          return (
-            <span
-              key={item.id}
-              aria-disabled="true"
-              title={compact ? item.label : undefined}
-              className={cn(
-                compact ? compactClasses : navRowClasses,
-                'cursor-default text-fg-muted',
-              )}
-            >
-              {content}
-            </span>
-          );
-        }
-
+        const title = compact ? item.label : undefined;
         const linkClass = cn(
           compact ? compactClasses : navRowClasses,
-          item.active
-            ? 'bg-accent-subtle font-medium text-accent'
-            : 'text-fg-muted hover:bg-sidebar-hover hover:text-fg',
+          item.disabled
+            ? 'cursor-default text-fg-muted'
+            : item.active
+              ? 'bg-accent-subtle font-medium text-accent-strong'
+              : 'text-fg hover:bg-sidebar-hover',
         );
-
-        if (renderLink) {
-          return (
-            <div key={item.id} title={compact ? item.label : undefined}>
-              {renderLink({ item, className: linkClass, children: content })}
-            </div>
-          );
-        }
-
         return (
-          <a
-            key={item.id}
-            href={item.href}
-            aria-current={item.active ? 'page' : undefined}
-            title={compact ? item.label : undefined}
-            className={linkClass}
-          >
-            {content}
-          </a>
+          <Fragment key={item.id}>
+            {!compact && item.group && item.group !== items[index - 1]?.group && (
+              <SidebarSectionLabel>{item.group}</SidebarSectionLabel>
+            )}
+            {item.disabled ? (
+              <span aria-disabled="true" title={title} className={linkClass}>
+                {content}
+              </span>
+            ) : renderLink ? (
+              renderLink({ item, className: linkClass, children: content, title })
+            ) : (
+              <a
+                href={item.href}
+                aria-current={item.active ? 'page' : undefined}
+                title={title}
+                className={linkClass}
+              >
+                {content}
+              </a>
+            )}
+          </Fragment>
         );
       })}
     </nav>
   );
 }
 
-/** Shelf's section label: small mono capitals, letter-spaced. */
 export function SidebarSectionLabel({
   children,
   className,
@@ -151,13 +139,8 @@ export function SidebarSectionLabel({
   className?: string;
 }) {
   return (
-    <p
-      className={cn(
-        'px-2.5 pb-2 font-mono text-[10px] font-medium tracking-[0.12em] text-fg-muted uppercase',
-        className,
-      )}
-    >
+    <h2 className={cn('px-2 pt-4 pb-1.5 text-xs leading-4 font-medium text-fg-muted', className)}>
       {children}
-    </p>
+    </h2>
   );
 }

@@ -1,6 +1,6 @@
 import { useUnsavedForms, useFormDraft } from './useUnsavedForms';
 import { useEffect, useState, type ReactNode } from 'react';
-import { ALL_RUNNERS, useRunnerRoot } from './roots';
+import { useRunnerRoot } from './roots';
 import { useLocation } from '@tanstack/react-router';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
@@ -76,6 +76,9 @@ function PolicyForm<T>({
   children,
   body,
   method = 'PUT',
+  submitLabel = 'Save limits',
+  savingPolicy,
+  setSavingPolicy,
   review,
 }: {
   status: RunnerStatus;
@@ -85,6 +88,9 @@ function PolicyForm<T>({
   checks: ReturnType<typeof useUnsavedForms>;
   body(data: FormData): T;
   review(body: T): CapChange[];
+  submitLabel?: string;
+  savingPolicy?: boolean;
+  setSavingPolicy?: (saving: boolean) => void;
   method?: 'PUT' | 'PATCH';
 }) {
   const draft = useFormDraft(checks);
@@ -92,16 +98,21 @@ function PolicyForm<T>({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [confirmation, setConfirmation] = useState<{ input: T; changes: CapChange[] }>();
+  const pending = mutation.isPending || Boolean(savingPolicy);
   async function save(input: T) {
+    if (pending) return;
+    setSavingPolicy?.(true);
     setError('');
     try {
       await mutation.mutateAsync({ path, method, body: input });
       setConfirmation(undefined);
       draft.saved();
-      setMessage('Limits saved.');
+      setMessage(submitLabel === 'Save agent access' ? 'Agent access saved.' : 'Limits saved.');
     } catch (problem) {
       setConfirmation(undefined);
       setError(runnerError(problem));
+    } finally {
+      setSavingPolicy?.(false);
     }
   }
   return (
@@ -121,19 +132,15 @@ function PolicyForm<T>({
           changes={confirmation.changes}
           close={() => setConfirmation(undefined)}
           onConfirm={() => save(confirmation.input)}
-          pending={mutation.isPending}
+          pending={pending}
         />
       )}
-      <fieldset
-        {...draft.fields}
-        className="grid min-w-0 gap-4"
-        disabled={!editable || mutation.isPending}
-      >
+      <fieldset {...draft.fields} className="grid min-w-0 gap-4" disabled={!editable || pending}>
         {children}
       </fieldset>
       {editable && (
-        <Button type="submit" className="w-fit" disabled={mutation.isPending}>
-          {mutation.isPending ? 'Saving…' : 'Save limits'}
+        <Button type="submit" className="w-fit justify-self-end" disabled={pending}>
+          {mutation.isPending ? 'Saving…' : submitLabel}
         </Button>
       )}
       <Problem>{error}</Problem>
@@ -156,233 +163,271 @@ export function PolicyPage({
   projects: Project[];
 }) {
   const checks = useUnsavedForms();
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const policy = useRunnerQuery<Policy>(status, '/policy');
   const groups = useRunnerQuery<Items<Group>>(status, '/groups');
   const { root, roots, scoped } = useRunnerRoot();
   const groupTitle = (group: Group) =>
     roots.find((r) => r.key === group.group_id)?.title ?? group.name;
-  // Several runners: org-wide sections say so, and this runner's group is shown.
-  const orgWide = (description: string) =>
-    scoped ? `${ALL_RUNNERS}. ${description}` : description;
   const hash = useLocation({ select: (location) => location.hash });
   useEffect(() => {
     if (policy.data && hash) document.getElementById(hash)?.scrollIntoView?.();
   }, [hash, policy.data, groups.data]);
-  if (policy.error) return <Problem>{runnerError(policy.error)}</Problem>;
+  if (policy.error && !policy.data) return <Problem>{runnerError(policy.error)}</Problem>;
   if (!policy.data) return <p role="status">Loading policy…</p>;
   const data = policy.data;
-  // The Anthropic runner's settings appear (and are sent) only when the install has an Anthropic group.
-  const hasAnthropicGroup = scoped
-    ? root?.kind === 'anthropic'
-    : status.groups.some((group) => group.kind === 'anthropic');
+  const hasAnthropic = status.groups.some((group) => group.kind === 'anthropic');
+  const showAccess = scoped ? root?.kind === 'anthropic' : hasAnthropic;
+  const currentGroups =
+    groups.data?.items.filter((group) => !scoped || group.group_id === root?.key) ?? [];
   return (
     <div className="grid gap-4">
-      <PolicyForm
-        checks={checks}
-        status={status}
-        editable={editable}
-        path="/policy"
-        review={(next: Policy) => [
-          ...increasedCaps('Organization', organizationCaps(data), organizationCaps(next)),
-          ...increasedCaps('Agent and step defaults', defaultCaps(data), defaultCaps(next)),
-          ...projects.flatMap((project) =>
-            increasedCaps(
-              project.title,
-              data.project_limits[project.id] ?? {},
-              next.project_limits[project.id] ?? {},
-            ),
-          ),
-        ]}
-        body={(form) => {
-          const limits = readBudgets(form, 'org:', caps, 'Organization');
-          const timeZone = requiredText(form, 'time_zone', 'Budget time zone');
-          try {
-            new Intl.DateTimeFormat('en', { timeZone });
-          } catch {
-            throw new FieldError(
-              'time_zone',
-              'Budget time zone must be an IANA time zone, such as America/Los_Angeles.',
-            );
-          }
-          return {
-            org_cost_per_day_usd: limits.cost_per_day_usd ?? null,
-            org_cost_per_month_usd: limits.cost_per_month_usd ?? null,
-            org_concurrency: limits.concurrency ?? null,
-            alert_threshold_percent: limits.alert_threshold_percent ?? null,
-            agent_concurrency: numberField(form, 'agent_concurrency', 'Default agent concurrency', {
-              integer: true,
-              max: 2_147_483_647,
-              required: true,
-            })!,
-            agent_max_cost_usd: numberField(form, 'agent_max_cost_usd', 'Default step cap (USD)', {
-              required: true,
-            })!,
-            run_max_cost_usd: numberField(form, 'run_max_cost_usd', 'Default run cap (USD)'),
-            time_zone: timeZone,
-            ...(hasAnthropicGroup && {
-              anthropic_web_tools: form.get('anthropic_web_tools') != null,
-              anthropic_cloud_unrestricted_network:
-                form.get('anthropic_cloud_unrestricted_network') != null,
-            }),
-            default_egress: readEgress(form),
-            project_limits: {
-              ...data.project_limits,
-              ...Object.fromEntries(
-                projects.map((project) => {
-                  const set = readBudgets(form, project.id + ':', caps, project.title);
-                  return [
-                    project.id,
-                    Object.fromEntries(Object.entries(set).filter(([, value]) => value != null)),
-                  ];
-                }),
+      <section aria-labelledby="all-runners" className="grid min-w-0 gap-3">
+        <h2 id="all-runners" className="text-lg font-semibold">
+          All runners
+        </h2>
+        <PolicyForm
+          checks={checks}
+          status={status}
+          editable={editable}
+          path="/policy"
+          savingPolicy={savingPolicy}
+          setSavingPolicy={setSavingPolicy}
+          review={(next: Policy) => [
+            ...increasedCaps('Organization', organizationCaps(data), organizationCaps(next)),
+            ...increasedCaps('Agent and step defaults', defaultCaps(data), defaultCaps(next)),
+            ...projects.flatMap((project) =>
+              increasedCaps(
+                project.title,
+                data.project_limits[project.id] ?? {},
+                next.project_limits[project.id] ?? {},
               ),
-            },
-          };
-        }}
-      >
-        <FormSection
-          id="policy-budgets"
-          title="Organization budgets"
-          description={orgWide('These limits apply across the organization.')}
+            ),
+          ]}
+          body={(form) => {
+            const limits = readBudgets(form, 'org:', caps, 'Organization');
+            const timeZone = requiredText(form, 'time_zone', 'Budget time zone');
+            try {
+              new Intl.DateTimeFormat('en', { timeZone });
+            } catch {
+              throw new FieldError(
+                'time_zone',
+                'Budget time zone must be an IANA time zone, such as America/Los_Angeles.',
+              );
+            }
+            return {
+              org_cost_per_day_usd: limits.cost_per_day_usd ?? null,
+              org_cost_per_month_usd: limits.cost_per_month_usd ?? null,
+              org_concurrency: limits.concurrency ?? null,
+              alert_threshold_percent: limits.alert_threshold_percent ?? null,
+              agent_concurrency: numberField(
+                form,
+                'agent_concurrency',
+                'Default agent concurrency',
+                {
+                  integer: true,
+                  max: 2_147_483_647,
+                  required: true,
+                },
+              )!,
+              agent_max_cost_usd: numberField(
+                form,
+                'agent_max_cost_usd',
+                'Default step cap (USD)',
+                {
+                  required: true,
+                },
+              )!,
+              run_max_cost_usd: numberField(form, 'run_max_cost_usd', 'Default run cap (USD)'),
+              time_zone: timeZone,
+              default_egress: readEgress(form),
+              project_limits: {
+                ...data.project_limits,
+                ...Object.fromEntries(
+                  projects.map((project) => {
+                    const set = readBudgets(form, project.id + ':', caps, project.title);
+                    return [
+                      project.id,
+                      Object.fromEntries(Object.entries(set).filter(([, value]) => value != null)),
+                    ];
+                  }),
+                ),
+              },
+            };
+          }}
         >
-          <BudgetFields prefix="org:" keys={caps} initial={organizationCaps(data)} />
-          <Field label="Budget time zone">
-            <Input
-              name="time_zone"
-              defaultValue={data.time_zone}
-              placeholder="America/Los_Angeles"
+          <FormSection headingLevel={3} id="policy-budgets" title="Organization budgets">
+            <BudgetFields prefix="org:" keys={caps} initial={organizationCaps(data)}>
+              <Field label="Budget time zone">
+                <Input
+                  name="time_zone"
+                  defaultValue={data.time_zone}
+                  placeholder="America/Los_Angeles"
+                />
+              </Field>
+            </BudgetFields>
+          </FormSection>
+          <FormSection headingLevel={3} id="policy-defaults" title="Agent and step defaults">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <Field label="Default agent concurrency">
+                <Input
+                  inputMode="numeric"
+                  name="agent_concurrency"
+                  defaultValue={data.agent_concurrency}
+                />
+              </Field>
+              <Field label="Default step cap (USD)">
+                <Input
+                  inputMode="decimal"
+                  name="agent_max_cost_usd"
+                  defaultValue={data.agent_max_cost_usd}
+                />
+              </Field>
+              <Field label="Default run cap (USD)">
+                <Input
+                  inputMode="decimal"
+                  name="run_max_cost_usd"
+                  defaultValue={data.run_max_cost_usd ?? ''}
+                />
+              </Field>
+            </div>
+          </FormSection>
+          <FormSection
+            headingLevel={3}
+            title="Project limits"
+            flush
+            description="Project caps apply alongside organization and runner group budgets."
+          >
+            <Rows
+              framed
+              label="Project limits"
+              numericColumns={[
+                'Daily cap (USD)',
+                'Monthly cap (USD)',
+                'Concurrent steps',
+                'Alert threshold (%)',
+              ]}
+              stackOnMobile
+              columns={[
+                'Project',
+                'Daily cap (USD)',
+                'Monthly cap (USD)',
+                'Concurrent steps',
+                'Alert threshold (%)',
+              ]}
+              rows={projects.map((project) => ({
+                id: project.id,
+                cells: [
+                  <span id={`project-${project.id}`} className="inline-block font-medium sm:py-2">
+                    {project.title}
+                  </span>,
+                  ...caps.map((key, index) => (
+                    <Input
+                      key={key}
+                      aria-label={`${project.title} ${['daily cap', 'monthly cap', 'concurrency', 'alert threshold'][index]}`}
+                      name={project.id + ':' + key}
+                      inputMode="decimal"
+                      defaultValue={data.project_limits?.[project.id]?.[key] ?? ''}
+                      className="min-w-20 text-right"
+                    />
+                  )),
+                ],
+              }))}
             />
-          </Field>
-        </FormSection>
-        <FormSection
-          id="policy-defaults"
-          title="Agent and step defaults"
-          description={scoped ? ALL_RUNNERS + '.' : undefined}
-        >
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Default agent concurrency">
-              <Input
-                inputMode="numeric"
-                name="agent_concurrency"
-                defaultValue={data.agent_concurrency}
-              />
-            </Field>
-            <Field label="Default step cap (USD)">
-              <Input
-                inputMode="decimal"
-                name="agent_max_cost_usd"
-                defaultValue={data.agent_max_cost_usd}
-              />
-            </Field>
-            <Field label="Default run cap (USD)">
-              <Input
-                inputMode="decimal"
-                name="run_max_cost_usd"
-                defaultValue={data.run_max_cost_usd ?? ''}
-              />
-            </Field>
-          </div>
-        </FormSection>
-        <FormSection
-          title="Project limits"
-          description={orgWide(
-            'Project caps apply alongside organization and runner group budgets.',
-          )}
-        >
-          <Rows
-            label="Project limits"
-            stackOnMobile
-            columns={[
-              'Project',
-              'Daily cap (USD)',
-              'Monthly cap (USD)',
-              'Concurrent steps',
-              'Alert threshold (%)',
-            ]}
-            rows={projects.map((project) => ({
-              id: project.id,
-              cells: [
-                <span id={`project-${project.id}`} className="inline-block font-medium sm:py-2">
-                  {project.title}
-                </span>,
-                ...caps.map((key, index) => (
-                  <Input
-                    key={key}
-                    aria-label={`${project.title} ${['daily cap', 'monthly cap', 'concurrency', 'alert threshold'][index]}`}
-                    name={project.id + ':' + key}
-                    inputMode="decimal"
-                    defaultValue={data.project_limits?.[project.id]?.[key] ?? ''}
-                    className="min-w-20"
-                  />
-                )),
-              ],
-            }))}
-          />
-        </FormSection>
-        {hasAnthropicGroup && (
-          <FormSection
-            title="Anthropic runner"
-            description="These settings apply to agents on the Anthropic runner."
-          >
-            <label className="flex gap-2 text-sm">
-              <input
-                type="checkbox"
-                name="anthropic_web_tools"
-                className="accent-accent"
-                defaultChecked={data.anthropic_web_tools ?? false}
-              />
-              <span>
-                Web search and fetch tools
-                <span className="block text-xs text-fg-muted">
-                  Let Anthropic agents use web search and web fetch.
-                </span>
-              </span>
-            </label>
-            <label className="flex gap-2 text-sm">
-              <input
-                type="checkbox"
-                name="anthropic_cloud_unrestricted_network"
-                className="accent-accent"
-                defaultChecked={data.anthropic_cloud_unrestricted_network ?? false}
-              />
-              <span>
-                Unrestricted network in Anthropic cloud
-                <span className="block text-xs text-fg-muted">
-                  Let Anthropic cloud sandboxes reach hosts beyond the environment allowed hosts.
-                </span>
-              </span>
-            </label>
           </FormSection>
-        )}
-        <FormSection
-          title="Default egress"
-          description={orgWide('Hosts are labeled by the access that agents may use.')}
-        >
-          <EgressFields initial={data.default_egress} />
-        </FormSection>
-      </PolicyForm>
+          <FormSection
+            headingLevel={3}
+            title="Default egress"
+            description="Choose the access agents may use for each host."
+          >
+            <EgressFields initial={data.default_egress} />
+          </FormSection>
+        </PolicyForm>
+      </section>
       <Problem>{groups.error && runnerError(groups.error)}</Problem>
-      {groups.data?.items
-        .filter((group) => !scoped || group.group_id === root?.key)
-        .map((group) => (
-          <FormSection
-            key={group.group_id}
-            id={`group-${group.group_id}`}
-            title={`${groupTitle(group)} budgets`}
-          >
-            <PolicyForm
-              checks={checks}
-              status={status}
-              editable={editable}
-              path={`/groups/${group.group_id}`}
-              method="PATCH"
-              body={(form) => readBudgets(form, '', caps, groupTitle(group))}
-              review={(next) => increasedCaps(`${groupTitle(group)} budgets`, group, next)}
+      {(currentGroups.length > 0 || showAccess) && (
+        <section aria-labelledby="runner-settings" className="mt-2 grid min-w-0 gap-3">
+          <h2 id="runner-settings" className="text-lg font-semibold">
+            {scoped && 'Only '}
+            {root?.title ?? 'Runner'}
+          </h2>
+          {currentGroups.map((group) => (
+            <FormSection
+              headingLevel={3}
+              key={group.group_id}
+              id={`group-${group.group_id}`}
+              title={`${groupTitle(group)} budgets`}
             >
-              <BudgetFields keys={caps} initial={group} />
-            </PolicyForm>
-          </FormSection>
-        ))}
+              <PolicyForm
+                checks={checks}
+                status={status}
+                editable={editable}
+                path={`/groups/${group.group_id}`}
+                method="PATCH"
+                submitLabel="Save runner budgets"
+                body={(form) => readBudgets(form, '', caps, groupTitle(group))}
+                review={(next) => increasedCaps(`${groupTitle(group)} budgets`, group, next)}
+              >
+                <BudgetFields keys={caps} initial={group} />
+              </PolicyForm>
+            </FormSection>
+          ))}
+          {showAccess && (
+            <FormSection
+              headingLevel={3}
+              title="Agent access"
+              description="These settings apply to agents on the Anthropic runner."
+            >
+              <PolicyForm
+                checks={checks}
+                status={status}
+                editable={editable}
+                path="/policy"
+                submitLabel="Save agent access"
+                savingPolicy={savingPolicy}
+                setSavingPolicy={setSavingPolicy}
+                review={() => []}
+                body={(form) => ({
+                  anthropic_web_tools: form.has('anthropic_web_tools'),
+                  anthropic_cloud_unrestricted_network: form.has(
+                    'anthropic_cloud_unrestricted_network',
+                  ),
+                })}
+              >
+                <label className="flex gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    name="anthropic_web_tools"
+                    className="accent-accent"
+                    defaultChecked={data.anthropic_web_tools ?? false}
+                  />
+                  <span>
+                    Web search and fetch tools
+                    <span className="block text-xs text-fg-muted">
+                      Let Anthropic agents use web search and web fetch.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    name="anthropic_cloud_unrestricted_network"
+                    className="accent-accent"
+                    defaultChecked={data.anthropic_cloud_unrestricted_network ?? false}
+                  />
+                  <span>
+                    Unrestricted network in Anthropic cloud
+                    <span className="block text-xs text-fg-muted">
+                      Let Anthropic cloud sandboxes reach hosts beyond the environment allowed
+                      hosts.
+                    </span>
+                  </span>
+                </label>
+              </PolicyForm>
+            </FormSection>
+          )}
+        </section>
+      )}
     </div>
   );
 }
