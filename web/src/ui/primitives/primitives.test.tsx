@@ -1,3 +1,5 @@
+import { Input, nativeSelectClasses } from './input';
+import { Select, SelectTrigger } from './select';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
@@ -166,4 +168,35 @@ describe('DropdownMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'Cancel run' })).toBeInTheDocument();
     await expectNoAxeViolations(document.body);
   });
+});
+
+it('keeps a strong border on icon-only secondary buttons', () => {
+  render(
+    <>
+      <Button variant="secondary">Export</Button>
+      <Button variant="secondary" size="icon" aria-label="Download" />
+    </>,
+  );
+  expect(screen.getByRole('button', { name: 'Export' })).toHaveClass('border-edge', 'shadow-card');
+  expect(screen.getByRole('button', { name: 'Download' })).toHaveClass('border-border-input');
+});
+
+it('matches text field and native and custom select typography and heights', () => {
+  render(
+    <>
+      <Input />
+      <select className={nativeSelectClasses} aria-label="Type" />
+      <Select>
+        <SelectTrigger aria-label="Kind" />
+      </Select>
+    </>,
+  );
+  for (const control of [screen.getByRole('textbox'), ...screen.getAllByRole('combobox')])
+    expect(control).toHaveClass(
+      'h-11',
+      'sm:h-[34px]',
+      'font-normal',
+      'text-base',
+      'border-border-input',
+    );
 });

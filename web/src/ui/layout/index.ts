@@ -8,3 +8,4 @@ export * from './ErrorState';
 export * from './Breadcrumbs';
 export * from './BrandMark';
 export * from './ListPane';
+export * from './FramedCard';

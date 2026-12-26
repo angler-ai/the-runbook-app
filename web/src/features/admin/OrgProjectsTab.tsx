@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 // Organization settings → Projects (2026-11-17): every project with its
 // image and name; owners and admins create projects, edit names and images,
 // archive (hidden, read-only, everything kept) and restore them here, and
@@ -46,108 +47,144 @@ export function OrgProjectsTab({ canEdit }: { canEdit: boolean }) {
   };
   const project = projects.find((p) => p.id === editing);
   return (
-    <section aria-labelledby="org-projects-heading" className="grid gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 id="org-projects-heading" className="text-sm font-semibold text-fg">
-            Projects
-          </h2>
-          <p className="text-xs text-fg-muted">
-            Each project's name and image. Members, roles and Slack are on the project's own
-            settings.
-          </p>
-        </div>
-        {canEdit ? (
-          <Button type="button" size="sm" onClick={() => setCreating(true)}>
-            <Plus className="size-3.5" aria-hidden="true" />
-            New project
-          </Button>
-        ) : null}
-      </div>
-      {error ? <p role="alert">{error}</p> : null}
-      <ul className="grid gap-2">
-        {projects.map((p) => (
-          <li
-            key={p.id}
-            className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface px-4 py-3"
-          >
-            <PictureAvatar of={{ project: p.id }} label={p.title} className="size-9" />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-fg">{p.title}</p>
-              <p className="truncate font-mono text-2xs text-fg-muted">{p.slug}</p>
-            </div>
-            <Link
-              to="/p/$project/settings"
-              params={{ project: p.slug }}
-              className="text-xs font-medium text-accent hover:underline"
-            >
-              Members and settings
-            </Link>
-            {canEdit ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setEditing(p.id)}
-                aria-label={`Edit ${p.title}`}
-              >
-                <Pencil className="size-3.5" aria-hidden="true" />
-                Edit
-              </Button>
-            ) : null}
-            {canEdit ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={setArchived.isPending}
-                onClick={() => archive(p.id, p.title, true)}
-                aria-label={`Archive ${p.title}`}
-              >
-                <Archive className="size-3.5" aria-hidden="true" />
-                Archive
-              </Button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-      {archivedProjects.length > 0 ? (
-        <section aria-labelledby="org-archived-projects-heading" className="grid gap-2">
-          <h3 id="org-archived-projects-heading" className="text-xs font-semibold text-fg-muted">
-            Archived ({archivedProjects.length})
-          </h3>
-          <ul className="grid gap-2">
-            {archivedProjects.map((p) => (
-              <li
-                key={p.id}
-                className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-border px-4 py-3"
-              >
-                <PictureAvatar
-                  of={{ project: p.id }}
-                  label={p.title}
-                  className="size-9 opacity-60"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-fg-muted">{p.title}</p>
-                  <p className="truncate font-mono text-2xs text-fg-muted">{p.slug}</p>
-                </div>
-                {canEdit ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={setArchived.isPending}
-                    onClick={() => archive(p.id, p.title, false)}
-                    aria-label={`Restore ${p.title}`}
-                  >
-                    <ArchiveRestore className="size-3.5" aria-hidden="true" />
-                    Restore
-                  </Button>
-                ) : null}
-              </li>
+    <>
+      <FramedCard
+        title="Projects"
+        action={
+          canEdit ? (
+            <Button type="button" onClick={() => setCreating(true)}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              New project
+            </Button>
+          ) : null
+        }
+        bodyClassName="grid gap-3 pt-4"
+      >
+        <p className="px-4 text-sm text-fg-muted">
+          Each project's name and image. Members, roles and Slack are on the project's own settings.
+        </p>{' '}
+        {error ? <p role="alert">{error}</p> : null}
+        <table role="table" className="console-table" aria-label="Projects">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader" scope="col">
+                Project
+              </th>
+              <th role="columnheader" scope="col" className="text-right">
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {projects.map((p) => (
+              <tr role="row" key={p.id}>
+                <td role="cell" data-label="Project">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <PictureAvatar of={{ project: p.id }} label={p.title} className="size-9" />
+                    <div className="min-w-0 flex-1">
+                      <p className="wrap-anywhere text-sm font-medium text-fg">{p.title}</p>
+                      <p className="wrap-anywhere font-mono text-2xs text-fg-muted">{p.slug}</p>
+                    </div>
+                  </div>
+                </td>
+                <td role="cell" data-label="Actions">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Link
+                      to="/p/$project/settings"
+                      params={{ project: p.slug }}
+                      className="text-xs font-medium text-accent hover:underline"
+                    >
+                      Members and settings
+                    </Link>
+                    {canEdit ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setEditing(p.id)}
+                        aria-label={`Edit ${p.title}`}
+                      >
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                        Edit
+                      </Button>
+                    ) : null}
+                    {canEdit ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={setArchived.isPending}
+                        onClick={() => archive(p.id, p.title, true)}
+                        aria-label={`Archive ${p.title}`}
+                      >
+                        <Archive className="size-3.5" aria-hidden="true" />
+                        Archive
+                      </Button>
+                    ) : null}
+                  </div>
+                </td>
+              </tr>
             ))}
-          </ul>
-        </section>
+          </tbody>
+        </table>
+      </FramedCard>
+      {archivedProjects.length > 0 ? (
+        <FramedCard
+          headingLevel={3}
+          title={<>Archived ({archivedProjects.length})</>}
+          className="mt-4"
+        >
+          <table role="table" className="console-table" aria-label="Archived projects">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col">
+                  Project
+                </th>
+                {canEdit && (
+                  <th role="columnheader" scope="col" className="text-right">
+                    Actions
+                  </th>
+                )}
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {archivedProjects.map((p) => (
+                <tr role="row" key={p.id}>
+                  <td role="cell" data-label="Project">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <PictureAvatar
+                        of={{ project: p.id }}
+                        label={p.title}
+                        className="size-9 opacity-60"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="wrap-anywhere text-sm font-medium text-fg-muted">{p.title}</p>
+                        <p className="wrap-anywhere font-mono text-2xs text-fg-muted">{p.slug}</p>
+                      </div>
+                    </div>
+                  </td>
+                  {canEdit ? (
+                    <td role="cell" data-label="Actions">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={setArchived.isPending}
+                          onClick={() => archive(p.id, p.title, false)}
+                          aria-label={`Restore ${p.title}`}
+                        >
+                          <ArchiveRestore className="size-3.5" aria-hidden="true" />
+                          Restore
+                        </Button>
+                      </div>
+                    </td>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </FramedCard>
       ) : null}
       <CreateProjectDialog open={creating} onOpenChange={setCreating} />
       <Dialog
@@ -172,6 +209,6 @@ export function OrgProjectsTab({ canEdit }: { canEdit: boolean }) {
           ) : null}
         </DialogContent>
       </Dialog>
-    </section>
+    </>
   );
 }

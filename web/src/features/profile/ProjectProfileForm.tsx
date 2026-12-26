@@ -42,12 +42,13 @@ export function ProjectProfileForm({
           void rename.mutateAsync(trimmed).then(() => setSaved(true));
         }}
       >
-        <div className="grid min-w-64 flex-1 gap-1 sm:max-w-sm">
+        <div className="grid min-w-0 flex-1 gap-1 sm:max-w-sm">
           <label htmlFor={nameId} className="text-sm font-medium text-fg">
             Project name
           </label>
           <Input
             id={nameId}
+            aria-describedby={nameId + '-hint'}
             value={draft}
             maxLength={100}
             disabled={!canEdit}
@@ -56,9 +57,6 @@ export function ProjectProfileForm({
               setSaved(false);
             }}
           />
-          <p className="text-xs text-fg-muted">
-            Its address stays <code className="font-mono">{slug}</code>.
-          </p>
         </div>
         <Button
           type="submit"
@@ -66,6 +64,9 @@ export function ProjectProfileForm({
         >
           {rename.isPending ? 'Saving…' : 'Save name'}
         </Button>
+        <p id={nameId + '-hint'} className="basis-full text-xs text-fg-muted">
+          Its address stays <code className="font-mono">{slug}</code>.
+        </p>
         <p role="status" className="basis-full text-xs text-fg-muted">
           {rename.isError ? 'The name could not be saved.' : saved ? 'Saved.' : ''}
         </p>

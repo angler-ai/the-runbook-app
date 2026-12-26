@@ -1,14 +1,5 @@
-import { Sparkline } from '../../ui/status/Sparkline';
-// UI-2: the project's Home page. It answers, in five seconds, what needs
-// me, what's running, what broke and what happened. Built for a team whose
-// runbooks are mostly agentic ops checks plus onboarding flows that mix
-// people and customers, so "waiting on" names who or what: an agent, a
-// person, an approval, a signal from a customer or an API, or a timer.
-//
-// Each section reads on its own (hooks.ts) and fails on its own: one
-// section's error never blanks the page. Left (wider): Needs you, Running
-// now, Failed. Right: Health, Activity. One column on phones. A project
-// with no runbooks gets the getting-started checklist instead.
+import { WeeklyFigures } from './WeeklyFigures';
+import { RunProgress } from './RunProgress';
 import { Link } from '@tanstack/react-router';
 import {
   ArrowRight,
@@ -27,13 +18,13 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { ApiError } from '../../api/client';
 import { useMe, useRunbooks } from '../../api/hooks';
 import { RunMarkdown } from '../../ui/execution/RunMarkdown';
-import { Skeleton } from '../../ui/layout';
-import { Button } from '../../ui/primitives/button';
+import { FramedCard, Skeleton } from '../../ui/layout';
+import { Button, buttonVariants } from '../../ui/primitives/button';
 import { cn } from '../../ui/primitives/cn';
 import { StatusPill, WaitBadge } from '../../ui/status';
 import { dataSummary, useRunIdentities } from '../execution/runIdentity';
@@ -63,14 +54,12 @@ import {
 import {
   ALL_PASSED_NOTE,
   OPEN_STATUSES,
-  dailyRuns,
   elapsed,
   failingStep,
   firstName,
   greeting,
   needsYou,
   principalActor,
-  progressOf,
   quietFailedNote,
   runActivity,
   shortAge,
@@ -104,7 +93,10 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
   const empty = runbooks.isSuccess && rows.length === 0;
 
   return (
-    <div data-slot="home" className="grid w-full gap-6">
+    <div
+      data-slot="home"
+      className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-[18px] wrap-anywhere"
+    >
       <GreetingStrip
         name={firstName(me.data?.user?.name)}
         projectTitle={project.title}
@@ -121,23 +113,12 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
           onCreate={() => setCreateOpen(true)}
         />
       ) : (
-        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
-          <div className="grid min-w-0 gap-6">
-            <NeedsYou projectId={project.id} now={now} />
-            <RunningNow
-              projectId={project.id}
-              projectRef={project.slug}
-              now={now}
-              runbooks={rows}
-            />
-            <Failed
-              projectId={project.id}
-              projectRef={project.slug}
-              now={now}
-              runbooks={runbooks}
-            />
-          </div>
-          <div className="grid min-w-0 gap-6">
+        <>
+          <NeedsYou projectId={project.id} now={now} />
+          <WeeklyFigures projectId={project.id} now={now} />
+          <RunningNow projectId={project.id} projectRef={project.slug} now={now} runbooks={rows} />
+          <Failed projectId={project.id} projectRef={project.slug} now={now} runbooks={runbooks} />
+          <div className="grid min-w-0 items-start gap-[18px] lg:grid-cols-2">
             <Health
               projectId={project.id}
               projectRef={project.slug}
@@ -146,7 +127,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
             />
             <Activity projectId={project.id} projectRef={project.slug} now={now} />
           </div>
-        </div>
+        </>
       )}
       {canWrite ? (
         <CreateRunbookDialog
@@ -243,39 +224,32 @@ function GreetingStrip({
     <section
       aria-labelledby="home-greeting"
       data-slot="home-greeting"
-      className="relative overflow-hidden rounded-lg border border-border bg-surface px-5 py-5 sm:px-6"
+      className="mb-1 flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between"
     >
-      {/* The page's one Angler gradient: a hairline along the top. */}
-      <span
-        aria-hidden="true"
-        className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-accent via-accent to-mint"
-      />
-      <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div className="min-w-0">
-          <p className="mb-1.5 font-mono text-[11px] font-medium tracking-[0.1em] text-fg-muted uppercase">
-            {date} · {projectTitle}
-          </p>
-          <h1 id="home-greeting" className="text-xl font-semibold tracking-[-0.02em] text-fg">
-            {greeting(new Date(now))}
-            {name ? `, ${name}` : ''}
-          </h1>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={onStart} disabled={!canStart}>
-            <Play aria-hidden="true" />
-            Start a run
+      <div className="min-w-0">
+        <h1 id="home-greeting" className="text-xl font-semibold tracking-[-0.02em] text-fg">
+          {greeting(new Date(now))}
+          {name ? `, ${name}` : ''}
+        </h1>
+        <p className="mt-0.5 text-xs text-fg-muted">
+          {date} · {projectTitle}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {canWrite ? (
+          <Button variant="secondary" onClick={onCreate}>
+            <FilePlus2 aria-hidden="true" />
+            New runbook
           </Button>
-          {canWrite ? (
-            <Button variant="secondary" onClick={onCreate}>
-              <FilePlus2 aria-hidden="true" />
-              New runbook
-            </Button>
-          ) : null}
-          <CopyCommandButton text={AGENT_SKILL_COMMAND} what="Agent setup command">
-            <Bot aria-hidden="true" />
-            Create with your agent
-          </CopyCommandButton>
-        </div>
+        ) : null}
+        <CopyCommandButton text={AGENT_SKILL_COMMAND} what="Agent setup command">
+          <Bot aria-hidden="true" />
+          Create with your agent
+        </CopyCommandButton>
+        <Button onClick={onStart} disabled={!canStart}>
+          <Play aria-hidden="true" />
+          Start a run
+        </Button>
       </div>
     </section>
   );
@@ -303,38 +277,31 @@ function Section({
   children: ReactNode;
   className?: string;
 }) {
-  const headingId = useId();
   return (
-    <section
-      aria-labelledby={headingId}
-      data-slot={`home-${id}`}
-      className={cn('grid min-w-0 gap-2.5', className)}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <h2 id={headingId} className="flex items-center gap-2 text-sm font-semibold text-fg">
-          <Icon className="size-4 text-fg-muted" aria-hidden="true" />
-          {title}
-          {count !== undefined && count !== null ? (
-            <span className="rounded border border-border px-1.5 py-0.5 font-mono text-2xs leading-none font-normal text-fg-muted">
-              {count}
-            </span>
-          ) : null}
-        </h2>
-        {viewAll ? (
-          <Link
-            to={viewAll.to}
-            search={viewAll.search}
-            className="inline-flex items-center gap-1 rounded text-xs font-medium text-accent hover:text-accent-strong hover:underline focus-visible:outline-2 focus-visible:outline-focus"
-            aria-label={viewAll.label}
-          >
-            View all
-            <ArrowRight className="size-3" aria-hidden="true" />
-          </Link>
-        ) : null}
-      </div>
-      {note ? <p className="-mt-1 text-xs text-fg-muted">{note}</p> : null}
-      {children}
-    </section>
+    <div data-slot={`home-${id}`} className={cn('min-w-0', className)}>
+      <FramedCard
+        title={title}
+        icon={<Icon className="text-fg-muted" />}
+        count={count}
+        bodyClassName="overflow-hidden"
+        action={
+          viewAll ? (
+            <Link
+              to={viewAll.to}
+              search={viewAll.search}
+              className="gap-1 hover:underline"
+              aria-label={viewAll.label}
+            >
+              {id === 'needs-you' ? 'Open inbox' : 'View all'}
+              <ArrowRight className="size-3" aria-hidden="true" />
+            </Link>
+          ) : null
+        }
+      >
+        {note ? <p className="sr-only">{note}</p> : null}
+        {children}
+      </FramedCard>
+    </div>
   );
 }
 
@@ -346,7 +313,7 @@ function Card({ children, className }: { children: ReactNode; className?: string
 
 function SectionSkeleton({ rows = 3, label }: { rows?: number; label: string }) {
   return (
-    <div aria-busy="true" className="grid gap-3 rounded-lg border border-border bg-surface p-4">
+    <div aria-busy="true" className="grid gap-3 p-4">
       <p role="status" className="sr-only">
         Loading {label}…
       </p>
@@ -360,15 +327,15 @@ function SectionSkeleton({ rows = 3, label }: { rows?: number; label: string }) 
 function SectionError({ what, error, onRetry }: { what: string; error: unknown; onRetry(): void }) {
   const code = error instanceof ApiError ? error.code : undefined;
   return (
-    <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-3 p-4">
       <p role="alert" className="text-sm text-fg">
         {what} could not be loaded.
-        {code ? <span className="ml-1 font-mono text-2xs text-fg-muted">{code}</span> : null}
+        {code ? <span className="ml-1 text-xs text-fg-muted tabular-nums">{code}</span> : null}
       </p>
       <Button variant="secondary" size="sm" onClick={onRetry}>
         Retry
       </Button>
-    </Card>
+    </div>
   );
 }
 
@@ -383,13 +350,13 @@ function SectionEmpty({
   tone?: 'ok' | 'neutral';
 }) {
   return (
-    <Card className="flex items-center gap-3 px-4 py-5 text-sm text-fg-muted">
+    <div className="flex items-center gap-3 px-4 py-5 text-sm text-fg-muted">
       <Icon
         className={cn('size-4 shrink-0', tone === 'ok' ? 'text-mint-text' : 'text-fg-muted')}
         aria-hidden="true"
       />
       <p>{children}</p>
-    </Card>
+    </div>
   );
 }
 
@@ -420,56 +387,57 @@ function NeedsYou({ projectId, now }: { projectId: string; now: number }) {
       ) : items.length === 0 ? (
         <SectionEmpty icon={CircleCheck}>Nothing needs you.</SectionEmpty>
       ) : (
-        <Card>
-          <ul className="divide-y divide-border">
-            {items.map((task) => {
-              const approval = task.kind === 'approval';
-              const Icon = approval ? ShieldCheck : UserRound;
-              return (
-                <li key={task.step_run_id}>
-                  <Link
-                    to="/x/$exe"
-                    params={{ exe: task.execution_id }}
-                    search={{ step: task.step_run_id }}
-                    className={cn(rowLink, 'items-center')}
+        <ul className="divide-y divide-border">
+          {items.map((task) => {
+            const approval = task.kind === 'approval';
+            const Icon = approval ? ShieldCheck : UserRound;
+            return (
+              <li key={task.step_run_id}>
+                <Link
+                  to="/x/$exe"
+                  params={{ exe: task.execution_id }}
+                  search={{ step: task.step_run_id }}
+                  className={cn(
+                    rowLink,
+                    'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-y-1 sm:grid-cols-[108px_minmax(0,1fr)_auto]',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'inline-flex h-[22px] justify-self-start shrink-0 items-center gap-1 rounded px-2 text-xs font-medium',
+                      approval
+                        ? 'bg-status-waiting-bg text-status-waiting-fg'
+                        : 'bg-status-running-bg text-status-running-fg',
+                    )}
                   >
-                    <span
-                      className={cn(
-                        'flex size-8 shrink-0 items-center justify-center rounded-md',
-                        approval
-                          ? 'bg-status-paused-bg text-status-paused-fg'
-                          : 'bg-accent-subtle text-accent',
-                      )}
-                    >
-                      <Icon className="size-4" aria-hidden="true" />
+                    <Icon className="size-3" aria-hidden="true" />
+                    {approval ? 'Approval' : 'Your step'}
+                  </span>
+                  <span className="grid min-w-0 flex-1 gap-0.5">
+                    <span className="line-clamp-2 text-base font-medium text-fg">{task.title}</span>
+                    <span className="line-clamp-2 text-xs text-fg-muted">
+                      {approval ? 'Your approval' : 'Your task'} in{' '}
+                      {task.execution_title || task.execution_id}
+                      {identities.get(task.execution_id)?.summary
+                        ? ` · ${identities.get(task.execution_id)?.summary}`
+                        : ''}
+                      {task.since_ms ? ` · waiting ${shortAge(now - task.since_ms)}` : ''}
                     </span>
-                    <span className="grid min-w-0 flex-1 gap-0.5">
-                      <span className="truncate text-sm font-medium text-fg">{task.title}</span>
-                      <span className="truncate text-xs text-fg-muted">
-                        {approval ? 'Your approval' : 'Your task'} in{' '}
-                        {task.execution_title || task.execution_id}
-                        {identities.get(task.execution_id)?.summary
-                          ? ` · ${identities.get(task.execution_id)?.summary}`
-                          : ''}
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 flex-col items-end gap-0.5">
-                      <span className="text-xs font-medium text-accent">
-                        {approval ? 'Decide' : 'Open'}
-                        <ArrowRight className="ml-0.5 inline size-3" aria-hidden="true" />
-                      </span>
-                      {task.since_ms ? (
-                        <span className="font-mono text-2xs text-fg-muted">
-                          waiting {shortAge(now - task.since_ms)}
-                        </span>
-                      ) : null}
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
+                  </span>
+                  <span
+                    className={buttonVariants({
+                      className: 'col-start-2 row-span-2 row-start-1 sm:col-start-3 sm:row-span-1',
+                      variant: approval ? 'primary' : 'secondary',
+                      size: 'sm',
+                    })}
+                  >
+                    {approval ? 'Review' : 'Open'}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </Section>
   );
@@ -479,30 +447,6 @@ function NeedsYou({ projectId, now }: { projectId: string; now: number }) {
 
 // UI-3: the badge moved to ui/status so the run graph shares it.
 export { WaitBadge };
-
-function ProgressBar({ done, total }: { done: number; total: number }) {
-  const percent = Math.round((done / total) * 100);
-  return (
-    <span className="flex items-center gap-2">
-      <span
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={total}
-        aria-valuenow={done}
-        aria-label={`${done} of ${total} steps done`}
-        className="relative h-1.5 w-24 overflow-hidden rounded-full bg-hover"
-      >
-        <span
-          className="absolute inset-y-0 left-0 rounded-full bg-accent"
-          style={{ width: `${percent}%` }}
-        />
-      </span>
-      <span className="font-mono text-2xs text-fg-muted">
-        {done}/{total}
-      </span>
-    </span>
-  );
-}
 
 function runbookSlugs(rows: readonly RunbookRow[]) {
   return new Map(rows.map((row) => [row.runbook_id, row]));
@@ -544,54 +488,104 @@ function RunningNow({
       ) : items.length === 0 ? (
         <SectionEmpty icon={CircleDashed}>Nothing is running.</SectionEmpty>
       ) : (
-        <Card>
-          <ul className="divide-y divide-border">
+        <table
+          role="table"
+          className="w-full table-fixed text-left text-base tabular-nums max-md:stacked-table"
+          aria-label="Running now"
+        >
+          <thead
+            role="rowgroup"
+            className="text-xs text-fg-muted [&_th]:px-4 [&_th]:py-[11px] [&_th]:font-medium"
+          >
+            <tr role="row">
+              <th role="columnheader" scope="col">
+                Run
+              </th>
+              <th role="columnheader" scope="col" className="w-[22%]">
+                Runbook
+              </th>
+              <th role="columnheader" scope="col" className="w-36">
+                Progress
+              </th>
+              <th role="columnheader" scope="col" className="w-32">
+                Status
+              </th>
+              <th role="columnheader" scope="col" className="w-24 text-right">
+                Time
+              </th>
+            </tr>
+          </thead>
+          <tbody
+            role="rowgroup"
+            className="block divide-y divide-border md:table-row-group md:border-t md:border-border"
+          >
             {items.map((run, index) => {
               const document = documents[index]?.data;
-              const progress = document ? progressOf(document.header) : null;
               const waits = document ? waitingOn(document, names, 3, now) : [];
               const runbook = byId.get(run.runbook_id);
               const since = document?.header.started_at_ms ?? run.created_at_ms;
+              const summary = document && dataSummary(document.header.inputs, run.title);
               return (
-                <li key={run.id}>
-                  <Link to="/x/$exe" params={{ exe: run.id }} className={rowLink}>
-                    <span className="grid min-w-0 flex-1 gap-1.5">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-sm font-medium text-fg">{run.title}</span>
-                        {runbook ? (
-                          <span className="hidden shrink-0 font-mono text-2xs text-fg-muted sm:inline">
-                            {runbook.slug}
-                          </span>
-                        ) : null}
-                        {document && dataSummary(document.header.inputs) ? (
-                          <span className="truncate text-2xs text-fg-muted">
-                            {dataSummary(document.header.inputs)}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                        {progress ? <ProgressBar {...progress} /> : null}
-                        {document ? (
-                          waits.map((wait) => (
-                            <WaitBadge key={`${wait.kind}:${wait.label}`} {...wait} />
-                          ))
-                        ) : documents[index]?.isLoading ? (
-                          <Skeleton className="h-4 w-28" />
-                        ) : null}
-                      </span>
+                <tr
+                  role="row"
+                  key={run.id}
+                  className="hover:bg-hover md:[&_td]:px-4 md:[&_td]:py-[11px]"
+                >
+                  <td role="cell" className="min-w-0">
+                    <Link
+                      to="/x/$exe"
+                      params={{ exe: run.id }}
+                      className="line-clamp-2 w-fit font-medium hover:underline"
+                    >
+                      {run.title}
+                    </Link>
+                    {summary && (
+                      <span className="block truncate text-xs text-fg-muted">{summary}</span>
+                    )}
+                    {waits.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {waits.map((wait) => (
+                          <WaitBadge key={`${wait.kind}:${wait.label}`} {...wait} />
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td
+                    role="cell"
+                    data-label="Runbook"
+                    data-wide=""
+                    className="text-sm text-fg-muted"
+                  >
+                    <span
+                      className="line-clamp-2"
+                      title={runbook ? displayTitle(runbook) : run.runbook_id}
+                    >
+                      {runbook ? displayTitle(runbook) : run.runbook_id}
                     </span>
-                    <span className="flex shrink-0 flex-col items-end gap-1">
-                      <StatusPill status={run.status} />
-                      <span className="font-mono text-2xs text-fg-muted" title="Elapsed">
-                        {elapsed(now - since)}
-                      </span>
-                    </span>
-                  </Link>
-                </li>
+                  </td>
+                  <td role="cell" data-label="Progress" data-wide="">
+                    {document ? (
+                      <RunProgress header={document.header} />
+                    ) : documents[index]?.isLoading ? (
+                      <Skeleton className="h-4 w-24" />
+                    ) : null}
+                  </td>
+                  <td role="cell" data-label="Status">
+                    <StatusPill status={run.status} />
+                  </td>
+                  <td
+                    role="cell"
+                    data-label="Time"
+                    className="text-right text-sm text-fg-muted"
+                    title="Elapsed"
+                  >
+                    {elapsed(now - since)}
+                  </td>
+                </tr>
               );
             })}
-          </ul>
-        </Card>
+          </tbody>
+        </table>
       )}
     </Section>
   );
@@ -610,26 +604,25 @@ function Failed({
   now: number;
   runbooks: ReturnType<typeof useRunbooks>;
 }) {
-  // Bounded like Health and Activity: failures of runs started in the
-  // window, so the section empties once a week passes without one.
+  // The count covers the weekly runs. The catalog can also flag older failures.
   const fromMs = useMemo(() => windowStart(now, HOME_WINDOW_DAYS), [now]);
   const runs = useRunsWithStatus(projectId, ['failed'], fromMs);
   const items = runs.data?.items ?? [];
   const documents = useRunDocuments(items.map((run) => run.id));
-  const rows = (runbooks.data ?? []) as RunbookRow[];
-  const quiet = quietFailedNote({
-    rows: runbooks.data as RunbookRow[] | undefined,
-    isError: runbooks.isError,
-  });
+  const rows = runbooks.data as RunbookRow[] | undefined;
   const shown = new Set(items.map((run) => run.runbook_id));
-  // Runbooks whose newest run failed, beyond the runs listed above.
-  const failing = rows
+  const failing = (rows ?? [])
     .filter((row) => runHealth(row) === 'failing' && !shown.has(row.runbook_id))
     .slice(0, 3);
+  const quiet = quietFailedNote({
+    rows,
+    isError: runbooks.isError,
+  });
   return (
     <Section
       id="failed"
-      title="Recently failed"
+      title="Failed this week"
+      count={runs.data ? `${items.length}${runs.data.next_cursor ? '+' : ''}` : undefined}
       icon={XCircle}
       note={`Runs started in the last ${HOME_WINDOW_DAYS} days that failed, and runbooks whose last run failed.`}
       viewAll={{
@@ -647,41 +640,52 @@ function Failed({
           No failed runs in the last {HOME_WINDOW_DAYS} days.{quiet ? ` ${quiet}` : ''}
         </SectionEmpty>
       ) : (
-        <Card>
-          <ul className="divide-y divide-border">
-            {items.map((run, index) => (
-              <FailedRunRow
-                key={run.id}
-                run={run}
-                document={documents[index]?.data}
-                loading={documents[index]?.isLoading ?? false}
-                now={now}
-              />
-            ))}
-            {failing.map((row) => (
-              <li key={row.runbook_id}>
-                <Link
-                  to="/p/$project/runbooks/$rb"
-                  params={{ project: projectRef, rb: row.runbook_id }}
-                  className={cn(rowLink, 'items-center')}
-                >
-                  <XCircle className="size-4 shrink-0 text-danger-text" aria-hidden="true" />
-                  <span className="grid min-w-0 flex-1 gap-0.5">
-                    <span className="truncate text-sm font-medium text-fg">
-                      {displayTitle(row)}
-                    </span>
-                    <span className="text-xs text-fg-muted">Its last run failed</span>
-                  </span>
-                  {row.last_run ? (
-                    <span className="shrink-0 font-mono text-2xs text-fg-muted">
-                      {ago(now - (row.last_run.completed_at_ms ?? row.last_run.created_at_ms))}
-                    </span>
-                  ) : null}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </Card>
+        <>
+          {items.length > 0 && (
+            <ul className="divide-y divide-border">
+              {items.map((run, index) => (
+                <FailedRunRow
+                  key={run.id}
+                  run={run}
+                  document={documents[index]?.data}
+                  loading={documents[index]?.isLoading ?? false}
+                  now={now}
+                />
+              ))}
+            </ul>
+          )}
+          {failing.length > 0 && (
+            <>
+              <h3 className="bg-surface-raised px-4 py-2 text-xs font-medium text-fg-muted">
+                Other failing runbooks
+              </h3>
+              <ul className="divide-y divide-border">
+                {failing.map((row) => (
+                  <li key={row.runbook_id}>
+                    <Link
+                      to="/p/$project/runbooks/$rb"
+                      params={{ project: projectRef, rb: row.runbook_id }}
+                      className={cn(rowLink, 'items-center')}
+                    >
+                      <XCircle className="size-4 shrink-0 text-danger-text" aria-hidden="true" />
+                      <span className="grid min-w-0 flex-1 gap-0.5">
+                        <span className="truncate text-base font-medium text-fg">
+                          {displayTitle(row)}
+                        </span>
+                        <span className="text-xs text-fg-muted">Its last run failed</span>
+                      </span>
+                      {row.last_run && (
+                        <span className="shrink-0 text-xs text-fg-muted tabular-nums">
+                          {ago(now - (row.last_run.completed_at_ms ?? row.last_run.created_at_ms))}
+                        </span>
+                      )}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
       )}
     </Section>
   );
@@ -711,7 +715,7 @@ function FailedRunRow({
       <Link to="/x/$exe" params={{ exe: run.id }} search={{ step: step?.id }} className={rowLink}>
         <XCircle className="mt-0.5 size-4 shrink-0 text-danger-text" aria-hidden="true" />
         <div className="grid min-w-0 flex-1 gap-0.5">
-          <span className="truncate text-sm font-medium text-fg">{run.title}</span>
+          <span className="truncate text-base font-medium text-fg">{run.title}</span>
           {step ? (
             <div className="min-w-0 text-xs text-fg-muted">
               <span className="text-fg">Failed at {step.title}</span>
@@ -729,7 +733,7 @@ function FailedRunRow({
             <span className="text-xs text-fg-muted">The run failed.</span>
           )}
         </div>
-        <span className="shrink-0 font-mono text-2xs text-fg-muted">
+        <span className="shrink-0 text-xs text-fg-muted tabular-nums">
           {ago(now - (run.completed_at_ms ?? run.created_at_ms))}
         </span>
       </Link>
@@ -742,8 +746,8 @@ function FailedRunRow({
 function Stat({ label, value, dot }: { label: string; value: ReactNode; dot: string }) {
   return (
     <div className="grid gap-1.5 rounded-md px-3 py-2.5">
-      <span className="font-mono text-lg leading-none font-medium text-fg">{value}</span>
-      <span className="flex items-center gap-1.5 text-2xs text-fg-muted">
+      <span className="tabular-nums text-lg leading-none font-medium text-fg">{value}</span>
+      <span className="flex items-center gap-1.5 text-xs text-fg-muted">
         <span className={cn('size-1.5 rounded-full', dot)} aria-hidden="true" />
         {label}
       </span>
@@ -774,7 +778,7 @@ function Health({
       icon={CircleCheck}
       viewAll={{ to: `/p/${projectRef}/runbooks`, label: 'View all runbooks' }}
     >
-      <Card className="grid gap-1 p-2">
+      <div className="grid gap-1 p-2">
         {runbooks.isLoading ? (
           <Skeleton className="m-2 h-14" />
         ) : runbooks.isError ? (
@@ -796,7 +800,7 @@ function Health({
         )}
         <div className="mx-2 border-t border-border" />
         <TodayRuns recent={recent} now={now} />
-      </Card>
+      </div>
     </Section>
   );
 }
@@ -814,17 +818,13 @@ function TodayRuns({ recent, now }: { recent: ReturnType<typeof useRecentRuns>; 
   const data = recent.data as RecentRuns;
   const today = todayRuns(data, now);
   const more = today.capped ? '+' : '';
-  const series = dailyRuns(data.entries, now, HOME_WINDOW_DAYS, data.complete);
-  const showSpark = series && series.filter((n) => n > 0).length >= 2;
   return (
     <div className="grid gap-2 px-3 py-2.5">
       <div className="flex items-end justify-between gap-3">
         <div className="grid gap-1">
-          <span className="text-2xs font-medium tracking-wide text-fg-muted uppercase">
-            Runs today
-          </span>
+          <span className="text-xs font-medium text-fg-muted">Runs today</span>
           <span
-            className="font-mono text-lg leading-none font-medium text-fg"
+            className="tabular-nums text-lg leading-none font-medium text-fg"
             title={
               today.capped
                 ? 'More runs started today than one read covers; these are the newest.'
@@ -835,15 +835,6 @@ function TodayRuns({ recent, now }: { recent: ReturnType<typeof useRecentRuns>; 
             {more}
           </span>
         </div>
-        {showSpark && series ? (
-          <div className="grid justify-items-end gap-1">
-            <Sparkline
-              series={series}
-              label={`Runs started per day, last ${HOME_WINDOW_DAYS} days: ${series.join(', ')}`}
-            />
-            <span className="text-2xs text-fg-muted">last {HOME_WINDOW_DAYS} days</span>
-          </div>
-        ) : null}
       </div>
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-fg-muted">
         <span>
@@ -907,54 +898,48 @@ function Activity({
           No runs in the last {HOME_WINDOW_DAYS} days.
         </SectionEmpty>
       ) : (
-        <Card>
-          <ol className="divide-y divide-border">
-            {items.map((item) => {
-              const actor = principalActor(item.run.created_by, names.nameOf);
-              const finished = item.kind === 'finished';
-              const ok = item.run.status === 'succeeded';
-              const Icon = !finished ? Play : ok ? CheckCircle2 : XCircle;
-              return (
-                <li key={item.key}>
-                  <Link
-                    to="/x/$exe"
-                    params={{ exe: item.run.id }}
-                    className={cn(rowLink, 'py-2.5')}
-                  >
-                    <Icon
-                      className={cn(
-                        'mt-0.5 size-3.5 shrink-0',
-                        !finished ? 'text-accent' : ok ? 'text-mint-text' : 'text-fg-muted',
-                        finished && item.run.status === 'failed' && 'text-danger-text',
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 flex-1 text-xs break-words text-fg-muted">
-                      {finished ? (
-                        <>
-                          <span className="font-medium text-fg">{item.run.title}</span>{' '}
-                          {item.run.status === 'succeeded'
-                            ? 'succeeded'
-                            : item.run.status === 'failed'
-                              ? 'failed'
-                              : item.run.status}
-                        </>
-                      ) : (
-                        <>
-                          <ActorName kind={actor.kind} label={actor.label} /> started{' '}
-                          <span className="font-medium text-fg">{item.run.title}</span>
-                        </>
-                      )}
-                    </span>
-                    <span className="shrink-0 font-mono text-2xs text-fg-muted">
-                      {shortAge(now - item.atMs)}
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ol>
-        </Card>
+        <ol className="divide-y divide-border">
+          {items.map((item) => {
+            const actor = principalActor(item.run.created_by, names.nameOf);
+            const finished = item.kind === 'finished';
+            const ok = item.run.status === 'succeeded';
+            const Icon = !finished ? Play : ok ? CheckCircle2 : XCircle;
+            return (
+              <li key={item.key}>
+                <Link to="/x/$exe" params={{ exe: item.run.id }} className={cn(rowLink, 'py-2.5')}>
+                  <Icon
+                    className={cn(
+                      'mt-0.5 size-3.5 shrink-0',
+                      !finished ? 'text-accent' : ok ? 'text-mint-text' : 'text-fg-muted',
+                      finished && item.run.status === 'failed' && 'text-danger-text',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 text-xs break-words text-fg-muted">
+                    {finished ? (
+                      <>
+                        <span className="font-medium text-fg">{item.run.title}</span>{' '}
+                        {item.run.status === 'succeeded'
+                          ? 'succeeded'
+                          : item.run.status === 'failed'
+                            ? 'failed'
+                            : item.run.status}
+                      </>
+                    ) : (
+                      <>
+                        <ActorName kind={actor.kind} label={actor.label} /> started{' '}
+                        <span className="font-medium text-fg">{item.run.title}</span>
+                      </>
+                    )}
+                  </span>
+                  <span className="shrink-0 text-xs text-fg-muted tabular-nums">
+                    {shortAge(now - item.atMs)}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ol>
       )}
     </Section>
   );

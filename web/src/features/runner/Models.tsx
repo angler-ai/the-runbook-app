@@ -20,7 +20,8 @@ import {
   type RunnerStatus,
 } from './api';
 import { Credentials, type Credential } from './Credentials';
-import { Field, Rows, panel } from './presentation';
+import { FramedCard } from '../../ui/layout';
+import { Field, Rows } from './presentation';
 import {
   FieldError,
   Problem,
@@ -232,31 +233,37 @@ export function Models({
         ) : options.length ? (
           <div className="grid gap-3">
             {options.map((provider) => (
-              <article key={provider.id} className={panel + ' grid min-w-0 gap-3'}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="font-semibold">{provider.name}</h3>
-                    <p className="text-xs break-all text-fg-muted">
-                      {providerName(provider.type)} ·{' '}
-                      {provider.endpoint ??
-                        (provider.type === 'anthropic-google-cloud'
-                          ? [provider.project_id, provider.workspace_id]
-                              .filter(Boolean)
-                              .join(' · ') || 'Google Cloud'
-                          : 'Default endpoint')}
-                    </p>
-                  </div>
-                  {editable && (
+              <FramedCard
+                key={provider.id}
+                title={provider.name}
+                headingLevel={3}
+                action={
+                  editable && (
                     <Button
-                      size="sm"
                       variant="secondary"
                       onClick={() => setEditor({ kind: 'provider', item: provider })}
                     >
                       Edit<span className="sr-only"> {provider.name}</span>
                     </Button>
-                  )}
-                </div>
+                  )
+                }
+              >
+                <p className="px-4 py-3 text-xs break-all text-fg-muted">
+                  {providerName(provider.type)} ·{' '}
+                  {provider.endpoint ??
+                    (provider.type === 'anthropic-google-cloud'
+                      ? [provider.project_id, provider.workspace_id].filter(Boolean).join(' · ') ||
+                        'Google Cloud'
+                      : 'Default endpoint')}
+                </p>
                 <Rows
+                  framed
+                  numericColumns={[
+                    'Input / 1M',
+                    'Output / 1M',
+                    'Cache read / 1M',
+                    'Cache write / 1M',
+                  ]}
                   label={provider.name + ' prices in USD per million tokens'}
                   columns={[
                     'Model',
@@ -268,7 +275,7 @@ export function Models({
                   rows={provider.models.map((item) => ({
                     id: item.id,
                     cells: [
-                      <span className="break-words">{item.id}</span>,
+                      <span className="font-mono text-xs wrap-anywhere">{item.id}</span>,
                       usd(item.input_usd_per_million),
                       usd(item.output_usd_per_million),
                       usd(item.cached_usd_per_million),
@@ -277,12 +284,12 @@ export function Models({
                   }))}
                 />
                 {provider.models.some((item) => longContextModel(item.id)) && (
-                  <p className="mt-2 text-xs text-fg-muted">
+                  <p className="px-4 pb-3 text-xs text-fg-muted">
                     Claude Haiku 5.5 prompts over 100K input tokens cost 5× these rates. The runner
                     applies this tier automatically.
                   </p>
                 )}
-              </article>
+              </FramedCard>
             ))}
           </div>
         ) : (
@@ -295,16 +302,10 @@ export function Models({
           )
         )}
       </section>
-      <section className="grid gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-semibold">Model profiles</h2>
-            <p className="text-sm text-fg-muted">
-              Share profiles with projects to make them available to agents. A successful model
-              request verifies a profile.
-            </p>
-          </div>
-          {editable && (
+      <FramedCard
+        title="Model profiles"
+        action={
+          editable && (
             <Button
               variant="secondary"
               disabled={!options.length}
@@ -312,8 +313,13 @@ export function Models({
             >
               <Plus aria-hidden /> Add profile
             </Button>
-          )}
-        </div>
+          )
+        }
+      >
+        <p className="px-4 py-3 text-sm text-fg-muted">
+          Share profiles with projects to make them available to agents. A successful model request
+          verifies a profile.
+        </p>
         {profiles.error && (
           <Problem>
             Profiles could not be loaded.{' '}
@@ -325,6 +331,7 @@ export function Models({
         {profiles.isPending && <p role="status">Loading model profiles…</p>}
         {profiles.data && (
           <Rows
+            framed
             label="Model profiles"
             stackOnMobile
             columns={['Profile', 'Provider', 'Model', 'Status']}
@@ -344,7 +351,7 @@ export function Models({
                 ),
                 options.find((provider) => provider.id === profile.provider_id)?.name ??
                   'Unavailable provider',
-                profile.model,
+                <span className="font-mono text-xs wrap-anywhere">{profile.model}</span>,
                 <StatusPill
                   status={profile.verified_at ? 'succeeded' : 'pending'}
                   label={profile.verified_at ? 'Verified' : 'Unverified'}
@@ -353,7 +360,7 @@ export function Models({
             }))}
           />
         )}
-      </section>
+      </FramedCard>
       <Dialog
         open={Boolean(editor)}
         onOpenChange={(open) => {

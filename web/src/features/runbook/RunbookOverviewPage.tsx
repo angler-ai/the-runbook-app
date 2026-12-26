@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 // UI-2: a runbook's own page, graph first. The header says what it is
 // (title, slug, description, tags, owners, latest version, whether the
 // draft is ahead) with Start run and Edit; the tabs are Graph (default),
@@ -377,7 +378,6 @@ function OverviewHeader({
   const title = row.title || row.slug;
   return (
     <PageHeader
-      eyebrow={<span className="normal-case tracking-normal">{row.slug}</span>}
       title={title}
       description={
         <span className="grid gap-2">
@@ -388,6 +388,7 @@ function OverviewHeader({
             </span>
           ) : null}
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+            <span className="font-mono">{row.slug}</span>
             {row.latest_version != null ? (
               <span className="rounded border border-border px-1.5 font-mono text-2xs leading-5 text-fg">
                 v{row.latest_version}
@@ -516,16 +517,28 @@ function GraphTab({
           Nothing is published yet: this is the draft.
         </p>
       ) : null}
-      <Suspense fallback={<Skeleton className="h-[min(70vh,640px)] w-full" />}>
-        <RunbookGraph
-          outline={outline}
-          className="h-[min(72vh,680px)]"
-          fillViewport
-          callHref={(slug: string) => `/p/${projectRef}/runbooks/${slugToId.get(slug) ?? slug}`}
-          onNavigate={(href) => void navigate({ href })}
-          viewKey={`runbook:${projectRef}:${outline.id}`}
-        />
-      </Suspense>
+      <FramedCard
+        title="Graph"
+        action={
+          outline.stepBudget != null && (
+            <span className="text-fg-muted tabular-nums">
+              Step budget: {outline.stepBudget} max
+            </span>
+          )
+        }
+      >
+        <Suspense fallback={<Skeleton className="h-[min(70vh,640px)] w-full" />}>
+          <RunbookGraph
+            outline={outline}
+            hideBudget
+            className="h-[min(72vh,680px)] border-0"
+            fillViewport
+            callHref={(slug: string) => `/p/${projectRef}/runbooks/${slugToId.get(slug) ?? slug}`}
+            onNavigate={(href) => void navigate({ href })}
+            viewKey={`runbook:${projectRef}:${outline.id}`}
+          />
+        </Suspense>
+      </FramedCard>
     </div>
   );
 }

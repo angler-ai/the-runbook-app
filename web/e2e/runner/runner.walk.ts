@@ -1,3 +1,4 @@
+import { rejectInvalidCatalogWrite } from './catalog.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,8 @@ const provider = 'https://oauth.example.test';
 const credentialId = 'notion-fixture';
 const connectionId = 'notion-connection';
 
-async function mockRunner(page: Page) {
+async function mockRunner(page: Page, kind = 'native') {
+  const policy = structuredClone(fixture.policy);
   const keys = generateKeyPairSync('ed25519');
   const identity = keys.publicKey
     .export({ format: 'der', type: 'spki' })
@@ -63,13 +65,19 @@ async function mockRunner(page: Page) {
         case '/v1/orgs':
           return list([{ id: fixture.org, name: 'Northstar', slug: 'northstar' }]);
         case `/v1/orgs/${fixture.org}/runner`:
-          return json({ ...fixture.fixtureStatus, vault_identity_key: identity });
+          return json({
+            ...fixture.fixtureStatus,
+            groups: fixture.fixtureStatus.groups.map((group) => ({ ...group, kind })),
+            vault_identity_key: identity,
+          });
         case `/v1/orgs/${fixture.org}/projects`:
           return list([fixture.fixtureProject]);
         default:
           return list([]);
       }
     }
+    const rejection = rejectInvalidCatalogWrite(route, proxy);
+    if (rejection) return rejection;
     switch (proxy) {
       case '/credentials':
         if (method === 'POST') {
@@ -284,13 +292,14 @@ async function mockRunner(page: Page) {
       case '/environment-registries':
         return list(['registry.example.test']);
       case '/budgets':
-        return json({ items: fixture.budgetRows, time_zone: fixture.policy.time_zone });
+        return json({ items: fixture.budgetRows, time_zone: policy.time_zone });
       case '/providers':
         return list([fixture.provider]);
       case '/profiles':
         return list([fixture.profile]);
       case '/policy':
-        return json(fixture.policy);
+        if (method === 'PUT') Object.assign(policy, data());
+        return json(policy);
       case '/audit':
         return json(fixture.audit);
       case '/proposals':
@@ -364,6 +373,28 @@ async function mockRunner(page: Page) {
   return { selected, credential: () => credential, agent };
 }
 type ConnectionFromFixture = (typeof fixture.existingConnections)[number];
+
+test('agent access and limits survive independent policy saves', async ({ page }) => {
+  await mockRunner(page, 'anthropic');
+  await page.addInitScript(() => localStorage.setItem('runbook.session.kind.v1', 'cookie'));
+  await page.goto(`${runnerRoot}/policy`);
+  const tools = page.getByRole('checkbox', { name: /Web search and fetch/ });
+  const cap = page.getByLabel('Operations monthly cap');
+  await expect(tools).not.toBeChecked();
+  await expect(cap).toHaveValue('400');
+  await tools.check();
+  await page.getByRole('button', { name: 'Save agent access' }).click();
+  await expect(page.getByText('Agent access saved.')).toBeVisible();
+  await page.reload();
+  await expect(tools).toBeChecked();
+  await expect(cap).toHaveValue('400');
+  await cap.fill('350');
+  await page.getByRole('button', { name: 'Save limits' }).click();
+  await expect(page.getByText('Limits saved.')).toBeVisible();
+  await page.reload();
+  await expect(cap).toHaveValue('350');
+  await expect(tools).toBeChecked();
+});
 
 test('walks Runner and completes signed OAuth, pinning and project sharing', async ({
   page,
@@ -475,6 +506,26 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
   ).toBeVisible();
   await page.getByRole('link', { name: fixture.agent.name, exact: true }).click();
   const search = page.getByRole('checkbox', { name: 'search Read', exact: true });
+  await expect(page).toHaveURL(
+    ({ hash, searchParams }) =>
+      hash === '#agent-tools' && searchParams.get('connection') === connectionId,
+  );
+  const picker = page.getByRole('heading', { name: 'Connections and tools' });
+  await expect(picker).toBeInViewport();
+  await expect
+    .poll(() =>
+      picker.evaluate(
+        (heading) =>
+          heading.getBoundingClientRect().top >=
+          document.querySelector('[data-slot=app-shell-topbar]')!.getBoundingClientRect().bottom,
+      ),
+    )
+    .toBe(true);
+  await expect(search).toBeVisible();
+  const tools = page.locator('#agent-tools');
+  await expect(tools).toContainText('Notion');
+  await expect(tools.getByRole('checkbox', { name: 'Notion', exact: true })).toHaveCount(0);
+  await expect(tools).not.toContainText('Warehouse catalog');
   await expect(search).not.toBeChecked();
   await search.check();
   const grant = page.getByRole('checkbox', { name: /^Notion · MCP/ });
@@ -545,7 +596,7 @@ test('walks Runner and completes signed OAuth, pinning and project sharing', asy
       );
     }
     if (name === 'proposals') {
-      await page.getByRole('button', { name: 'All projects' }).click();
+      await expect(page.getByRole('button', { name: 'All projects', pressed: true })).toBeVisible();
       await expect(page.getByRole('table', { name: 'Proposals' })).toContainText(
         'Change runner catalog',
       );

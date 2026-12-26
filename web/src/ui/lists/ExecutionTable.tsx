@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { components } from '../../api/schema';
+import { cn } from '../primitives/cn';
 import { DataTable } from './DataTable';
 import { EmptyState } from '../layout/EmptyState';
 import { StatusPill } from '../status/StatusPill';
@@ -18,6 +19,7 @@ export interface ExecutionTableProps {
   executions: ExecutionView[];
   renderTitle?: (execution: ExecutionView) => ReactNode;
   filters?: ReactNode;
+  statusContent?: ReactNode;
   onSelectExecution?: (execution: ExecutionView) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
@@ -72,6 +74,7 @@ export function ExecutionTable({
   executions,
   renderTitle,
   filters,
+  statusContent,
   onSelectExecution,
   onLoadMore,
   hasMore = false,
@@ -87,9 +90,11 @@ export function ExecutionTable({
   return (
     <DataTable
       label="Runs"
-      className={className}
+      className={cn('sm:[&_input[type=search]]:max-w-40', className)}
+      statusContent={statusContent}
+      numericColumns={['Duration']}
       filters={filters}
-      columns={['Run', 'Status', 'Runbook', 'Started', 'Duration', 'Initiator']}
+      columns={['Run', 'Runbook', 'Status', 'Started by', 'Started', 'Duration']}
       emptyState={
         emptyState ?? (
           <EmptyState
@@ -116,14 +121,14 @@ export function ExecutionTable({
           id: exe.id,
           values: [
             `${exe.title} ${exe.id}`,
-            exe.status,
             runbookRef,
+            exe.status,
+            actorName,
             exe.started_at_ms,
             duration,
-            actorName,
           ],
           cells: [
-            <div className="grid min-w-28 gap-0.5">
+            <div className="grid min-w-0 gap-0.5 md:w-44 xl:w-52">
               {renderTitle ? (
                 renderTitle(exe)
               ) : onSelectExecution ? (
@@ -137,22 +142,36 @@ export function ExecutionTable({
               ) : (
                 <span className="font-semibold">{exe.title}</span>
               )}
-              <MonoRef>{exe.id}</MonoRef>
+              <MonoRef title={exe.id} className="truncate text-fg-muted max-md:sr-only">
+                {exe.id}
+              </MonoRef>
             </div>,
-            <StatusPill status={exe.status} />,
-            <span className="inline-flex items-center gap-1.5">
-              {runbookRef}
+            <span className="flex min-w-0 md:min-w-28 items-center gap-1.5 text-sm text-fg-muted">
+              <span title={runbookRef} className="line-clamp-2 wrap-anywhere">
+                {runbookRef}
+              </span>
               {exe.runbook_version != null && (
                 <span className="rounded border border-border bg-surface-raised px-1.5 font-mono text-2xs text-fg-muted">
                   v{exe.runbook_version}
                 </span>
               )}
             </span>,
-            exe.started_at_ms ? formatRelativeTime(exe.started_at_ms, now) : '—',
-            <span className="whitespace-nowrap font-mono text-fg-muted">
+            <StatusPill status={exe.status} />,
+            actorRef ? (
+              <ActorBadge
+                actor={actorRef}
+                name={actorName}
+                className="max-w-36 [&>span]:truncate"
+              />
+            ) : (
+              '—'
+            ),
+            <span className="whitespace-nowrap text-sm text-fg-muted">
+              {exe.started_at_ms ? formatRelativeTime(exe.started_at_ms, now) : '—'}
+            </span>,
+            <span className="whitespace-nowrap text-sm text-fg-muted">
               {duration === undefined ? '—' : formatDuration(duration)}
             </span>,
-            actorRef ? <ActorBadge actor={actorRef} name={actorName} /> : '—',
           ],
         };
       })}

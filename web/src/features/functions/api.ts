@@ -309,15 +309,17 @@ export function functionError(error: unknown): string {
   return error.message;
 }
 
+const receiptLabels: Record<string, string> = {
+  reserved: 'Reserved',
+  sending: 'Sending',
+  confirmed: 'Operation recorded, outputs pending',
+  completed: 'Operation recorded',
+  outcome_unknown: 'Outcome unknown',
+  resolved_no_effect: 'No effect verified',
+};
+
 export const receiptLabel = (state: string) =>
-  ({
-    reserved: 'Reserved',
-    sending: 'Sending',
-    confirmed: 'Operation recorded, outputs pending',
-    completed: 'Operation recorded',
-    outcome_unknown: 'Outcome unknown',
-    resolved_no_effect: 'No effect verified',
-  })[state] ?? state;
+  Object.hasOwn(receiptLabels, state) ? receiptLabels[state]! : state;
 
 export type ReceiptFilters = {
   receipt?: string;

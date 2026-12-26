@@ -186,7 +186,7 @@ describe('route guards and sign-in flow', () => {
     tokenStore.set('trb_pat_good');
     const { router } = renderAt('/settings/organization');
     expect(
-      await screen.findByRole('heading', { name: /organization administration/i }),
+      await screen.findByRole('heading', { name: /^organization settings$/i }),
     ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/settings/organization');
   });

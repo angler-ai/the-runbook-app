@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  GitPullRequest,
   ChevronDown,
   Circle,
   Coins,
@@ -7,6 +8,8 @@ import {
   Server,
   TriangleAlert,
 } from 'lucide-react';
+import { formatRelativeTime } from '../../lib/format';
+import { FramedCard } from '../../ui/layout';
 import { StatusPill } from '../../ui/status/StatusPill';
 import type { BudgetOverview, Connection, Share } from './resources';
 import type { Credential } from './Credentials';
@@ -37,7 +40,6 @@ import {
   VaultIdentityFingerprint,
 } from './presentation';
 import {
-  ALL_RUNNERS,
   proposalShown,
   rootOnline,
   useProposalGroups,
@@ -60,8 +62,7 @@ function instanceStatus(status: string, error?: keyof typeof functionLimits | nu
     : `${label} · Functions unavailable`;
 }
 
-export function Checklist({
-  pending = false,
+function useSetupItems({
   online,
   profiles,
   hasProject,
@@ -71,7 +72,6 @@ export function Checklist({
   runId,
   connectionLink,
 }: {
-  pending?: boolean;
   online: boolean;
   profiles?: readonly { verified_at?: string | null }[];
   hasProject: boolean;
@@ -83,11 +83,7 @@ export function Checklist({
 }) {
   const projectUrl = project ? `/p/${project}` : undefined;
   const { href } = useRunnerRoot();
-  const [expanded, setExpanded] = useState(false);
-  const detailsId = useId();
-  if (pending) return null;
-
-  const items = [
+  return [
     { done: online, label: 'Runner is online', href: `${docs}/setup/` },
     {
       done: profiles?.some(({ verified_at }) => Boolean(verified_at)),
@@ -115,14 +111,32 @@ export function Checklist({
           : `${docs}/agents/#target-an-agent`,
     },
   ];
+}
+export function Checklist(props: Parameters<typeof useSetupItems>[0]) {
+  const items = useSetupItems(props);
+  return <SetupList items={items} />;
+}
+function SetupList({
+  items,
+  inline = false,
+}: {
+  items: ReturnType<typeof useSetupItems>;
+  inline?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const next = items.find((item) => !item.done);
-  const complete = !next;
+  const complete = !next && !inline;
   return (
-    <section className={cn(panel, complete && !expanded && 'p-1')}>
+    <section
+      className={cn(
+        inline ? 'mt-4 border-t border-border pt-4' : panel,
+        complete && !expanded && 'p-1',
+      )}
+    >
       {complete && (
         <Button
           variant="ghost"
-          size="sm"
           className="w-full justify-start text-fg"
           aria-expanded={expanded}
           aria-controls={detailsId}
@@ -136,7 +150,7 @@ export function Checklist({
       <div id={detailsId} hidden={complete && !expanded}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Setup checklist</h2>
-          <span className="font-mono text-xs text-fg-muted">
+          <span className="tabular-nums text-xs text-fg-muted">
             {items.filter((item) => item.done).length} of {items.length} complete
           </span>
         </div>
@@ -335,29 +349,50 @@ export function Overview({
       : undefined;
   const busy = sum('busy_ms');
   const idle = sum('idle_ms');
+  const setup = useSetupItems({
+    online: root ? rootOnline(status, root) : status.status === 'online',
+    profiles: sharedProfiles,
+    hasProject: Boolean(project),
+    project: project?.slug,
+    hasAgent: Boolean(agent),
+    hasTool: agents.some((row) => row.has_tool),
+    runId,
+    connectionLink:
+      setupConnection && project && agent
+        ? href(
+            `/runner/agents/${project.slug}/${agent.agent_id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}#agent-tools`,
+          )
+        : undefined,
+  });
+  const loadingSetup =
+    projectsLoading || [profiles, progress].some((query) => query.isEnabled && query.isPending);
+  const finished = !setupQuery.size && setup.every((item) => item.done);
+  const stats =
+    'grid min-w-0 grid-rows-[auto_2rem_auto] content-start gap-1 rounded-lg border border-edge bg-surface p-4 shadow-card';
+
   return (
     <div className="grid gap-4">
       <div className="grid gap-3 sm:grid-cols-3">
-        <section className={panel}>
+        <section className={stats}>
           <h2 className="flex items-center gap-2 text-sm text-fg-muted">
             <Server className="size-4" aria-hidden /> Runner health
           </h2>
-          <div className="mt-3">
+          <div className="flex items-center">
             <StatusPill
               status={status.status === 'online' ? 'succeeded' : 'waiting'}
               label={status.status === 'online' ? 'Online' : 'Offline'}
             />
           </div>
-          <p className="mt-2 text-xs text-fg-muted">
+          <p className="text-xs text-fg-muted">
             {[status.version && `v${status.version}`, ...platforms].filter(Boolean).join(' · ') ||
               'Version unavailable'}
           </p>
         </section>
-        <section className={panel}>
+        <section className={stats}>
           <h2 className="flex items-center gap-2 text-sm text-fg-muted">
             <Coins className="size-4" aria-hidden /> Today’s spend
           </h2>
-          <p className="mt-2 font-mono text-xl tabular-nums">
+          <p className="text-xl leading-8 font-semibold tabular-nums">
             {daily && !scoped ? dollars(daily.spend) : usage.data ? dollars(model + compute) : '—'}
           </p>
           <a href={href('/runner/budgets')} className={textLink + ' text-xs'}>
@@ -366,78 +401,32 @@ export function Overview({
               : policy.data?.org_cost_per_day_usd != null
                 ? `of ${dollars(Number(policy.data.org_cost_per_day_usd))} daily cap`
                 : 'View budgets'}
+            {scoped && (daily || policy.data?.org_cost_per_day_usd != null)
+              ? ' across all runners'
+              : ''}
           </a>
-          {scoped && (daily || policy.data?.org_cost_per_day_usd != null) && (
-            <p className="text-xs text-fg-muted">{ALL_RUNNERS}</p>
-          )}
         </section>
-        <section className={panel}>
+        <section className={stats}>
           <h2 className="flex items-center gap-2 text-sm text-fg-muted">
             <Layers3 className="size-4" aria-hidden /> Running steps
           </h2>
-          <p className="mt-2 font-mono text-xl tabular-nums">{running}</p>
+          <p className="text-xl leading-8 font-semibold tabular-nums">{running}</p>
           <p className="text-xs text-fg-muted">
             {queued == null ? 'Queue count unavailable' : `${queued} queued`}
           </p>
         </section>
       </div>
-      <Checklist
-        key={root?.key}
-        pending={
-          projectsLoading ||
-          [profiles, progress].some((query) => query.isEnabled && query.isPending)
-        }
-        online={root ? rootOnline(status, root) : status.status === 'online'}
-        profiles={sharedProfiles}
-        hasProject={Boolean(project)}
-        project={project?.slug}
-        hasAgent={Boolean(agent)}
-        hasTool={agents.some((row) => row.has_tool)}
-        runId={runId}
-        connectionLink={
-          setupConnection && project && agent
-            ? href(
-                `/runner/agents/${project.slug}/${agent.agent_id}?tab=configuration&connection=${encodeURIComponent(setupConnection)}`,
-              )
-            : undefined
-        }
-      />
-      <section className="grid gap-3">
-        <h2 className="font-semibold">Instances</h2>
-        <Rows
-          label="Instances"
-          table={{ filterColumns: ['Status'] }}
-          columns={['Name', 'Status', 'Version', 'Running / capacity', 'Last heartbeat']}
-          rows={runners.map((runner) => ({
-            id: runner.id,
-            cells: [
-              runner.name,
-              instanceStatus(runner.status, runner.function_error),
-              runner.version || 'Unknown',
-              `${runner.running} of ${runner.capacity}`,
-              runner.last_heartbeat_at == null
-                ? 'Unavailable'
-                : new Date(runner.last_heartbeat_at).toLocaleString(),
-            ],
-          }))}
-        />
-      </section>
-      {root?.kind === 'anthropic' && (
-        <section className={panel}>
-          <h2 className="font-semibold">Claude Console</h2>
-          <p className="mt-1 text-sm text-fg-muted">
-            Watch this runner&apos;s agents, environments and sessions where Anthropic runs them.
-          </p>
-          <ConsoleLinks className="mt-3" providers={providers.data?.items ?? []} />
-        </section>
-      )}
       {pending > 0 && (
-        <section className={panel}>
-          <h2 className="font-semibold">Pending review</h2>
-          <a className={textLink + ' text-sm'} href={href('/runner/proposals')}>
-            Review {pending} pending {pending === 1 ? 'proposal' : 'proposals'}
-          </a>
-        </section>
+        <a
+          className={
+            textLink +
+            ' flex items-center gap-2 rounded-lg border border-edge bg-surface px-4 py-3 text-sm shadow-card'
+          }
+          href={href('/runner/proposals')}
+        >
+          <GitPullRequest aria-hidden className="size-4" />
+          Review {pending} pending {pending === 1 ? 'proposal' : 'proposals'}
+        </a>
       )}
       {warnings.length > 0 && (
         <section className={panel}>
@@ -456,33 +445,63 @@ export function Overview({
           </ul>
         </section>
       )}
-      <details
-        id="runner-heartbeat"
-        className={panel}
-        open={diagnostics}
-        onToggle={(event) => setDiagnostics(event.currentTarget.open)}
-      >
-        <summary className="cursor-pointer font-semibold">Runner diagnostics</summary>
-        {status.last_heartbeat_at && (
-          <p className="mt-2 text-sm text-fg-muted">
-            Last heartbeat {new Date(status.last_heartbeat_at).toLocaleString()}
-          </p>
-        )}
-        <VaultIdentityFingerprint publicKey={status.vault_identity_key} />
-        <p className="mt-3 text-sm text-fg-muted">
-          Sandboxes busy{' '}
-          {busy != null && idle != null && busy + idle > 0
-            ? `${Math.round((100 * busy) / (busy + idle))}%`
-            : '—'}{' '}
-          · Idle stops {sum('idle_stops') ?? '—'}
-        </p>
-      </details>
-      <section id="runner-projects" className={panel}>
-        <h2 className="font-semibold">Allowed projects</h2>
+      {!loadingSetup && !finished && <SetupList key={root?.key} items={setup} />}
+      <Rows
+        title="Instances"
+        label="Instances"
+        numericColumns={['Running / capacity']}
+        table={{
+          searchable: runners.length > 10,
+          filterColumns: runners.length > 10 ? ['Status'] : [],
+        }}
+        columns={['Name', 'Status', 'Version', 'Running / capacity', 'Last heartbeat']}
+        rows={runners.map((runner) => ({
+          id: runner.id,
+          values: [
+            runner.name,
+            instanceStatus(runner.status, runner.function_error),
+            runner.version,
+            runner.running,
+            runner.last_heartbeat_at,
+          ],
+          cells: [
+            runner.name,
+            <StatusPill
+              className="h-auto min-h-[22px] whitespace-normal"
+              status={
+                runner.function_error
+                  ? 'waiting'
+                  : ['online', 'ready'].includes(runner.status)
+                    ? 'succeeded'
+                    : 'paused'
+              }
+              label={instanceStatus(runner.status, runner.function_error)}
+            />,
+            runner.version || 'Unknown',
+            `${runner.running} of ${runner.capacity}`,
+            runner.last_heartbeat_at == null ? (
+              'Unavailable'
+            ) : (
+              <time
+                dateTime={new Date(runner.last_heartbeat_at).toISOString()}
+                title={new Date(runner.last_heartbeat_at).toLocaleString()}
+              >
+                {formatRelativeTime(runner.last_heartbeat_at)}
+              </time>
+            ),
+          ],
+        }))}
+      />
+      <section id="runner-projects" className="grid min-w-0 gap-2">
+        <h2
+          className={groupsShown.every((group) => group.all_projects) ? 'sr-only' : 'font-medium'}
+        >
+          Allowed projects
+        </h2>
         {groupsShown.map((group) =>
           group.all_projects ? (
             // Task 16c: saving a list here would quietly narrow the group.
-            <p key={group.id} className="mt-3 text-sm">
+            <p key={group.id} className="text-sm">
               {root?.title ?? runnerKind(group.kind)} is available to all projects. Choose projects
               in{' '}
               <a className={textLink} href="/settings/organization?tab=runners">
@@ -493,7 +512,7 @@ export function Overview({
           ) : (
             <form
               key={`${group.id}:${group.projects.join()}`}
-              className="mt-3 grid gap-2"
+              className="grid gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 assignment.mutate({
@@ -533,6 +552,36 @@ export function Overview({
           </p>
         )}
       </section>
+      {root?.kind === 'anthropic' && (
+        <FramedCard title="Claude Console" bodyClassName="p-4">
+          <p className="mt-1 text-sm text-fg-muted">
+            Watch this runner&apos;s agents, environments and sessions where Anthropic runs them.
+          </p>
+          <ConsoleLinks className="mt-3" providers={providers.data?.items ?? []} />
+        </FramedCard>
+      )}
+      <details
+        id="runner-heartbeat"
+        className={panel}
+        open={diagnostics}
+        onToggle={(event) => setDiagnostics(event.currentTarget.open)}
+      >
+        <summary className="cursor-pointer font-semibold">Runner diagnostics</summary>
+        {status.last_heartbeat_at && (
+          <p className="mt-2 text-sm text-fg-muted">
+            Last heartbeat {new Date(status.last_heartbeat_at).toLocaleString()}
+          </p>
+        )}
+        <VaultIdentityFingerprint publicKey={status.vault_identity_key} />
+        <p className="mt-3 text-sm text-fg-muted">
+          Sandboxes busy{' '}
+          {busy != null && idle != null && busy + idle > 0
+            ? `${Math.round((100 * busy) / (busy + idle))}%`
+            : '—'}{' '}
+          · Idle stops {sum('idle_stops') ?? '—'}
+        </p>
+        {!loadingSetup && finished && <SetupList items={setup} inline />}
+      </details>
     </div>
   );
 }

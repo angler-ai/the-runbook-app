@@ -1,3 +1,4 @@
+import { MemoryStatusPill } from './MemoryStatusPill';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Brain, Lock, Plus, Search, X } from 'lucide-react';
 import { formatRelativeTime } from '../../lib/format';
@@ -87,34 +88,12 @@ export function RunbookMemoryTab({
     setSelectedId(updated.id);
   }, []);
 
-  const statusBadge = (entry: MemoryEntry) => {
-    if (entry.status === 'proposed') {
-      return (
-        <span className="rounded bg-verdict-warn-bg px-1.5 py-0.5 text-2xs font-medium text-verdict-warn-fg border border-verdict-warn-border">
-          Proposed
-        </span>
-      );
-    }
-    if (entry.status === 'archived') {
-      return (
-        <span className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs font-medium text-fg-muted border border-border">
-          Archived
-        </span>
-      );
-    }
-    return (
-      <span className="rounded bg-verdict-pass-bg px-1.5 py-0.5 text-2xs font-medium text-verdict-pass-fg border border-verdict-pass-border">
-        Active
-      </span>
-    );
-  };
-
   return (
     <div className="flex flex-col gap-4" data-slot="runbook-memory-tab">
       {/* Search and Filters toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-1 flex-wrap items-center gap-2 sm:max-w-md">
-          <div className="relative flex-1 min-w-[200px]">
+        <div className="contents sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:gap-2 sm:max-w-md">
+          <div className="relative flex-1 min-w-[200px] max-sm:basis-full">
             <Search
               className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-muted"
               aria-hidden="true"
@@ -233,7 +212,7 @@ export function RunbookMemoryTab({
                       title={displayTitle}
                       trailing={
                         <>
-                          {statusBadge(entry)}
+                          <MemoryStatusPill status={entry.status} />
                           {entry.locked ? (
                             <Lock className="size-3 text-fg-muted" aria-label="Locked" />
                           ) : null}

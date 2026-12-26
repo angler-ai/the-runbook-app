@@ -155,7 +155,7 @@ export default function MonacoFunction(props: Props) {
     <div
       data-testid={diff ? 'function-diff' : 'function-editor'}
       ref={host}
-      className="h-[min(56vh,560px)] min-h-64 min-w-0 border border-border"
+      className="h-[min(56vh,560px)] min-h-64 min-w-0"
     />
   );
 }

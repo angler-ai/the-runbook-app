@@ -34,7 +34,7 @@ function obj(value: unknown): Raw {
 
 const DURATION_HINT = 'A duration such as 30m, 6h or 1d.';
 
-export function SettingsPanel({ stepBudget }: { stepBudget: number | null | undefined }) {
+export function SettingsPanel() {
   const api = useBuilder();
   const headingId = useId();
   const { metadata, spec } = api.model.raw;
@@ -265,12 +265,6 @@ export function SettingsPanel({ stepBudget }: { stepBudget: number | null | unde
               />
             </>
           ) : null}
-          <p className="text-sm" data-testid="settings-step-budget">
-            <span className="text-fg-muted">Step budget: </span>
-            {stepBudget != null
-              ? `at most ${stepBudget} step runs (provisional)`
-              : 'known once the runbook compiles'}
-          </p>
         </Section>
         <Section title="Anthropic runner">
           <StringListField

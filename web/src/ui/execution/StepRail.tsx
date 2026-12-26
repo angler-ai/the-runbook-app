@@ -115,11 +115,6 @@ export function StepRail({
       aria-label={ariaLabel}
       className={cn('flex flex-col gap-1 w-full', className)}
     >
-      <div className="flex items-center justify-between text-2xs uppercase tracking-wider font-semibold text-fg-muted px-2 pb-2 border-b border-border mb-1">
-        <span>Steps</span>
-        <span className="font-mono">{steps.length}</span>
-      </div>
-
       <div
         ref={listRef}
         data-slot="step-rail-list"
@@ -141,9 +136,9 @@ export function StepRail({
               onClick={() => activate(step.step_run_id)}
               onKeyDown={(e) => handleKeyDown(e, idx)}
               className={cn(
-                'group flex items-start gap-2.5 py-2 px-2.5 rounded-md text-left transition-colors select-none text-xs w-full focus-visible:outline-2 focus-visible:outline-accent',
+                'group flex min-h-11 items-start gap-2.5 py-2 px-2.5 rounded-md text-left transition-colors select-none text-xs w-full focus-visible:outline-2 focus-visible:outline-accent',
                 isSelected
-                  ? 'bg-surface-raised border border-border shadow-xs text-fg font-medium'
+                  ? 'bg-accent-subtle text-accent-strong font-medium'
                   : 'text-fg-muted hover:text-fg hover:bg-surface-raised/60',
               )}
             >
@@ -157,7 +152,7 @@ export function StepRail({
                 <div className="flex items-center justify-between gap-1.5">
                   <span
                     className={cn(
-                      'truncate',
+                      'line-clamp-2 wrap-anywhere',
                       isSelected ? 'text-fg font-semibold' : 'group-hover:text-fg',
                     )}
                   >
@@ -166,7 +161,7 @@ export function StepRail({
                   {step.verdict && (
                     <span
                       className={cn(
-                        'font-mono text-2xs uppercase shrink-0',
+                        'text-xs shrink-0',
                         step.verdict === 'pass' && 'text-verdict-pass-fg',
                         step.verdict === 'warn' && 'text-verdict-warn-fg',
                         step.verdict === 'fail' && 'text-verdict-fail-fg',
@@ -177,8 +172,8 @@ export function StepRail({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 text-2xs text-fg-muted mt-0.5 font-mono">
-                  <span>{step.status}</span>
+                <div className="flex items-center gap-2 text-xs text-fg-muted mt-0.5">
+                  <span className="capitalize">{step.status}</span>
                   {step.path && (
                     <>
                       <span>·</span>

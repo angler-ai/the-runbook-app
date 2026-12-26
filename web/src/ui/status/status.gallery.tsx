@@ -1,3 +1,4 @@
+import { StepBar } from './StepBar';
 import { defineGallery } from '../../gallery/registry';
 import { ActorBadge } from './ActorBadge';
 import { AmendedTag } from './AmendedTag';
@@ -25,6 +26,30 @@ const allStatuses: AnyStatus[] = [
 ];
 
 export default [
+  defineGallery({
+    id: 'status-step-bar',
+    group: 'Status',
+    title: 'StepBar',
+    examples: [
+      {
+        name: 'Individual and grouped steps',
+        render: () => (
+          <div className="grid gap-3">
+            <StepBar
+              steps={['failed', 'skipped', 'skipped']}
+              label="First step failed, two skipped"
+            />
+            <StepBar
+              steps={Array.from({ length: 40 }, (_, i) =>
+                i < 29 ? 'done' : i === 29 ? 'waiting' : 'pending',
+              )}
+              label="29 done, one waiting, ten pending"
+            />
+          </div>
+        ),
+      },
+    ],
+  }),
   defineGallery({
     id: 'status-pill',
     group: 'Status',

@@ -1,3 +1,4 @@
+import { RotateCw } from 'lucide-react';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -37,7 +38,12 @@ export function RerunDialog({ header }: { header: Schemas['ExecutionView'] }) {
         setSame(false);
         rerun.reset();
       }}
-      trigger={<Button variant="secondary">Rerun</Button>}
+      trigger={
+        <Button>
+          <RotateCw aria-hidden="true" />
+          Rerun
+        </Button>
+      }
       title={`Rerun ${header.runbook_slug ?? header.title}?`}
       description="The new run uses the original inputs and initial fields."
       pending={rerun.isPending}

@@ -142,7 +142,7 @@ describe('OrganizationAdminPage', () => {
     const { container } = renderPage();
 
     expect(
-      await screen.findByRole('heading', { name: /organization administration/i }),
+      await screen.findByRole('heading', { name: /^organization settings$/i }),
     ).toBeInTheDocument();
     expect(await screen.findByText('Admin Alice')).toBeInTheDocument();
     expect(screen.getByText('Dev David')).toBeInTheDocument();
@@ -281,6 +281,7 @@ describe('OrganizationAdminPage', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('tab', { name: /teams/i }));
 
+    expect(await screen.findByRole('table', { name: 'Teams' })).toBeVisible();
     expect(await screen.findByText('Infrastructure')).toBeInTheDocument();
     expect(screen.getByText('infra')).toBeInTheDocument();
 
@@ -395,7 +396,7 @@ describe('OrganizationAdminPage', () => {
     const { container } = renderPage();
 
     expect(
-      await screen.findByRole('heading', { name: /organization administration/i }),
+      await screen.findByRole('heading', { name: /^organization settings$/i }),
     ).toBeInTheDocument();
     expect(
       await screen.findByText(/Sign in with email or Google to manage organization settings/i),
@@ -425,7 +426,7 @@ describe('OrganizationAdminPage', () => {
     const { container } = renderPage();
 
     expect(
-      await screen.findByRole('heading', { name: /organization administration/i }),
+      await screen.findByRole('heading', { name: /^organization settings$/i }),
     ).toBeInTheDocument();
 
     const user = userEvent.setup();
@@ -559,6 +560,10 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     setupRunners(structuredClone(runnerStatus));
     const { container } = renderRouted();
     expect(await screen.findByRole('tab', { name: 'Runners' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 1, name: 'Organization settings' })).toBeVisible();
+    expect(screen.getByRole('table', { name: 'Members' })).toBeVisible();
+    await userEvent.click(screen.getByRole('tab', { name: 'Projects' }));
+    expect(await screen.findByRole('table', { name: 'Projects' })).toBeVisible();
     expect(screen.queryByRole('link', { name: 'Runner' })).toBeNull();
     await expectNoAxeViolations(container);
   });
@@ -573,8 +578,8 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     expect(
       within(native).getByRole('checkbox', { name: 'Available to all projects' }),
     ).toBeChecked();
-    expect(within(native).getByRole('checkbox', { name: 'Production' })).toBeChecked();
-    expect(within(native).getByRole('checkbox', { name: 'Staging' })).toBeChecked();
+    expect(within(native).queryByRole('checkbox', { name: 'Production' })).toBeNull();
+    expect(within(native).queryByRole('checkbox', { name: 'Staging' })).toBeNull();
     const claude = screen.getByRole('group', { name: 'Anthropic (Claude API)' });
     expect(
       within(claude).getByRole('checkbox', { name: 'Available to all projects' }),
@@ -587,12 +592,22 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
   it('toggling_a_project_off_saves_explicit_list', async () => {
     tokenStore.set('trb_pat_owner');
     const saved: unknown[] = [];
-    setupRunners(structuredClone(runnerStatus), saved);
+    const status = structuredClone(runnerStatus);
+    // Staging was created after the last runner status refresh.
+    status.groups[0]!.projects = ['prj_1'];
+    setupRunners(status, saved);
     renderRouted();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('tab', { name: /runners/i }));
     const native = await screen.findByRole('group', { name: 'Runbook Runner' });
-    await user.click(within(native).getByRole('checkbox', { name: 'Staging' }));
+    await user.click(within(native).getByRole('checkbox', { name: 'Available to all projects' }));
+    const staging = await within(native).findByRole('checkbox', { name: 'Staging' });
+    expect(staging).toBeChecked();
+    expect(within(native).getByRole('checkbox', { name: 'Production' })).toBeChecked();
+    expect(saved.splice(0)).toEqual([
+      { group: 'rg_native', body: { project_ids: ['prj_1', 'prj_2'] } },
+    ]);
+    await user.click(staging);
     // Turning a project off says what it affects before it saves.
     const dialog = await screen.findByRole('alertdialog', {
       name: 'Turn off Runbook Runner for Staging?',

@@ -1,18 +1,10 @@
+import { StatusPill } from '../status/StatusPill';
 import { useState } from 'react';
 import type { components } from '../../api/schema';
 import { cn } from '../primitives/cn';
 import { MonoRef } from '../status/MonoRef';
 import { formatRelativeTime } from '../../lib/format';
-import {
-  Webhook,
-  Globe,
-  Filter,
-  KeyRound,
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
-  Clock,
-} from 'lucide-react';
+import { Webhook, Globe, Filter, KeyRound, AlertTriangle, Clock } from 'lucide-react';
 
 export type WebhookView = components['schemas']['WebhookView'];
 
@@ -118,7 +110,7 @@ export function SubscriptionDetails({
         <span className="text-2xs font-semibold uppercase tracking-wider text-fg-muted">
           Endpoint URL
         </span>
-        <div className="flex items-center gap-2 p-2.5 rounded-lg bg-surface-raised border border-border">
+        <div className="flex items-center gap-2 p-2.5 rounded-lg bg-surface border border-border">
           <Globe className="size-4 text-fg-muted shrink-0" aria-hidden="true" />
           {/* Plain text span: NEVER an <a> tag */}
           <span
@@ -140,7 +132,7 @@ export function SubscriptionDetails({
           {subscription.events.length === 0 ? (
             <span
               data-slot="subscription-event-filter"
-              className="px-2 py-0.5 rounded bg-surface-raised border border-border text-2xs text-fg-muted"
+              className="px-2 py-0.5 rounded bg-surface border border-border text-2xs text-fg-muted"
             >
               All events (*)
             </span>
@@ -149,7 +141,7 @@ export function SubscriptionDetails({
               <span
                 key={event}
                 data-slot="subscription-event-filter"
-                className="px-2 py-0.5 rounded bg-surface-raised border border-border text-2xs font-mono text-fg font-medium"
+                className="px-2 py-0.5 rounded bg-surface border border-border text-2xs font-mono text-fg font-medium"
               >
                 {event}
               </span>
@@ -165,7 +157,7 @@ export function SubscriptionDetails({
           <span>Signing secret</span>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-surface-raised border border-border text-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-surface border border-border text-2xs">
           <div className="flex items-center gap-2 text-fg">
             <span className="font-medium">Secret rotated:</span>
             <span className="text-fg-muted">
@@ -198,32 +190,11 @@ export function WebhookHealth({ subscription }: { subscription: WebhookView }) {
   const isFailing = Boolean(subscription.enabled && subscription.failing_since_ms);
   const isDisabled = !subscription.enabled;
   return (
-    <>
-      {isDisabled ? (
-        <span
-          data-slot="subscription-health"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-2xs font-semibold bg-verdict-fail-bg text-verdict-fail-fg border border-verdict-fail-border"
-        >
-          <XCircle className="size-3.5" aria-hidden="true" />
-          <span>Disabled</span>
-        </span>
-      ) : isFailing ? (
-        <span
-          data-slot="subscription-health"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-2xs font-semibold bg-verdict-warn-bg text-verdict-warn-fg border border-verdict-warn-border"
-        >
-          <AlertTriangle className="size-3.5" aria-hidden="true" />
-          <span>Failing</span>
-        </span>
-      ) : (
-        <span
-          data-slot="subscription-health"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-2xs font-semibold bg-verdict-pass-bg text-verdict-pass-fg border border-verdict-pass-border"
-        >
-          <CheckCircle2 className="size-3.5" aria-hidden="true" />
-          <span>Active</span>
-        </span>
-      )}
-    </>
+    <span data-slot="subscription-health">
+      <StatusPill
+        status={isDisabled ? 'paused' : isFailing ? 'failed' : 'succeeded'}
+        label={isDisabled ? 'Disabled' : isFailing ? 'Failing' : 'Active'}
+      />
+    </span>
   );
 }

@@ -1,6 +1,3 @@
-// UI-1: the sidebar's project switcher (Shelf's bordered workspace label) and
-// account menu at its foot (appearance and sign-out, as in Shelf's settings
-// popover).
 import { PictureAvatar } from '../../ui/status/PictureAvatar';
 import { Link } from '@tanstack/react-router';
 import {
@@ -55,29 +52,25 @@ export function ProjectSwitcher({
   projects,
   onSelect,
   onNewProject,
+  compact = false,
 }: {
   orgTitle: string;
   current: ProjectView | undefined;
   projects: ProjectView[];
   onSelect(slug: string): void;
   onNewProject?(): void;
+  compact?: boolean;
 }) {
   const label = current?.title ?? 'No project';
-  const box = (
-    <>
-      {current ? (
-        <PictureAvatar decorativeInitials of={{ project: current.id }} label={label} />
-      ) : (
-        <Avatar text={label} />
-      )}
-      <span className="min-w-0 flex-1 text-left">
-        <span className="block truncate text-xs font-medium text-fg">{label}</span>{' '}
-        <span className="block truncate text-2xs text-fg-muted">{orgTitle || 'Organization'}</span>
-      </span>
-    </>
+  const box = compact ? (
+    <ChevronsUpDown className="size-4 text-fg-muted" aria-hidden="true" />
+  ) : (
+    <span className="min-w-0 flex-1 truncate text-left text-base font-semibold">{label}</span>
   );
-  const boxClasses =
-    'flex w-full items-center gap-2.5 rounded-md border border-border bg-surface px-2 py-2';
+  const boxClasses = cn(
+    'flex min-w-0 items-center rounded-md',
+    compact ? 'size-9 shrink-0 justify-center' : 'h-11 flex-1 gap-2 px-1.5 sm:h-9',
+  );
   if (projects.length <= 1 && !onNewProject) {
     return (
       <div className={boxClasses} data-slot="project-switcher">
@@ -90,17 +83,20 @@ export function ProjectSwitcher({
       <DropdownMenuTrigger
         aria-label={`Project: ${label} ${orgTitle || 'Organization'}. Switch project`}
         data-slot="project-switcher"
-        className={cn(boxClasses, 'transition-colors duration-[120ms] hover:border-border-strong')}
+        title={compact ? 'Switch project: ' + label : label}
+        className={cn(boxClasses, 'transition-colors duration-[120ms] hover:bg-sidebar-hover')}
       >
         {box}
-        <ChevronsUpDown className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+        {!compact && (
+          <ChevronsUpDown className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
         className="w-(--radix-dropdown-menu-trigger-width) min-w-56"
       >
-        <DropdownMenuLabel className="font-mono text-[10px] tracking-[0.12em] uppercase">
-          Projects
+        <DropdownMenuLabel className="truncate text-xs text-fg-muted">
+          {orgTitle || 'Organization'} projects
         </DropdownMenuLabel>
         {projects.map((project) => (
           <DropdownMenuItem key={project.id} onSelect={() => onSelect(project.slug)}>
@@ -149,8 +145,8 @@ export function ThemeToggle({ className }: { className?: string }) {
           className={cn(
             'flex flex-1 flex-col items-center gap-1.5 rounded-md border px-2 py-2.5 text-2xs transition-colors duration-[120ms]',
             preference === value
-              ? 'border-accent-line bg-accent-subtle text-accent'
-              : 'border-border text-fg-muted hover:bg-hover hover:text-fg',
+              ? 'border-accent bg-accent-subtle text-accent-strong'
+              : 'border-border-input text-fg-muted hover:bg-hover hover:text-fg',
           )}
         >
           <Icon className="size-4" aria-hidden="true" />
@@ -186,42 +182,35 @@ export function UserMenu({
         className={
           compact
             ? 'flex size-9 items-center justify-center rounded-md transition-colors duration-[120ms] hover:bg-sidebar-hover'
-            : 'flex w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-colors duration-[120ms] hover:bg-sidebar-hover'
+            : 'flex h-11 w-full items-center gap-2.5 rounded-md px-1.5 text-left transition-colors duration-[120ms] hover:bg-sidebar-hover'
         }
       >
         {userId ? (
-          <PictureAvatar decorativeInitials of={{ user: userId }} label={name} />
+          <PictureAvatar decorativeInitials of={{ user: userId }} label={name} className="size-6" />
         ) : (
           <Avatar text={name} className="rounded-full" />
         )}
-        {compact ? null : (
-          <>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium text-fg">{name}</span>{' '}
-              {role ? (
-                <span className="block truncate text-2xs text-fg-muted capitalize">{role}</span>
-              ) : null}
-            </span>
-            <ChevronsUpDown className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-          </>
-        )}
+        {!compact && <span className="min-w-0 flex-1 truncate text-base text-fg">{name}</span>}
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-64" aria-label="Account">
-        <p className="font-mono text-[10px] font-medium tracking-[0.12em] text-fg-muted uppercase">
-          Appearance
-        </p>
+        {role && (
+          <p className="mb-3 truncate text-sm text-fg">
+            {name} · {role}
+          </p>
+        )}
+        <p className="text-xs font-medium text-fg-muted">Appearance</p>
         <ThemeToggle className="mt-2.5 mb-3" />
         <div className="-mx-4 border-t border-border" />
         <Link
           to="/settings"
-          className="mt-2.5 flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm text-fg hover:bg-hover"
+          className="mt-2.5 flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm sm:min-h-0 text-fg hover:bg-hover"
         >
           <UserRound className="size-4 text-fg-muted" aria-hidden="true" />
           Profile
         </Link>
         <Link
           to="/settings/organization"
-          className="mt-1 flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm text-fg hover:bg-hover"
+          className="mt-1 flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm sm:min-h-0 text-fg hover:bg-hover"
         >
           <Settings className="size-4 text-fg-muted" aria-hidden="true" />
           Organization settings
@@ -230,7 +219,7 @@ export function UserMenu({
           type="button"
           disabled={signingOut}
           onClick={onSignOut}
-          className="mt-1 flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm text-fg hover:bg-hover disabled:opacity-50"
+          className="mt-1 flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-2 text-sm sm:min-h-0 text-fg hover:bg-hover disabled:opacity-50"
         >
           <LogOut className="size-4 text-fg-muted" aria-hidden="true" />
           Sign out

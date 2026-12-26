@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { useDirectoryNames } from '../context/names';
 import {
   GitFunctionDependencies,
@@ -119,41 +120,43 @@ function Review({ project, batch }: { project: string; batch: string }) {
         ) : null}
         {data && summary ? (
           <>
-            <dl className="grid gap-3 rounded-lg border border-border bg-surface p-5 break-words sm:grid-cols-2">
-              <div>
-                <dt className="font-medium">State</dt>
-                <dd className="capitalize">{summary.state}</dd>
-              </div>
-              <div>
-                <dt className="font-medium">Items</dt>
-                <dd>{summary.item_count}</dd>
-              </div>
-              <div>
-                <dt className="font-medium">Branch</dt>
-                <dd>{summary.position.branch ?? 'Unknown'}</dd>
-              </div>
-              <div>
-                <dt className="font-medium">Commit</dt>
-                <dd className="font-mono">{summary.position.commit_sha ?? 'Unknown'}</dd>
-              </div>
-              <div>
-                <dt className="font-medium">Submitted by</dt>
-                <dd>
-                  {summary.submitted_by.kind} ·{' '}
-                  <span title={summary.submitted_by.id}>{nameOf(summary.submitted_by.id)}</span>
-                </dd>
-              </div>
-              <div>
-                <dt className="font-medium">Received</dt>
-                <dd>{new Date(summary.position.accepted_at_ms).toLocaleString()}</dd>
-              </div>
-              {summary.disposition_reason ? (
-                <div className="sm:col-span-2">
-                  <dt className="font-medium">Reason</dt>
-                  <dd>{summary.disposition_reason}</dd>
+            <FramedCard title="Git push">
+              <dl className="grid gap-3 p-4 wrap-anywhere sm:grid-cols-2">
+                <div>
+                  <dt className="font-medium">State</dt>
+                  <dd className="capitalize">{summary.state}</dd>
                 </div>
-              ) : null}
-            </dl>
+                <div>
+                  <dt className="font-medium">Items</dt>
+                  <dd>{summary.item_count}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium">Branch</dt>
+                  <dd>{summary.position.branch ?? 'Unknown'}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium">Commit</dt>
+                  <dd className="font-mono">{summary.position.commit_sha ?? 'Unknown'}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium">Submitted by</dt>
+                  <dd>
+                    {summary.submitted_by.kind} ·{' '}
+                    <span title={summary.submitted_by.id}>{nameOf(summary.submitted_by.id)}</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">Received</dt>
+                  <dd>{new Date(summary.position.accepted_at_ms).toLocaleString()}</dd>
+                </div>
+                {summary.disposition_reason ? (
+                  <div className="sm:col-span-2">
+                    <dt className="font-medium">Reason</dt>
+                    <dd>{summary.disposition_reason}</dd>
+                  </div>
+                ) : null}
+              </dl>
+            </FramedCard>
             {decide.isError ? (
               <p role="alert" className="text-verdict-fail-fg">
                 {conflict
@@ -198,10 +201,7 @@ function Review({ project, batch }: { project: string; batch: string }) {
                 </p>
               </section>
             )}
-            <section aria-labelledby="git-review-items" className="grid gap-2">
-              <h2 id="git-review-items" className="font-semibold">
-                Changes in this push
-              </h2>
+            <FramedCard title="Changes in this push" bodyClassName="grid gap-3 p-4">
               {data.view.bodies_expired ? <p>The review diff has expired.</p> : null}
               {data.view.items.map((item) => (
                 <ReviewItem
@@ -212,18 +212,12 @@ function Review({ project, batch }: { project: string; batch: string }) {
                   expired={data.view.bodies_expired}
                 />
               ))}
-            </section>
+            </FramedCard>
             {functionsAvailable && data.view.dependencies && !data.view.bodies_expired && (
               <GitFunctionDependencies project={project} dependencies={data.view.dependencies} />
             )}
             {mayDecide ? (
-              <section
-                aria-labelledby="git-decision"
-                className="grid gap-3 rounded-lg border border-border bg-surface p-5"
-              >
-                <h2 id="git-decision" className="font-semibold">
-                  Decide this batch
-                </h2>
+              <FramedCard title="Decide this batch" bodyClassName="grid gap-3 p-4">
                 <p>
                   Approval publishes all changes in the batch. Rejection keeps the current published
                   versions.
@@ -253,7 +247,7 @@ function Review({ project, batch }: { project: string; batch: string }) {
                     Reject batch
                   </Button>
                 </div>
-              </section>
+              </FramedCard>
             ) : null}
           </>
         ) : null}
@@ -312,7 +306,7 @@ function ReviewItem({
             </p>
           ) : null}
           {diff.data ? (
-            <pre className="max-h-96 overflow-auto rounded-md bg-surface-raised p-3 text-xs">
+            <pre className="max-h-96 overflow-auto rounded-md bg-surface p-3 text-xs">
               <code>{diff.data.unified_diff || 'No source changes.'}</code>
             </pre>
           ) : null}

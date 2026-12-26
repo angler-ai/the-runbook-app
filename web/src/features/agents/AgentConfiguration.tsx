@@ -1,7 +1,7 @@
 import { useFormDraft, type useUnsavedForms } from '../runner/useUnsavedForms';
 import { environmentCredentialId } from '../../../../runner/packages/shared/src/credential-source';
 import { useRunnerRoot } from '../runner/roots';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Button } from '../../ui/primitives/button';
 import { Input, fieldClasses } from '../../ui/primitives/input';
 import {
@@ -168,6 +168,7 @@ function GuidedToolResult({
 }
 
 export function AgentConfiguration({
+  anchor,
   checks,
   agent,
   guided,
@@ -183,8 +184,8 @@ export function AgentConfiguration({
   status,
   providerTypes,
   save,
-  operate,
 }: {
+  anchor?: string;
   agent: Agent;
   guided?: Connection;
   projectSlug?: string;
@@ -200,13 +201,18 @@ export function AgentConfiguration({
   status?: RunnerStatus;
   checks?: ReturnType<typeof useUnsavedForms>;
   save: (body: Row) => Promise<void>;
-  operate: (action: 'pause' | 'archive') => Promise<void>;
 }) {
+  useEffect(() => {
+    if (anchor?.startsWith('agent-')) {
+      const target = document.getElementById(anchor);
+      target?.scrollIntoView?.();
+      if (anchor === 'agent-status') target?.focus();
+    }
+  }, [anchor, admin, guided?.id]);
   const draft = useFormDraft(checks);
   const config = agent.config;
   const [pending, setPending] = useState(false);
   const { href, roots } = useRunnerRoot();
-  const [confirmArchive, setConfirmArchive] = useState(false);
   const [review, setReview] = useState<{ body: Row; tools: string[]; changes: CapChange[] }>();
   const [completed, setCompleted] = useState<{ tools: string[]; startedAt: number }>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
@@ -490,6 +496,7 @@ export function AgentConfiguration({
     <>
       {status && projectId && (
         <FormSection
+          nested
           id="agent-tools"
           title="Connections and tools"
           description="Enable a connection to choose the specific tools this agent can call."
@@ -505,6 +512,7 @@ export function AgentConfiguration({
       )}
       {requiredBindings.length > 0 && (
         <FormSection
+          nested
           title="Required credentials"
           description="Grant the credentials required by this environment and these connection tools."
         >
@@ -533,6 +541,7 @@ export function AgentConfiguration({
       )}
       {secretBindings.length > 0 && (
         <FormSection
+          nested
           id="agent-secret-values"
           title="Secret values in the sandbox"
           description="By default the sandbox gets a placeholder, and the gateway swaps in the real value only on requests to the secret's declared hosts. Enable real-value delivery for hostless secrets, secret files, and tools that need to read the secret directly."
@@ -642,38 +651,91 @@ export function AgentConfiguration({
           )}
         </FormSection>
       )}
-      {admin && (
-        <nav aria-label="Agent configuration sections" className="flex flex-wrap gap-3 text-sm">
-          <a className={textLink} href="#agent-details">
-            Details
-          </a>
-          <a className={textLink} href="#agent-model">
-            Model and sandbox
-          </a>
-          <a className={textLink} href="#agent-budgets">
-            Budgets
-          </a>
-          {status && projectId && (
-            <a className={textLink} href="#agent-tools">
-              Tools and credentials
-            </a>
-          )}
-          <a className={textLink} href="#agent-egress">
-            Egress
-          </a>
-        </nav>
-      )}
       <fieldset {...draft.fields} className="grid min-w-0 gap-4" disabled={pending || !canEdit}>
         <input type="hidden" name="selected-tools" value={JSON.stringify(selectedTools)} />
-        {admin && guided && toolSections}
-        <FormSection id="agent-details" title="Agent details">
+        {admin && (
+          <FormSection id="agent-model" title="Model">
+            {isAnthropicGroup && (
+              <div className="grid gap-1 text-sm">
+                <p className="font-medium">Anthropic runner limits</p>
+                <ul className="grid list-disc gap-1 pl-5 text-fg-muted">
+                  <li>
+                    Step network options must stay within the environment allowed hosts in Anthropic
+                    cloud.
+                  </li>
+                  <li>Per-step effort is set on the model profile, not on the step.</li>
+                </ul>
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Default model profile">
+                <select
+                  className={selectClasses}
+                  name="default-profile"
+                  value={effectiveProfile}
+                  onChange={(event) => setProfile(event.target.value)}
+                >
+                  <option value="">No default profile</option>
+                  {profileOptions.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Runner group">
+                <select
+                  className={selectClasses}
+                  name="group_id"
+                  value={groupId}
+                  onChange={(event) => setGroupId(event.target.value)}
+                >
+                  {groups.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {roots.find((root) => root.key === item.id)?.title ??
+                        runnerDisplayName(item.kind, providerTypeList)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            {effectiveProfile && profileOptions.some((item) => item.id !== effectiveProfile) && (
+              <fieldset className="grid gap-2">
+                <legend className="mb-2 text-sm font-medium">
+                  Additional allowed model profiles
+                </legend>
+                {profileOptions
+                  .filter((item) => item.id !== effectiveProfile)
+                  .map((item) => (
+                    <label className="flex gap-2 text-sm" key={item.id}>
+                      <input
+                        name="extra-profile"
+                        type="checkbox"
+                        className="accent-accent"
+                        value={item.id}
+                        defaultChecked={config?.profiles?.includes(item.id)}
+                      />{' '}
+                      {item.name}
+                    </label>
+                  ))}
+              </fieldset>
+            )}
+          </FormSection>
+        )}{' '}
+        <FormSection id="agent-details" title="Instructions">
           {admin && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Agent name">
                 <Input name="name" defaultValue={agent.name} />
               </Field>
               <Field label="Status">
-                <select className={selectClasses} name="status" defaultValue={agent.status}>
+                <select
+                  className={selectClasses}
+                  key={agent.status}
+                  id="agent-status"
+                  name="status"
+                  defaultValue={agent.status}
+                >
                   {['draft', 'active', 'paused', 'archived'].map((state) => (
                     <option key={state} value={state}>
                       {state[0]!.toUpperCase() + state.slice(1)}
@@ -699,50 +761,9 @@ export function AgentConfiguration({
         </FormSection>
         {admin && (
           <>
-            <FormSection id="agent-model" title="Model and sandbox">
-              {isAnthropicGroup && (
-                <div className="grid gap-1 text-sm">
-                  <p className="font-medium">Anthropic runner limits</p>
-                  <ul className="grid list-disc gap-1 pl-5 text-fg-muted">
-                    <li>
-                      Step network options must stay within the environment allowed hosts in
-                      Anthropic cloud.
-                    </li>
-                    <li>Per-step effort is set on the model profile, not on the step.</li>
-                  </ul>
-                </div>
-              )}
+            <FormSection title="Environment">
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Default model profile">
-                  <select
-                    className={selectClasses}
-                    name="default-profile"
-                    value={effectiveProfile}
-                    onChange={(event) => setProfile(event.target.value)}
-                  >
-                    <option value="">No default profile</option>
-                    {profileOptions.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Runner group">
-                  <select
-                    className={selectClasses}
-                    name="group_id"
-                    value={groupId}
-                    onChange={(event) => setGroupId(event.target.value)}
-                  >
-                    {groups.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {roots.find((root) => root.key === item.id)?.title ??
-                          runnerDisplayName(item.kind, providerTypeList)}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                {' '}
                 <Field label="Environment">
                   <select
                     className={selectClasses}
@@ -778,31 +799,10 @@ export function AgentConfiguration({
                   </select>
                 </Field>
               </div>
-              {effectiveProfile && profileOptions.some((item) => item.id !== effectiveProfile) && (
-                <fieldset className="grid gap-2">
-                  <legend className="mb-2 text-sm font-medium">
-                    Additional allowed model profiles
-                  </legend>
-                  {profileOptions
-                    .filter((item) => item.id !== effectiveProfile)
-                    .map((item) => (
-                      <label className="flex gap-2 text-sm" key={item.id}>
-                        <input
-                          name="extra-profile"
-                          type="checkbox"
-                          className="accent-accent"
-                          value={item.id}
-                          defaultChecked={config?.profiles?.includes(item.id)}
-                        />{' '}
-                        {item.name}
-                      </label>
-                    ))}
-                </fieldset>
-              )}
-            </FormSection>
+            </FormSection>{' '}
             <FormSection
               id="agent-budgets"
-              title="Agent budgets"
+              title="Limits"
               description="Environment and organization caps also apply."
             >
               <BudgetFields initial={previousCaps} keys={caps} />
@@ -838,64 +838,36 @@ export function AgentConfiguration({
                 </Field>
               </div>
             </FormSection>
-            {!guided && toolSections}
-            <FormSection id="agent-egress" title="Egress allow-list">
-              <label className="flex gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  aria-describedby="agent-egress-hint"
-                  name="explicit-egress"
-                  checked={setHosts}
-                  onChange={(event) => setSetHosts(event.target.checked)}
-                  className="accent-accent"
-                />{' '}
-                Set an explicit host allow-list
-              </label>
-              <p id="agent-egress-hint" className="text-xs text-fg-muted">
-                Sandbox HTTPS requires an allowed host and exactly one released proxy credential
-                bound to it.
-              </p>
-              {setHosts && <EgressFields initial={inheritedEgress} />}
+            <FormSection title="Access">
+              {toolSections}
+              <section className="grid gap-3" id="agent-egress">
+                <h3 className="font-medium">Egress allow-list</h3>
+                <label className="flex gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    aria-describedby="agent-egress-hint"
+                    name="explicit-egress"
+                    checked={setHosts}
+                    onChange={(event) => setSetHosts(event.target.checked)}
+                    className="accent-accent"
+                  />{' '}
+                  Set an explicit host allow-list
+                </label>
+                <p id="agent-egress-hint" className="text-xs text-fg-muted">
+                  Sandbox HTTPS requires an allowed host and exactly one released proxy credential
+                  bound to it.
+                </p>
+                {setHosts && <EgressFields initial={inheritedEgress} />}
+              </section>
             </FormSection>
           </>
         )}
       </fieldset>
       {canEdit && (
-        <div className="sticky bottom-0 z-10 flex flex-wrap gap-2 border-t border-border bg-bg py-2">
+        <div className="sticky bottom-0 z-10 flex flex-wrap justify-end gap-2 border-t border-border bg-bg py-2">
           <Button type="submit" disabled={pending}>
             Save configuration
           </Button>
-        </div>
-      )}
-      {canEdit && admin && (
-        <div className="flex flex-wrap gap-2">
-          {admin && agent.status === 'active' && (
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void perform(() => operate('pause'), 'Agent paused.')}
-            >
-              Pause agent
-            </Button>
-          )}
-          {admin && agent.status !== 'archived' && (
-            <Button
-              type="button"
-              variant={confirmArchive ? 'destructive' : 'secondary'}
-              onClick={() =>
-                confirmArchive
-                  ? void perform(() => operate('archive'), 'Agent archived.')
-                  : setConfirmArchive(true)
-              }
-            >
-              {confirmArchive ? 'Confirm archive' : 'Archive agent'}
-            </Button>
-          )}
-          {confirmArchive && (
-            <Button type="button" variant="secondary" onClick={() => setConfirmArchive(false)}>
-              Cancel
-            </Button>
-          )}
         </div>
       )}
       <Problem>{feedback?.error && feedback.text}</Problem>

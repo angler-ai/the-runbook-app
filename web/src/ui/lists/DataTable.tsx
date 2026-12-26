@@ -1,3 +1,4 @@
+import { nativeSelectClasses } from '../primitives/input';
 import {
   Children,
   isValidElement,
@@ -62,9 +63,12 @@ export interface TableRow {
 export interface DataTableProps {
   label: string;
   columns: string[];
+  columnWidths?: string[];
   rows: TableRow[];
   filters?: ReactNode;
   emptyState?: ReactNode;
+  /** Custom loading or error state below the still-interactive filters. */
+  statusContent?: ReactNode;
   loading?: boolean;
   error?: string;
   onRetry?: () => void;
@@ -78,6 +82,12 @@ export interface DataTableProps {
   searchLabel?: string;
   searchable?: boolean;
   unsortable?: string[];
+  /** Split panes and wide reports respond to the width available inside the card. */
+  stackAt?: 'compact' | 'wide';
+  framed?: boolean;
+  numericColumns?: string[];
+  /** Omit only when the list already has a sort selector. */
+  mobileSort?: boolean;
   filterColumns?: string[];
 }
 
@@ -89,15 +99,33 @@ function cellText(node: ReactNode): string {
   return '';
 }
 
+// Keep the alternative sort control at exactly the breakpoint where the header disappears.
+const layouts = {
+  default: { table: 'max-md:stacked-table', sort: 'max-md:flex' },
+  compact: { table: '@max-[36rem]:stacked-table', sort: '@max-[36rem]:flex' },
+  wide: { table: '@max-[64rem]:stacked-table', sort: '@max-[64rem]:flex' },
+};
+
+export function stackedCell(column: string, index: number) {
+  const title = index === 0;
+  const action = ['Actions', 'Review', 'Transcript'].includes(column);
+  const wide =
+    title ||
+    ['Actions', 'Review', 'Destination', 'Reason', 'Evidence', 'Entry', 'Runbook'].includes(column);
+  return { 'data-label': title || action ? undefined : column, 'data-wide': wide ? '' : undefined };
+}
+
 const perPage = 25;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export function DataTable({
   label,
   columns,
+  columnWidths,
   rows,
   filters,
   emptyState,
+  statusContent,
   loading,
   error,
   onRetry,
@@ -106,8 +134,13 @@ export function DataTable({
   searchLabel,
   searchable = true,
   unsortable = [],
+  framed = false,
+  stackAt,
+  numericColumns = [],
+  mobileSort = true,
   filterColumns = [],
 }: DataTableProps) {
+  const layout = layouts[stackAt ?? 'default'];
   const [search, setSearch] = useTablePreference<string>(`${label}.search`, '');
   const [sort, setSort] = useTablePreference<string>(`${label}.sort`, '');
   const [filtersSaved, saveFilters] = useTablePreference<string>(`${label}.facets`, '');
@@ -151,7 +184,7 @@ export function DataTable({
   return (
     <div className={cn('grid min-w-0 gap-3', className)}>
       {(searchable || filters || facets.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={cn('flex flex-wrap items-center gap-2', framed && 'px-4 pt-4')}>
           {searchable && (
             <Input
               type="search"
@@ -166,10 +199,10 @@ export function DataTable({
             />
           )}
           {facets.map(({ name, selected, options }) => (
-            <label key={name} className="flex items-center gap-2 text-sm">
+            <label key={name} className="flex min-w-0 max-w-full items-center gap-2 text-sm">
               {name}
               <select
-                className="min-h-9 rounded-md border border-border bg-surface px-2 text-sm"
+                className={cn(nativeSelectClasses, 'w-auto')}
                 aria-label={`Filter ${label.toLowerCase()} by ${name.toLowerCase()}`}
                 value={selected}
                 onChange={(event) => {
@@ -189,7 +222,9 @@ export function DataTable({
           {filters}
         </div>
       )}
-      {loading ? (
+      {statusContent ? (
+        statusContent
+      ) : loading ? (
         <p role="status">Loading {label.toLowerCase()}…</p>
       ) : error ? (
         <ErrorState message={error} onRetry={onRetry} />
@@ -224,34 +259,94 @@ export function DataTable({
           tabIndex={0}
           role="region"
           aria-label={`${label} table`}
-          className="min-w-0 overflow-x-auto rounded-lg border border-border bg-surface"
+          className={cn(
+            'min-w-0 overflow-x-auto rounded-lg bg-surface',
+            stackAt && '@container',
+            !framed && 'border border-edge shadow-card',
+          )}
         >
-          <table aria-label={label} className="w-full text-left text-sm">
-            <thead className="bg-surface-raised">
-              <tr>
+          {mobileSort && columns.some((column) => !unsortable.includes(column)) && (
+            <label
+              className={cn(
+                'hidden items-center gap-2 px-4 py-2 text-xs text-fg-muted',
+                layout.sort,
+              )}
+            >
+              Sort
+              <select
+                aria-label={`Sort ${label.toLowerCase()} by column`}
+                value={sort}
+                className={cn(nativeSelectClasses, 'min-w-0 flex-1')}
+                onChange={(event) => {
+                  setSort(event.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="">Default order</option>
+                {columns
+                  .filter((column) => !unsortable.includes(column))
+                  .flatMap((column) => [
+                    <option key={column} value={column}>
+                      {column} ↑
+                    </option>,
+                    <option key={'-' + column} value={'-' + column}>
+                      {column} ↓
+                    </option>,
+                  ])}
+              </select>
+            </label>
+          )}
+          <table
+            role="table"
+            aria-label={label}
+            className={cn(
+              'w-full text-left text-base leading-5 tabular-nums',
+              columnWidths && 'md:table-fixed',
+              layout.table,
+            )}
+          >
+            {columnWidths && (
+              <colgroup className="max-md:hidden">
+                {columnWidths.map((width, index) => (
+                  <col key={columns[index]} style={{ width }} />
+                ))}
+              </colgroup>
+            )}
+            <thead role="rowgroup" className="text-xs leading-4 text-fg-muted">
+              <tr role="row">
                 {columns.map((column, index) => {
                   const selected = index === sortColumn;
                   const Arrow = selected ? (descending ? ArrowDown : ArrowUp) : ArrowUpDown;
                   return (
                     <th
+                      role="columnheader"
                       key={column}
                       scope="col"
+                      aria-label={column}
                       aria-sort={selected ? (descending ? 'descending' : 'ascending') : undefined}
-                      className="whitespace-nowrap px-3 py-2 font-medium"
+                      className={cn(
+                        'whitespace-nowrap px-2 py-[9px] font-medium sm:px-4',
+                        columnWidths && 'whitespace-normal',
+                        stackAt && 'whitespace-normal sm:px-2 first:pl-4 last:pr-4',
+                        (column === 'Actions' || numericColumns.includes(column)) && 'text-right',
+                      )}
                     >
                       {unsortable.includes(column) ? (
                         column
                       ) : (
                         <button
                           type="button"
-                          className="inline-flex items-center gap-1.5 rounded-sm hover:text-accent"
+                          className={cn(
+                            'inline-flex min-h-11 items-center gap-1.5 rounded-sm hover:text-accent sm:min-h-0',
+                            stackAt && 'gap-1 text-inherit',
+                          )}
                           onClick={() => {
                             setSort(selected && !descending ? `-${column}` : column);
                             setPage(0);
                           }}
                         >
                           {column}
-                          <Arrow aria-hidden className="size-3 text-fg-muted" />
+                          <Arrow aria-hidden className="size-3 shrink-0 text-fg-muted" />
                         </button>
                       )}
                     </th>
@@ -259,14 +354,26 @@ export function DataTable({
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody role="rowgroup" className="divide-y divide-border">
               {visible.map(({ id, cells }) => (
                 <tr
+                  role="row"
                   key={id}
                   className="border-t border-border hover:bg-hover focus-within:bg-hover"
                 >
                   {cells.map((cell, index) => (
-                    <td key={columns[index]} className="px-3 py-2.5 align-top">
+                    <td
+                      role="cell"
+                      key={columns[index]}
+                      {...stackedCell(columns[index]!, index)}
+                      className={cn(
+                        'px-2 py-[11px] align-middle sm:px-4',
+                        (columnWidths || stackAt) && 'wrap-anywhere',
+                        stackAt && 'sm:px-2 first:pl-4 last:pr-4',
+                        columns[index] === 'Actions' && 'text-right md:[&>div]:justify-end',
+                        numericColumns.includes(columns[index]!) && 'text-right',
+                      )}
+                    >
                       {cell}
                     </td>
                   ))}
@@ -277,7 +384,7 @@ export function DataTable({
         </div>
       )}
       {cursor?.hasMore && (
-        <div className="flex flex-wrap items-center gap-3">
+        <div className={cn('flex flex-wrap items-center gap-3', framed && 'px-4 pb-4')}>
           <Button variant="secondary" disabled={cursor.loading} onClick={cursor.loadMore}>
             {cursor.loading ? 'Loading…' : (cursor.label ?? 'Load more')}
           </Button>
@@ -289,7 +396,7 @@ export function DataTable({
         </div>
       )}
       {!cursor && pages > 1 && (
-        <div className="flex flex-wrap items-center gap-3">
+        <div className={cn('flex flex-wrap items-center gap-3', framed && 'px-4 pb-4')}>
           <Button
             variant="secondary"
             disabled={currentPage === 0}

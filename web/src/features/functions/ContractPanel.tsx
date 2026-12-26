@@ -251,10 +251,7 @@ export function ContractPanel({
 }) {
   const [editing, setEditing] = useState(false);
   return (
-    <section
-      aria-label="Function contract"
-      className="grid gap-3 border-t border-border pt-3 text-sm"
-    >
+    <section aria-label="Function contract" className="grid gap-3 text-sm">
       <h2 className="font-semibold">Contract</h2>
       {!contract ? (
         <p role="alert">Fix the contract in the source. Include inputs, outputs and connections.</p>

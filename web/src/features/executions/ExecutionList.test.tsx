@@ -86,6 +86,21 @@ describe('execution list filters and paging', () => {
     );
     render(<App router={router} />);
     expect(await screen.findByText('First run')).toBeInTheDocument();
+    expect(screen.getAllByRole('columnheader').map((el) => el.textContent)).toEqual([
+      'Run',
+      'Runbook',
+      'Status',
+      'Started by',
+      'Started',
+      'Duration',
+    ]);
+    expect(screen.getByRole('columnheader', { name: 'Duration' })).toHaveClass('text-right');
+    expect(screen.getByRole('searchbox', { name: 'Search runs' }).parentElement).toContainElement(
+      screen.getByRole('group', { name: 'Status filters' }),
+    );
+    expect(screen.getByText('First run').closest('table')).toHaveClass('max-md:stacked-table');
+    expect(screen.getByText('First run').closest('td')).not.toHaveAttribute('data-label');
+    expect(screen.getByRole('combobox', { name: 'Sort runs by column' })).toBeInTheDocument();
     // Inbound: URL filters reached the search query (waiting included, R50).
     expect(
       seen.some((query) => query.get('status') === 'waiting' && query.get('tags') === 'prod'),

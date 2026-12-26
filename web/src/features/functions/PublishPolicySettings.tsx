@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -77,18 +78,15 @@ function PolicyForm({ project }: { project: string }) {
   const browser = sessionStore.isCookieSession();
 
   return (
-    <section
-      aria-labelledby="publish-policy-title"
-      className="grid gap-4 rounded-lg border border-border bg-surface p-6"
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold" id="publish-policy-title">
-          Headless function publishing
-        </h2>
+    <FramedCard
+      title="Headless function publishing"
+      action={
         <Link className="text-sm underline" to="/p/$project/publish-proposals" params={{ project }}>
           Publication approvals
         </Link>
-      </div>
+      }
+      bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere [&_select]:max-w-md [&_input]:max-w-md"
+    >
       {query.isPending && <p role="status">Loading publication policy…</p>}
       {query.isError && <p role="alert">{functionError(query.error)}</p>}
       {policy && (
@@ -165,7 +163,6 @@ function PolicyForm({ project }: { project: string }) {
           {save.isSuccess && <p role="status">Publication policy saved.</p>}
           <div>
             <Button
-              size="sm"
               type="submit"
               disabled={!browser || !changed || !query.data?.etag || save.isPending}
             >
@@ -174,6 +171,6 @@ function PolicyForm({ project }: { project: string }) {
           </div>
         </form>
       )}
-    </section>
+    </FramedCard>
   );
 }

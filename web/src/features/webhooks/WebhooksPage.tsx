@@ -1,3 +1,4 @@
+import { segmentedList, segmentedItem } from '../../ui/primitives/tabs';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import {
@@ -208,7 +209,10 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
           title="Webhooks"
           description="Receive real-time HTTP callbacks when events occur in this project."
         />
-        <div role="status" className="mt-6 rounded-md border border-border bg-surface p-6 text-sm">
+        <div
+          role="status"
+          className="mt-6 rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge"
+        >
           <h3 className="font-semibold text-fg">Sign in with email or Google to manage webhooks</h3>
           <p className="mt-1 text-fg-muted">
             You are currently signed in with a personal access token. Managing webhooks requires
@@ -219,27 +223,35 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
     );
   }
 
+  const targetPicker = supportsFunctionTargets && hasManageScope && (
+    <div className={segmentedList} role="group" aria-label="Webhook target type">
+      {[false, true].map((isFunction) => (
+        <button
+          key={String(isFunction)}
+          type="button"
+          className={segmentedItem}
+          aria-pressed={showFunctionTargets === isFunction}
+          onClick={() => {
+            if (showFunctionTargets === isFunction) return;
+            setFunctionTab(isFunction);
+            syncUrl(isFunction ? { target: 'function' } : {});
+          }}
+        >
+          {isFunction ? 'Function targets' : 'URL targets'}
+        </button>
+      ))}
+    </div>
+  );
+
   if (showFunctionTargets && projectId && hasManageScope) {
     return (
       <div className="grid gap-4">
         <PageHeader
           title="Webhooks"
+          className="mb-1.5"
           description="Run a project function when a matching event occurs."
         />
-        <div className="flex gap-2" aria-label="Webhook target type">
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setFunctionTab(false);
-              syncUrl({});
-            }}
-          >
-            URL targets
-          </Button>
-          <Button variant="secondary" aria-pressed>
-            Function targets
-          </Button>
-        </div>
+        {targetPicker}
         <FunctionWebhooks
           p={projectId}
           project={currentProject?.slug ?? projectId}
@@ -301,26 +313,10 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
         }
       />
 
-      {supportsFunctionTargets && hasManageScope ? (
-        <div className="mt-4 flex gap-2" aria-label="Webhook target type">
-          <Button variant="secondary" aria-pressed>
-            URL targets
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setFunctionTab(true);
-              syncUrl({ target: 'function' });
-            }}
-          >
-            Function targets
-          </Button>
-        </div>
-      ) : null}
-
+      {targetPicker}
       {/* Permission notice if read-only */}
       {!canManage ? (
-        <div className="mt-4 rounded-lg border border-border bg-surface-raised p-3 text-xs text-fg-muted flex items-center gap-2">
+        <div className="mt-4 rounded-lg border border-border bg-surface p-3 text-xs text-fg-muted flex items-center gap-2">
           <Shield className="size-4 shrink-0 text-fg-muted" aria-hidden="true" />
           <span>
             You have read-only access to webhooks. Project administrator role or webhooks:manage
@@ -369,7 +365,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
       ) : null}
 
       {createOpen && projectId ? (
-        <div className="mt-6 rounded-lg border border-border bg-surface p-4 sm:p-6">
+        <div className="mt-6 rounded-lg border border-border bg-surface p-4">
           <h2 className="text-sm font-semibold text-fg mb-4">New webhook</h2>
           <WebhookForm
             projectId={projectId}
@@ -656,7 +652,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
 
               {inspectingDelivery ? (
                 <div className="space-y-4 py-2 text-xs">
-                  <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-surface-raised border border-border">
+                  <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-surface border border-border">
                     <div>
                       <span className="text-fg-muted font-medium">State:</span>{' '}
                       <span className="font-semibold uppercase text-fg">
@@ -683,7 +679,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                               <span className="text-fg-muted">{attempt.latency_ms} ms</span>
                             </div>
                             {attempt.response_snippet ? (
-                              <pre className="p-1.5 rounded bg-surface-raised font-mono overflow-x-auto text-[10px]">
+                              <pre className="p-1.5 rounded bg-surface font-mono overflow-x-auto text-[10px]">
                                 {attempt.response_snippet}
                               </pre>
                             ) : null}

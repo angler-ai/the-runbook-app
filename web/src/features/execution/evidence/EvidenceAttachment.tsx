@@ -80,7 +80,7 @@ export function EvidenceAttachment({
   if (!uploadsEnabled) {
     return (
       <div className="grid gap-1 pt-1" data-testid="uploads-disabled">
-        <span className="text-xs font-semibold text-fg-muted uppercase tracking-wider">
+        <span className="text-xs font-medium text-fg-muted">
           Evidence
         </span>
         <p className="text-xs text-fg-muted" data-testid="uploads-disabled-note">
@@ -257,7 +257,7 @@ export function EvidenceAttachment({
       <div className="flex items-center justify-between">
         <label
           htmlFor={`evidence-file-input-${stepRunId}`}
-          className="text-xs font-semibold text-fg-muted uppercase tracking-wider"
+          className="text-xs font-medium text-fg-muted"
         >
           Attach Evidence
         </label>

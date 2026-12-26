@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { BookOpenText, NotebookPen, Play, Sparkles, UserRound } from 'lucide-react';
@@ -90,12 +91,11 @@ export function SearchPage({
           />
         ) : null}
         {data && data.runbooks.length > 0 ? (
-          <section aria-label="Runbooks">
-            <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-              <BookOpenText className="size-4 text-fg-muted" aria-hidden="true" />
-              Runbooks
-            </h2>
-            <ul className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+          <FramedCard
+            title="Runbooks"
+            icon={<BookOpenText className="size-4 text-fg-muted" aria-hidden="true" />}
+          >
+            <ul className="divide-y divide-border px-4 wrap-anywhere [&>li]:py-3">
               {data.runbooks.map((hit) => (
                 <li key={hit.runbook_id} className="py-2">
                   <Link
@@ -111,15 +111,14 @@ export function SearchPage({
                 </li>
               ))}
             </ul>
-          </section>
+          </FramedCard>
         ) : null}
         {data && data.runs.length > 0 ? (
-          <section aria-label="Runs">
-            <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-              <Play className="size-4 text-fg-muted" aria-hidden="true" />
-              Runs
-            </h2>
-            <ul className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+          <FramedCard
+            title="Runs"
+            icon={<Play className="size-4 text-fg-muted" aria-hidden="true" />}
+          >
+            <ul className="divide-y divide-border px-4 wrap-anywhere [&>li]:py-3">
               {data.runs.map((hit) => (
                 <li key={hit.id} className="flex flex-wrap items-center gap-2">
                   <Link className="text-accent underline" to="/x/$exe" params={{ exe: hit.id }}>
@@ -134,15 +133,14 @@ export function SearchPage({
                 </li>
               ))}
             </ul>
-          </section>
+          </FramedCard>
         ) : null}
         {data && data.steps.length > 0 ? (
-          <section aria-label="Open steps">
-            <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-              <UserRound className="size-4 text-fg-muted" aria-hidden="true" />
-              Open steps
-            </h2>
-            <ul className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+          <FramedCard
+            title="Open steps"
+            icon={<UserRound className="size-4 text-fg-muted" aria-hidden="true" />}
+          >
+            <ul className="divide-y divide-border px-4 wrap-anywhere [&>li]:py-3">
               {data.steps.map((hit) => (
                 <li key={hit.step_run_id} className="py-2">
                   <button
@@ -160,15 +158,14 @@ export function SearchPage({
                 </li>
               ))}
             </ul>
-          </section>
+          </FramedCard>
         ) : null}
         {data && data.memory.length > 0 ? (
-          <section aria-label="Memory">
-            <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-              <NotebookPen className="size-4 text-fg-muted" aria-hidden="true" />
-              Memory
-            </h2>
-            <ul className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+          <FramedCard
+            title="Memory"
+            icon={<NotebookPen className="size-4 text-fg-muted" aria-hidden="true" />}
+          >
+            <ul className="divide-y divide-border px-4 wrap-anywhere [&>li]:py-3">
               {data.memory.map((hit) => (
                 <li key={hit.memory_id} className="py-2">
                   <Link
@@ -182,15 +179,14 @@ export function SearchPage({
                 </li>
               ))}
             </ul>
-          </section>
+          </FramedCard>
         ) : null}
         {data && data.skills.length > 0 ? (
-          <section aria-label="Skills">
-            <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-              <Sparkles className="size-4 text-fg-muted" aria-hidden="true" />
-              Skills
-            </h2>
-            <ul className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+          <FramedCard
+            title="Skills"
+            icon={<Sparkles className="size-4 text-fg-muted" aria-hidden="true" />}
+          >
+            <ul className="divide-y divide-border px-4 wrap-anywhere [&>li]:py-3">
               {data.skills.map((hit) => (
                 <li key={`${hit.project_id}-${hit.name}`} className="py-2">
                   <Link
@@ -204,7 +200,7 @@ export function SearchPage({
                 </li>
               ))}
             </ul>
-          </section>
+          </FramedCard>
         ) : null}
       </div>
     </>

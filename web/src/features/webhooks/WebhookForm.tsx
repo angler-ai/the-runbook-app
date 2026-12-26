@@ -113,7 +113,7 @@ export function WebhookForm({
               id="webhook-signing-secret"
               readOnly
               value={createdSecret}
-              className="font-mono text-xs select-all bg-surface-raised"
+              className="font-mono text-xs select-all bg-surface"
             />
             <Button
               type="button"

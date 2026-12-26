@@ -437,7 +437,9 @@ it('prepares a function target with a failed status filter and opt-in source rea
     }),
   );
   renderWebhooksPage();
-  await user.click(await screen.findByRole('button', { name: 'Function targets' }));
+  expect(await screen.findByRole('button', { name: 'URL targets', pressed: true })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Function targets', pressed: false }));
+  expect(screen.getByRole('button', { name: 'Function targets', pressed: true })).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Add function webhook' }));
   await screen.findByRole('option', { name: 'page-oncall · Version 2' });
   await user.selectOptions(screen.getByLabelText('Project function'), 'page-oncall');
@@ -568,6 +570,8 @@ it.each(['redeliver', 'update'] as const)(
       expect(await screen.findByRole('table', { name: 'Configuration changes' })).toBeVisible();
       expect(screen.getByText('sha256:previous-image')).toBeVisible();
       expect(screen.getByText('sha256:proposed-image')).toBeVisible();
+      for (const text of ['old-tag', 'new-tag'])
+        expect(screen.getByText(text)).toHaveClass('font-medium');
       expect(screen.getByText('old-tag')).toBeVisible();
       expect(screen.getByText('new-tag')).toBeVisible();
     }

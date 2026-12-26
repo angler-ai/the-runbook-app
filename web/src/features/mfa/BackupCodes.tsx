@@ -48,11 +48,11 @@ export function BackupCodes({ codes }: { codes: string[] }) {
         ))}
       </ol>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="secondary" size="sm" onClick={() => void copy()}>
+        <Button type="button" variant="secondary" onClick={() => void copy()}>
           <Copy aria-hidden="true" />
           Copy codes
         </Button>
-        <Button type="button" variant="secondary" size="sm" onClick={download}>
+        <Button type="button" variant="secondary" onClick={download}>
           <Download aria-hidden="true" />
           Download
         </Button>

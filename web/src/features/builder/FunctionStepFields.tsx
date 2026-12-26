@@ -1,3 +1,4 @@
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../../ui/primitives';
@@ -28,8 +29,6 @@ import { TestRunDrawer } from '../functions/TestRunDrawer';
 import { useBuilder } from './context';
 import { type Raw } from './model';
 import { setRunbookField, setStepField } from './ops';
-
-const fieldClass = 'rounded-md border border-border bg-surface px-2 py-1.5';
 
 function stepContract(run: Raw, raw: Raw): Contract {
   return {
@@ -184,7 +183,7 @@ export function FunctionStepFields({ pointer, raw }: { pointer: string; raw: Raw
       <label className="grid gap-1">
         Step implementation
         <select
-          className={fieldClass}
+          className={nativeSelectClasses}
           disabled={readOnly}
           value={run ? (alias ? `library:${byReference?.entry.name ?? alias}` : 'inline') : ''}
           onChange={(event) => {
@@ -241,11 +240,7 @@ export function FunctionStepFields({ pointer, raw }: { pointer: string; raw: Raw
                 !pinRequired &&
                 !pinError &&
                 access.policy.data?.policy.enabled !== false ? (
-                  <FunctionLink
-                    project={project}
-                    name={byReference.entry.name}
-                    version={pinned}
-                  >
+                  <FunctionLink project={project} name={byReference.entry.name} version={pinned}>
                     {byReference.entry.name} · Version {number}
                     {pinned ? ' (published pin)' : ''}
                   </FunctionLink>
@@ -335,7 +330,7 @@ export function FunctionStepFields({ pointer, raw }: { pointer: string; raw: Raw
               <label className="grid gap-1">
                 Language
                 <select
-                  className={fieldClass}
+                  className={nativeSelectClasses}
                   disabled={readOnly}
                   value={language}
                   onChange={(event) => {

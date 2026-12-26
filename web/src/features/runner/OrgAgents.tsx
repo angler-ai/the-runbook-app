@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { filterChip } from '../../ui/lists/DataTable';
+import type { ReactNode } from 'react';
+import { PendingProposals } from '../agents/Proposals';
 import { useQueries } from '@tanstack/react-query';
 import { Bot } from 'lucide-react';
 import { AgentsPage } from '../agents/AgentsPage';
@@ -17,7 +17,7 @@ import {
 import { groupServes, Rows, RunnerOffNote, sentenceCase } from './presentation';
 import type { Connection, Environment, Project } from './resources';
 import { Problem, textLink } from './runnerForms';
-import { placement, RunnerLink, UnusedBadge, useRunnerRoot } from './roots';
+import { placement, useProjectTableScope, RunnerLink, UnusedBadge, useRunnerRoot } from './roots';
 
 /**
  * The Runner's Agents page: every agent across the allowed projects, or one
@@ -34,20 +34,8 @@ export function AgentsSection({
   project?: string;
   agent?: string;
 }) {
-  const { admin } = useRunnerRoot();
-  const [allProjects, setAllProjects] = useState(false);
-  const all = admin && allProjects && !agent;
-  const filter = admin && !agent && (
-    <button
-      type="button"
-      aria-pressed={all}
-      className={filterChip}
-      onClick={() => setAllProjects(!all)}
-    >
-      All projects
-    </button>
-  );
-  if (all) return <OrgAgents status={status} projects={projects} filters={filter} />;
+  const { all, filter } = useProjectTableScope();
+  if (all && !agent) return <OrgAgents status={status} projects={projects} filters={filter} />;
   if (!project)
     return <Problem>Choose a project in the workspace switcher to see its agents.</Problem>;
   return <AgentsPage projectRef={project} toolbar={filter} />;
@@ -125,10 +113,12 @@ export function OrgAgents({
   return (
     <div className="grid gap-3">
       <Problem>{failure && runnerError(failure)}</Problem>
+      <PendingProposals status={status} />
       {!rows.length && filters}
       {rows.length ? (
         <Rows
           label="Organization agents"
+          numericColumns={['Today’s spend']}
           table={{ filterColumns: ['Status'] }}
           filters={filters}
           columns={['Agent', 'Project', 'Status', 'Environment', 'Connections', 'Today’s spend']}

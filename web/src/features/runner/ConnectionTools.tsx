@@ -544,56 +544,59 @@ export function ConnectionTools({
             Loading pinned tools…
           </p>
         ) : tools.length ? (
-          <Rows
-            label={candidate ? 'Discovered tools' : 'Pinned tools'}
-            stackOnMobile
-            columns={['Tool', 'Classification', 'Access']}
-            rows={visibleTools.map((tool) => ({
-              id: tool.name,
-              cells: [
-                <div className="min-w-36">
-                  <p className="font-medium break-all">{tool.name}</p>
-                  <p className="mt-1 text-xs break-words text-fg-muted">
-                    {tool.description ?? 'No description'}
-                  </p>
-                  {tool.inputSchema && (
-                    <details className="mt-2 rounded-md border border-border bg-bg px-2 py-1">
-                      <summary className="cursor-pointer text-xs">Input schema</summary>
-                      <div className="mt-2 min-w-0">
-                        <ToolSchema tool={tool} />
-                      </div>
-                    </details>
-                  )}
-                </div>,
-                <select
-                  aria-label={`Classification for ${tool.name}`}
-                  className={selectClasses}
-                  disabled={disabled}
-                  value={labelFor(tool.name)}
-                  onChange={(event) =>
-                    setLabelEdits({ ...labelEdits, [tool.name]: event.target.value as ToolLabel })
-                  }
-                >
-                  <option value="read">Read</option>
-                  <option value="write">Write</option>
-                  <option value="destructive">Destructive</option>
-                </select>,
-                <label className="flex min-h-10 items-center gap-2 whitespace-nowrap">
-                  <input
-                    aria-label={`Allow ${tool.name}`}
-                    type="checkbox"
-                    className="accent-accent"
+          <div className="-mx-4 min-w-0">
+            <Rows
+              framed
+              label={candidate ? 'Discovered tools' : 'Pinned tools'}
+              stackOnMobile
+              columns={['Tool', 'Classification', 'Access']}
+              rows={visibleTools.map((tool) => ({
+                id: tool.name,
+                cells: [
+                  <div className="min-w-36">
+                    <p className="font-medium break-all">{tool.name}</p>
+                    <p className="mt-1 text-xs break-words text-fg-muted">
+                      {tool.description ?? 'No description'}
+                    </p>
+                    {tool.inputSchema && (
+                      <details className="mt-2 rounded-md border border-border bg-bg px-2 py-1">
+                        <summary className="cursor-pointer text-xs">Input schema</summary>
+                        <div className="mt-2 min-w-0">
+                          <ToolSchema tool={tool} />
+                        </div>
+                      </details>
+                    )}
+                  </div>,
+                  <select
+                    aria-label={`Classification for ${tool.name}`}
+                    className={selectClasses}
                     disabled={disabled}
-                    checked={!blocked.has(tool.name)}
+                    value={labelFor(tool.name)}
                     onChange={(event) =>
-                      setAccessEdits({ ...accessEdits, [tool.name]: event.target.checked })
+                      setLabelEdits({ ...labelEdits, [tool.name]: event.target.value as ToolLabel })
                     }
-                  />
-                  {!blocked.has(tool.name) ? 'Allowed' : 'Blocked'}
-                </label>,
-              ],
-            }))}
-          />
+                  >
+                    <option value="read">Read</option>
+                    <option value="write">Write</option>
+                    <option value="destructive">Destructive</option>
+                  </select>,
+                  <label className="flex h-11 sm:h-[34px] items-center gap-2 whitespace-nowrap">
+                    <input
+                      aria-label={`Allow ${tool.name}`}
+                      type="checkbox"
+                      className="accent-accent"
+                      disabled={disabled}
+                      checked={!blocked.has(tool.name)}
+                      onChange={(event) =>
+                        setAccessEdits({ ...accessEdits, [tool.name]: event.target.checked })
+                      }
+                    />
+                    {!blocked.has(tool.name) ? 'Allowed' : 'Blocked'}
+                  </label>,
+                ],
+              }))}
+            />
+          </div>
         ) : (
           <EmptyState
             icon={Wrench}

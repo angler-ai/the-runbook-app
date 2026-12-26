@@ -1,56 +1,123 @@
+import { FramedCard } from './FramedCard';
+import { DataTable } from '../lists/DataTable';
+import { StepBar, StatusPill } from '../status';
 import { defineGallery } from '../../gallery/registry';
 import { Button } from '../primitives/button';
-import { AppShell } from './AppShell';
+import { AppShell, SearchTrigger } from './AppShell';
 import { EmptyState } from './EmptyState';
 import { ErrorState } from './ErrorState';
 import { PageHeader } from './PageHeader';
 import { SidebarNav, type SidebarNavItem } from './SidebarNav';
 import { Skeleton } from './Skeleton';
 import { SplitPane } from './SplitPane';
-import { BrandLockup } from './BrandMark';
+import { BrandMark } from './BrandMark';
 import { Breadcrumbs } from './Breadcrumbs';
-import { SidebarSectionLabel } from './SidebarNav';
-import { BookOpen, Brain, ChevronsUpDown, Inbox, Play, Settings, Sparkles } from 'lucide-react';
+import type { ReactNode } from 'react';
+import {
+  Activity,
+  BookOpen,
+  ChevronsUpDown,
+  House,
+  Inbox,
+  Sparkles,
+  Database,
+  Webhook,
+} from 'lucide-react';
 
 const navItems: SidebarNavItem[] = [
-  { id: 'runbooks', label: 'Runbooks', href: '#runbooks', icon: BookOpen, active: true },
-  { id: 'executions', label: 'Runs', href: '#executions', icon: Play },
+  { id: 'home', label: 'Home', href: '#home', icon: House },
   { id: 'tasks', label: 'Inbox', href: '#tasks', icon: Inbox, count: 3 },
-  { id: 'skills', label: 'Skills', href: '#', icon: Sparkles, disabled: true, note: 'Soon' },
-  { id: 'memory', label: 'Memory', href: '#', icon: Brain, disabled: true, note: 'Soon' },
-  { id: 'settings', label: 'Settings', href: '#', icon: Settings, disabled: true, note: 'Soon' },
+  { group: 'Run', id: 'executions', label: 'Runs', href: '#executions', icon: Activity },
+  {
+    group: 'Run',
+    id: 'runbooks',
+    label: 'Runbooks',
+    href: '#runbooks',
+    icon: BookOpen,
+    active: true,
+  },
+  { group: 'Build', id: 'skills', label: 'Skills', href: '#skills', icon: Sparkles },
+  { group: 'Build', id: 'memory', label: 'Memory', href: '#memory', icon: Database },
+  { group: 'Build', id: 'webhooks', label: 'Webhooks', href: '#webhooks', icon: Webhook },
 ];
 
-/** The signed-in sidebar as the app composes it (features/context/AuthenticatedShell). */
-function GallerySidebar() {
+function GallerySidebar({ search }: { search: ReactNode }) {
   return (
-    <div className="flex h-full flex-col px-3">
-      <div className="flex h-14 items-center px-1.5">
-        <BrandLockup />
+    <div className="flex h-full flex-col">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3 font-semibold">
+        <BrandMark className="size-7" />
+        Platform Ops
+        <ChevronsUpDown className="ml-auto size-4 text-fg-muted" aria-hidden />
       </div>
-      <div className="flex items-center gap-2.5 rounded-md border border-border bg-surface px-2 py-2">
-        <span className="flex size-7 items-center justify-center rounded-md border border-accent-line bg-accent-subtle text-xs font-medium text-accent">
-          PO
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-medium text-fg">Platform Ops</span>
-          <span className="block truncate text-2xs text-fg-muted">Acme</span>
-        </span>
-        <ChevronsUpDown className="size-3.5 text-fg-muted" aria-hidden="true" />
+      <div className="flex-1 overflow-y-auto px-2.5 pt-3">
+        {search}
+        <SidebarNav className="mt-2.5" items={navItems} ariaLabel="Gallery navigation" />
       </div>
-      <SidebarSectionLabel className="mt-5">Workspace</SidebarSectionLabel>
-      <SidebarNav items={navItems} ariaLabel="Gallery navigation" />
-      <div className="mt-auto flex items-center gap-2.5 border-t border-border px-1.5 py-3">
-        <span className="flex size-7 items-center justify-center rounded-full border border-accent-line bg-accent-subtle text-xs font-medium text-accent">
+      <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-t border-border px-4">
+        <span className="flex size-6 items-center justify-center rounded-full bg-accent-subtle text-xs font-medium text-accent-strong">
           AK
         </span>
-        <span className="text-xs font-medium text-fg">Alex Kim</span>
+        Alex Kim
       </div>
     </div>
   );
 }
 
 export default [
+  defineGallery({
+    id: 'layout-framed-card',
+    group: 'Layout',
+    title: 'FramedCard',
+    examples: [
+      {
+        name: 'Runs with progress and numeric alignment',
+        render: () => (
+          <FramedCard
+            title="Running now"
+            bodyClassName="ring-0 shadow-none"
+            count={2}
+            action={<a href="#layout-framed-card">All runs</a>}
+          >
+            <DataTable
+              label="Running now"
+              searchable={false}
+              columns={['Run', 'Progress', 'Status', 'Time']}
+              numericColumns={['Time']}
+              unsortable={['Run', 'Progress', 'Status', 'Time']}
+              rows={[
+                {
+                  id: 'deploy',
+                  cells: [
+                    'Production release',
+                    <StepBar
+                      className="max-sm:w-14"
+                      label="One done, one waiting, two pending"
+                      steps={['done', 'waiting', 'pending', 'pending']}
+                    />,
+                    <StatusPill status="waiting" />,
+                    '24m',
+                  ],
+                },
+                {
+                  id: 'health',
+                  cells: [
+                    'Health check',
+                    <StepBar
+                      className="max-sm:w-14"
+                      label="One running, one pending"
+                      steps={['running', 'pending']}
+                    />,
+                    <StatusPill status="running" />,
+                    '3m',
+                  ],
+                },
+              ]}
+            />
+          </FramedCard>
+        ),
+      },
+    ],
+  }),
   defineGallery({
     id: 'layout-app-shell',
     group: 'Layout',
@@ -61,14 +128,14 @@ export default [
         render: () => (
           <div className="flex h-[520px] flex-col overflow-hidden rounded-lg border border-border">
             <AppShell
-              sidebar={<GallerySidebar />}
+              className="h-full min-h-0 [&_aside]:h-full"
+              sidebar={(search) => <GallerySidebar search={search} />}
               breadcrumbs={
                 <Breadcrumbs
                   items={[{ label: 'Platform Ops', href: '#' }, { label: 'Runbooks' }]}
                 />
               }
               onSearchClick={() => {}}
-              bottomAction={<Button className="w-full">Start run</Button>}
             >
               <div className="space-y-4">
                 <PageHeader
@@ -94,8 +161,8 @@ export default [
       {
         name: 'Navigation with counts',
         render: () => (
-          <div className="h-[420px] w-(--rb-sidebar-width) overflow-hidden rounded-lg border border-border bg-sidebar">
-            <GallerySidebar />
+          <div className="h-[540px] w-(--rb-sidebar-width) overflow-hidden rounded-lg border border-border bg-sidebar">
+            <GallerySidebar search={<SearchTrigger />} />
           </div>
         ),
       },
@@ -120,6 +187,7 @@ export default [
               />
             }
             title="Database maintenance"
+            status={<StatusPill status="waiting" />}
             description="Perform primary failover and read-replica reindexing."
             actions={
               <>

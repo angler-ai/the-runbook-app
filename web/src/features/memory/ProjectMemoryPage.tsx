@@ -1,3 +1,4 @@
+import { MemoryStatusPill } from './MemoryStatusPill';
 import { DataTable, useTablePreference } from '../../ui/lists/DataTable';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from '@tanstack/react-router';
@@ -107,41 +108,19 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
     setSelectedId(updated.id);
   }, []);
 
-  const statusBadge = (entry: MemoryEntry) => {
-    if (entry.status === 'proposed') {
-      return (
-        <span className="rounded bg-verdict-warn-bg px-1.5 py-0.5 text-2xs font-medium text-verdict-warn-fg border border-verdict-warn-border">
-          Proposed
-        </span>
-      );
-    }
-    if (entry.status === 'archived') {
-      return (
-        <span className="rounded bg-surface-raised px-1.5 py-0.5 text-2xs font-medium text-fg-muted border border-border">
-          Archived
-        </span>
-      );
-    }
-    return (
-      <span className="rounded bg-verdict-pass-bg px-1.5 py-0.5 text-2xs font-medium text-verdict-pass-fg border border-verdict-pass-border">
-        Active
-      </span>
-    );
-  };
-
   const scopeBadge = (entry: MemoryEntry) => {
     if (entry.scope.kind === 'runbook') {
       const rb = runbookMap.get(entry.scope.runbook_id);
       const name = rb?.title ?? rb?.slug ?? entry.scope.runbook_id;
       return (
-        <span className="inline-flex items-center gap-1 rounded bg-surface-raised px-1.5 py-0.5 font-mono text-2xs text-fg-muted border border-border/60">
+        <span className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg-muted border border-border/60">
           <BookOpen className="size-3" aria-hidden="true" />
           <span className="max-w-[120px] truncate">{name}</span>
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 rounded bg-surface-raised px-1.5 py-0.5 font-mono text-2xs text-fg-muted border border-border/60">
+      <span className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg-muted border border-border/60">
         <Folder className="size-3" aria-hidden="true" />
         <span>Project</span>
       </span>
@@ -160,13 +139,22 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
     <div className="flex flex-col gap-6" data-slot="project-memory-page">
       <PageHeader
         title={`${currentProject.title} memory`}
+        className="mb-0"
+        actions={
+          canMutate ? (
+            <Button onClick={() => setCreateOpen(true)} className="gap-1.5">
+              <Plus className="size-4" aria-hidden="true" />
+              <span>New memory</span>
+            </Button>
+          ) : null
+        }
         description={`Project-wide and runbook memory entries for ${currentProject.title} (${currentProject.slug}).`}
       />
 
       {/* Filters & Actions toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-1 flex-wrap items-center gap-2 sm:max-w-xl">
-          <div className="relative flex-1 min-w-[200px]">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:max-w-2xl">
+          <div className="relative flex-1 min-w-[200px] max-sm:basis-full">
             <Search
               className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-muted"
               aria-hidden="true"
@@ -206,7 +194,7 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
             </Select>
           </div>
 
-          <div className="w-44">
+          <div className="min-w-0 flex-1 max-w-44">
             <Select value={runbookFilter} onValueChange={setRunbookFilter}>
               <SelectTrigger aria-label="Filter by runbook">
                 <SelectValue placeholder="All runbooks" />
@@ -223,13 +211,6 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
             </Select>
           </div>
         </div>
-
-        {canMutate ? (
-          <Button onClick={() => setCreateOpen(true)} className="gap-1.5">
-            <Plus className="size-4" aria-hidden="true" />
-            <span>New memory</span>
-          </Button>
-        ) : null}
       </div>
 
       {/* Main Content */}
@@ -294,6 +275,8 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
           left={
             <DataTable
               label="Memory entries"
+              stackAt="compact"
+              framed
               searchable={false}
               columns={['Entry', 'Status', 'Scope', 'Writer', 'Updated']}
               cursor={{
@@ -311,14 +294,14 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
                     <Button
                       variant="link"
                       size="inline"
-                      className="min-w-24 whitespace-normal text-left"
+                      className="min-w-0 justify-start whitespace-normal text-left wrap-anywhere"
                       aria-pressed={selectedEntry?.id === entry.id}
                       onClick={() => setSelectedId(entry.id)}
                     >
                       {title}
                     </Button>,
                     <span className="flex items-center gap-1">
-                      {statusBadge(entry)}
+                      <MemoryStatusPill status={entry.status} />
                       {entry.locked && (
                         <Lock className="size-3 text-fg-muted" aria-label="Locked" />
                       )}
@@ -335,7 +318,7 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
             selectedEntry ? (
               <div className="flex flex-col gap-4">
                 {selectedEntry.scope.kind === 'runbook' ? (
-                  <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface-raised/40 px-3 py-2 text-xs text-fg-muted">
+                  <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-2 text-xs text-fg-muted">
                     <BookOpen className="size-3.5" aria-hidden="true" />
                     <span>Runbook entry for</span>
                     <a
@@ -347,7 +330,7 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
                     </a>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface-raised/40 px-3 py-2 text-xs text-fg-muted">
+                  <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-2 text-xs text-fg-muted">
                     <Folder className="size-3.5" aria-hidden="true" />
                     <span>Project-level memory entry</span>
                   </div>

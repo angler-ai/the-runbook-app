@@ -157,12 +157,12 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
                   id="service-token-secret"
                   readOnly
                   value={createdSecret.secret}
-                  className="font-mono text-xs select-all bg-surface-raised"
+                  className="font-mono text-xs select-all bg-surface"
                 />
                 <Button
                   type="button"
                   variant="secondary"
-                  size="sm"
+
                   onClick={() => void handleCopy()}
                   aria-label="Copy token secret"
                 >

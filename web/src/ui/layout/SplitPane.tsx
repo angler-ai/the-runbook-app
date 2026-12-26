@@ -41,7 +41,7 @@ export function SplitPane({
       aria-label={ariaLabel}
       style={style}
       className={cn(
-        'flex flex-col md:flex-row min-h-0 flex-1 w-full border border-border rounded-lg bg-surface overflow-hidden',
+        'flex flex-col md:flex-row min-h-0 flex-1 w-full ring-1 ring-edge shadow-card rounded-lg bg-surface overflow-hidden',
         height != null && 'md:h-[var(--split-pane-height)]',
         className,
       )}
@@ -50,7 +50,7 @@ export function SplitPane({
       <div
         data-slot="split-pane-left"
         className={cn(
-          'w-full border-b md:border-b-0 md:border-r border-border overflow-y-auto p-4 sm:p-6',
+          'w-full border-b md:border-b-0 md:border-r border-border overflow-y-auto p-4',
           leftWidth,
           leftClassName,
         )}
@@ -61,7 +61,7 @@ export function SplitPane({
       {/* Right / detail pane */}
       <div
         data-slot="split-pane-right"
-        className={cn('flex-1 min-w-0 overflow-y-auto p-4 sm:p-6', rightClassName)}
+        className={cn('flex-1 min-w-0 overflow-y-auto p-4', rightClassName)}
       >
         {right}
       </div>

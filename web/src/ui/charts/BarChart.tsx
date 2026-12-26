@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { useId, useState, useEffect, type ReactNode } from 'react';
 import { ChartLegend, Swatches, type ChartSeries } from './ChartLegend';
 import { DataTable } from '../lists/DataTable';
@@ -51,8 +52,12 @@ export function BarChart({
     Math.round((i * (rows.length - 1)) / Math.max(1, count - 1)),
   );
   return (
-    <section className="grid min-w-0 content-start gap-3 rounded-lg border border-border bg-surface p-4">
-      <h3 className="text-sm font-semibold">{title}</h3>
+    <FramedCard
+      title={title}
+      headingLevel={3}
+      className="flex flex-col"
+      bodyClassName="grid min-w-0 flex-1 content-start gap-3 p-4"
+    >
       <div className="grid grid-cols-[auto_1fr] gap-x-2 pt-2 text-xs tabular-nums text-fg-muted">
         <div className="flex h-40 flex-col items-end justify-between leading-none">
           <span className="-translate-y-1/2">{format(peak)}</span>
@@ -169,6 +174,6 @@ export function BarChart({
           />
         )}
       </details>
-    </section>
+    </FramedCard>
   );
 }

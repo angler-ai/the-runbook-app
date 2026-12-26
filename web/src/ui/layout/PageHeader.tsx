@@ -1,22 +1,24 @@
-// UI-1: Shelf's page heading: an optional mono eyebrow, a 21px title with an
-// optional count chip, a muted description, actions on the right.
 import type { ReactNode } from 'react';
 import { cn } from '../primitives/cn';
 
 export interface PageHeaderProps {
   title: ReactNode;
+  status?: ReactNode;
+  tabs?: ReactNode;
   description?: ReactNode;
   breadcrumbs?: ReactNode;
   actions?: ReactNode;
   /** Small mono capitals above the title (for example the project). */
   eyebrow?: ReactNode;
-  /** A count shown beside the title in a mono chip. */
+  /** A count shown beside the title in a chip. */
   count?: ReactNode;
   className?: string;
 }
 
 export function PageHeader({
   title,
+  status,
+  tabs,
   description,
   breadcrumbs,
   actions,
@@ -25,40 +27,52 @@ export function PageHeader({
   className,
 }: PageHeaderProps) {
   return (
-    <div data-slot="page-header" className={cn('mb-6 flex flex-col gap-2', className)}>
+    <div data-slot="page-header" className={cn('mb-[22px] flex min-w-0 flex-col gap-2', className)}>
       {breadcrumbs && (
         <div data-slot="page-header-breadcrumbs" className="mb-1 text-xs text-fg-muted">
           {breadcrumbs}
         </div>
       )}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 sm:items-start sm:gap-y-3">
+        <div className="min-w-0 flex-1 max-sm:contents sm:basis-48">
           {eyebrow ? (
-            <p className="mb-2 font-mono text-[10px] font-medium tracking-[0.12em] text-fg-muted uppercase">
+            <p className="mb-2 max-sm:basis-full font-mono text-[10px] font-medium tracking-[0.12em] text-fg-muted uppercase">
               {eyebrow}
             </p>
           ) : null}
-          <div className="flex min-w-0 items-center gap-3">
-            <h1 className="truncate text-lg font-semibold tracking-[-0.02em] text-fg">{title}</h1>
+          <div className="flex min-w-0 max-sm:grow max-sm:basis-auto max-sm:max-w-full flex-wrap sm:min-h-[34px] items-center gap-x-3 gap-y-1">
+            <h1 className="min-w-0 text-xl leading-[30px] font-semibold tracking-[-0.015em] wrap-anywhere text-fg">
+              {title}
+            </h1>
+            {status}
             {count !== undefined && count !== null ? (
-              <span className="shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-2xs leading-none text-fg-muted">
+              <span className="shrink-0 rounded border border-border px-1.5 py-0.5 tabular-nums text-2xs leading-none text-fg-muted">
                 {count}
               </span>
             ) : null}
           </div>
-          {description && <p className="mt-1.5 max-w-2xl text-sm text-fg-muted">{description}</p>}
+          {description && (
+            <div className="mt-0.5 max-sm:order-last max-sm:basis-full max-w-2xl text-base leading-5 wrap-anywhere text-fg-muted">
+              {description}
+            </div>
+          )}
         </div>
 
         {actions && (
           <div
             data-slot="page-header-actions"
-            className="flex shrink-0 flex-wrap items-center gap-2"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 has-[.contents:empty]:hidden"
           >
             {actions}
           </div>
         )}
       </div>
+      {tabs && (
+        <div data-slot="page-header-tabs" className="mt-1 min-w-0">
+          {tabs}
+        </div>
+      )}
     </div>
   );
 }

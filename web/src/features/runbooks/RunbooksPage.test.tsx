@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../App';
+import { api } from '../../api/client';
 import { tokenStore } from '../../api/token-store';
 import { createAppRouter } from '../../routes/router';
 import { expectNoAxeViolations } from '../../test/axe';
@@ -272,7 +273,7 @@ describe('runbooks list (UI-1)', () => {
     expect(screen.queryByRole('link', { name: 'Customer onboarding' })).not.toBeInTheDocument();
     await user.click(within(group).getByRole('button', { name: /needs a person\s*1/i }));
     expect(screen.getByRole('link', { name: 'Customer onboarding' })).toBeInTheDocument();
-    await user.click(within(group).getByRole('button', { name: /running\s*0/i }));
+    await user.click(within(group).getByRole('button', { name: /^running$/i }));
     expect(screen.getByText('No runbooks match')).toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]!);
     expect(
@@ -471,8 +472,16 @@ describe('runbooks list (UI-1)', () => {
   });
 
   it('cancels an old search’s cursor follow when the search changes (UI-1c)', async () => {
-    const aborted: string[] = [];
-    let followsStarted = 0;
+    const get = vi.spyOn(api, 'GET');
+    // The signal the page gave the follow of `q`. Node can collect the derived
+    // signals further down, so the handler's own request may never hear the abort.
+    const followOf = (q: string) =>
+      (get.mock.calls as unknown[][])
+        .map(
+          (call) =>
+            call[1] as { params?: { query?: Record<string, unknown> }; signal?: AbortSignal },
+        )
+        .find((init) => init?.params?.query?.q === q && init.params.query.cursor === 'c1')?.signal;
     server.use(
       ...shellHandlers(['runbooks:read']),
       http.get('*/v1/projects/:p/runbooks', async ({ request }) => {
@@ -480,15 +489,8 @@ describe('runbooks list (UI-1)', () => {
         const q = params.get('q');
         if (!q) return HttpResponse.json({ items: ROWS, next_cursor: null });
         if (!params.get('cursor')) return HttpResponse.json({ items: [], next_cursor: 'c1' });
-        // The follow of an old search: answers only when cancelled.
-        followsStarted += 1;
-        await new Promise<void>((resolve) =>
-          request.signal.addEventListener('abort', () => {
-            aborted.push(q);
-            resolve();
-          }),
-        );
-        return HttpResponse.json({ items: [], next_cursor: null });
+        // The follow of an old search never answers.
+        return new Promise<never>(() => {});
       }),
     );
     tokenStore.set('trb_pat_good');
@@ -498,9 +500,10 @@ describe('runbooks list (UI-1)', () => {
     await screen.findByRole('link', { name: 'Post-deploy checks' });
     const box = screen.getByRole('searchbox', { name: 'Search runbooks' });
     await user.type(box, 'rot');
-    await waitFor(() => expect(followsStarted).toBe(1));
+    await waitFor(() => expect(followOf('rot')).toBeDefined());
+    expect(followOf('rot')?.aborted).toBe(false);
     await user.type(box, 'ation');
-    await waitFor(() => expect(aborted).toContain('rot'));
+    await waitFor(() => expect(followOf('rot')?.aborted).toBe(true));
   });
 
   it('says a search found nothing so far while the server has more to examine', async () => {

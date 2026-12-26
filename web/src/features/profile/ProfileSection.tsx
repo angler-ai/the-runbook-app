@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 // Your profile (2026-11-17): the name and photo everyone sees on your
 // tasks, approvals and runs.
 import { useId, useState } from 'react';
@@ -24,11 +25,8 @@ function ProfileForm({ userId, name }: { userId: string; name: string }) {
   const invalid = trimmed.length === 0 || trimmed.length > 100;
 
   return (
-    <section aria-labelledby={`${nameId}-heading`} className="grid gap-4">
-      <div>
-        <h2 id={`${nameId}-heading`} className="text-base font-semibold text-fg">
-          Profile
-        </h2>
+    <FramedCard title="Profile" bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere">
+      <div className="grid gap-1">
         <p className="text-xs text-fg-muted">
           Your name and photo, as people see them on tasks, approvals and runs.
         </p>
@@ -48,7 +46,7 @@ function ProfileForm({ userId, name }: { userId: string; name: string }) {
           void rename.mutateAsync(trimmed).then(() => setSaved(true));
         }}
       >
-        <div className="grid min-w-64 flex-1 gap-1 sm:max-w-sm">
+        <div className="grid min-w-0 flex-1 gap-1 sm:max-w-sm">
           <label htmlFor={nameId} className="text-sm font-medium text-fg">
             Name
           </label>
@@ -70,6 +68,6 @@ function ProfileForm({ userId, name }: { userId: string; name: string }) {
           {rename.isError ? 'The name could not be saved.' : saved ? 'Saved.' : ''}
         </p>
       </form>
-    </section>
+    </FramedCard>
   );
 }

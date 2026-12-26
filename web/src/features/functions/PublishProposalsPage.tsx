@@ -1,3 +1,7 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
+import { StatusPill } from '../../ui/status/StatusPill';
+import { sentenceCase } from '../runner/presentation';
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { Link, useParams } from '@tanstack/react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -14,6 +18,23 @@ import { functionError } from './api';
 import { publishApi, publishKeys, reachLabels } from './publishApi';
 
 type Status = Schemas['PublishProposalStatus'];
+
+function ProposalStatus({ state }: { state: Status }) {
+  return (
+    <StatusPill
+      label={sentenceCase(state)}
+      status={
+        state === 'approved'
+          ? 'succeeded'
+          : state === 'open'
+            ? 'waiting'
+            : state === 'rejected'
+              ? 'failed'
+              : 'skipped'
+      }
+    />
+  );
+}
 
 function proposerName(item: Schemas['PublishProposal'], nameOf: (id: string) => string) {
   const principal = item.proposer.User;
@@ -69,10 +90,10 @@ function ProposalList({ project }: { project: string }) {
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <section className="grid gap-3">
-      <label className="flex items-center gap-2 text-sm">
+      <label className="flex w-full items-center gap-2 text-sm sm:w-72">
         Status
         <select
-          className="rounded-md border border-border bg-surface p-2"
+          className={nativeSelectClasses}
           value={status}
           onChange={(event) => setStatus(event.target.value as Status | '')}
         >
@@ -90,30 +111,34 @@ function ProposalList({ project }: { project: string }) {
       {query.isSuccess && !items.length && (
         <p className="text-sm text-fg-muted">No publication proposals.</p>
       )}
-      <ul className="divide-y divide-border rounded-md border-border bg-surface">
-        {items.map((item) => (
-          <li className="grid gap-1 p-4 text-sm" key={item.proposal_id}>
-            <Link
-              className="font-medium underline"
-              to="/p/$project/publish-proposals/$proposal"
-              params={{ project, proposal: item.proposal_id }}
-            >
-              {item.runbook_slug} · Draft revision {item.draft_revision}
-            </Link>
-            <p className="text-fg-muted capitalize">
-              {proposerName(item, names.nameOf)} · {item.status} ·{' '}
-              {reachLabels[item.classification]}
-              {' · '}
-              <time dateTime={new Date(item.created_at).toISOString()}>
-                {formatRelativeTime(item.created_at)}
-              </time>
-            </p>
-            {item.slack_notification_failed && (
-              <p className="text-fg-muted">Slack notification failed</p>
-            )}
-          </li>
-        ))}
-      </ul>
+      {items.length > 0 && (
+        <FramedCard title="Proposals" count={query.hasNextPage ? `${items.length}+` : items.length}>
+          <ul className="divide-y divide-border">
+            {items.map((item) => (
+              <li className="grid gap-1 p-4 text-sm" key={item.proposal_id}>
+                <Link
+                  className="font-medium underline"
+                  to="/p/$project/publish-proposals/$proposal"
+                  params={{ project, proposal: item.proposal_id }}
+                >
+                  {item.runbook_slug} · Draft revision {item.draft_revision}
+                </Link>
+                <p className="text-fg-muted">
+                  {proposerName(item, names.nameOf)} · <ProposalStatus state={item.status} /> ·{' '}
+                  {reachLabels[item.classification]}
+                  {' · '}
+                  <time dateTime={new Date(item.created_at).toISOString()}>
+                    {formatRelativeTime(item.created_at)}
+                  </time>
+                </p>
+                {item.slack_notification_failed && (
+                  <p className="text-fg-muted">Slack notification failed</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </FramedCard>
+      )}
       {query.hasNextPage && (
         <div>
           <Button
@@ -166,13 +191,17 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
   const staleCode =
     decision.error instanceof ApiError ? decision.error.body.reason_code : undefined;
   return (
-    <article className="grid gap-5 rounded-lg border border-border bg-surface p-6">
-      <header className="grid gap-1">
-        <h2 className="font-semibold">
+    <FramedCard
+      title={
+        <>
           {item.runbook_slug} · Draft revision {item.draft_revision}
-        </h2>
-        <p className="text-sm text-fg-muted capitalize">
-          {item.status} · {proposerName(item, names.nameOf)}
+        </>
+      }
+      bodyClassName="grid gap-5 p-4"
+    >
+      <header className="grid gap-1">
+        <p className="text-sm text-fg-muted">
+          <ProposalStatus state={item.status} /> · {proposerName(item, names.nameOf)}
         </p>
         <p className="text-xs text-fg-muted">
           Expires {new Date(item.expires_at).toLocaleString()}
@@ -220,6 +249,6 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
           </Button>
         </div>
       )}
-    </article>
+    </FramedCard>
   );
 }

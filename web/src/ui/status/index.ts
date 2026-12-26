@@ -7,3 +7,4 @@ export * from './MonoRef';
 export * from './WaitBadge';
 export * from './StepLabels';
 export * from './FollowupTags';
+export * from './StepBar';

@@ -41,7 +41,7 @@ describe('deriveThemeVars', () => {
     const vars = deriveThemeVars('light', { accent: '#0F766E' });
     expect(vars['--rb-color-accent']).toBe('#0f766e');
     expect(vars['--rb-color-accent-fg']).toBe('#ffffff');
-    // Lighter hover with a foreground that still reads on it.
+    // Deeper hover with a foreground that still reads on it.
     const hover = vars['--rb-color-accent-hover']!;
     expect(contrast(vars['--rb-color-accent-hover-fg']!, hover)).toBeGreaterThanOrEqual(4.5);
     expect(
@@ -53,14 +53,14 @@ describe('deriveThemeVars', () => {
     const vars = deriveThemeVars('light', { accent: '#ffd400' });
     const accent = vars['--rb-color-accent']!;
     expect(accent).not.toBe('#ffd400');
-    for (const surface of ['#ffffff', '#f8fafc', '#f1f5f9']) {
+    for (const surface of ['#ffffff', '#fafafd', '#f5f5fa', '#efeff5']) {
       expect(contrast(accent, surface)).toBeGreaterThanOrEqual(4.5);
     }
   });
 
   it('lightens a dark accent until it passes AA on the dark ground', () => {
     const vars = deriveThemeVars('dark', { accent: '#1e3a8a' });
-    expect(contrast(vars['--rb-color-accent']!, '#0e0f14')).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(vars['--rb-color-accent']!, '#0c0b20')).toBeGreaterThanOrEqual(4.5);
     expect(
       contrast(vars['--rb-color-accent-fg']!, vars['--rb-color-accent']!),
     ).toBeGreaterThanOrEqual(4.5);
@@ -83,10 +83,10 @@ describe('deriveThemeVars', () => {
   // the edge cases that once fell short (#111100's hover read at 4.21:1).
   it('reaches 4.5:1 on every pair it emits, for any accent', () => {
     const SURFACES = {
-      light: ['#ffffff', '#f8fafc', '#f1f5f9'],
-      dark: ['#0e0f14', '#15161d', '#1a1c24', '#20222c'],
+      light: ['#ffffff', '#fafafd', '#f5f5fa', '#efeff5'],
+      dark: ['#0c0b20', '#121129', '#18173a', '#232248'],
     } as const;
-    const TEXT = { light: '#1a1a2e', dark: '#f1f5f9' } as const;
+    const TEXT = { light: '#1a1a2e', dark: '#f4f4fb' } as const;
     const steps = Array.from({ length: 16 }, (_, i) => (i * 0x11).toString(16).padStart(2, '0'));
     const accents = ['#111100', '#000000', '#ffffff', '#808080', '#0f766e', '#ffd400'];
     for (const r of steps)
@@ -99,6 +99,11 @@ describe('deriveThemeVars', () => {
           ['accent-fg on accent', v['--rb-color-accent-fg']!, v['--rb-color-accent']!],
           ['hover-fg on hover', v['--rb-color-accent-hover-fg']!, v['--rb-color-accent-hover']!],
           ['accent on subtle', v['--rb-color-accent']!, v['--rb-color-accent-subtle']!],
+          [
+            'muted count on subtle',
+            theme === 'light' ? '#5d6478' : '#a4a7c6',
+            v['--rb-color-accent-subtle']!,
+          ],
           ['text on subtle', TEXT[theme], v['--rb-color-accent-subtle']!],
           ['running fg on bg', v['--rb-status-running-fg']!, v['--rb-status-running-bg']!],
         ];

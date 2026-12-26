@@ -55,29 +55,29 @@ export function VersionList({
         aria-label="Runbook versions"
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- allow keyboard scrolling
         tabIndex={0}
-        className="overflow-x-auto border border-border rounded-lg bg-surface"
+        className="overflow-x-auto rounded-lg bg-surface shadow-card ring-1 ring-edge"
       >
-        <table className="w-full text-left text-xs border-collapse">
-          <thead>
-            <tr className="border-b border-border bg-surface-raised text-fg-muted font-medium">
-              <th scope="col" className="py-2.5 px-4 font-semibold">
+        <table role="table" className="console-table">
+          <thead role="rowgroup">
+            <tr role="row" className="border-b border-border text-fg-muted font-medium">
+              <th role="columnheader" scope="col" className="py-2.5 px-4 font-semibold">
                 Version
               </th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">
+              <th role="columnheader" scope="col" className="py-2.5 px-4 font-semibold">
                 Version ID
               </th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">
+              <th role="columnheader" scope="col" className="py-2.5 px-4 font-semibold">
                 Git Reference
               </th>
-              <th scope="col" className="py-2.5 px-4 font-semibold">
+              <th role="columnheader" scope="col" className="py-2.5 px-4 font-semibold">
                 Created
               </th>
-              <th scope="col" className="py-2.5 px-4 font-semibold text-right">
+              <th role="columnheader" scope="col" className="py-2.5 px-4 font-semibold text-right">
                 Actions
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-border">
+          <tbody role="rowgroup" className="divide-y divide-border">
             {versions.map((version, index) => {
               const isSelected = selectedVersionId === version.runbook_version_id;
               const isClickable = !!onSelectVersion;
@@ -86,17 +86,18 @@ export function VersionList({
 
               return (
                 <tr
+                  role="row"
                   key={version.runbook_version_id}
                   data-slot="version-row"
                   onClick={() => onSelectVersion?.(version)}
                   className={cn(
                     'group transition-colors',
                     isSelected && 'bg-accent/10',
-                    isClickable && 'cursor-pointer hover:bg-surface-raised',
+                    isClickable && 'cursor-pointer hover:bg-hover',
                   )}
                 >
                   {/* Version Number */}
-                  <td className="py-3 px-4">
+                  <td role="cell" data-label="Version" className="py-3 px-4">
                     <div className="flex items-center gap-2">
                       {isClickable ? (
                         <button
@@ -127,12 +128,12 @@ export function VersionList({
                   </td>
 
                   {/* Version ID */}
-                  <td className="py-3 px-4">
+                  <td role="cell" data-label="Version ID" className="py-3 px-4">
                     <MonoRef>{version.runbook_version_id}</MonoRef>
                   </td>
 
                   {/* Git branch & commit */}
-                  <td className="py-3 px-4">
+                  <td role="cell" data-label="Git reference" className="py-3 px-4">
                     {version.branch || version.commit_sha ? (
                       <div className="flex items-center gap-2 text-2xs text-fg-muted">
                         {version.branch && (
@@ -154,12 +155,12 @@ export function VersionList({
                   </td>
 
                   {/* Created relative time */}
-                  <td className="py-3 px-4 text-fg-muted">
+                  <td role="cell" data-label="Created" className="py-3 px-4 text-fg-muted">
                     {version.created_at_ms ? formatRelativeTime(version.created_at_ms) : '—'}
                   </td>
 
                   {/* Actions (e.g. Compare with previous) */}
-                  <td className="py-3 px-4 text-right">
+                  <td role="cell" data-label="Actions" className="py-3 px-4 text-right">
                     {onCompare && nextVersion && (
                       <Button
                         variant="ghost"

@@ -55,7 +55,7 @@ export interface BuilderViewProps {
   onEdit(next: string, options: EditOptions): void;
   readOnly: boolean;
   diagnostics: Diagnostic[];
-  stepBudget: number | null | undefined;
+
   directory: BuilderDirectory;
   callTargets: CallTarget[];
   /** The selected step's graph ID (shared with the Outline tab). */
@@ -110,7 +110,6 @@ export function BuilderView(props: BuilderViewProps) {
     onEdit,
     readOnly,
     diagnostics,
-    stepBudget,
     directory,
     callTargets,
     selected,
@@ -490,13 +489,7 @@ export function BuilderView(props: BuilderViewProps) {
     return () => root.removeEventListener('keydown', onKeyDown);
   }, [onKeyDown]);
 
-  // A new outline object per render would lay the graph out again on every
-  // selection and drag (review round 1): one per model and budget.
-  const graphOutline = useMemo(
-    () => (model ? { ...model.outline, stepBudget: stepBudget ?? null } : null),
-    [model, stepBudget],
-  );
-
+  const graphOutline = model?.outline;
   const status = (
     <p
       ref={statusRef}
@@ -557,6 +550,7 @@ export function BuilderView(props: BuilderViewProps) {
         <ParseErrorNote problems={read.problems} onShowYaml={onShowYaml} />
         {lastGood ? (
           <RunbookGraph
+            hideBudget
             outline={lastGood.outline}
             className="h-[min(72vh,720px)]"
             fillViewport
@@ -580,7 +574,6 @@ export function BuilderView(props: BuilderViewProps) {
   const top = api
     ? { body: '/spec/steps', index: api.model.bodies.get('/spec/steps')?.size ?? 0 }
     : null;
-  const stepCount = model?.steps.length ?? 0;
 
   return (
     <BuilderContext.Provider value={api}>
@@ -611,11 +604,7 @@ export function BuilderView(props: BuilderViewProps) {
                 Add step
               </PaletteButton>
             ) : null}
-            <p className="ml-auto text-xs text-fg-muted" data-testid="builder-summary">
-              {stepCount} {stepCount === 1 ? 'step' : 'steps'}
-              {stepBudget != null ? ` · at most ${stepBudget} step runs (provisional)` : ''}
-            </p>
-            <details className="relative text-xs">
+            <details className="relative ml-auto text-xs">
               <summary className="cursor-pointer rounded-sm text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-focus">
                 Keyboard
               </summary>
@@ -635,6 +624,7 @@ export function BuilderView(props: BuilderViewProps) {
         )}
         {graphOutline ? (
           <RunbookGraph
+            hideBudget
             outline={graphOutline}
             className="h-[min(72vh,720px)]"
             fillViewport
@@ -652,7 +642,7 @@ export function BuilderView(props: BuilderViewProps) {
                   renderDetails: (node: OutlineNode, close: () => void) => (
                     <StepPanel node={node} onClose={close} />
                   ),
-                  idlePanel: <SettingsPanel stepBudget={stepBudget} />,
+                  idlePanel: <SettingsPanel />,
                 }
               : {})}
           />

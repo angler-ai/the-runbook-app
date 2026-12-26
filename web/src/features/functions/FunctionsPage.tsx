@@ -1,3 +1,5 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { FunctionWebhookUsage } from '../webhooks/FunctionWebhooks';
 import { Link, useBlocker, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -43,9 +45,7 @@ export function FunctionRoute() {
   };
   const search = useSearch({ strict: false }) as { version?: unknown };
   const version =
-    typeof search.version === 'number' &&
-    Number.isInteger(search.version) &&
-    search.version > 0
+    typeof search.version === 'number' && Number.isInteger(search.version) && search.version > 0
       ? search.version
       : undefined;
   const meta = useMeta();
@@ -299,6 +299,7 @@ function FunctionDraft({
     queryFn: () => functionApi.usage(project, originalName!),
   });
   const runbooks = useRunbooks(project);
+  const names = new Map(runbooks.data?.map((row) => [row.runbook_id, row.title || row.slug]));
   const save = useMutation({
     mutationFn: async ({
       request,
@@ -406,9 +407,6 @@ function FunctionDraft({
 
   return (
     <>
-      <Link className={textLink} to="/p/$project/functions" params={{ project: projectRef }}>
-        Functions
-      </Link>
       <PageHeader
         title={originalName ?? `New ${languageName(language)} function`}
         description={
@@ -491,8 +489,8 @@ function FunctionDraft({
           Start draft from this version
         </Button>
       )}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(14rem,19rem)]">
-        <div className="min-w-0">
+      <div className="mb-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(14rem,19rem)]">
+        <FramedCard title="Code" bodyClassName="overflow-hidden">
           {historical.isError && selected !== undefined ? (
             <ErrorState title="Could not load version" onRetry={() => void historical.refetch()} />
           ) : shown === undefined ? (
@@ -509,8 +507,11 @@ function FunctionDraft({
             />
           )}
           {comparison.isError && compare && <p role="alert">Could not load the comparison.</p>}
-        </div>
-        <aside aria-label="Function details" className="grid content-start gap-4">
+        </FramedCard>
+        <FramedCard
+          title="Function details"
+          bodyClassName="grid content-start gap-4 p-4 wrap-anywhere"
+        >
           <ContractPanel
             key={selected ?? 'draft'}
             contract={parsed?.contract ?? null}
@@ -561,18 +562,14 @@ function FunctionDraft({
               onDiagnostics={setIssues}
             />
           )}
-        </aside>
+        </FramedCard>
       </div>
       {originalName ? (
         <FunctionWebhookUsage p={project} project={projectRef} name={originalName} />
       ) : null}
       {originalName && (
-        <section
-          className="mt-6 grid gap-3 border-t border-border pt-4"
-          aria-label="Version history"
-        >
-          <h2 className="font-semibold">Version history</h2>
-          <div className="flex flex-wrap items-center gap-3 text-sm">
+        <FramedCard title="Version history" className="mt-5" bodyClassName="grid gap-3">
+          <div className="flex flex-wrap items-center gap-3 px-4 pt-4 text-sm">
             <Button
               variant="secondary"
               onClick={() => select(undefined)}
@@ -580,10 +577,10 @@ function FunctionDraft({
             >
               Current draft
             </Button>
-            <label>
+            <label className="flex min-w-0 items-center gap-2 whitespace-nowrap">
               Compare with{' '}
               <select
-                className="rounded-md border border-border bg-surface p-1"
+                className={nativeSelectClasses}
                 value={compare ?? ''}
                 onChange={(event) => setCompare(Number(event.target.value) || undefined)}
               >
@@ -604,50 +601,59 @@ function FunctionDraft({
           {usage.isError && (
             <ErrorState title="Could not load usage" onRetry={() => void usage.refetch()} />
           )}
-          {versions.data?.pages.flatMap((page) =>
-            page.items.map((version) => {
-              const number = version.entry.version.version;
-              const used = usage.data?.items.filter((item) => item.pin.version === number) ?? [];
-              return (
-                <div key={number} className="grid gap-2 border-b border-border pb-3 text-sm">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => select(number)}
-                      aria-pressed={selected === number}
-                    >
-                      Version {number}
-                    </Button>
-                    <span>
-                      {authorLabel(version, directory.userName)} ·{' '}
-                      {new Date(version.created_at_ms).toLocaleString()}
-                    </span>
-                  </div>
-                  {used.length > 0 && (
-                    <ul aria-label={`Used by version ${number}`} className="grid gap-1">
-                      {used.map((item) => (
-                        <li key={`${item.version_id}:${item.node_id}`}>
-                          <Link
-                            className={textLink}
-                            to="/p/$project/runbooks/$rb"
-                            params={{ project: projectRef, rb: item.runbook_id }}
-                            search={{ tab: 'source', version: item.version_id }}
-                          >
-                            {runbooks.data?.find((row) => row.runbook_id === item.runbook_id)
-                              ?.title ?? item.runbook_id}{' '}
-                            · {item.node_id}
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              );
-            }),
+          {versions.data && (
+            <Rows
+              framed
+              label="Version history"
+              rightAlignedColumns={['Used by']}
+              columns={['Version', 'Author and date', 'Used by']}
+              rows={versions.data.pages.flatMap((page) =>
+                page.items.map((version) => {
+                  const number = version.entry.version.version;
+                  const used =
+                    usage.data?.items.filter((item) => item.pin.version === number) ?? [];
+                  return {
+                    id: String(number),
+                    cells: [
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="px-0"
+                        onClick={() => select(number)}
+                        aria-pressed={selected === number}
+                      >
+                        Version {number}
+                      </Button>,
+                      <span>
+                        {authorLabel(version, directory.userName)} ·{' '}
+                        {new Date(version.created_at_ms).toLocaleString()}
+                      </span>,
+                      used.length > 0 ? (
+                        <ul aria-label={`Used by version ${number}`} className="grid gap-1">
+                          {used.map((item) => (
+                            <li key={`${item.version_id}:${item.node_id}`}>
+                              <Link
+                                className={textLink}
+                                to="/p/$project/runbooks/$rb"
+                                params={{ project: projectRef, rb: item.runbook_id }}
+                                search={{ tab: 'source', version: item.version_id }}
+                              >
+                                {names.get(item.runbook_id) ?? item.runbook_id} · {item.node_id}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        '—'
+                      ),
+                    ],
+                  };
+                }),
+              )}
+            />
           )}
           {versions.hasNextPage && (
-            <div>
+            <div className="px-4 pb-4">
               <Button
                 variant="secondary"
                 disabled={versions.isFetchingNextPage}
@@ -657,7 +663,7 @@ function FunctionDraft({
               </Button>
             </div>
           )}
-        </section>
+        </FramedCard>
       )}
     </>
   );

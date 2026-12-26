@@ -247,7 +247,7 @@ export function UploadSkillDialog({
               </div>
             </div>
 
-            <div className="rounded-lg border border-border bg-surface-raised p-4 space-y-2">
+            <div className="rounded-lg border border-border bg-surface p-4 space-y-2">
               <span className="text-xs text-fg-muted font-medium">Resulting version hash</span>
               <div className="flex items-center justify-between gap-2">
                 <MonoRef className="text-xs break-all select-all font-mono">
@@ -303,12 +303,10 @@ export function UploadSkillDialog({
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
               className={`flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
-                isDragging
-                  ? 'border-accent bg-accent/5'
-                  : 'border-border bg-surface hover:bg-surface-raised/50'
+                isDragging ? 'border-accent bg-accent/5' : 'border-border bg-surface hover:bg-hover'
               }`}
             >
-              <div className="size-10 rounded-full bg-surface-raised flex items-center justify-center text-fg-muted border border-border">
+              <div className="size-10 rounded-full bg-surface flex items-center justify-center text-fg-muted border border-border">
                 <Upload className="size-5" aria-hidden="true" />
               </div>
 
@@ -367,7 +365,7 @@ export function UploadSkillDialog({
             ) : null}
 
             {validatedResult ? (
-              <div className="rounded-lg border border-border bg-surface-raised p-3.5 space-y-2.5 text-xs">
+              <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between border-b border-border pb-2">
                   <div className="flex items-center gap-1.5">
                     <span className="font-medium text-fg">{validatedResult.name}</span>

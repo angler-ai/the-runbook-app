@@ -204,7 +204,11 @@ test.each(['native', 'anthropic'])(
     const { requests, router } = openPage(
       '/runner/' + group + '/costs?runner_group=other&from=2025-01-01&to=2025-01-31',
     );
-    await screen.findByRole('table', { name: 'Cost by runbook' });
+    const report = await screen.findByRole('table', { name: 'Cost by runbook' });
+    expect(within(report).getByRole('columnheader', { name: 'Cost' })).toHaveClass('text-right');
+    const controls = screen.getByRole('button', { name: 'Add filter' }).parentElement!;
+    for (const name of ['Date range', 'Group by', 'Split by'])
+      expect(within(controls).getByLabelText(name)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Costs' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('This month', { selector: 'dt' }).closest('div')).toHaveTextContent(
       '$12.00',
@@ -265,9 +269,7 @@ test('runner project filter survives navigation and ignores unrelated URL keys',
       return HttpResponse.json({
         by: 'project',
         truncated: false,
-        items: q.has('project')
-          ? []
-          : [{ key: PROJECT, label: 'Operations' }],
+        items: q.has('project') ? [] : [{ key: PROJECT, label: 'Operations' }],
       });
     }),
   );

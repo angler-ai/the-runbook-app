@@ -23,6 +23,7 @@ describe('EventPicker', () => {
     expect(screen.getByText(`0 of ${ALL_EVENT_KINDS.length} events selected`)).toBeInTheDocument();
     await user.click(screen.getByRole('checkbox', { name: /Approval requested/ }));
     expect(screen.getByLabelText('selection')).toHaveTextContent('approval.requested');
+    expect(screen.getByRole('checkbox', { name: 'Approvals' })).toBePartiallyChecked();
     await user.click(screen.getByRole('checkbox', { name: /^Runs$/ }));
     expect(screen.getByRole('checkbox', { name: /Run started/ })).toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Select all' }));

@@ -306,7 +306,9 @@ describe('the live execution graph', () => {
     );
     expect(await screen.findByText('Older version · latest is v2')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: '1 of 7 steps done' })).toBeInTheDocument();
-    expect(await screen.findByText('Started by Riley Chen')).toBeInTheDocument();
+    const details = await screen.findByRole('region', { name: 'Details' });
+    expect(details).toHaveTextContent('v1');
+    expect(details).toHaveTextContent(/Started by\s*Riley Chen/);
   });
 
   it('queries step receipts by project ID and links to the project slug', async () => {
@@ -855,7 +857,9 @@ describe('the Document view', () => {
     const article = await screen.findByRole('article', { name: /as a document/i });
     expect(within(article).getByText('Failed in 4m 12s')).toBeInTheDocument();
     expect(within(article).getByText('2 of 3 checks passed · 1 failed')).toBeInTheDocument();
-    expect(within(article).getByText(/started by/i)).toHaveTextContent('Started by Riley Chen');
+    expect(screen.getByRole('region', { name: 'Details' })).toHaveTextContent(
+      /Started by\s*Riley Chen/,
+    );
     expect(within(article).getByText(/worked on by/i)).toHaveTextContent(
       'release-agent · claude-sonnet',
     );
@@ -1124,7 +1128,10 @@ it.each(['failed', 'cancelled'] as const)('handles a %s run without a summary', 
   await screen.findByRole('navigation', { name: 'Steps navigation' });
   const link = screen.queryByRole('link', { name: /Failed at/ });
   if (status === 'cancelled') expect(link).toBeNull();
-  else expect(link).toHaveTextContent(`Failed at ${leaf.title}: No reason recorded.`);
+  else {
+    expect(link).toHaveAccessibleName(`Failed at ${leaf.title}: No reason recorded.`);
+    expect(screen.getByText('No reason recorded.')).toBeVisible();
+  }
 });
 
 it('shares a linked approval draft between Graph and Steps', async () => {
@@ -1145,4 +1152,51 @@ it('opens one focused approval form when Review switches from Graph to Steps', a
   const steps = await screen.findByRole('tabpanel', { name: 'Steps' });
   await waitFor(() => expect(within(steps).getByLabelText(/decision comment/i)).toHaveFocus());
   expect(document.querySelectorAll('[data-approval-comment]')).toHaveLength(1);
+});
+
+it('puts the failure reason before the first step', async () => {
+  const doc = failedInPreflight();
+  const leaf = doc.sections.find((s) => s.path === 'migrations')!;
+  leaf.summary = 'Migration timed out';
+  renderRun(`/x/${RUN_ID}?view=steps`, () => doc);
+  const failure = await screen.findByRole('region', { name: /Stopped at step [0-9]+, / });
+  expect(failure).toHaveTextContent(leaf.title);
+  const reason = within(failure).getByText('Migration timed out');
+  const rail = screen.getByRole('navigation', { name: 'Steps navigation' });
+  expect(reason.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('shows wrapped inputs and masks credentials including nested fields', async () => {
+  const doc = waitingOnApproval();
+  const value = 'z'.repeat(200);
+  doc.header.inputs = { password: 'hidden-secret', region: value };
+  doc.header.fields = { config: { token: 'hidden-secret' } };
+  renderRun(`/x/${RUN_ID}?view=document`, () => doc);
+  const inputs = await screen.findByRole('region', { name: 'Inputs' });
+  expect(within(inputs).getByText(value)).toHaveClass('break-words');
+  expect(within(inputs).getByText('••••')).toBeVisible();
+  expect(inputs).toHaveTextContent('{"token":"••••"}');
+  expect(document.body).not.toHaveTextContent('hidden-secret');
+  expect(screen.getAllByText(value)).toHaveLength(1);
+});
+
+it('omits Inputs when there are no inputs or fields', async () => {
+  const doc = waitingOnApproval();
+  doc.header.inputs = {};
+  doc.header.fields = {};
+  renderRun(`/x/${RUN_ID}?view=steps`, () => doc);
+  await screen.findByRole('region', { name: 'Details' });
+  expect(screen.queryByRole('region', { name: 'Inputs' })).toBeNull();
+});
+
+it('shows the terminal reason once when a run fails before the first step', async () => {
+  const doc = failedInPreflight();
+  doc.header.terminal_reason = 'timeout';
+  doc.header.steps = [];
+  doc.sections = [];
+  renderRun(`/x/${RUN_ID}?view=steps`, () => doc);
+  const card = await screen.findByRole('region', { name: 'Run failed' });
+  expect(card).toContainElement(screen.getByTestId('terminal-reason'));
+  expect(card).toHaveTextContent(/ran out of time/);
+  expect(screen.queryByRole('link', { name: /Failed at/ })).toBeNull();
 });

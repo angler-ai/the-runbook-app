@@ -1,6 +1,6 @@
 import { Navigate, useLocation, useMatch } from '@tanstack/react-router';
 import { useMe } from '../../api/hooks';
-import { PageHeader } from '../../ui/layout';
+import { RunnerHeader, RunnerDetailHeader, AllRunnersBadge } from './RunnerHeader';
 import { Proposals } from '../agents/Proposals';
 import { useOrgContext } from '../context/OrgContext';
 import { pickProject, useLastProject } from '../context/currentProject';
@@ -22,18 +22,18 @@ import { Problem, textLink } from './runnerForms';
 import { RunnerLink, RunnerRootContext, runnerRoots } from './roots';
 
 const pages = [
-  ['overview', 'Overview', 'Runner health, workload and setup.'],
-  ['connections', 'Connections', 'Manage external systems and the tools agents can use.'],
-  ['models', 'Models', 'Manage providers, model prices and profiles.'],
-  ['environments', 'Environments', 'Configure the sandboxes in which your agents work.'],
-  ['costs', 'Costs', 'Track spend by date and runbook across projects.'],
-  ['budgets', 'Budgets', 'Track spend, concurrency and blocked work across every budget.'],
-  ['policy', 'Policy', 'Set organization limits and agent defaults.'],
-  ['agents', 'Agents', 'Create and manage the agents in each project.'],
-  ['credentials', 'Credentials', 'Manage the credentials your runner uses to sign in.'],
-  ['audit', 'Audit', 'Review changes to runner configuration and access.'],
-  ['proposals', 'Proposals', 'Review changes proposed by agents.'],
-  ['vaults', 'Vaults', 'Manage the Anthropic vaults that hold credentials for each project.'],
+  ['overview', 'Overview', 'Health, current work and setup.'],
+  ['connections', 'Connections', 'Outside systems agents can use through this runner.'],
+  ['models', 'Models', 'Model providers, prices and the profiles agents pick from.'],
+  ['environments', 'Environments', 'Sandboxes agents work in.'],
+  ['costs', 'Costs', 'Model spend on this runner.'],
+  ['budgets', 'Budgets', 'Spend and limits for the organization, projects and runners.'],
+  ['policy', 'Policy', 'Limits and defaults for every agent.'],
+  ['agents', 'Agents', 'Agents that run on this runner, by project.'],
+  ['credentials', 'Credentials', 'Secrets this runner uses to sign in to other systems.'],
+  ['audit', 'Audit', 'Who changed what, for this runner and shared settings.'],
+  ['proposals', 'Proposals', 'Changes agents have asked for. Approve or reject them here.'],
+  ['vaults', 'Vaults', 'Anthropic vaults that hold credentials for each project.'],
 ] as const;
 export function RunnerSettingsPage() {
   const me = useMe();
@@ -212,6 +212,8 @@ export function RunnerSettingsPage() {
       case 'proposals':
         return (
           <Proposals
+            allProjects={tab !== 'project'}
+            pendingOnly={tab === 'project' || tab === 'all'}
             status={status}
             canDecide={editable && me.data?.credential.actor_kind === 'human'}
             canReviewProjectCredentials={projectWrite}
@@ -232,66 +234,65 @@ export function RunnerSettingsPage() {
         return null;
     }
   };
+  const detail = environment || connection || agentId;
+  const shared = roots.length > 1 && page === 'environments';
+  const scope = shared && <AllRunnersBadge />;
+  const body = (
+    <div className="min-w-0">
+      {status.status === 'offline' &&
+        page !== 'costs' &&
+        page !== 'overview' &&
+        page !== 'agents' && (
+          <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
+            Runner offline. {title} details are unavailable until it reconnects.{' '}
+            <RunnerLink className={textLink} to="/runner/overview" hash="runner-heartbeat">
+              View last heartbeat
+            </RunnerLink>
+          </p>
+        )}
+      {status.status === 'online' &&
+        !editable &&
+        page !== 'costs' &&
+        page !== 'agents' &&
+        !(
+          projectWrite &&
+          (page === 'proposals' || (page === 'credentials' && root.kind === 'anthropic'))
+        ) && (
+          <p
+            className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
+            role="status"
+          >
+            View only. A runner administrator can change access.
+          </p>
+        )}
+      {content()}
+    </div>
+  );
+  const createTitle =
+    environment === 'new'
+      ? 'New environment'
+      : connection === 'new'
+        ? 'Connect a system'
+        : undefined;
   return (
     <RunnerRootContext.Provider value={{ root, roots, project: current, admin }}>
       <div className="min-w-0">
-        <PageHeader
-          eyebrow={root.title}
-          title={
-            environment === 'new'
-              ? 'New environment'
-              : environment
-                ? 'Environment settings'
-                : connection === 'new'
-                  ? 'Connect a system'
-                  : connection
-                    ? 'Connection details'
-                    : title
-          }
-          description={description}
-        />
-        {['models', 'environments', 'policy'].includes(page) && (
-          <p className="mb-4 text-sm text-fg-muted">
-            Organization-wide settings apply to all projects.
-          </p>
+        {detail ? (
+          <>
+            {createTitle && <RunnerDetailHeader status={scope} title={createTitle} />}
+            {!createTitle && status.status === 'offline' && page !== 'agents' && (
+              <RunnerDetailHeader
+                status={scope}
+                title={environment ? 'Environment' : 'Connection'}
+              />
+            )}
+            {body}
+          </>
+        ) : (
+          <RunnerHeader title={title} description={description} shared={shared}>
+            {body}
+          </RunnerHeader>
         )}
-        <div className="min-w-0">
-          {environment && (
-            <RunnerLink
-              to="/runner/environments"
-              className={textLink + ' mb-4 inline-block text-sm'}
-            >
-              All environments
-            </RunnerLink>
-          )}
-          {status.status === 'offline' &&
-            page !== 'costs' &&
-            page !== 'overview' &&
-            page !== 'agents' && (
-              <p role="status" className="rounded-md border border-border bg-surface p-3 text-warn">
-                Runner offline. {title} details are unavailable until it reconnects.{' '}
-                <RunnerLink className={textLink} to="/runner/overview" hash="runner-heartbeat">
-                  View last heartbeat
-                </RunnerLink>
-              </p>
-            )}
-          {status.status === 'online' &&
-            !editable &&
-            page !== 'costs' &&
-            page !== 'agents' &&
-            !(
-              projectWrite &&
-              (page === 'proposals' || (page === 'credentials' && root.kind === 'anthropic'))
-            ) && (
-              <p
-                className="mb-4 rounded-md border border-border bg-surface p-3 text-sm text-fg-muted"
-                role="status"
-              >
-                View only. A runner administrator can change access.
-              </p>
-            )}
-          {content()}
-        </div>
       </div>
     </RunnerRootContext.Provider>
   );

@@ -169,6 +169,9 @@ test('gates the direct route and navigation when the server omits the capability
 test('keeps a dirty draft and opens immutable versions for comparison', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   open(root + '/greet');
+  expect(await screen.findByRole('region', { name: 'Code' })).toBeVisible();
+  expect(await screen.findByRole('region', { name: 'Function details' })).toBeVisible();
+  expect(await screen.findByRole('table', { name: 'Version history' })).toBeVisible();
   const editor = await screen.findByRole('textbox', { name: 'python code' });
   fireEvent.change(editor, { target: { value: source + '# draft' } });
   fireEvent.click(await screen.findByRole('button', { name: 'Version 1' }));
@@ -707,10 +710,22 @@ test('ignores an invalid version search param and opens the head draft', async (
 });
 
 test('receipt status distinguishes confirmed operations from completed receipts', async () => {
+  const states = [
+    ['reserved', 'Reserved', 'queued'],
+    ['sending', 'Sending', 'running'],
+    ['confirmed', 'Operation recorded, outputs pending', 'running'],
+    ['completed', 'Operation recorded', 'succeeded'],
+    ['outcome_unknown', 'Outcome unknown', 'waiting'],
+    ['resolved_no_effect', 'No effect verified', 'skipped'],
+    ['future_state', 'future_state', 'skipped'],
+    ['constructor', 'constructor', 'skipped'],
+  ] as const;
   open('/p/operations/receipts');
   server.use(
     http.get(`*/v1/projects/${fixture.project.id}/function-receipts`, () =>
-      HttpResponse.json({ items: [] }),
+      HttpResponse.json({
+        items: states.map(([state]) => ({ id: state, node_id: 'notify', updated_at_ms: 1, state })),
+      }),
     ),
   );
   const status = within(await screen.findByRole('combobox', { name: 'Status' }));
@@ -718,6 +733,12 @@ test('receipt status distinguishes confirmed operations from completed receipts'
     'confirmed',
   );
   expect(status.getByRole('option', { name: /^Operation recorded$/ })).toHaveValue('completed');
+  const table = within(await screen.findByRole('table', { name: 'Operation receipts' }));
+  for (const [, label, tone] of states)
+    expect(table.getByText(label).closest('[data-slot=status-pill]')).toHaveAttribute(
+      'data-status',
+      tone,
+    );
 });
 
 test('looks up a linked receipt on the server and uses the latest revision after conflict', async () => {
@@ -770,6 +791,34 @@ test('looks up a linked receipt on the server and uses the latest revision after
   expect(await screen.findByText(/Review before submitting again/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Record resolution' }));
   await waitFor(() => expect(resolveEtags).toEqual(['"receipt-3"', '"receipt-4"']));
+});
+
+test('marks a partial publication proposal count until the last page', async () => {
+  server.use(
+    http.get(`*/v1/projects/${fixture.project.id}/publish-proposals`, ({ request }) => {
+      const next = new URL(request.url).searchParams.get('cursor');
+      return HttpResponse.json({
+        items: [
+          {
+            proposal_id: next ?? 'first',
+            runbook_slug: 'deploy',
+            draft_revision: next ? 2 : 1,
+            created_at: 1_700_000_000_000,
+            proposer: {},
+            classification: 'widening',
+            status: 'open',
+          },
+        ],
+        next_cursor: next ? null : 'second',
+      });
+    }),
+  );
+  open('/p/operations/publish-proposals');
+  const list = within(await screen.findByRole('region', { name: 'Proposals' }));
+  expect(list.getByText('1+')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  expect(await list.findByText('2')).toBeVisible();
+  expect(list.queryByText('1+')).toBeNull();
 });
 
 test('lists the publication inbox and resumes approval on the same proposal after step-up', async () => {

@@ -78,23 +78,6 @@ export function ensureContrast(
 /** AA for body text (WCAG 2.1 1.4.3). */
 const AA = 4.5;
 
-/**
- * A hover shade near `shade` that white or ink text reads on at AA, and that
- * text colour. `shade` is moved toward white (the signature lighter hover)
- * or back toward `base` (a shade already known to pass), whichever needs the
- * smaller step; either end passes, so this always succeeds.
- */
-export function readableShade(shade: string, base: string): { bg: Hex; fg: Hex } {
-  for (let step = 0; step <= 50; step++) {
-    for (const toward of [WHITE, base]) {
-      const bg = mix(shade, toward, step / 50);
-      const fg = bestOn(bg, [WHITE, INK]);
-      if (contrast(fg, bg) >= AA) return { bg, fg };
-    }
-  }
-  return { bg: WHITE, fg: INK };
-}
-
 export const INK: Hex = '#14133a';
 export const WHITE: Hex = '#ffffff';
 const BLACK: Hex = '#000000';
@@ -111,8 +94,8 @@ export interface ThemeColorsInput {
  * 4.5:1 on all of them, since it is also link and selected-row text.
  */
 const SURFACES: Record<ThemeName, readonly Hex[]> = {
-  light: ['#ffffff', '#f8fafc', '#f1f5f9'],
-  dark: ['#0e0f14', '#15161d', '#1a1c24', '#20222c'],
+  light: ['#ffffff', '#fafafd', '#f5f5fa', '#efeff5'],
+  dark: ['#0c0b20', '#121129', '#18173a', '#232248'],
 };
 
 /** The --rb-* custom properties one theme's override sets. */
@@ -125,21 +108,22 @@ export function deriveThemeVars(theme: ThemeName, input: ThemeColorsInput): Reco
   if (isHex(input.accent)) {
     const accent = ensureContrast(input.accent.toLowerCase(), surfaces, AA, toward);
     const fg = bestOn(accent, [WHITE, INK]);
-    // Angler's signature hover is lighter, not darker; a mid-tone hover that
-    // neither white nor ink reads on at AA is moved until one does.
-    const hover = readableShade(mix(accent, WHITE, theme === 'light' ? 0.45 : 0.3), accent);
+    // The deeper hover also appears as link text on some surfaces.
+    const hover = ensureContrast(mix(accent, BLACK, 0.1), surfaces, AA, accent);
     const strong = ensureContrast(mix(accent, toward, 0.18), surfaces, 4.5, toward);
+    // Selected rows may include a muted count beside the label.
+    const muted = theme === 'light' ? '#5d6478' : '#a4a7c6';
     let subtleAmount = theme === 'light' ? 0.08 : 0.22;
     let subtle = mix(ground, accent, subtleAmount);
-    while (contrast(accent, subtle) < 4.5 && subtleAmount > 0.01) {
+    while ((contrast(accent, subtle) < AA || contrast(muted, subtle) < AA) && subtleAmount > 0.01) {
       subtleAmount -= 0.02;
       subtle = mix(ground, accent, subtleAmount);
     }
     Object.assign(vars, {
       '--rb-color-accent': accent,
       '--rb-color-accent-fg': fg,
-      '--rb-color-accent-hover': hover.bg,
-      '--rb-color-accent-hover-fg': hover.fg,
+      '--rb-color-accent-hover': hover,
+      '--rb-color-accent-hover-fg': fg,
       '--rb-color-accent-strong': strong,
       '--rb-color-accent-subtle': subtle,
       '--rb-color-accent-line': mix(ground, accent, theme === 'light' ? 0.3 : 0.45),

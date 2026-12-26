@@ -17,6 +17,8 @@
   --color-white: #ffffff;
   --color-black: #000000;
 
+  --color-frame: var(--rb-color-frame);
+  --color-edge: var(--rb-color-edge);
   --color-bg: var(--rb-color-bg);
   --color-canvas: var(--rb-color-bg);
   --color-sidebar: var(--rb-color-sidebar);
@@ -100,7 +102,7 @@
   --text-xl: var(--rb-font-size-xl, 24px);
 
   --radius-sm: var(--rb-radius-sm, 4px);
-  --radius-md: var(--rb-radius-md, 6px);
+  --radius-md: var(--rb-radius-md, 8px);
   --radius-lg: var(--rb-radius-lg, 12px);
 
   --shadow-overlay: var(--rb-shadow-overlay);
@@ -174,6 +176,7 @@
     color-scheme: light;
   }
   [data-slot='app-shell-sidebar'],
+  [data-slot='app-shell-rail'],
   [data-slot='app-shell-topbar'],
   [data-slot='app-shell-bottom-action'],
   [data-slot='run-actions'],
@@ -285,5 +288,124 @@ select:not([multiple]):not([size]) {
 
   .run-markdown th {
     background: var(--color-surface-raised);
+  }
+}
+
+/* Native form checkboxes follow the same surface and border as text inputs. */
+@layer base {
+  input[type='radio'] {
+    accent-color: var(--color-accent);
+  }
+  input[type='checkbox']:not(.sr-only, [aria-hidden='true']) {
+    appearance: none;
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    border: 1px solid var(--color-border-input);
+    border-radius: 0.25rem;
+    background-color: var(--color-surface);
+    display: inline-grid;
+    place-content: center;
+    vertical-align: middle;
+  }
+  input[type='checkbox']:disabled:not(.sr-only, [aria-hidden='true']) {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+  label.flex:not(.items-center) > input[type='checkbox'] {
+    align-self: flex-start;
+    margin-top: 0.15rem;
+  }
+  input[type='checkbox']:is(:checked, :indeterminate):not(.sr-only, [aria-hidden='true']) {
+    background-color: var(--color-accent);
+    border-color: var(--color-accent);
+  }
+  input[type='checkbox']:checked:not(.sr-only, [aria-hidden='true'])::before {
+    content: '';
+    width: 0.32rem;
+    height: 0.6rem;
+    transform: translateY(-1px) rotate(45deg);
+    border: solid var(--color-accent-fg);
+    border-width: 0 2px 2px 0;
+  }
+  input[type='checkbox']:indeterminate:not(.sr-only, [aria-hidden='true'])::before {
+    content: '';
+    width: 0.55rem;
+    height: 2px;
+    background-color: var(--color-accent-fg);
+    transform: none;
+    border: none;
+  }
+  @media (forced-colors: active) {
+    input[type='checkbox']:not(.sr-only, [aria-hidden='true']) {
+      appearance: auto;
+    }
+    input[type='checkbox']:disabled:not(.sr-only, [aria-hidden='true']) {
+      opacity: 1;
+    }
+    input[type='checkbox']:is(:checked, :indeterminate):not(
+        .sr-only,
+        [aria-hidden='true']
+      )::before {
+      content: none;
+    }
+  }
+}
+
+/* Static tables that keep their custom row controls and selection behavior. */
+.console-table {
+  @apply w-full text-left text-sm tabular-nums;
+}
+.console-table thead th {
+  @apply bg-surface px-4 py-[9px] text-xs font-medium text-fg-muted;
+}
+.console-table tbody td {
+  @apply px-4 py-[11px] align-middle wrap-anywhere;
+}
+.console-table tbody tr {
+  @apply border-t border-border hover:bg-hover focus-within:bg-hover;
+}
+
+/* Use one row layout for viewport and container breakpoints. Short fields can
+   fill the second column even when a long value intervenes in desktop order. */
+@utility stacked-table {
+  display: block;
+  /* Preserve column associations without leaving invisible sort buttons in the tab order. */
+  & > thead {
+    @apply sr-only;
+    clip-path: inset(50%);
+  }
+  & > thead button,
+  & > colgroup {
+    display: none;
+  }
+  & > tbody {
+    display: block;
+  }
+  & > tbody > tr {
+    @apply grid grid-flow-row-dense grid-cols-2 gap-3 px-4 py-3;
+  }
+  & > tbody > tr > td {
+    @apply min-w-0 p-0 text-left wrap-anywhere;
+    &[data-wide],
+    &:first-child,
+    &[colspan],
+    &[data-label='Actions'] {
+      grid-column: 1 / -1;
+    }
+    &[data-label]:not(:first-child, [data-label='Actions'], [data-label='Add member'])::before {
+      @apply mb-1 block text-xs font-medium text-fg-muted;
+      content: attr(data-label);
+    }
+    & > .flex,
+    & .justify-end {
+      justify-content: flex-start;
+    }
+  }
+}
+
+@media (width < 48rem) {
+  .console-table {
+    @apply stacked-table;
   }
 }

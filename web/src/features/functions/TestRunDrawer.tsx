@@ -1,3 +1,4 @@
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { dollars } from '../execution/RunnerStep';
 import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -78,7 +79,7 @@ function SampleFields({
         {field.description && <span className="text-fg-muted">{field.description}</span>}
         {field.type === 'boolean' || (field.options && !structured) ? (
           <select
-            className="rounded-md border border-border bg-surface px-2 py-1.5"
+            className={nativeSelectClasses}
             value={String(value ?? '')}
             onChange={(event) =>
               change(
@@ -163,7 +164,10 @@ export function TestResultDetails({ result }: { result: TestResult }) {
         {result.cost && ` · Compute ${dollars(result.cost.compute_usd)}`}
       </p>
       {result.detail || result.failure ? (
-        <p>{result.detail ?? (result.failure && functionFailureMessage(result.failure).replaceAll('_', ' '))}</p>
+        <p>
+          {result.detail ??
+            (result.failure && functionFailureMessage(result.failure).replaceAll('_', ' '))}
+        </p>
       ) : null}
       {result.code_digest && (
         <p className="break-all text-xs text-fg-muted">

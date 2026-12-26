@@ -2,13 +2,12 @@ import { useTablePreference } from '../../ui/lists/DataTable';
 import { useState } from 'react';
 import { useExecutionDocument } from '../../api/hooks';
 import { Gauge } from 'lucide-react';
-import { EmptyState } from '../../ui/layout';
+import { EmptyState, FramedCard } from '../../ui/layout';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { Sparkline } from '../../ui/status/Sparkline';
 import { dollars } from '../execution/RunnerStep';
 import { runnerError, runnerRequest, useRunnerQuery, type RunnerStatus } from './api';
 import { Rows } from './presentation';
-import { Field } from './presentation';
 import { Problem, selectClasses, textLink } from './runnerForms';
 import type { Budget, BudgetOverview, Project } from './resources';
 import { useProjectTableScope, useRunnerRoot } from './roots';
@@ -148,7 +147,7 @@ function BlockedBudget({ budget }: { budget: Budget }) {
   const count = budget.blocked_count ?? budget.blocked.length;
   if (!count) return <span className="text-fg-muted">None</span>;
   return (
-    <details className="min-w-32" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <details className="min-w-0" onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary className="cursor-pointer">
         <StatusPill status="waiting" label={`${count} blocked`} />
       </summary>
@@ -209,8 +208,13 @@ export function BudgetTable({
         }
       />
     );
-  const runnerOnly = rows.filter(({ scope }) => scope === 'group');
-  const shared = rows.filter(({ scope }) => scope !== 'group');
+  const sections: [string, string, Budget['scope'][]][] = [
+    ['Organization and projects', 'Shared budgets', ['org', 'project']],
+    ['This runner', 'Runner-only budgets', ['group']],
+    ['Agents', 'Agent budgets', ['agent']],
+    ['Environments', 'Environment budgets', ['environment']],
+    ['Runs and steps', 'Run and step budgets', ['run', 'step']],
+  ];
   function runnerShare(budget: Budget) {
     if (!root || (budget.period !== 'day' && budget.period !== 'month')) return undefined;
     if (budget.scope === 'org') return groupSpend?.[budget.period];
@@ -218,62 +222,87 @@ export function BudgetTable({
       return projectSpend[budget.period]!.get(budget.id) ?? 0;
     return undefined;
   }
-  function table(label: string, items: Budget[]) {
+  function table(title: string, label: string, items: Budget[], first: boolean) {
+    if (!items.length) return null;
     return (
-      <Rows
-        label={label}
-        table
-        columns={['Budget', 'Period', 'Used / cap', 'Last 30 days', 'Alert at', 'Blocked now']}
-        rows={items.map((budget) => {
-          const share = runnerShare(budget);
-          const name =
-            (budget.scope === 'group' && roots.find((r) => r.key === budget.id)?.title) ||
-            budgetName(budget, projects);
-          return {
-            id: `${budget.scope}:${budget.id}:${budget.period}`,
-            cells: [
-              <>
-                <a className={textLink} href={href(editLink(budget, projects))}>
-                  {name}
-                </a>
-                <p className="text-xs text-fg-muted ">{scopeNames[budget.scope]}</p>
-              </>,
-              periodNames[budget.period],
-              <div className="min-w-28">
-                <p className="font-mono tabular-nums whitespace-nowrap">
-                  {budget.period === 'concurrency'
-                    ? `${budget.spend} / ${budget.cap}`
-                    : `${dollars(budget.spend)} / ${dollars(budget.cap)}`}
-                </p>
-                {share !== undefined && (
-                  <p className="mt-1 text-xs text-fg-muted">This runner {dollars(share)}</p>
-                )}
-                {budget.percentage !== null && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <progress
-                      aria-label={`${name} budget used`}
-                      value={Math.min(100, budget.percentage)}
-                      max={100}
-                      className={`h-1.5 w-16 appearance-none overflow-hidden rounded-full bg-surface-raised [&::-webkit-progress-bar]:bg-surface-raised ${budget.percentage >= 100 ? '[&::-webkit-progress-value]:bg-danger [&::-moz-progress-bar]:bg-danger' : '[&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent'}`}
-                    />
-                    <span className="text-xs text-fg-muted">{Math.round(budget.percentage)}%</span>
-                  </div>
-                )}
-              </div>,
-              <BudgetTrend budget={budget} name={name} />,
-              budget.alert_threshold_percent == null ? '—' : `${budget.alert_threshold_percent}%`,
-              <BlockedBudget budget={budget} />,
-            ],
-          };
-        })}
-      />
+      <FramedCard key={label} title={title}>
+        {first && (
+          <p className="px-4 py-3 text-xs text-fg-muted">
+            {items.some((item) => item.scope === 'org')
+              ? 'Organization-wide budgets cover all projects and runners. '
+              : null}
+            Budget periods use {timeZone}.
+          </p>
+        )}
+        <Rows
+          label={label}
+          framed
+          table={{
+            searchable: items.length > 10,
+            columnWidths: ['21%', '13%', '20%', '17%', '12%', '17%'],
+          }}
+          numericColumns={['Used / cap', 'Alert at', 'Blocked now']}
+          columns={['Budget', 'Period', 'Used / cap', 'Last 30 days', 'Alert at', 'Blocked now']}
+          rows={items.map((budget) => {
+            const share = runnerShare(budget);
+            const name =
+              (budget.scope === 'group' && roots.find((r) => r.key === budget.id)?.title) ||
+              budgetName(budget, projects);
+            return {
+              id: `${budget.scope}:${budget.id}:${budget.period}`,
+              cells: [
+                <>
+                  <a className={textLink} href={href(editLink(budget, projects))}>
+                    {name}
+                  </a>
+                  <p className="text-xs text-fg-muted ">{scopeNames[budget.scope]}</p>
+                </>,
+                periodNames[budget.period],
+                <div className="min-w-0">
+                  <p className="font-medium tabular-nums">
+                    {budget.period === 'concurrency'
+                      ? `${budget.spend} / ${budget.cap}`
+                      : `${dollars(budget.spend)} / ${dollars(budget.cap)}`}
+                  </p>
+                  {share !== undefined && (
+                    <p className="mt-1 text-xs text-fg-muted">This runner {dollars(share)}</p>
+                  )}
+                  {budget.percentage !== null && (
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <progress
+                        aria-label={`${name} budget used`}
+                        value={Math.min(100, budget.percentage)}
+                        max={100}
+                        className={`h-1.5 w-16 appearance-none overflow-hidden rounded-full bg-surface-raised [&::-webkit-progress-bar]:bg-surface-raised ${budget.percentage >= 100 ? '[&::-webkit-progress-value]:bg-danger [&::-moz-progress-bar]:bg-danger' : '[&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent'}`}
+                      />
+                      <span className="text-xs text-fg-muted">
+                        {Math.round(budget.percentage)}%
+                      </span>
+                    </div>
+                  )}
+                </div>,
+                <BudgetTrend budget={budget} name={name} />,
+                budget.alert_threshold_percent == null ? '—' : `${budget.alert_threshold_percent}%`,
+                <BlockedBudget budget={budget} />,
+              ],
+            };
+          })}
+        />
+      </FramedCard>
     );
   }
   return (
-    <div className="grid gap-4">
-      <p className="text-sm text-fg-muted">Budget periods use {timeZone}</p>
-      {shared.length > 0 && table('Shared budgets', shared)}
-      {runnerOnly.length > 0 && table('Runner-only budgets', runnerOnly)}
+    <div className="grid min-w-0 gap-4">
+      {sections
+        .filter(([, , scopes]) => rows.some((row) => scopes.includes(row.scope)))
+        .map(([title, label, scopes], index) =>
+          table(
+            title,
+            label,
+            rows.filter((item) => scopes.includes(item.scope)),
+            index === 0,
+          ),
+        )}
     </div>
   );
 }
@@ -288,10 +317,11 @@ export function Budgets({ status, projects }: { status: RunnerStatus; projects: 
   const search = query.toString();
   return (
     <div className="grid gap-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <Field label="Scope">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <label className="flex min-w-0 max-w-full items-center gap-2 text-sm">
+          Scope
           <select
-            className={selectClasses + ' min-w-36'}
+            className={selectClasses + ' max-w-64'}
             value={scope}
             onChange={(event) => setScope(event.target.value)}
           >
@@ -302,8 +332,8 @@ export function Budgets({ status, projects }: { status: RunnerStatus; projects: 
               </option>
             ))}
           </select>
-        </Field>
-        <label className="flex min-h-10 items-center gap-2 text-sm">
+        </label>
+        <label className="flex h-11 sm:h-[34px] items-center gap-2 text-sm">
           <input
             type="checkbox"
             className="accent-accent"
@@ -314,9 +344,6 @@ export function Budgets({ status, projects }: { status: RunnerStatus; projects: 
         </label>
         {filter}
       </div>
-      <p className="text-sm text-fg-muted">
-        Organization-wide budgets cover all projects and runners.
-      </p>
       <BudgetResults
         key={search}
         status={status}

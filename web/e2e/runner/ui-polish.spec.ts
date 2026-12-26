@@ -1,3 +1,4 @@
+import { rejectInvalidCatalogWrite } from './catalog.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { template } from '../../src/features/functions/contract.ts';
@@ -96,6 +97,8 @@ async function fakeApp(page: Page, role = 'owner') {
       json({ items, next_cursor });
     const agents = (group: string, name: string) => [{ ...fixture.agent, group_id: group, name }];
     if (proxy) {
+      const rejection = rejectInvalidCatalogWrite(route, proxy);
+      if (rejection) return rejection;
       if (proxy === '/setup-progress')
         return list([
           {
@@ -140,6 +143,7 @@ async function fakeApp(page: Page, role = 'owner') {
               'runbooks:read',
               'executions:read',
               'runbooks:write',
+              'webhooks:manage',
             ],
           },
         });
@@ -224,6 +228,27 @@ async function fakeApp(page: Page, role = 'owner') {
   });
 }
 
+test('partly selected webhook event groups show a dash or the native forced-colors state', async ({
+  page,
+}) => {
+  await fakeApp(page);
+  await page.goto(`${workspace}/webhooks`);
+  await page.getByRole('button', { name: 'Add webhook' }).first().click();
+  await page.getByRole('checkbox', { name: /Run started/ }).check();
+  const runs = page.getByRole('checkbox', { name: 'Runs', exact: true });
+  await expect(runs).toBeChecked({ indeterminate: true });
+  const dash = () =>
+    runs.evaluate((element) => {
+      const mark = getComputedStyle(element, '::before');
+      return mark.content !== 'none' && parseFloat(mark.width) > parseFloat(mark.height);
+    });
+  expect(await dash()).toBe(true);
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(runs).toHaveCSS('appearance', 'auto');
+  expect(await dash()).toBe(false);
+  await expect(runs).toBeChecked({ indeterminate: true });
+});
+
 test('runner navigation shares project selection, preserves links and returns to workspace', async ({
   page,
 }, info) => {
@@ -255,7 +280,8 @@ test('runner navigation shares project selection, preserves links and returns to
     .getByRole('link', { name: /Anthropic/ })
     .click();
   await expect(page).toHaveURL(`${claude}/overview?project=operations`);
-  await page.getByRole('button', { name: 'Setup complete' }).click();
+  await expect(page.getByRole('button', { name: 'Setup complete' })).toHaveCount(0);
+  await page.getByText('Runner diagnostics', { exact: true }).click();
   await expect(page.getByRole('link', { name: 'A first step ran' })).toHaveAttribute(
     'href',
     `/x/${run.id}`,
@@ -347,11 +373,27 @@ test('table cursor and search, contract editor, and run graph', async ({ page },
   await expect(page.getByText('No matching rows')).toBeVisible();
   await page.getByRole('button', { name: 'Load more' }).click();
   await expect(page.getByRole('link', { name: 'Nightly health check 27' })).toBeVisible();
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(page.getByRole('columnheader', { name: 'Run', exact: true })).toHaveAttribute(
-    'aria-sort',
-    'ascending',
-  );
+  if (info.project.name.startsWith('phone')) {
+    const sort = page.getByRole('combobox', { name: 'Sort runs by column' });
+    const runs = page.getByRole('table', { name: 'Runs' });
+    await expect(runs.locator('thead')).toHaveCSS('clip-path', 'inset(50%)');
+    await expect(runs.getByRole('columnheader', { name: 'Run', exact: true })).toHaveCount(1);
+    await expect(runs.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0);
+    const row = runs.getByRole('rowgroup').last().getByRole('row').first();
+    await expect(row.getByRole('cell').first()).toHaveAccessibleName(/Nightly health check/);
+    await expect(row).toHaveCSS('display', 'grid');
+    await expect(row.locator('td').first()).toHaveCSS('grid-column-end', '-1');
+    await expect(row.locator('td[data-label="Duration"]')).toHaveCSS('text-align', 'left');
+    await sort.selectOption('Run');
+    await expect(sort).toHaveValue('Run');
+    await expect(runs.locator('th').first()).toHaveAttribute('aria-sort', 'ascending');
+  } else {
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(page.getByRole('columnheader', { name: 'Run', exact: true })).toHaveAttribute(
+      'aria-sort',
+      'ascending',
+    );
+  }
   await page.reload();
   await expect(search).toHaveValue('Nightly');
 

@@ -226,7 +226,7 @@ export function RunChecklistView({
       {/* Header and Progress */}
       <header className="border-b border-border pb-6 space-y-4">
         <div>
-          <p className="text-xs font-medium uppercase tracking-wider text-fg-muted">
+          <p className="text-xs font-medium text-fg-muted">
             Checklist view
             {header.runbook_slug ? (
               <>
@@ -290,7 +290,7 @@ export function RunChecklistView({
           aria-label="Next up"
           className="rounded-lg border border-border bg-surface-raised p-4 sm:p-5 print:border-0 print:p-0"
         >
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">Next up</h3>
+          <h3 className="text-xs font-medium text-fg-muted">Next up</h3>
           <div className="mt-3 space-y-2">
             {nextUpItems.map((item) => (
               <div
@@ -395,7 +395,7 @@ export function RunChecklistView({
                 <h4 className="text-sm font-semibold text-fg">{section.title}</h4>
                 {section.items.map((it) => (
                   <div key={it.key} className="space-y-2">
-                    <p className="text-xs font-medium uppercase tracking-wider text-fg-muted">
+                    <p className="text-xs font-medium text-fg-muted">
                       {it.label}
                     </p>
                     <div className="space-y-2">

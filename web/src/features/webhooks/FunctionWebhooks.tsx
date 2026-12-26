@@ -1,3 +1,6 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
+import { Rows, sentenceCase } from '../runner/presentation';
+import { StatusPill } from '../../ui/status/StatusPill';
 import { useRunnerTitles } from '../runner/roots';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -5,7 +8,7 @@ import { useState } from 'react';
 import { api, ApiError, type Schemas } from '../../api/client';
 import { useMe, useMeta } from '../../api/hooks';
 import { Button } from '../../ui/primitives/button';
-import { Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
 import { functionApi, functionFailureMessage, useFunctionAccess } from '../functions/api';
 import { useRunnerStatus } from '../runner/api';
@@ -21,7 +24,20 @@ export const useFunctionWebhookCapability = () =>
   useMeta().data?.capabilities?.function_webhook_targets === true;
 
 const targetsKey = (p: string) => ['projects', p, 'webhook-targets'] as const;
-const section = 'grid gap-3 rounded-lg border border-border bg-surface-raised p-4';
+const section = 'grid min-w-0 gap-3 p-4 wrap-anywhere [&_select]:max-w-md [&_input]:max-w-md';
+function InvocationStatus({ state }: { state: string }) {
+  const status =
+    state === 'succeeded' || state === 'delivered'
+      ? 'succeeded'
+      : state === 'failed'
+        ? 'failed'
+        : state === 'cancelled'
+          ? 'cancelled'
+          : state === 'running'
+            ? 'running'
+            : 'waiting';
+  return <StatusPill status={status} label={sentenceCase(state)} />;
+}
 const code = 'max-h-64 overflow-auto rounded border border-border p-2 text-xs';
 const invocationStatuses = [
   'queued',
@@ -200,25 +216,23 @@ function ReviewChanges({ previous, target }: { previous: Target; target: Target 
   });
   const before = fields(previous);
   return (
-    <table className="w-full table-fixed break-words text-left text-sm">
-      <caption className="text-left font-medium">Configuration changes</caption>
-      <thead>
-        <tr>
-          <th scope="col">Setting</th>
-          <th scope="col">Before</th>
-          <th scope="col">After</th>
-        </tr>
-      </thead>
-      <tbody>
-        {Object.entries(fields(target)).map(([label, after]) => (
-          <tr key={label} className={before[label] !== after ? 'font-medium' : ''}>
-            <th scope="row">{label}</th>
-            <td>{label === 'Runner group' ? <RunnerName id={before[label]!} /> : before[label]}</td>
-            <td>{label === 'Runner group' ? <RunnerName id={after} /> : after}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <Rows
+      fixed
+      label="Configuration changes"
+      columns={['Setting', 'Before', 'After']}
+      rows={Object.entries(fields(target)).map(([label, after]) => {
+        const emphasis = before[label] !== after ? 'font-medium' : undefined;
+        const value = (text: string) => (
+          <span className={emphasis}>
+            {label === 'Runner group' ? <RunnerName id={text} /> : text}
+          </span>
+        );
+        return {
+          id: label,
+          cells: [<span className={emphasis}>{label}</span>, value(before[label]!), value(after)],
+        };
+      })}
+    />
   );
 }
 
@@ -351,155 +365,154 @@ function TargetForm({
     },
   });
   return (
-    <form
-      className={section}
-      onSubmit={(event) => {
-        event.preventDefault();
-        prepare.mutate();
-      }}
-    >
-      <h2 className="text-base font-medium">
-        {target ? 'Review target changes' : 'Add a function webhook'}
-      </h2>
-      <Label htmlFor="function-webhook-name">Name</Label>
-      <Input
-        id="function-webhook-name"
-        value={name}
-        onChange={(event) => setName(event.target.value)}
-        placeholder={functionName || 'Webhook name'}
-      />
-      <Label htmlFor="function-webhook-picker">Project function</Label>
-      <select
-        id="function-webhook-picker"
-        className="rounded-md border border-border bg-surface p-2 text-sm"
-        required
-        value={functionName}
-        onChange={(event) => {
-          setFunctionName(event.target.value);
-          setVersion('');
+    <FramedCard title={target ? 'Review target changes' : 'Add a function webhook'}>
+      <form
+        className={section}
+        onSubmit={(event) => {
+          event.preventDefault();
+          prepare.mutate();
         }}
       >
-        <option value="">Select a function</option>
-        {library.data?.items.map(({ entry }) => (
-          <option key={entry.name} value={entry.name}>
-            {entry.name} · Version {entry.version.version}
-          </option>
-        ))}
-      </select>
-      {library.isError ? <p role="alert">{friendlyWebhookError(library.error)}</p> : null}
-      {entry ? (
-        <details>
-          <summary>Contract and declared connections</summary>
-          {entry.contract.connections.length ? (
-            <ul className="text-sm">
-              {entry.contract.connections.map((name) => {
-                const placement = authPlacement(
-                  liveBindings?.[name]?.rules ?? target?.binding_rules[name],
-                );
-                return (
-                  <li key={name}>
-                    {name}
-                    {placement ? ` · ${placement.label}` : ' · See placement in review'}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="text-sm">No connections</p>
-          )}
-          <pre className={code}>{JSON.stringify(entry.contract, null, 2)}</pre>
-        </details>
-      ) : null}
-      <Label htmlFor="function-webhook-version">Version</Label>
-      <Input
-        id="function-webhook-version"
-        type="number"
-        min={1}
-        placeholder="Current version"
-        value={version}
-        onChange={(event) => setVersion(event.target.value)}
-      />
-      <fieldset className="grid gap-2 text-sm">
-        <legend className="font-medium">Events</legend>
-        {[
-          ['execution.completed', 'Execution completed'],
-          ['step.blocked', 'Step blocked'],
-        ].map(([event, label]) => (
-          <label key={event} className="flex gap-2">
-            <input
-              type="checkbox"
-              checked={events.includes(event!)}
-              onChange={(change) =>
-                setEvents(
-                  change.target.checked
-                    ? [...events, event!]
-                    : events.filter((value) => value !== event),
-                )
-              }
-            />
-            {label}
-          </label>
-        ))}
-      </fieldset>
-      <StatusFilter events={events} values={statuses} onChange={setStatuses} />
-      {runbooks.length ? (
+        <Label htmlFor="function-webhook-name">Name</Label>
+        <Input
+          id="function-webhook-name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={functionName || 'Webhook name'}
+        />
+        <Label htmlFor="function-webhook-picker">Project function</Label>
+        <select
+          className={nativeSelectClasses}
+          id="function-webhook-picker"
+          required
+          value={functionName}
+          onChange={(event) => {
+            setFunctionName(event.target.value);
+            setVersion('');
+          }}
+        >
+          <option value="">Select a function</option>
+          {library.data?.items.map(({ entry }) => (
+            <option key={entry.name} value={entry.name}>
+              {entry.name} · Version {entry.version.version}
+            </option>
+          ))}
+        </select>
+        {library.isError ? <p role="alert">{friendlyWebhookError(library.error)}</p> : null}
+        {entry ? (
+          <details>
+            <summary>Contract and declared connections</summary>
+            {entry.contract.connections.length ? (
+              <ul className="text-sm">
+                {entry.contract.connections.map((name) => {
+                  const placement = authPlacement(
+                    liveBindings?.[name]?.rules ?? target?.binding_rules[name],
+                  );
+                  return (
+                    <li key={name}>
+                      {name}
+                      {placement ? ` · ${placement.label}` : ' · See placement in review'}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-sm">No connections</p>
+            )}
+            <pre className={code}>{JSON.stringify(entry.contract, null, 2)}</pre>
+          </details>
+        ) : null}
+        <Label htmlFor="function-webhook-version">Version</Label>
+        <Input
+          id="function-webhook-version"
+          type="number"
+          min={1}
+          placeholder="Current version"
+          value={version}
+          onChange={(event) => setVersion(event.target.value)}
+        />
         <fieldset className="grid gap-2 text-sm">
-          <legend className="font-medium">Runbooks</legend>
-          {runbooks.map((row) => (
-            <label key={row.runbook_id} className="flex gap-2">
+          <legend className="font-medium">Events</legend>
+          {[
+            ['execution.completed', 'Execution completed'],
+            ['step.blocked', 'Step blocked'],
+          ].map(([event, label]) => (
+            <label key={event} className="flex gap-2">
               <input
                 type="checkbox"
-                checked={selectedRunbooks.includes(row.runbook_id)}
-                onChange={(event) =>
-                  setRunbooks(
-                    event.target.checked
-                      ? [...selectedRunbooks, row.runbook_id]
-                      : selectedRunbooks.filter((id) => id !== row.runbook_id),
+                checked={events.includes(event!)}
+                onChange={(change) =>
+                  setEvents(
+                    change.target.checked
+                      ? [...events, event!]
+                      : events.filter((value) => value !== event),
                   )
                 }
               />
-              {row.title ?? row.slug}
+              {label}
             </label>
           ))}
         </fieldset>
-      ) : null}
-      <Label htmlFor="function-webhook-tags">Tags</Label>
-      <Input
-        id="function-webhook-tags"
-        value={tags}
-        onChange={(event) => setTags(event.target.value)}
-        placeholder="Comma-separated tags"
-      />
-      <label className="flex gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={sourceRead}
-          onChange={(event) => setSourceRead(event.target.checked)}
+        <StatusFilter events={events} values={statuses} onChange={setStatuses} />
+        {runbooks.length ? (
+          <fieldset className="grid gap-2 text-sm">
+            <legend className="font-medium">Runbooks</legend>
+            {runbooks.map((row) => (
+              <label key={row.runbook_id} className="flex gap-2">
+                <input
+                  type="checkbox"
+                  checked={selectedRunbooks.includes(row.runbook_id)}
+                  onChange={(event) =>
+                    setRunbooks(
+                      event.target.checked
+                        ? [...selectedRunbooks, row.runbook_id]
+                        : selectedRunbooks.filter((id) => id !== row.runbook_id),
+                    )
+                  }
+                />
+                {row.title ?? row.slug}
+              </label>
+            ))}
+          </fieldset>
+        ) : null}
+        <Label htmlFor="function-webhook-tags">Tags</Label>
+        <Input
+          id="function-webhook-tags"
+          value={tags}
+          onChange={(event) => setTags(event.target.value)}
+          placeholder="Comma-separated tags"
         />
-        Read source execution details
-      </label>
-      <label className="flex gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(event) => setEnabled(event.target.checked)}
-        />
-        Enabled
-      </label>
-      {prepare.isError ? (
-        <p role="alert" className="text-sm">
-          {friendlyWebhookError(prepare.error)}
-        </p>
-      ) : null}
-      <div className="flex gap-2">
-        <Button type="submit" disabled={prepare.isPending || !events.length || !functionName}>
-          Review target
-        </Button>
-        <Button type="button" variant="secondary" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
-    </form>
+        <label className="flex gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={sourceRead}
+            onChange={(event) => setSourceRead(event.target.checked)}
+          />
+          Read source execution details
+        </label>
+        <label className="flex gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(event) => setEnabled(event.target.checked)}
+          />
+          Enabled
+        </label>
+        {prepare.isError ? (
+          <p role="alert" className="text-sm">
+            {friendlyWebhookError(prepare.error)}
+          </p>
+        ) : null}
+        <div className="flex gap-2">
+          <Button type="submit" disabled={prepare.isPending || !events.length || !functionName}>
+            Review target
+          </Button>
+          <Button type="button" variant="secondary" onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </FramedCard>
   );
 }
 
@@ -604,20 +617,22 @@ function InvocationPanel({
   });
   const item = query.data;
   return (
-    <section className={section} aria-label="Function invocation">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="font-medium">Function invocation</h2>
+    <FramedCard
+      title="Function invocation"
+      bodyClassName={section}
+      action={
         <Button variant="secondary" onClick={onClose}>
           Close
         </Button>
-      </div>
+      }
+    >
       {query.isError ? <p role="alert">{friendlyWebhookError(query.error)}</p> : null}
       {query.isLoading ? <p>Loading invocation…</p> : null}
       {item ? (
         <div className="grid gap-2 text-sm">
           <p>
             {item.function_name} · Version {item.version.version} ·{' '}
-            {item.status.replaceAll('_', ' ')}
+            <InvocationStatus state={item.status} />
           </p>
           <p>
             {item.delivery.event_type} · {item.delivery.event_id}
@@ -660,7 +675,7 @@ function InvocationPanel({
           </Link>
         </div>
       ) : null}
-    </section>
+    </FramedCard>
   );
 }
 
@@ -796,7 +811,7 @@ export function FunctionWebhooks({
   });
   return (
     <div className="grid gap-4">
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button
           onClick={() => {
             setCreating(true);
@@ -817,38 +832,42 @@ export function FunctionWebhooks({
         <p className="text-sm text-fg-muted">No function webhook targets.</p>
       ) : null}
       {targets.data?.length ? (
-        <ul className={section}>
-          {targets.data.map((row) => (
-            <li key={row.id}>
-              <Button
-                variant="ghost"
-                aria-pressed={row.id === selected}
-                onClick={() => {
-                  setSelected(row.id);
-                  setEditing(false);
-                  setCreating(false);
-                  setConfirmDelete(false);
-                  setInvocation('');
-                }}
-              >
-                {row.name} · {row.enabled ? 'Enabled' : 'Disabled'}
-                {row.update_available ? ' · Update available' : ''}
-              </Button>
-            </li>
-          ))}
-        </ul>
+        <FramedCard title="Function targets">
+          <ul className="divide-y divide-border px-4">
+            {targets.data.map((row) => (
+              <li key={row.id}>
+                <Button
+                  variant="ghost"
+                  aria-pressed={row.id === selected}
+                  onClick={() => {
+                    setSelected(row.id);
+                    setEditing(false);
+                    setCreating(false);
+                    setConfirmDelete(false);
+                    setInvocation('');
+                  }}
+                >
+                  {row.name} · {row.enabled ? 'Enabled' : 'Disabled'}
+                  {row.update_available ? ' · Update available' : ''}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </FramedCard>
       ) : null}
       {reviewQuery.isError && !dismissed ? (
         <p role="alert">{friendlyWebhookError(reviewQuery.error)}</p>
       ) : null}
       {!dismissed || review ? (
         activeReview?.target.kind === 'function' ? (
-          <section className={section}>
-            <h2 className="font-medium">
-              {activeReview.operation === 'redeliver'
+          <FramedCard
+            bodyClassName={section}
+            title={
+              activeReview.operation === 'redeliver'
                 ? 'Send webhook again'
-                : 'Review function webhook'}
-            </h2>
+                : 'Review function webhook'
+            }
+          >
             <h3>{activeReview.target.name}</h3>
             {activeReview.operation === 'redeliver' && activeReview.redelivery ? (
               <>
@@ -900,7 +919,7 @@ export function FunctionWebhooks({
               </Button>
             </div>
             {confirm.isError ? <p role="alert">{friendlyWebhookError(confirm.error)}</p> : null}
-          </section>
+          </FramedCard>
         ) : null
       ) : null}
       {(editing || creating) && !review ? (
@@ -917,8 +936,7 @@ export function FunctionWebhooks({
         />
       ) : null}
       {target && !editing && !creating ? (
-        <section className={section}>
-          <h2 className="font-medium">{target.name}</h2>
+        <FramedCard bodyClassName={section} title={target.name}>
           <BindingSummary target={target} />
           {target.disabled_reason ? <p className="text-sm">{target.disabled_reason}</p> : null}
           <div className="flex flex-wrap gap-2">
@@ -966,7 +984,7 @@ export function FunctionWebhooks({
             .map((delivery) => (
               <div key={delivery.id} className="flex flex-wrap items-center gap-2 text-sm">
                 <span>
-                  {delivery.event_type} · {delivery.state}
+                  {delivery.event_type} <InvocationStatus state={delivery.state} />
                 </span>
                 {delivery.failure ? <span>{functionFailureMessage(delivery.failure)}</span> : null}
                 {delivery.invocation_id ? (
@@ -1000,13 +1018,13 @@ export function FunctionWebhooks({
               Load more deliveries
             </Button>
           ) : null}
-        </section>
+        </FramedCard>
       ) : null}
       {history ? (
-        <section className={section}>
-          <h2 className="font-medium">Invocation history</h2>
+        <FramedCard bodyClassName={section} title={'Invocation history'}>
           <Label htmlFor="invocation-status">Status</Label>
           <select
+            className={nativeSelectClasses}
             id="invocation-status"
             value={status}
             onChange={(event) =>
@@ -1023,27 +1041,37 @@ export function FunctionWebhooks({
           {invocations.isError ? (
             <p role="alert">{friendlyWebhookError(invocations.error)}</p>
           ) : null}
-          {invocations.data?.pages
-            .flatMap((page) => page?.items ?? [])
-            .map((row) => (
-              <Link
-                key={row.id}
-                to="/p/$project/webhooks"
-                params={{ project }}
-                search={{ invocation: row.id, target: 'function' }}
-                onClick={() => setInvocation(row.id)}
-                className="underline"
-              >
-                {row.function_name} · {row.status.replaceAll('_', ' ')} ·{' '}
-                {new Date(row.delivery.created_at_ms).toLocaleString()}
-              </Link>
-            ))}
+          {invocations.data && (
+            <Rows
+              label="Invocations"
+              framed
+              columns={['Function', 'Status', 'Received']}
+              rows={invocations.data.pages
+                .flatMap((page) => page?.items ?? [])
+                .map((row) => ({
+                  id: row.id,
+                  cells: [
+                    <Link
+                      to="/p/$project/webhooks"
+                      params={{ project }}
+                      search={{ invocation: row.id, target: 'function' }}
+                      onClick={() => setInvocation(row.id)}
+                      className="underline"
+                    >
+                      {row.function_name}
+                    </Link>,
+                    <InvocationStatus state={row.status} />,
+                    new Date(row.delivery.created_at_ms).toLocaleString(),
+                  ],
+                }))}
+            />
+          )}
           {invocations.hasNextPage ? (
             <Button variant="secondary" onClick={() => void invocations.fetchNextPage()}>
               Load more invocations
             </Button>
           ) : null}
-        </section>
+        </FramedCard>
       ) : null}
       {invocation ? (
         <InvocationPanel
@@ -1074,8 +1102,7 @@ export function FunctionWebhookUsage({
   if (!enabled || targets.isError) return null;
   const items = targets.data?.filter((target) => target.function_name === name) ?? [];
   return (
-    <section className={section}>
-      <h2 className="font-medium">Webhook subscriptions</h2>
+    <FramedCard bodyClassName={section} title={'Webhook subscriptions'}>
       {items.length ? (
         <ul className="grid gap-1 text-sm">
           {items.map((target) => (
@@ -1103,6 +1130,6 @@ export function FunctionWebhookUsage({
       >
         Invocation history
       </Link>
-    </section>
+    </FramedCard>
   );
 }

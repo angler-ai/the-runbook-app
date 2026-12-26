@@ -103,6 +103,9 @@ describe('runbook editor', () => {
       'Provisional diagnostics (1)',
     );
     expect(diagnostics()).toHaveTextContent('unknown team oncall');
+    expect(
+      within(diagnostics()).getByRole('button', { name: /Provisional diagnostics/ }),
+    ).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('step-budget')).toHaveTextContent(
       'at most 7 step runs (provisional)',
     );
@@ -115,6 +118,11 @@ describe('runbook editor', () => {
     ).toBeVisible();
     expect(patches).toEqual([{ ifMatch: etagOf(2), source: EDITED }]);
     expect(within(diagnostics()).getByRole('heading')).toHaveTextContent('Server diagnostics (0)');
+    expect(
+      within(diagnostics()).getByRole('button', { name: /Server diagnostics/ }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getAllByText(/at most 7 step runs/)).toHaveLength(1);
+    expect(screen.getByTestId('step-budget').closest('[data-slot="page-header"]')).toBeTruthy();
     expect(within(markers()).queryAllByRole('listitem')).toHaveLength(0);
     await expectNoAxeViolations(container);
 
@@ -689,10 +697,9 @@ describe('runbook editor', () => {
   it('says calls are checked by the server, not the browser', async () => {
     server.use(...editorHandlers(state()));
     renderEditor(fakeCompiler(() => []));
+    await userEvent.click(await screen.findByRole('button', { name: 'About diagnostics' }));
     expect(
-      await within(await screen.findByTestId('diagnostics')).findByText(
-        /Calls to other runbooks are checked only when the server validates/,
-      ),
+      await screen.findByText(/Calls to other runbooks are checked only when the server validates/),
     ).toBeInTheDocument();
   });
 });

@@ -195,6 +195,10 @@ test('vaults_page_lists_owned_and_linked', async () => {
   expect(within(owned).getByText('Full')).toBeVisible();
   // A project with no vault yet still has `default`, made on first use.
   const marketing = screen.getByRole('table', { name: 'Marketing vaults' });
+  for (const table of [owned, marketing]) {
+    expect(table).toHaveClass('table-fixed');
+    expect(within(table).getByRole('columnheader', { name: 'Actions' })).toHaveClass('text-right');
+  }
   expect(within(marketing).getByText('default')).toBeVisible();
   expect(within(marketing).getByText(/Created on first use/)).toBeVisible();
 

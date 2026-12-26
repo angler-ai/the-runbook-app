@@ -44,7 +44,7 @@ export function PictureEditor({
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+
             disabled={disabled || busy}
             onClick={() => input.current?.click()}
           >
@@ -54,7 +54,7 @@ export function PictureEditor({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+
             disabled={disabled || busy}
             onClick={() => {
               setError(null);

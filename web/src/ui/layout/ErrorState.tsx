@@ -25,7 +25,7 @@ export function ErrorState({
       role="alert"
       data-slot="error-state"
       className={cn(
-        'flex flex-col items-center justify-center text-center p-6 sm:p-8 border border-border rounded-lg bg-surface max-w-md mx-auto',
+        'flex flex-col items-center justify-center text-center px-4 py-8 rounded-lg bg-surface shadow-card ring-1 ring-edge wrap-anywhere max-w-md mx-auto',
         className,
       )}
     >
@@ -33,9 +33,9 @@ export function ErrorState({
         <AlertCircle className="size-5" aria-hidden="true" />
       </div>
 
-      <h3 className="text-sm font-semibold text-fg">{title}</h3>
+      <h3 className="text-base font-medium text-fg">{title}</h3>
 
-      {message && <p className="mt-1 text-xs text-fg-muted max-w-sm">{message}</p>}
+      {message && <p className="mt-1 text-sm text-fg-muted max-w-sm">{message}</p>}
 
       {(code || requestId) && (
         <div className="mt-4 pt-3 border-t border-border w-full flex flex-col gap-1.5 text-2xs text-fg-muted items-center">
@@ -55,7 +55,7 @@ export function ErrorState({
       )}
 
       {onRetry && (
-        <Button variant="secondary" size="sm" onClick={onRetry} className="mt-4">
+        <Button variant="secondary" onClick={onRetry} className="mt-4">
           Retry
         </Button>
       )}

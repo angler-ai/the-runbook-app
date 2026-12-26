@@ -2,12 +2,13 @@ import { valueLabel } from './format';
 import { useState } from 'react';
 import { ListFilter, X } from 'lucide-react';
 import { Button } from '../../ui/primitives/button';
-import { fieldClasses, Input } from '../../ui/primitives/input';
+import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/primitives/popover';
 import { useFilterNames } from './useFilterNames';
 import { useAnalyticsBreakdown } from './api';
 import {
   choices,
+  splits,
   parsePreset,
   dimensions,
   presets,
@@ -35,7 +36,7 @@ export const labels = {
   status: 'Status',
   start_kind: 'Started by',
 };
-export const selectClass = fieldClasses + ' h-11 sm:h-9 sm:text-sm';
+export const selectClass = nativeSelectClasses;
 function DateControls({ filters, search, onChange }: ReportProps) {
   const { from, to } = filters;
   const [custom, setCustom] = useState(Boolean(search.from));
@@ -203,6 +204,14 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
           </select>
         </label>
       )}
+      {(runner || search.view === 'costs') && (
+        <SplitControl
+          search={search}
+          onChange={onChange}
+          split={search.split ?? (runner ? 'runbook' : 'runner_group')}
+          options={runner ? ['runbook', 'agent', 'model'] : splits}
+        />
+      )}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button variant="secondary">
@@ -241,7 +250,7 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
           key={key + value}
           type="button"
           aria-label={'Remove ' + labels[key] + ' ' + label}
-          className="flex min-h-8 max-w-full items-center gap-1 rounded-md bg-accent-subtle px-2 text-xs text-accent"
+          className="flex min-h-11 sm:min-h-[34px] max-w-full items-center gap-1 rounded-md bg-accent-subtle px-2 text-xs text-accent"
           onClick={() => {
             const rest = search[key]?.filter((v) => v !== value);
             onChange({ ...search, [key]: rest?.length ? rest : undefined });
@@ -256,7 +265,6 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
       {(active.length > 0 || search.from || search.range !== undefined) && (
         <Button
           variant="ghost"
-          size="sm"
           onClick={() =>
             onChange({ view: search.view, bucket: search.bucket, split: search.split })
           }

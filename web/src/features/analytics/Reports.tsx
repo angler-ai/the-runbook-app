@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { Download } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
@@ -53,7 +54,7 @@ export function Tiles({ items }: { items: { title: string; value: string; detail
       {items.map(({ title, value, detail }) => (
         <div
           key={title}
-          className="rounded-lg border border-border bg-surface p-3 last:odd:max-sm:col-span-2"
+          className="rounded-lg bg-surface p-4 shadow-card ring-1 ring-edge last:odd:max-sm:col-span-2"
         >
           <dt className="text-xs font-medium text-fg-muted">{title}</dt>
           <dd className="mt-1 break-words text-xl font-semibold tabular-nums">{value}</dd>
@@ -73,7 +74,7 @@ export function Export({
   rows: (string | number | null)[][];
 }) {
   return (
-    <Button size="sm" variant="secondary" onClick={() => downloadCsv(title, columns, rows)}>
+    <Button variant="secondary" onClick={() => downloadCsv(title, columns, rows)}>
       <Download />
       Export CSV
     </Button>
@@ -133,7 +134,7 @@ export function ReportTable({
         const value = item[key];
         if (value == null) return '–';
         if (typeof value === 'string')
-          return <span className="block min-w-32 break-words font-medium">{value}</span>;
+          return <span className="block min-w-20 wrap-anywhere font-medium">{value}</span>;
         return (
           <span className="whitespace-nowrap tabular-nums">
             {format ? format(value) : value.toLocaleString()}
@@ -150,21 +151,33 @@ export function ReportTable({
       />
     );
   return (
-    <section className="grid min-w-0 gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{title}</h3>
+    <FramedCard
+      title={title}
+      headingLevel={3}
+      action={
         <Export
           title={title}
           columns={fields.map(csvHeader)}
           rows={rows.map((row) => row.values)}
         />
-      </div>
+      }
+    >
       {data.truncated && (
-        <p className="text-xs text-fg-muted">
+        <p className="px-4 py-3 text-xs text-fg-muted">
           Showing the first 1,000 results. Narrow the filters to see more.
         </p>
       )}
-      <DataTable label={title} columns={headers} rows={rows} searchable={false} />
-    </section>
+      <DataTable
+        framed
+        label={title}
+        columns={headers}
+        rows={rows}
+        searchable={false}
+        stackAt={columns === costColumns ? 'wide' : undefined}
+        numericColumns={columns
+          .filter(([key]) => key !== 'runbook_label')
+          .map(([, label]) => label)}
+      />
+    </FramedCard>
   );
 }

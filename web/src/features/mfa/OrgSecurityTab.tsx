@@ -1,3 +1,4 @@
+import { FramedCard } from '../../ui/layout/FramedCard';
 import { Link } from '@tanstack/react-router';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from '../../api/client';
@@ -36,7 +37,8 @@ const SLACK_OPTIONS: { value: SlackDecisions; label: string; description: string
   {
     value: 'non_destructive',
     label: 'Except destructive approvals',
-    description: 'Slack buttons decide ordinary approvals; destructive ones are decided on the web.',
+    description:
+      'Slack buttons decide ordinary approvals; destructive ones are decided on the web.',
   },
   {
     value: 'all',
@@ -219,7 +221,9 @@ function PolicyForm({ orgId, initial }: { orgId: string; initial: OrgSecurityPol
 
       {initial.slack_decisions !== undefined ? (
         <fieldset className="grid gap-2">
-          <legend className="mb-1 text-sm font-semibold text-fg">Deciding approvals in Slack</legend>
+          <legend className="mb-1 text-sm font-semibold text-fg">
+            Deciding approvals in Slack
+          </legend>
           {SLACK_OPTIONS.map((option) => (
             <div
               key={option.value}
@@ -365,7 +369,7 @@ function PolicyReview({
   return (
     <section
       aria-labelledby={`${id}-review-title`}
-      className="grid gap-3 rounded-md border border-border bg-bg p-4 text-sm"
+      className="grid gap-3 border-t border-border pt-4 text-sm"
     >
       {count > 0 ? (
         <>
@@ -379,16 +383,30 @@ function PolicyReview({
             saving, reset their second factors in Members (or an operator does, for someone in
             several organizations) so they can enroll an allowed one.
           </p>
-          <ul aria-label="Members locked out" className="grid gap-1.5">
-            {review.affected.map((member) => (
-              <li key={member.user_id} className="grid gap-0.5 rounded border border-border p-2">
-                <span className="font-medium text-fg">{memberLabel(member)}</span>
-                <span className="text-xs text-fg-muted">
-                  {REASONS[member.reason]}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <table role="table" aria-label="Members locked out" className="console-table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col">
+                  Member
+                </th>
+                <th role="columnheader" scope="col">
+                  Reason
+                </th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {review.affected.map((member) => (
+                <tr role="row" key={member.user_id}>
+                  <td role="cell" data-label="Member" className="font-medium">
+                    {memberLabel(member)}
+                  </td>
+                  <td role="cell" data-label="Reason" className="max-md:col-span-full">
+                    {REASONS[member.reason]}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </>
       ) : (
         <h3 id={`${id}-review-title`} className="font-semibold text-fg">
@@ -422,18 +440,18 @@ export function OrgSecurityTab({
   const query = useOrgSecurity(orgId, isOwner);
   if (!isOwner) {
     return (
-      <div role="status" className="rounded-md border border-border bg-surface p-6 text-sm">
+      <div role="status" className="rounded-lg bg-surface p-4 text-sm shadow-card ring-1 ring-edge">
         <h2 className="font-semibold text-fg">Only owners change security settings</h2>
         <p className="mt-1 text-fg-muted">Ask an organization owner to change the MFA policy.</p>
       </div>
     );
   }
   return (
-    <section aria-labelledby="org-security-title" className="grid gap-4">
-      <div>
-        <h2 id="org-security-title" className="text-sm font-semibold text-fg">
-          Multi-factor sign-in
-        </h2>
+    <FramedCard
+      title="Multi-factor sign-in"
+      bodyClassName="grid gap-4 p-4 text-sm wrap-anywhere [&_select]:max-w-md [&_input]:max-w-md"
+    >
+      <div className="grid gap-1">
         <p className="text-xs text-fg-muted">
           Who must use a second factor, which factors count, and how fresh a check sensitive actions
           need. Every change is audited.
@@ -446,10 +464,10 @@ export function OrgSecurityTab({
           Could not load the security settings.
         </p>
       ) : (
-        <div className="rounded-lg border border-border bg-surface p-4">
+        <div className="min-w-0">
           <PolicyForm key={orgId} orgId={orgId} initial={query.data} />
         </div>
       )}
-    </section>
+    </FramedCard>
   );
 }

@@ -98,7 +98,7 @@ export function RotateSecretDialog({
                   id="rotated-signing-secret"
                   readOnly
                   value={rotatedSecret}
-                  className="font-mono text-xs select-all bg-surface-raised"
+                  className="font-mono text-xs select-all bg-surface"
                 />
                 <Button
                   size="sm"

@@ -1,4 +1,11 @@
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/primitives/tabs';
+import {
+  segmentedList,
+  segmentedItem,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '../../ui/primitives/tabs';
 import { EmptyState } from '../../ui/layout';
 import { analyticsFilters, validateAnalyticsSearch, views, type AnalyticsSearch } from './filters';
 import { useAnalyticsSummary } from './api';
@@ -27,9 +34,9 @@ export function AnalyticsTab({
       value={search.view ?? 'overview'}
       onValueChange={(view) => onChange({ ...search, view: view as AnalyticsSearch['view'] })}
     >
-      <TabsList className="mb-4" aria-label="Analytics views">
+      <TabsList className={segmentedList + ' mb-4'} aria-label="Analytics views">
         {views.map((view) => (
-          <TabsTrigger key={view} value={view} className="text-sm">
+          <TabsTrigger key={view} value={view} className={segmentedItem}>
             {view[0]!.toUpperCase() + view.slice(1)}
           </TabsTrigger>
         ))}

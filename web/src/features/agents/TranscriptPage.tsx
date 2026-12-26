@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { Link, Navigate, useParams, useSearch } from '@tanstack/react-router';
+import { Navigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMe } from '../../api/hooks';
-import { PageHeader } from '../../ui/layout';
+import { RunnerDetailHeader } from '../runner/RunnerHeader';
 import { Button } from '../../ui/primitives/button';
 import { useOrgContext } from '../context/OrgContext';
 import { runnerError, useRunnerQuery, useRunnerStatus, type Items } from '../runner/api';
 import { runnerRoots } from '../runner/roots';
-import { panel, projectAllowed } from '../runner/presentation';
+import { Rows, projectAllowed } from '../runner/presentation';
 
 type Entry = { seq: number | string; claim_id?: string | null; entry: unknown };
 
@@ -70,15 +70,11 @@ export function TranscriptPage() {
   const archiveDate = typeof transcript.data === 'object' ? transcript.data.archived_at : undefined;
   return (
     <div className="grid gap-3">
-      <PageHeader title="Step transcript" description={step} />
-      <Link
-        to={root ? '/runner/$runner/agents' : '/runner/agents'}
-        params={root ? { runner: root.key } : undefined}
-        search={{ project }}
-        className="w-fit font-medium text-accent underline-offset-4 hover:underline"
-      >
-        All agents
-      </Link>
+      <RunnerDetailHeader
+        title="Step transcript"
+        className="mb-1"
+        description={<code className="text-xs">{step}</code>}
+      />
       {transcript.isLoading && <p role="status">Loading transcript…</p>}
       {status.data?.status === 'offline' && <p role="status">Runner is offline.</p>}
       {(status.error || transcript.error) && (
@@ -96,26 +92,39 @@ export function TranscriptPage() {
         <p className="text-sm text-fg-muted">Archived on {archiveDate}; read-only.</p>
       )}
       {entries.length > 0 && (
-        <ol className="grid gap-2" aria-label="Transcript entries">
-          {entries.map(({ seq, claim_id: lease, entry }) => (
-            <li key={seq} className={panel}>
-              {!lease && <p className="text-fg-muted text-xs">Unattributed to a lease</p>}
-              <pre className="whitespace-pre-wrap break-all text-sm">
-                {typeof entry === 'string' ? entry : JSON.stringify(entry, null, 2)}
-              </pre>
-            </li>
-          ))}
-        </ol>
+        <Rows
+          label="Transcript entries"
+          title="Transcript entries"
+          numericColumns={['Sequence']}
+          columns={['Sequence', 'Entry']}
+          table={{
+            searchable: entries.length > 10,
+            cursor: {
+              hasMore: entries.length === 1000,
+              label: 'Next page',
+              loadMore: () => setCursor(String(entries.at(-1)!.seq)),
+            },
+          }}
+          rows={entries.map(({ seq, claim_id: lease, entry }) => {
+            const text = typeof entry === 'string' ? entry : JSON.stringify(entry, null, 2);
+            return {
+              id: String(seq),
+              values: [seq, text],
+              cells: [
+                seq,
+                <div className="min-w-0">
+                  {!lease && <p className="text-xs text-fg-muted">Unattributed to a lease</p>}
+                  <pre className="whitespace-pre-wrap break-all text-sm">{text}</pre>
+                </div>,
+              ],
+            };
+          })}
+        />
       )}
       <div className="flex gap-2">
         {cursor !== '0' && (
           <Button variant="secondary" onClick={() => setCursor('0')}>
             First page
-          </Button>
-        )}
-        {entries.length === 1000 && (
-          <Button variant="secondary" onClick={() => setCursor(String(entries.at(-1)!.seq))}>
-            Next page
           </Button>
         )}
       </div>

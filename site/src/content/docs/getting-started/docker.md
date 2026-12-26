@@ -22,7 +22,7 @@ Point your public DNS name at the host and allow inbound TCP 80 and 443. Caddy
 obtains and renews the certificate. Public mode needs Docker Engine 25 or later.
 
 ```sh
-curl -fsSL https://github.com/angler-ai/the-runbook-app/releases/download/v0.5.1/install.sh |
+curl -fsSL https://github.com/angler-ai/the-runbook-app/releases/download/v0.5.2/install.sh |
   sh -s -- --all --domain runbook.example.com
 ```
 
