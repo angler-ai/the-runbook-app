@@ -19,6 +19,7 @@ pub struct RequestReplay {
 }
 #[derive(Clone, Debug)]
 pub struct DirectoryOperation {
+    pub actor: Option<(Option<runbook_model::UserId>, &'static str, &'static str)>,
     pub commit: DirectoryCommit,
     pub variables: Option<VariablesWrite>,
     pub replay: Option<RequestReplay>,
@@ -39,6 +40,35 @@ pub enum ReplayResult {
     KeyReused,
 }
 pub trait DirectoryOperations: DirectoryStore {
+    fn audit_page(
+        &self,
+        _org: &OrganizationId,
+        _query: &runbook_model::AuditQuery,
+    ) -> impl Future<Output = Result<(runbook_model::AuditPage, i64), DirectoryError>> {
+        std::future::ready(Err(DirectoryError::Backend("audit.unavailable")))
+    }
+    fn audit_import(
+        &self,
+        _installation: Option<&runbook_model::RunnerInstallId>,
+        _batch: Option<Value>,
+    ) -> impl Future<Output = Result<String, DirectoryError>> {
+        std::future::ready(Err(DirectoryError::Backend("audit.unavailable")))
+    }
+    fn session_cutoff(
+        &self,
+        _org: &OrganizationId,
+        _user: &runbook_model::UserId,
+    ) -> impl Future<Output = Result<Option<i64>, DirectoryError>> {
+        async { Ok(None) }
+    }
+    fn owned_items(
+        &self,
+        _org: &OrganizationId,
+        _user: &runbook_model::UserId,
+    ) -> impl Future<Output = Result<Vec<runbook_model::OffboardingItem>, DirectoryError>> {
+        async { Ok(Vec::new()) }
+    }
+
     /// Reauthorize via the expected directory revision before replay, even when
     /// the new payload is invalid. A missing entry is checked again at commit.
     fn lookup_replay(

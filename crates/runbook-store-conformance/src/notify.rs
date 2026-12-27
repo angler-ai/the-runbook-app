@@ -17,6 +17,8 @@ fn user() -> UserId {
 }
 fn email(id: &str, at: i64) -> EmailRecord {
     EmailRecord {
+        digest: None,
+        read_projects: vec![],
         id: id.to_owned(),
         org_id: org(),
         user_id: Some(user()),

@@ -312,9 +312,23 @@ async fn insert_with_metadata(
     let mut payload = serde_json::to_value(record).map_err(db)?;
     payload["management"] = serde_json::to_value(metadata).map_err(db)?;
     let payload = serde_json::to_string(&payload).map_err(db)?;
-    client.execute(
-        "INSERT INTO runbook.credential (id, org_id, secret_hash, payload, revoked_at, last_used_at) VALUES ($1,$2,$3,$4,$5,$6)",
-        &[&record.id.as_str(), &record.org_id.as_str(), &&record.hash.as_bytes()[..], &payload, &record.revoked_at, &record.last_used_at],
+    // Hold the membership through insertion. Suspension locks it before
+    // revoking credentials, so a concurrent issuance cannot escape the sweep.
+    let user = match &record.principal {
+        CredentialPrincipal::User { user_id, .. } => Some(user_id.as_str()),
+        _ => metadata.created_by.as_ref().map(|id| id.as_str()),
+    };
+    // Independent service and Git tokens retain their own authority after issue.
+    // Recheck the human issuer before creating that durable grant.
+    let admin = !matches!(record.principal, CredentialPrincipal::User { .. });
+    let inserted=client.execute(
+        "INSERT INTO runbook.credential (id, org_id, secret_hash, payload, revoked_at, last_used_at)
+         SELECT $1,$2,$3,$4,$5,$6 WHERE $7::text IS NULL OR EXISTS (
+             SELECT FROM runbook.org_user WHERE org_id=$2 AND user_id=$7 AND active AND (NOT $8 OR org_role IN ('owner','admin')) FOR SHARE)",
+        &[&record.id.as_str(), &record.org_id.as_str(), &&record.hash.as_bytes()[..], &payload, &record.revoked_at, &record.last_used_at,&user,&admin],
     ).await.map_err(|e| if e.code() == Some(&SqlState::UNIQUE_VIOLATION) { CredentialError::Duplicate } else { db(e) })?;
+    if inserted == 0 {
+        return Err(CredentialError::Invalid("inactive_issuer"));
+    }
     Ok(())
 }

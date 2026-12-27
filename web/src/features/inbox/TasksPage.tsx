@@ -1,3 +1,5 @@
+import { WaitingReviews } from '../functions/WaitingReviews';
+import { RunnerNotices } from '../runner/Notices';
 import { Link } from '@tanstack/react-router';
 import { ApiError } from '../../api/client';
 import { ErrorState, PageHeader, Skeleton } from '../../ui/layout';
@@ -24,6 +26,9 @@ export function TasksPage() {
   return (
     <>
       <PageHeader title="My tasks" />
+      <WaitingReviews />
+      <WaitingReviews mine />
+      <RunnerNotices />
       {inbox.isLoading ? (
         <div aria-busy="true" className="grid gap-2">
           <p role="status" className="sr-only">

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { fetchAllPages } from '../../api/hooks';
 import { api, type Schemas } from '../../api/client';
 
 export type SkillVersionView = Schemas['SkillVersionView'];
@@ -15,10 +16,17 @@ export function useProjectSkills(projectId: string | undefined) {
     queryKey: projectSkillsKey(projectId),
     enabled: Boolean(projectId),
     queryFn: async () => {
-      const { data } = await api.GET('/v1/projects/{p}/skills', {
-        params: { path: { p: projectId ?? '' } },
-      });
-      return (data as DirectoryPage_SkillVersionView) ?? { items: [] };
+      const items = await fetchAllPages<SkillVersionView>(
+        async (cursor) => {
+          const { data, error } = await api.GET('/v1/projects/{p}/skills', {
+            params: { path: { p: projectId ?? '' }, query: { cursor } },
+          });
+          if (!data) throw error;
+          return data;
+        },
+        { requireComplete: true },
+      );
+      return { items };
     },
   });
 }

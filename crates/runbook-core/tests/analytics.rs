@@ -31,6 +31,8 @@ fn state() -> ExecutionState {
 
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
+        test_root_id: None,
+        expires_at_ms: None,
         overdue_steps: vec![],
         attention_steps: vec![],
         url: String::new(),
@@ -62,6 +64,7 @@ fn header(state: &ExecutionState) -> ExecutionView {
         amendments: vec![],
         stale_step_ids: vec![],
         rerun_of: None,
+        continued_from: None,
         resume_brief: None,
         notifications_not_delivered: vec![],
         superseded_by: None,
@@ -285,4 +288,33 @@ fn zero_cost_report_keeps_runner_membership() {
         Some("rn_00000000000000000000000001")
     );
     assert_eq!(facts.costs[0].cost, RecordedCost::default());
+}
+
+#[test]
+fn copied_results_are_annotations_and_never_work_or_cost() {
+    let mut trace = support::run_case(
+        "spec: {steps: [{id: before}, {id: after}]}",
+        &[support::succeeded("before"), support::succeeded("after")],
+    );
+    let before = &mut trace.state.steps[0];
+    before.copied_from = Some(runbook_engine::CopySource {
+        execution_id: support::CHILD.parse().unwrap(),
+        step_run_id: "sr_00000000000000000000000077".parse().unwrap(),
+        revision: 3,
+        child: None,
+    });
+    before.attempt = 0;
+    before.attempt_history.clear();
+    before.actor = None;
+    let facts = run_facts(scope(), &trace.state, &trace.events).unwrap();
+    assert_eq!(facts.run.execution_id, trace.state.id);
+    assert_eq!(facts.steps.len(), 1);
+    assert_eq!(facts.steps[0].step_id, "after");
+    assert!(facts.costs.is_empty());
+    let doc = build_document(&trace.state, header(&trace.state), |_| String::new());
+    let xml = runbook_core::report_junit::render_junit(&doc);
+    assert_eq!(xml.matches("<skipped/>").count(), 1);
+    assert!(xml.contains(&format!("From run {}", support::CHILD)));
+    let md = runbook_core::execution_document::render_markdown(&trace.state, &doc);
+    assert!(md.contains(&format!("From run {}", support::CHILD)));
 }

@@ -32,6 +32,8 @@ pub struct StartOutcome {
 /// replays `context` verbatim; publishing newer versions changes nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StartRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_test: Option<runbook_engine::DraftTest>,
     pub runbook_id: RunbookId,
     pub version_id: VersionId,
     pub version: Option<NonZeroU32>,
@@ -42,6 +44,8 @@ pub struct StartRecord {
     /// B9: the run this one reruns; recorded once at start, never changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_of: Option<ExecutionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<runbook_engine::ContinuationPlan>,
     /// The tags the caller asked for, without the version's spec tags; a
     /// rerun on another version recombines them with that version's (R28).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -56,10 +60,28 @@ pub struct StartReplay {
     pub outcome: StartOutcome,
 }
 
+/// Trusted transient observations, never serialized into the destination.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecoveryFence {
+    pub step_ids: Vec<String>,
+    pub quota: crate::uploads::UploadQuota,
+    pub revisions: std::collections::BTreeMap<ExecutionId, u64>,
+    pub receipts: Vec<crate::operation_receipts::OperationReceipt>,
+    pub evidence: Vec<EvidenceCopy>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvidenceCopy {
+    pub original: crate::uploads::EvidenceRecord,
+    pub copy: crate::uploads::EvidenceRecord,
+    pub bytes: Vec<u8>,
+    pub thumbnail: Option<Vec<u8>>,
+}
+
 /// Backend-neutral start write. `summary.created_at_ms` is overwritten by
 /// the adapter with its store clock inside the transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartCommit {
+    pub recovery: Option<std::rc::Rc<RecoveryFence>>,
     pub projection: ExecutionProjection,
     pub record: StartRecord,
     pub admission: Option<AdmitRequest>,
@@ -213,6 +235,19 @@ where
             )));
         }
         return Ok(saved.outcome);
+    }
+    if let Some(test) = &commit.record.draft_test {
+        commit.record.context.limits.hard_deadline_at_ms = Some(test.expires_at_ms);
+        // One private pool per tree. Production keys use the normal hash format.
+        if let Some(request) = &mut commit.admission {
+            request.key = format!("test/{}/{}", test.root, request.key);
+            commit.record.concurrency_key = Some(request.key.clone());
+        }
+        if serde_json::to_vec(&commit.record).map_or(true, |v| v.len() > MAX_START_ROW_BYTES) {
+            return Err(StartError::Store(StoreError::InvalidBatch(
+                "request.value_too_large",
+            )));
+        }
     }
     let superseded = runbook_engine::Supersession {
         execution_id: commit.projection.execution_id.clone(),
@@ -443,6 +478,17 @@ pub async fn prepare_start_commit(
             hash: record.snapshot_digest,
         })
         .await?;
+    prepare_snapshot_start(catalog, command, record, &bytes, false).await
+}
+/// Private seals bypass public selectors, never publication or preview rows.
+pub async fn prepare_snapshot_start(
+    catalog: &impl CatalogStore,
+    command: &StartCommand,
+    record: crate::catalog::VersionRecord,
+    bytes: &[u8],
+    sealed: bool,
+) -> Result<StartCommit, StartError> {
+    let resolved = record.view(&command.runbook_id);
     let diagnostics = |diagnostics: Vec<runbook_spec::Diagnostic>| {
         StartError::Diagnostics(
             diagnostics
@@ -457,7 +503,7 @@ pub async fn prepare_start_commit(
                 .collect(),
         )
     };
-    let compiled = runbook_spec::restore(&bytes).map_err(diagnostics)?;
+    let compiled = runbook_spec::restore(bytes).map_err(diagnostics)?;
     // CF13b: a version published before a publish-time limit restores (its
     // runs load), but a new run on it is refused (a call's child: the step
     // fails with `start.invalid`).
@@ -465,7 +511,7 @@ pub async fn prepare_start_commit(
         || !compiled.ir().functions.is_empty()
     {
         catalog
-            .admit_function_start(&compiled, record.number.is_none())
+            .admit_function_start(&compiled, !sealed && record.number.is_none())
             .await?;
         compiled.admit_function_run().map_err(diagnostics)?;
     } else {
@@ -557,7 +603,9 @@ pub async fn prepare_start_commit(
         admission: None, // filled by commit_start from the pooled result
     };
     let commit = StartCommit {
+        recovery: None,
         record: StartRecord {
+            draft_test: None,
             runbook_id: command.runbook_id.clone(),
             version_id: resolved.runbook_version_id.clone(),
             version: resolved.runbook_version,
@@ -566,6 +614,7 @@ pub async fn prepare_start_commit(
             context: resolved_context,
             concurrency_key: concurrency.map(|(key, _)| key),
             rerun_of: None,
+            continuation: None,
             request_tags: command.tags.clone(),
         },
         derived: DerivedUpdate {
@@ -692,6 +741,24 @@ where
     let state = ExecutionState::new(id.clone(), Rc::new(compiled));
     let mut event = prepare_start(&state, &record.context, admitted_at)
         .map_err(|_| StoreError::InvalidBatch("start.invalid"))?;
+    if let Some(test) = record.draft_test.clone()
+        && let runbook_engine::Event::ExecutionStarted {
+            data,
+            engine_version,
+        } = &mut event
+    {
+        data.draft_test = Some(test);
+        *engine_version = runbook_engine::RECOVERY_VERSION;
+    }
+    if let Some(plan) = record.continuation.clone()
+        && let runbook_engine::Event::ExecutionStarted {
+            data,
+            engine_version,
+        } = &mut event
+    {
+        data.continuation = Some(plan);
+        *engine_version = runbook_engine::RECOVERY_VERSION;
+    }
     // LANG4: a child whose parent no longer awaits it (cancelled while the
     // child was being started) is cancelled before it starts, so an orphan
     // never runs, whatever crashed between its start and its parent.

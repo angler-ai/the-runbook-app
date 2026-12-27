@@ -11,6 +11,11 @@ use runbook_model::*;
 use std::future::Future;
 #[derive(Clone, Debug)]
 pub enum AuthoringCommand {
+    Archive {
+        actor: String,
+        runbook_id: RunbookId,
+        archived: bool,
+    },
     Create {
         record: RunbookRecord,
         source: String,
@@ -187,6 +192,50 @@ pub trait AuthoringStore {
             }
             Ok(crate::listing::ListingPage::complete(query.page(rows)))
         }
+    }
+    fn history(
+        &self,
+        id: &RunbookId,
+    ) -> impl Future<Output = Result<Vec<runbook_model::VersionView>, StoreError>> {
+        async move {
+            use crate::catalog::CatalogStore;
+            let mut views = vec![];
+            for v in self.catalog().list_versions(id).await? {
+                if let Some(record) = self
+                    .catalog()
+                    .version_record(id, &v.runbook_version_id)
+                    .await?
+                {
+                    views.push(record.view(id));
+                }
+            }
+            Ok(views)
+        }
+    }
+    fn latest_sources(
+        &self,
+        ids: &[RunbookId],
+    ) -> impl Future<Output = Result<std::collections::BTreeMap<RunbookId, String>, StoreError>>
+    {
+        async move {
+            let mut sources = std::collections::BTreeMap::new();
+            for id in ids {
+                match self.version_data(id, None).await {
+                    Ok(v) => {
+                        sources.insert(id.clone(), v.source);
+                    }
+                    Err(StoreError::NotFound) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(sources)
+        }
+    }
+    fn archive_stamp(
+        &self,
+        _id: &RunbookId,
+    ) -> impl Future<Output = Result<Option<(String, i64)>, StoreError>> {
+        async { Ok(None) }
     }
     /// UI-1b: for each of these runbooks that has a published version, its
     /// highest number and the SHA-256 of that version's source (the

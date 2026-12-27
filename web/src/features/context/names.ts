@@ -30,3 +30,15 @@ export function useDirectoryNames(fullId = false): DirectoryNames {
     };
   }, [users.data, teams.data, self, fullId]);
 }
+
+/** Who published or archived a runbook, from its recorded `kind:id` principal. */
+export function authorLabel(principal: string, nameOf: NameOf): string {
+  const at = principal.indexOf(':');
+  const kind = principal.slice(0, Math.max(at, 0));
+  const id = principal.slice(at + 1);
+  if (kind === 'human' || kind === 'user') return nameOf(id);
+  if (kind === 'agent') return id.startsWith('usr_') ? `An agent for ${nameOf(id)}` : 'An agent';
+  if (kind === 'service') return 'A service token';
+  if (kind === 'git-sync') return 'Git sync';
+  return principal;
+}

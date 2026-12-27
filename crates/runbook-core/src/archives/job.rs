@@ -516,6 +516,7 @@ async fn write_day_once<S: ArchiveStore, D: DirectoryStore, R: ReportSource>(
             day,
             folder: line.folder,
             revision: line.revision,
+            discussion_revision: line.discussion_revision,
             summary: line.summary,
             evidence: line.evidence.into_iter().map(|e| e.evd_id).collect(),
         })

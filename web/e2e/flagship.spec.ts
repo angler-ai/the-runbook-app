@@ -95,7 +95,7 @@ async function tick(page: Page, panel: ReturnType<Page['getByTestId']>, exe: str
       saved = r.ok();
       return false;
     }
-    return saved && r.request().method() === 'GET' && path === `/v1/executions/${exe}/report`;
+    return saved && r.request().method() === 'GET' && path === `/v1/executions/${exe}/document`;
   });
   const box = panel.getByRole('checkbox', { name: item });
   await box.click();
@@ -379,7 +379,7 @@ test.describe('flagship walkthrough', () => {
     const held = new Promise<void>((r) => (release = r));
     try {
       const a = alice.page;
-      await a.route(`**/v1/executions/${exe}/report*`, async (route) => {
+      await a.route(`**/v1/executions/${exe}/document*`, async (route) => {
         if (holding) await held;
         await route.continue();
       });

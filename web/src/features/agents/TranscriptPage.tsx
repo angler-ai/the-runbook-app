@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Navigate, useParams, useSearch } from '@tanstack/react-router';
+import { TranscriptTurns } from './TranscriptTurns';
+import { Link, Navigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMe } from '../../api/hooks';
 import { RunnerDetailHeader } from '../runner/RunnerHeader';
 import { Button } from '../../ui/primitives/button';
@@ -35,7 +36,11 @@ export function TranscriptPage() {
     step: string;
     runner?: string;
   };
-  const { claim_id } = useSearch({ strict: false }) as { claim_id?: string };
+  const { claim_id, execution } = useSearch({ strict: false }) as {
+    claim_id?: string;
+    execution?: string;
+  };
+  const [raw, setRaw] = useState(false);
   const { resolveProject, isLoading } = useOrgContext();
   const projectId = resolveProject(project)?.id;
   const me = useMe();
@@ -61,7 +66,7 @@ export function TranscriptPage() {
       <Navigate
         to="/runner/$runner/agents/$project/transcripts/$step"
         params={{ runner: root.key, project, step }}
-        search={{ claim_id }}
+        search={{ claim_id, execution }}
         replace
       />
     );
@@ -91,35 +96,54 @@ export function TranscriptPage() {
       {archiveDate && (
         <p className="text-sm text-fg-muted">Archived on {archiveDate}; read-only.</p>
       )}
+      {execution && (
+        <Link className="underline" to="/x/$exe" params={{ exe: execution }} search={{ step }}>
+          Back to run step
+        </Link>
+      )}
       {entries.length > 0 && (
-        <Rows
-          label="Transcript entries"
-          title="Transcript entries"
-          numericColumns={['Sequence']}
-          columns={['Sequence', 'Entry']}
-          table={{
-            searchable: entries.length > 10,
-            cursor: {
-              hasMore: entries.length === 1000,
-              label: 'Next page',
-              loadMore: () => setCursor(String(entries.at(-1)!.seq)),
-            },
-          }}
-          rows={entries.map(({ seq, claim_id: lease, entry }) => {
-            const text = typeof entry === 'string' ? entry : JSON.stringify(entry, null, 2);
-            return {
-              id: String(seq),
-              values: [seq, text],
-              cells: [
-                seq,
-                <div className="min-w-0">
-                  {!lease && <p className="text-xs text-fg-muted">Unattributed to a lease</p>}
-                  <pre className="whitespace-pre-wrap break-all text-sm">{text}</pre>
-                </div>,
-              ],
-            };
-          })}
-        />
+        <Button variant="secondary" onClick={() => setRaw(!raw)}>
+          {raw ? 'Show turns' : 'Raw view'}
+        </Button>
+      )}
+      {entries.length > 0 && !raw && entries.some((e) => typeof e.entry === 'object') ? (
+        <>
+          <TranscriptTurns entries={entries} />
+          {entries.length === 1000 && (
+            <Button onClick={() => setCursor(String(entries.at(-1)!.seq))}>Next page</Button>
+          )}
+        </>
+      ) : (
+        entries.length > 0 && (
+          <Rows
+            label="Transcript entries"
+            title="Transcript entries"
+            numericColumns={['Sequence']}
+            columns={['Sequence', 'Entry']}
+            table={{
+              searchable: entries.length > 10,
+              cursor: {
+                hasMore: entries.length === 1000,
+                label: 'Next page',
+                loadMore: () => setCursor(String(entries.at(-1)!.seq)),
+              },
+            }}
+            rows={entries.map(({ seq, claim_id: lease, entry }) => {
+              const text = typeof entry === 'string' ? entry : JSON.stringify(entry, null, 2);
+              return {
+                id: String(seq),
+                values: [seq, text],
+                cells: [
+                  seq,
+                  <div className="min-w-0">
+                    {!lease && <p className="text-xs text-fg-muted">Unattributed to a lease</p>}
+                    <pre className="whitespace-pre-wrap break-all text-sm">{text}</pre>
+                  </div>,
+                ],
+              };
+            })}
+          />
+        )
       )}
       <div className="flex gap-2">
         {cursor !== '0' && (

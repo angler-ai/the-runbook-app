@@ -2,11 +2,13 @@
 // current project's Home), /tasks, /p/$project (Home),
 // /p/$project/runbooks[/$rb[/{editor,runs,versions}]], /p/$project/executions,
 // /x/$exe. There is deliberately no /settings/tokens (§0, F90).
+import { ProjectSchedules } from '../features/runbook/Schedules';
 import {
   createRootRoute,
   createRoute,
   createRouter,
   useNavigate,
+  useRouterState,
   useSearch,
   lazyRouteComponent,
   Link,
@@ -16,7 +18,7 @@ import {
 } from '@tanstack/react-router';
 import { registerUnauthorizedHandler } from '../api/client';
 import { signedIn, useMe } from '../api/hooks';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { signOut } from '../features/auth/session';
 import { isPartialMe } from '../features/mfa/hooks';
 import { MfaGate } from '../features/mfa/MfaGate';
@@ -41,6 +43,7 @@ import { SearchPage } from '../features/search/SearchPage';
 import { SignInPage } from './sign-in';
 import { UnsubscribeRoute } from './unsubscribe';
 import { validateAnalyticsSearch } from '../features/analytics/filters';
+import { auditSearch } from '../features/admin/OrganizationAudit';
 import { OrganizationAdminPage } from '../features/admin/OrganizationAdminPage';
 import { ProjectSettingsPage } from '../features/admin/ProjectSettingsPage';
 import type { NewRunbookSearch } from '../features/builder/templates';
@@ -70,8 +73,27 @@ function NotFoundPage() {
   return <main className="p-4">{page}</main>;
 }
 
+const publicTitles: Record<string, string> = {
+  '/sign-in': 'Sign in',
+  '/device': 'Connect device',
+  '/unsubscribe': 'Unsubscribe',
+  '/home': 'Home',
+};
+function RootPage() {
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  useEffect(() => {
+    const title = publicTitles[path];
+    if (!title) return;
+    const previous = document.title;
+    document.title = title + ' · The Runbook';
+    return () => {
+      document.title = previous;
+    };
+  }, [path]);
+  return <Outlet />;
+}
 const rootRoute = createRootRoute({
-  component: Outlet,
+  component: RootPage,
   notFoundComponent: NotFoundPage,
 });
 
@@ -265,6 +287,12 @@ const runbookVersionsRoute = createRoute({
   component: RunbookVersionsPage,
 });
 
+const projectSchedulesRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/p/$project/schedules',
+  component: ProjectSchedules,
+});
+
 const projectExecutionsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/executions',
@@ -306,6 +334,8 @@ const organizationSettingsRoute = createRoute({
   path: '/settings/organization',
   validateSearch: (search: Record<string, unknown>) => ({
     ...(typeof search.tab === 'string' ? { tab: search.tab } : {}),
+    ...auditSearch(search),
+    ...(typeof search.member === 'string' ? { member: search.member } : {}),
     ...(search.tab === 'analytics' ? validateAnalyticsSearch(search) : {}),
   }),
   component: OrganizationSettings,
@@ -530,6 +560,7 @@ const projectTranscriptRedirectRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/agents/transcripts/$step',
   validateSearch: (search: Record<string, unknown>) => ({
+    execution: typeof search.execution === 'string' ? search.execution : undefined,
     claim_id: typeof search.claim_id === 'string' ? search.claim_id : undefined,
   }),
   beforeLoad: ({ params, search }) => {
@@ -546,6 +577,7 @@ function transcriptRoute<const Path extends string>(path: Path) {
     getParentRoute: () => authenticatedRoute,
     path,
     validateSearch: (search: Record<string, unknown>) => ({
+      execution: typeof search.execution === 'string' ? search.execution : undefined,
       claim_id: typeof search.claim_id === 'string' ? search.claim_id : undefined,
     }),
     component: lazyRouteComponent(
@@ -678,6 +710,7 @@ const routeTree = rootRoute.addChildren([
     runbookEditorRoute,
     runbookRunsRoute,
     runbookVersionsRoute,
+    projectSchedulesRoute,
     projectExecutionsRoute,
     executionRoute,
     settingsRoute,

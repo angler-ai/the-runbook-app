@@ -1,6 +1,28 @@
 //! The runner's core API (runner design §12, plan §Shared contracts).
 use crate::*;
 
+/// Stored delegation preference. No runner may act on it without negotiation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentConfig {
+    #[default]
+    Propose,
+    NonWidening,
+    Auto,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerConfigPolicy {
+    pub agent_config: AgentConfig,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetRunnerConfigPolicy {
+    pub agent_config: AgentConfig,
+}
+
 /// One published Ed25519 key (RFC 8037).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Jwk {
@@ -173,6 +195,9 @@ pub struct RunnerHeartbeatEntry {
 /// `POST /v1/runner-installs/{ri}/heartbeat` with the directory token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerHeartbeatRequest {
+    /// This install accepts signed, digest-bound configuration reviews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_review_v1: Option<bool>,
     #[serde(default)]
     pub groups: Vec<RunnerGroupRef>,
     /// The install's release. When present it replaces the version recorded at registration;
@@ -651,6 +676,20 @@ pub struct RunnerSkillPin {
 }
 
 pub const RUNNER_ROUTES: &[PublicRoute] = &[
+    route(
+        "GET",
+        "/v1/orgs/{org}/runner/config-policy",
+        None,
+        Some("RunnerConfigPolicy"),
+        200,
+    ),
+    route(
+        "PUT",
+        "/v1/orgs/{org}/runner/config-policy",
+        Some("SetRunnerConfigPolicy"),
+        Some("RunnerConfigPolicy"),
+        200,
+    ),
     route(
         "POST",
         "/v1/runner/decisions/{lease}/decide",

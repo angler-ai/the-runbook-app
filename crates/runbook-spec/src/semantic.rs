@@ -283,11 +283,15 @@ fn approval(value: &Approval) -> Value {
         (
             "options",
             array(&value.options, |v| {
-                object([
+                let mut option = object([
                     ("id", string(&v.id)),
                     ("title", string(&v.title)),
                     ("auto", v.auto.into()),
-                ])
+                ]);
+                if v.primary {
+                    option["primary"] = true.into();
+                }
+                option
             }),
         ),
         ("approvers", array(&value.approvers, recipient)),

@@ -106,6 +106,16 @@
       },
       "AdminReleaseRequest": {
         "properties": {
+          "expected_claim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reason": {
             "pattern": "\\S",
             "type": "string"
@@ -255,6 +265,15 @@
           "label"
         ],
         "type": "object"
+      },
+      "AgentConfig": {
+        "description": "Stored delegation preference. No runner may act on it without negotiation.",
+        "enum": [
+          "propose",
+          "non_widening",
+          "auto"
+        ],
+        "type": "string"
       },
       "AgentDirectoryEntry": {
         "description": "`PUT /v1/runner-installs/{ri}/agents/{agent_id}`: one runner agent's\ncurrent version, synced by the runner. `(project, name)` is unique.",
@@ -695,6 +714,75 @@
         ],
         "type": "object"
       },
+      "AnalyticsRunEntry": {
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "runbook_title": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExecutionStatus"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "runbook_title",
+          "id",
+          "status",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRuns": {
+        "properties": {
+          "deleted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsRunEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "untied_usd": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total",
+          "deleted",
+          "untied_usd",
+          "items"
+        ],
+        "type": "object"
+      },
       "AnalyticsSeries": {
         "properties": {
           "bucket": {
@@ -861,6 +949,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
           },
           "title": {
             "type": "string"
@@ -1220,6 +1311,99 @@
         ],
         "type": "object"
       },
+      "AuditEntry": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor_kind": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "credential_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "new_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "old_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "actor_kind",
+          "action",
+          "target_kind"
+        ],
+        "type": "object"
+      },
+      "AuditPage": {
+        "properties": {
+          "imports": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": "object"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "imports"
+        ],
+        "type": "object"
+      },
       "AuthDiscovery": {
         "description": "The `auth` block of `/.well-known/runbook`. Empty `methods` and a null\nendpoint mean sign-in is not configured (D48): the bootstrap PAT still works.",
         "properties": {
@@ -1240,6 +1424,21 @@
         },
         "required": [
           "methods"
+        ],
+        "type": "object"
+      },
+      "ChangeRoleRequest": {
+        "properties": {
+          "expected_role": {
+            "$ref": "#/components/schemas/OrganizationRole"
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrganizationRole"
+          }
+        },
+        "required": [
+          "role",
+          "expected_role"
         ],
         "type": "object"
       },
@@ -1442,6 +1641,83 @@
         ],
         "type": "object"
       },
+      "CommentInput": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "mentions": {
+            "default": [],
+            "description": "The sanitized body must contain the corresponding literal @<user id>.",
+            "items": {
+              "$ref": "#/components/schemas/UserId"
+            },
+            "type": "array"
+          },
+          "step_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepRunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "CommentPage": {
+        "properties": {
+          "can_moderate": {
+            "type": "boolean"
+          },
+          "can_post": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/RoutingChoice"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "untrusted_comments": {
+            "items": {
+              "$ref": "#/components/schemas/RunComment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "recipients",
+          "untrusted_comments",
+          "revision",
+          "total",
+          "can_moderate",
+          "can_post"
+        ],
+        "type": "object"
+      },
       "CommentView": {
         "properties": {
           "author": {
@@ -1595,6 +1871,129 @@
           "scopes",
           "created_at_ms",
           "expires_at_ms"
+        ],
+        "type": "object"
+      },
+      "ContinuationView": {
+        "properties": {
+          "approval_reason": {
+            "type": "string"
+          },
+          "continuations": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionId"
+            },
+            "type": "array"
+          },
+          "copied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failure": {
+            "type": "string"
+          },
+          "repeat_approvals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repeat_completed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repeat_writes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source_sequence": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_sequence",
+          "failure",
+          "copied",
+          "repeat_completed",
+          "repeat_writes",
+          "repeat_approvals",
+          "approval_reason"
+        ],
+        "type": "object"
+      },
+      "ContinueRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "source_sequence": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_sequence"
+        ],
+        "type": "object"
+      },
+      "CostReportSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "alert": {
+            "type": "boolean"
+          },
+          "cadence": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "failed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minimum_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "multiplier": {
+            "format": "double",
+            "type": "number"
+          },
+          "sent_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tz": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel",
+          "cadence",
+          "tz",
+          "alert",
+          "multiplier",
+          "minimum_usd"
         ],
         "type": "object"
       },
@@ -2634,6 +3033,26 @@
         ],
         "type": "object"
       },
+      "DirectoryPage_OffboardingItem": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OffboardingItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "DirectoryPage_OrganizationView": {
         "properties": {
           "items": {
@@ -2851,6 +3270,17 @@
         ],
         "type": "object"
       },
+      "DraftTestForm": {
+        "properties": {
+          "fields": true,
+          "inputs": true
+        },
+        "required": [
+          "inputs",
+          "fields"
+        ],
+        "type": "object"
+      },
       "DraftView": {
         "properties": {
           "revision": {
@@ -2864,6 +3294,17 @@
           },
           "source": {
             "type": "string"
+          },
+          "test_form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftTestForm"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start form schemas for this exact draft revision, when testing is enabled."
           }
         },
         "required": [
@@ -2892,6 +3333,17 @@
           },
           "source": {
             "type": "string"
+          },
+          "test_form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftTestForm"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start form schemas for this exact draft revision, when testing is enabled."
           }
         },
         "required": [
@@ -3106,6 +3558,18 @@
       },
       "ExecutionDocumentView": {
         "properties": {
+          "continuation_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "continuations": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionId"
+            },
+            "type": "array"
+          },
           "header": {
             "$ref": "#/components/schemas/ExecutionView"
           },
@@ -3313,6 +3777,16 @@
               "null"
             ]
           },
+          "continued_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cost": {
             "anyOf": [
               {
@@ -3338,6 +3812,13 @@
             ]
           },
           "execution_deadline_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_at_ms": {
             "format": "int64",
             "type": [
               "integer",
@@ -3516,6 +3997,16 @@
               "null"
             ]
           },
+          "test_root_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "title": {
             "type": "string"
           },
@@ -3564,6 +4055,22 @@
           "path",
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "FunctionCapacity": {
+        "additionalProperties": false,
+        "properties": {
+          "slots": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "slots"
         ],
         "type": "object"
       },
@@ -6387,6 +6894,52 @@
         ],
         "type": "string"
       },
+      "OffboardingItem": {
+        "properties": {
+          "expires_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label",
+          "references"
+        ],
+        "type": "object"
+      },
       "OrganizationId": {
         "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "type": "string"
@@ -6671,6 +7224,15 @@
               "null"
             ]
           },
+          "muted_events": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "notify_run_started": {
             "description": "Change the run-start setting. Omit to retain the previous value.",
             "type": [
@@ -6704,6 +7266,13 @@
           },
           "configured": {
             "type": "boolean"
+          },
+          "muted_events": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "notify_run_started": {
             "default": false,
@@ -7338,6 +7907,91 @@
         ],
         "type": "object"
       },
+      "ReassignRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "to",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "Reassignment": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "attempt": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "by": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "directory_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "items": {
+              "$ref": "#/components/schemas/RecipientRef"
+            },
+            "type": "array"
+          },
+          "prior_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "step_run_id": {
+            "$ref": "#/components/schemas/StepRunId"
+          },
+          "to": {
+            "$ref": "#/components/schemas/RecipientRef"
+          }
+        },
+        "required": [
+          "step_run_id",
+          "attempt",
+          "prior_revision",
+          "revision",
+          "directory_revision",
+          "from",
+          "to",
+          "by",
+          "at_ms"
+        ],
+        "type": "object"
+      },
       "RecipientRef": {
         "oneOf": [
           {
@@ -7469,8 +8123,34 @@
         ],
         "type": "string"
       },
+      "RerunForm": {
+        "properties": {
+          "inputs": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schema": true
+        },
+        "required": [
+          "schema",
+          "inputs",
+          "removed"
+        ],
+        "type": "object"
+      },
       "RerunRequest": {
         "properties": {
+          "inputs": {
+            "additionalProperties": true,
+            "description": "Complete replacement. Omit to reuse all original inputs.",
+            "type": "object"
+          },
           "version": {
             "anyOf": [
               {
@@ -7584,6 +8264,63 @@
         ],
         "type": "object"
       },
+      "RoutingChoice": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "RunComment": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "content": {
+            "$ref": "#/components/schemas/CommentInput"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "edited_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "execution_id": {
+            "$ref": "#/components/schemas/ExecutionId"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "execution_id",
+          "author",
+          "created_at_ms",
+          "revision",
+          "content"
+        ],
+        "type": "object"
+      },
       "RunSearchEntry": {
         "properties": {
           "completed_at_ms": {
@@ -7665,6 +8402,18 @@
         ],
         "type": "object"
       },
+      "RunbookArchiveState": {
+        "additionalProperties": false,
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "archived"
+        ],
+        "type": "object"
+      },
       "RunbookCatalogView": {
         "properties": {
           "active_runs": {
@@ -7678,6 +8427,19 @@
           },
           "archived": {
             "type": "boolean"
+          },
+          "archived_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "archived_by": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "description": {
             "description": "UI-1: draft `metadata.description`; absent when the draft has none\n(or does not parse). At most 300 characters in the list\n(`description_truncated`).",
@@ -7839,6 +8601,22 @@
         "required": [
           "token",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "RunnerConfigPolicy": {
+        "properties": {
+          "agent_config": {
+            "$ref": "#/components/schemas/AgentConfig"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_config",
+          "revision"
         ],
         "type": "object"
       },
@@ -8140,6 +8918,13 @@
       "RunnerHeartbeatRequest": {
         "description": "`POST /v1/runner-installs/{ri}/heartbeat` with the directory token.",
         "properties": {
+          "config_review_v1": {
+            "description": "This install accepts signed, digest-bound configuration reviews.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "groups": {
             "default": [],
             "items": {
@@ -8686,6 +9471,26 @@
         ],
         "type": "object"
       },
+      "ScheduleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "runbook_id": {
+            "type": "string"
+          },
+          "trigger_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runbook_id",
+          "trigger_id",
+          "paused"
+        ],
+        "type": "object"
+      },
       "ServiceTokenAttribution": {
         "description": "Service credential provenance recorded when work is performed.",
         "properties": {
@@ -8710,6 +9515,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "SetRunnerConfigPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_config": {
+            "$ref": "#/components/schemas/AgentConfig"
+          }
+        },
+        "required": [
+          "agent_config"
+        ],
         "type": "object"
       },
       "SignalRequest": {
@@ -9325,6 +10142,33 @@
         ],
         "type": "object"
       },
+      "StepRouting": {
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/RoutingChoice"
+            },
+            "type": "array"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/Reassignment"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "choices",
+          "history"
+        ],
+        "type": "object"
+      },
       "StepRunId": {
         "pattern": "^sr_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "type": "string"
@@ -9478,6 +10322,16 @@
               "null"
             ]
           },
+          "copied_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "evidence": {
             "items": {
               "type": "string"
@@ -9550,8 +10404,21 @@
             "additionalProperties": true,
             "type": "object"
           },
+          "override_schema": {
+            "description": "Partial outputs allowed on a finished timeout, subject to project admin authorization."
+          },
           "path": {
             "type": "string"
+          },
+          "routing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepRouting"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "stale": {
             "type": "boolean"
@@ -9711,9 +10578,10 @@
             "type": "array"
           },
           "attempt": {
+            "description": "Zero for a copied result, which performed no attempts.",
             "format": "uint32",
             "maximum": 4294967295,
-            "minimum": 1,
+            "minimum": 0,
             "type": "integer"
           },
           "branch": {
@@ -10672,6 +11540,51 @@
         ],
         "type": "object"
       },
+      "TriggerAttempt": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "execution_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "explanation": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retry_count": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tick_ms": {
+            "default": null,
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms"
+        ],
+        "type": "object"
+      },
       "TriggerPolicyView": {
         "properties": {
           "changed_at_ms": {
@@ -10776,6 +11689,105 @@
         "required": [
           "rotated_at_ms",
           "rotated_by"
+        ],
+        "type": "object"
+      },
+      "TriggerStatus": {
+        "properties": {
+          "changed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "changed_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/TriggerAttempt"
+            },
+            "type": "array"
+          },
+          "last_run_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current state of the most recently started run, if retained and the latest attempt started one."
+          },
+          "next_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "runbook_id": {
+            "type": "string"
+          },
+          "runbook_title": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runbook_title",
+          "runbook_id",
+          "slug",
+          "trigger_id",
+          "schedule",
+          "paused",
+          "history"
+        ],
+        "type": "object"
+      },
+      "TriggerStatusList": {
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TriggerStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "can_edit"
         ],
         "type": "object"
       },
@@ -11495,6 +12507,19 @@
             ],
             "description": "Mirror pull: the pinned dependencies this published version names,\nso a client can write them beside the YAML. Absent from servers\nthat predate mirror pull, and when the version has none."
           },
+          "published_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "published_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "runbook_id": {
             "$ref": "#/components/schemas/RunbookId"
           },
@@ -11539,6 +12564,19 @@
             ]
           },
           "commit_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "published_by": {
             "type": [
               "string",
               "null"
@@ -13586,6 +14624,1087 @@
         ]
       }
     },
+    "/v1/executions/{exe}/comments": {
+      "get": {
+        "description": "Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.",
+        "operationId": "get_v1_executions__exe__comments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step_run_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentPage"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History expired",
+            "x-error-codes": [
+              "execution.history_expired"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "GET execution comments",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      },
+      "post": {
+        "description": "Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.",
+        "operationId": "post_v1_executions__exe__comments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunComment"
+                }
+              }
+            },
+            "description": "Planned typed response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Idempotency-Key already used with a different payload.",
+            "x-error-codes": [
+              "request.idempotency_key_reused"
+            ]
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History expired",
+            "x-error-codes": [
+              "execution.history_expired"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Idempotency-Key required.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "POST execution comments",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/executions/{exe}/comments/{comment}": {
+      "delete": {
+        "description": "Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.",
+        "operationId": "delete_v1_executions__exe__comments__comment_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History expired",
+            "x-error-codes": [
+              "execution.history_expired"
+            ]
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Revision changed",
+            "x-error-codes": [
+              "comment.changed"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "DELETE execution comments",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      },
+      "patch": {
+        "description": "Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.",
+        "operationId": "patch_v1_executions__exe__comments__comment_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunComment"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History expired",
+            "x-error-codes": [
+              "execution.history_expired"
+            ]
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Revision changed",
+            "x-error-codes": [
+              "comment.changed"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "PATCH execution comments",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/executions/{exe}/continuation": {
+      "get": {
+        "description": "Disabled by default. Preview returns step paths without results. POST needs the source sequence and an Idempotency-Key. The server rechecks evidence and writes before starting the pinned version.",
+        "operationId": "get_v1_executions__exe__continuation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContinuationView"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Review the source run and preview again.",
+            "x-error-codes": [
+              "continuation.source_changed",
+              "continuation.write_already_applied",
+              "receipt.outcome_unknown",
+              "request.idempotency_key_reused"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Preview a continuation",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read",
+          "executions:start"
+        ]
+      }
+    },
+    "/v1/executions/{exe}/continue": {
+      "post": {
+        "description": "Disabled by default. Preview returns step paths without results. POST needs the source sequence and an Idempotency-Key. The server rechecks evidence and writes before starting the pinned version.",
+        "operationId": "post_v1_executions__exe__continue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContinueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionView"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Review the source run and preview again.",
+            "x-error-codes": [
+              "continuation.source_changed",
+              "continuation.write_already_applied",
+              "receipt.outcome_unknown",
+              "request.idempotency_key_reused"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Idempotency-Key required.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Continue a failed run",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read",
+          "executions:start"
+        ]
+      }
+    },
     "/v1/executions/{exe}/credentials/{family}": {
       "delete": {
         "description": "D30/D31: mint requires current operator-or-above and executions:act; queued 409 execution.not_started. Secrets returned only once after commit, never in replay or audit. Same principal/key/body mint returns 409 credentials.already_issued; changed body 409 request.idempotency_key_reused. Refresh authenticates its body token independently of bearer access, never replays a pair, and reuse revokes the whole family before 409 credentials.refresh_reused. Revoke requires current executions:act and either the minting principal or a human project admin. Execution tokens cannot mint/revoke families.",
@@ -13746,6 +15865,171 @@
           }
         ],
         "x-implementation": "postgres"
+      }
+    },
+    "/v1/executions/{exe}/document": {
+      "get": {
+        "description": "Inspect a run, including a private draft test, under executions:read. No report downloads.",
+        "operationId": "get_v1_executions__exe__document",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionDocumentView"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The run has expired.",
+            "x-error-codes": [
+              "execution.history_expired",
+              "test.expired"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read an execution",
+        "x-execution-token-policy": "Always 403 auth.forbidden, including the token's own run. No sanitized stream or report variant.",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
       }
     },
     "/v1/executions/{exe}/events": {
@@ -14423,7 +16707,7 @@
     },
     "/v1/executions/{exe}/rerun": {
       "post": {
-        "description": "B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired.",
+        "description": "B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). Optional inputs replace the complete map, including when empty. Otherwise reuse the original resolved inputs. Always use initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired.",
         "operationId": "post_v1_executions__exe__rerun",
         "parameters": [
           {
@@ -14608,6 +16892,164 @@
         "summary": "Rerun an execution",
         "x-implementation": "implemented",
         "x-required-scopes": [
+          "executions:start"
+        ]
+      }
+    },
+    "/v1/executions/{exe}/rerun-form": {
+      "get": {
+        "description": "Read the selected input schema and compatible original values without credential-named values. Omit version to use the pinned version.",
+        "operationId": "get_v1_executions__exe__rerun-form",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exe",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "$ref": "#/components/schemas/VersionSelector"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RerunForm"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Prepare an editable rerun",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read",
           "executions:start"
         ]
       }
@@ -17253,6 +19695,149 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/me/publication-reviews": {
+      "get": {
+        "description": "Browser session only. Open publication reviews eligible for this viewer, or this session's own submissions.",
+        "operationId": "get_v1_me_publication_reviews",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "enum": [
+                "review",
+                "mine"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "review",
+                              "withdraw"
+                            ],
+                            "type": "string"
+                          },
+                          "expires_at": {
+                            "type": "integer"
+                          },
+                          "project_id": {
+                            "type": "string"
+                          },
+                          "proposal_id": {
+                            "type": "string"
+                          },
+                          "runbook_id": {
+                            "type": "string"
+                          },
+                          "slug": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "project_id",
+                          "runbook_id",
+                          "slug",
+                          "proposal_id",
+                          "expires_at",
+                          "action"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "next_cursor"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Eligible proposals"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor or filter",
+            "x-error-codes": [
+              "request.invalid_query",
+              "request.invalid_cursor"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Browser access required",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-required-scopes": [
+          "runbooks:read",
+          "runbooks:publish"
+        ]
+      }
+    },
     "/v1/me/security": {
       "get": {
         "description": "Read the browser session's MFA state and the signed-in account's factors.",
@@ -18571,6 +21156,524 @@
         ]
       }
     },
+    "/v1/orgs/{org}/analytics/delivery": {
+      "get": {
+        "description": "Organization Slack cost reports and spend alerts for an owner or administrator in a browser session.",
+        "operationId": "get_v1_orgs_org_analytics_delivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostReportSettings"
+                }
+              }
+            },
+            "description": "Cost report settings"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack unavailable",
+            "x-error-codes": [
+              "slack.app_not_configured"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid settings",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Storage unavailable",
+            "x-error-codes": [
+              "storage.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      },
+      "put": {
+        "description": "Organization Slack cost reports and spend alerts for an owner or administrator in a browser session.",
+        "operationId": "put_v1_orgs_org_analytics_delivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CostReportSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostReportSettings"
+                }
+              }
+            },
+            "description": "Cost report settings"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack unavailable",
+            "x-error-codes": [
+              "slack.app_not_configured"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid settings",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Storage unavailable",
+            "x-error-codes": [
+              "storage.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/analytics/runs": {
+      "get": {
+        "description": "Organization analytics runs for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values.",
+        "operationId": "get_v1_orgs_org_analytics_runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runbook",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runner_group",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "waiting",
+                  "paused",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_kind",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "person",
+                  "agent",
+                  "token",
+                  "schedule",
+                  "webhook",
+                  "call",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "split",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsRuns"
+                }
+              }
+            },
+            "description": "Organization analytics"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid analytics parameters",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Analytics unavailable",
+            "x-error-codes": [
+              "storage.unavailable",
+              "analytics.query_timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
     "/v1/orgs/{org}/analytics/series": {
       "get": {
         "description": "Organization analytics series for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values.",
@@ -19056,6 +22159,475 @@
         "x-required-scopes": [
           "executions:read"
         ]
+      }
+    },
+    "/v1/orgs/{org}/audit": {
+      "get": {
+        "description": "Organization audit for active administrators in browser sessions. Inclusive UTC days. CSV is limited to 10,000 records and 5 MiB.",
+        "operationId": "get_v1_orgs__org__audit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            },
+            "description": "Typed response",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "description": "unlimited on native",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Public pilot directory operation",
+        "x-implementation": "implemented"
+      }
+    },
+    "/v1/orgs/{org}/audit.csv": {
+      "get": {
+        "description": "Organization audit for active administrators in browser sessions. Inclusive UTC days. CSV is limited to 10,000 records and 5 MiB.",
+        "operationId": "get_v1_orgs__org__audit.csv",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Typed response",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "description": "unlimited on native",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Public pilot directory operation",
+        "x-implementation": "implemented"
       }
     },
     "/v1/orgs/{org}/git-publish-policy": {
@@ -20191,6 +23763,236 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/orgs/{org}/projects/{project}/function-capacity": {
+      "get": {
+        "description": "Organization owners and admins can read or change the project function limit in a browser session. Set slots to null to clear.",
+        "operationId": "get_v1_orgs_org_projects_project_function_capacity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionCapacity"
+                }
+              }
+            },
+            "description": "Project function limit"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid settings",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Storage unavailable",
+            "x-error-codes": [
+              "storage.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      },
+      "put": {
+        "description": "Organization owners and admins can read or change the project function limit in a browser session. Set slots to null to clear.",
+        "operationId": "put_v1_orgs_org_projects_project_function_capacity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionCapacity"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionCapacity"
+                }
+              }
+            },
+            "description": "Project function limit"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "auth.forbidden"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization unavailable",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid settings",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Storage unavailable",
+            "x-error-codes": [
+              "storage.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
     "/v1/orgs/{org}/runner": {
       "get": {
         "description": "The organization's runner install: online while it heartbeats (offline after 90 seconds without one), none when no runner is registered; its version, groups with their allowed projects, and runners with their advertised decision contract. Any active member with runner:read.",
@@ -20429,6 +24231,292 @@
           }
         ],
         "summary": "Create the single-use bootstrap token that registers the organization's runner install at this URL (shown once, valid 24 hours; an earlier unused token stops working). The URL follows the webhook target rules: https, no credentials, never a link-local or metadata host; private addresses only when the operator sets RUNBOOK_RUNNER_PRIVATE_NETWORKS=true. A human org owner or admin with runner:admin and an unrestricted project list.",
+        "x-implementation": "implemented",
+        "x-required-principal": "person",
+        "x-required-scopes": [
+          "runner:admin"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/runner/config-policy": {
+      "get": {
+        "description": "Read the organization's agent configuration preference as an owner or admin. Delegation remains disabled until runner negotiation.",
+        "operationId": "get_v1_orgs__org__runner_config_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerConfigPolicy"
+                }
+              }
+            },
+            "description": "Typed response",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.forbidden",
+              "auth.scope_missing"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "signing.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read the organization's agent configuration preference as an owner or admin. Delegation remains disabled until runner negotiation.",
+        "x-implementation": "implemented",
+        "x-required-principal": "person_or_agent",
+        "x-required-scopes": [
+          "runner:read"
+        ]
+      },
+      "put": {
+        "description": "Save the organization's agent configuration preference. Requires an unrestricted owner or admin browser session, same-origin CSRF proof and fresh MFA. Does not enable delegation.",
+        "operationId": "put_v1_orgs__org__runner_config_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Runbook-CSRF",
+            "required": true,
+            "schema": {
+              "const": "1",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRunnerConfigPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerConfigPolicy"
+                }
+              }
+            },
+            "description": "Typed response",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "auth.forbidden",
+              "auth.scope_missing",
+              "auth.browser_session_required",
+              "auth.mfa_step_up",
+              "auth.mfa_required",
+              "auth.csrf"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "runner.config_policy_changed"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "runner.precondition_required"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "signing.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Save the organization's agent configuration preference. Requires an unrestricted owner or admin browser session, same-origin CSRF proof and fresh MFA. Does not enable delegation.",
         "x-implementation": "implemented",
         "x-required-principal": "person",
         "x-required-scopes": [
@@ -23112,6 +27200,432 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/orgs/{org}/users/{user}/offboarding": {
+      "get": {
+        "description": "Organization administrator browser session. Only owners may manage owners. Role changes require the current role and sensitive-route verification.",
+        "operationId": "get_v1_orgs__org__users__user__offboarding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque principal/route/revision-bound cursor; directory changes invalidate it (409 cursor.stale).",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryPage_OffboardingItem"
+                }
+              }
+            },
+            "description": "Typed response",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "description": "unlimited on native",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Public pilot directory operation",
+        "x-implementation": "implemented"
+      }
+    },
+    "/v1/orgs/{org}/users/{user}/role": {
+      "put": {
+        "description": "Organization administrator browser session. Only owners may manage owners. Role changes require the current role and sensitive-route verification.",
+        "operationId": "put_v1_orgs__org__users__user__role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUserView"
+                }
+              }
+            },
+            "description": "Typed response",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "description": "unlimited on native",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Public pilot directory operation",
+        "x-implementation": "implemented"
+      }
+    },
     "/v1/projects/{p}": {
       "patch": {
         "description": "Implemented. Project admins (and organization owners and admins) set the project's display name, 1 to 100 characters. The slug stays.",
@@ -23206,6 +27720,14 @@
             "description": "Comma-separated tags (all of)",
             "in": "query",
             "name": "tags",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional search filter",
+            "in": "query",
+            "name": "trigger",
             "schema": {
               "type": "string"
             }
@@ -28280,6 +32802,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "all (default), project, or a runbook ID for that runbook alone. For scoped principals.",
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -29983,6 +34513,14 @@
             }
           },
           {
+            "description": "Latest published version directly calls this project runbook slug. Follow next_cursor even on empty pages.",
+            "in": "query",
+            "name": "calls",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set: follow next_cursor until it is null; a short page is not the end of the list.",
             "in": "query",
             "name": "q",
@@ -31218,6 +35756,133 @@
         ]
       }
     },
+    "/v1/projects/{p}/schedules": {
+      "get": {
+        "description": "List published schedules with up to 20 ticks each. Filter by runbook slug to include its webhooks. Editors may pause or resume a schedule without publishing. PUT returns only that schedule. Resume skips past ticks.",
+        "operationId": "get_v1_projects__p__schedules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runbook",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerStatusList"
+                }
+              }
+            },
+            "description": "Project trigger status"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "List published triggers and recent starts",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read",
+          "executions:read"
+        ]
+      },
+      "put": {
+        "description": "List published schedules with up to 20 ticks each. Filter by runbook slug to include its webhooks. Editors may pause or resume a schedule without publishing. PUT returns only that schedule. Resume skips past ticks.",
+        "operationId": "put_v1_projects__p__schedules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerStatusList"
+                }
+              }
+            },
+            "description": "Project trigger status"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Pause or resume a schedule",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read",
+          "executions:read",
+          "runbooks:write"
+        ]
+      }
+    },
     "/v1/projects/{p}/skills": {
       "get": {
         "description": "Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.",
@@ -31969,7 +36634,7 @@
         ]
       },
       "put": {
-        "description": "Set an incoming webhook or Slack app channel. Omit both to update notify_run_started on an existing target. This preference defaults to false on first configuration and is retained when omitted.",
+        "description": "Set an incoming webhook or Slack app channel. Omit both to update muted_events or notify_run_started on an existing target. This preference defaults to false on first configuration and is retained when omitted.",
         "operationId": "put_v1_projects__p__slack",
         "parameters": [
           {
@@ -32039,6 +36704,82 @@
           }
         ],
         "summary": "Project Slack notifications",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/projects/{p}/slack/test": {
+      "post": {
+        "description": "A project admin may send a test to the saved destination. One test per project per minute.",
+        "operationId": "post_v1_projects__p__slack_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSlackView"
+                }
+              }
+            },
+            "description": "Message sent. Returns saved settings without the webhook URL."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Test message limit reached.",
+            "x-error-codes": [
+              "slack.test_limited"
+            ]
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Send a test message to the saved Slack destination once per minute",
         "x-implementation": "implemented",
         "x-required-scopes": [
           "project:admin"
@@ -36595,6 +41336,215 @@
         "x-required-scopes": [
           "runbooks:read"
         ]
+      },
+      "patch": {
+        "description": "Archive or restore a UI-managed runbook. Requires runbooks:read and runbooks:publish. Existing runs continue. Restoring skips missed ticks and preserves manual pauses.",
+        "operationId": "patch_v1_runbooks__rb_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunbookArchiveState"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunbookArchiveState"
+                }
+              }
+            },
+            "description": "Typed public response",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Public authoring and catalog operation",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read",
+          "runbooks:publish"
+        ]
       }
     },
     "/v1/runbooks/{rb}/archives": {
@@ -38822,6 +43772,211 @@
         ]
       }
     },
+    "/v1/runbooks/{rb}/test-runs": {
+      "post": {
+        "description": "Human editors can seal a saved revision for seven days. Steps that need write access are blocked before dispatch.",
+        "operationId": "post_v1_runbooks__rb__test-runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "inputs": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionView"
+                }
+              }
+            },
+            "description": "Sealed private test run"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:write"
+        ]
+      }
+    },
     "/v1/runbooks/{rb}/versions": {
       "get": {
         "description": "Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.",
@@ -39085,6 +44240,16 @@
             "schema": {
               "pattern": "^\"[^\",]+\"$",
               "type": "string"
+            }
+          },
+          {
+            "description": "Latest numbered version reviewed by the publisher. Zero requires no numbered version. A mismatch returns 412.",
+            "in": "query",
+            "name": "expected_base",
+            "schema": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -46401,6 +51566,193 @@
         ]
       }
     },
+    "/v1/step-runs/{sr}/reassign": {
+      "post": {
+        "description": "Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.",
+        "operationId": "post_v1_step-runs__sr__reassign",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sr",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reassignment"
+                }
+              }
+            },
+            "description": "Planned typed response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "auth.forbidden",
+              "auth.scope_missing",
+              "approval.not_eligible"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "request.method_not_allowed"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "request.idempotency_key_reused",
+              "claim.stale_generation",
+              "execution.not_started",
+              "execution.closed",
+              "execution.paused",
+              "execution.deadline_exceeded",
+              "step.deadline_exceeded",
+              "approval.not_open",
+              "approval.deadline_exceeded",
+              "signal.not_waiting"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "request.invalid",
+              "request.invalid_actor",
+              "request.step_mismatch",
+              "claim.release_reason_required",
+              "evidence.invalid_url",
+              "request.value_too_large",
+              "execution.too_large"
+            ]
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Idempotency-Key is required.",
+            "x-error-codes": [
+              "request.idempotency_key_required"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem code; no mutation on rejection.",
+            "x-error-codes": [
+              "storage.unavailable"
+            ]
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Planned pilot operation",
+        "x-implementation": "postgres",
+        "x-required-scopes": [
+          "executions:read",
+          "executions:act"
+        ]
+      }
+    },
     "/v1/step-runs/{sr}/release": {
       "post": {
         "description": "Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.",
@@ -46581,7 +51933,7 @@
         ],
         "summary": "Planned pilot operation",
         "x-implementation": "postgres",
-        "x-release-policy": "Owner supplies the current claim reference. Admin supplies a nonblank reason and must be a human project admin; audit uses the actual admin and advances the generation. No owner impersonation.",
+        "x-release-policy": "Owner supplies the current claim reference. Admin supplies expected_claim to reject a changed or expired claim with 409 (optional for legacy clients), a nonblank reason and must be a human project admin; audit uses the actual admin and advances the generation. No owner impersonation.",
         "x-required-scopes": [
           "executions:act"
         ]

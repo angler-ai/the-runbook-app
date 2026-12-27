@@ -55,6 +55,15 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         if let Some(response) = route.response {
             op["responses"][route.status.to_string()] = json!({"description":"Typed execution response","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}});
         }
+        if route.path.ends_with("/document") {
+            op["description"] = json!(
+                "Inspect a run, including a private draft test, under executions:read. No report downloads."
+            );
+            op["responses"]["410"] = problem_response(
+                "The run has expired.",
+                &["execution.history_expired", "test.expired"],
+            );
+        }
         if route.path.ends_with("/report") || route.path.ends_with("/rerun") {
             op["responses"]["410"] = problem_response(
                 "The run is past retention (D33); only its tombstone remains.",
@@ -143,9 +152,70 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                 ],
             );
         }
+        if route.path.contains("/comments") {
+            op["summary"] = json!(format!("{} execution comments", route.method));
+            op["description"] = json!(
+                "Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match."
+            );
+            op["x-required-scopes"] = json!(["executions:read"]);
+            op["responses"]["410"] =
+                problem_response("History expired", &["execution.history_expired"]);
+            if route.method == "GET" {
+                for name in ["step_run_id", "cursor"] {
+                    op["parameters"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"in":"query","name":name,"schema":{"type":"string"}}));
+                }
+            }
+            if matches!(route.method, "PATCH" | "DELETE") {
+                let params = op["parameters"].as_array_mut().unwrap();
+                params.retain(|p| p["name"] != "Idempotency-Key" && p["name"] != "If-Match");
+                params.push(json!({"in":"header","name":"If-Match","required":true,"schema":{"type":"string"}}));
+                op["responses"]["412"] = problem_response("Revision changed", &["comment.changed"]);
+            }
+            if route.method == "DELETE" {
+                op["responses"].as_object_mut().unwrap().remove("200");
+                op["responses"]["204"] = json!({"description":"Removed"});
+            }
+            if route.method == "POST" {
+                let response = op["responses"].as_object_mut().unwrap().remove("200");
+                if let Some(v) = response {
+                    op["responses"]["201"] = v;
+                }
+            }
+        }
+        if route.path.ends_with("/continuation") || route.path.ends_with("/continue") {
+            op["summary"] = json!(if route.method == "GET" {
+                "Preview a continuation"
+            } else {
+                "Continue a failed run"
+            });
+            op["x-required-scopes"] = json!(["executions:read", "executions:start"]);
+            op["description"] = json!(
+                "Disabled by default. Preview returns step paths without results. POST needs the source sequence and an Idempotency-Key. The server rechecks evidence and writes before starting the pinned version."
+            );
+            op["responses"]["409"] = problem_response(
+                "Review the source run and preview again.",
+                &[
+                    "continuation.source_changed",
+                    "continuation.write_already_applied",
+                    "receipt.outcome_unknown",
+                    "request.idempotency_key_reused",
+                ],
+            );
+        }
+        if route.path.ends_with("/rerun-form") {
+            op["summary"] = json!("Prepare an editable rerun");
+            op["description"] = json!(
+                "Read the selected input schema and compatible original values without credential-named values. Omit version to use the pinned version."
+            );
+            op["x-required-scopes"] = json!(["executions:read", "executions:start"]);
+            op["parameters"].as_array_mut().unwrap().push(json!({"name":"version","in":"query","schema":{"$ref":"#/components/schemas/VersionSelector"}}));
+        }
         if route.path.ends_with("/rerun") {
             op["description"] = json!(
-                "B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired."
+                "B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). Optional inputs replace the complete map, including when empty. Otherwise reuse the original resolved inputs. Always use initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired."
             );
             op["responses"]["422"] = problem_response(
                 "The original's data is invalid for the target version, or retention reduced the original to its summary row, or the new run's start record would pass one row (2,000,000 bytes less 64 KiB, with the target version's defaults: request.value_too_large).",
@@ -163,7 +233,8 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                 "PAT/service executions:read and project read permission. Newest creation time first, then execution ID. Cursors bind scope and filters. All tags must match. field.<name>=<JSON scalar> tests equality; field.<name>.min=<number> is inclusive and .max=<number> exclusive. With runbook, field indexing is validated against its latest published schema, even before any run stores a value. Unknown query parameters are rejected. Time values are UTC epoch milliseconds, [from,to)."
             );
             for name in [
-                "status", "runbook", "tags", "actor", "text", "from", "to", "cursor", "limit",
+                "status", "runbook", "tags", "trigger", "actor", "text", "from", "to", "cursor",
+                "limit",
             ] {
                 op["parameters"].as_array_mut().unwrap().push(json!({"name":name,"in":"query","schema":{"type":"string"},"description":match name {"status"=>"Comma-separated execution statuses", "tags"=>"Comma-separated tags (all of)","runbook"=>"Runbook ID or slug","limit"=>"Page size 1..100 (default 100)",_=>"Optional search filter"}}));
             }

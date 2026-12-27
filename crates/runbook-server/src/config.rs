@@ -17,6 +17,7 @@ pub struct ServerConfig {
     pub database: DatabaseConfig,
     pub origin: String,
     pub listen: SocketAddr,
+    pub metrics_listen: Option<SocketAddr>,
     /// Largest body accepted on an upload route (skill bundles).
     pub max_request_bytes: usize,
     pub authoring: runbook_api::authoring::AuthoringLimits,
@@ -578,6 +579,13 @@ impl ServerConfig {
             &origin,
             &listen,
         )?;
+        config.metrics_listen = read("RUNBOOK_METRICS_LISTEN")?
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| Error("config.invalid_metrics_listen"))
+            })
+            .transpose()?;
         config.migrate_on_start =
             parse_migrate_on_start(read("RUNBOOK_MIGRATE_ON_START")?.as_deref())?;
         config.email = crate::email::email_config(|name| read(name).ok().flatten())?;
@@ -818,6 +826,7 @@ impl ServerConfig {
             runner: RunnerConfig::default(),
             database,
             origin,
+            metrics_listen: None,
             listen: listen.parse().map_err(|_| Error("config.invalid_listen"))?,
         })
     }

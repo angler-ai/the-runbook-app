@@ -226,3 +226,83 @@ pub(crate) fn take_over(
     });
     Ok(())
 }
+
+/// Routing is attempt-local. It does not change a gate's voting authority.
+pub fn can_route(state: &ExecutionState, step: &StepState) -> bool {
+    if state.engine_version < crate::ENGINE_VERSION
+        || state.status != runbook_model::ExecutionStatus::Running
+    {
+        return false;
+    }
+    match state.node(&step.step_id).map(|n| &n.kind) {
+        Some(NodeKind::Task(t)) => {
+            step.status == StepStatus::Ready
+                && t.function.is_none()
+                && (t.actor == Actor::Human
+                    || step.human_continuation
+                    || (t.actor == Actor::Any && t.assignment.is_strict()))
+        }
+        Some(NodeKind::Approval(a)) => {
+            step.status == StepStatus::Waiting
+                && !a.allow_agents
+                && step.approval.as_ref().is_some_and(|g| {
+                    g.requested.is_some()
+                        && g.decision.is_none()
+                        && !g.expired
+                        && !g.automatic_pending
+                        && g.decision_lease.is_none()
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn reassign(
+    state: &mut ExecutionState,
+    change: &runbook_model::Reassignment,
+    event: &crate::EventEnvelope,
+) -> Result<(), EngineError> {
+    if state.engine_version < crate::ENGINE_VERSION {
+        return Err(EngineError::new("execution.unsupported_engine_version"));
+    }
+    let index = state.step_index(&change.step_run_id)?;
+    let step = &state.steps[index];
+    if !can_route(state, step)
+        || !matches!(&event.actor,runbook_model::ActorRef::Human{user_id} if *user_id==change.by)
+    {
+        return Err(EngineError::new("step.not_reassignable"));
+    }
+    if change.prior_revision != step.revision
+        || change.attempt != step.attempt
+        || change.revision != event.seq
+        || change.at_ms != event.at_ms
+        || change.directory_revision == 0
+        || change
+            .reason
+            .as_ref()
+            .is_some_and(|v| v.chars().count() > 1000)
+        || change.from.contains(&change.to)
+        || !crate::handoff::recipients_valid(std::slice::from_ref(&change.to))
+    {
+        return Err(EngineError::new("step.assignment_changed"));
+    }
+    if let Some(gate) = &step.approval {
+        let runbook_model::RecipientRef::User(user) = &change.to else {
+            return Err(EngineError::new("approval.ineligible"));
+        };
+        crate::approval::check_independent_vote(state, step, user)?;
+        if gate.votes.iter().any(
+            |v| matches!(&v.vote.actor,runbook_model::ActorRef::Human{user_id} if user_id==user),
+        ) {
+            return Err(EngineError::new("approval.ineligible"));
+        }
+    }
+    // First use opts an ordinary v9 log into v10 from this sequence onward.
+    state.engine_version = crate::RECOVERY_VERSION;
+    state.steps[index]
+        .reassignments
+        .push(std::rc::Rc::new(change.clone()));
+    state.steps[index].routing_error = None;
+    state.steps[index].revision = event.seq;
+    Ok(())
+}

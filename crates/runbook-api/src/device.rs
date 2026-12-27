@@ -283,12 +283,13 @@ async fn token<B: Backends>(backends: &B, r: &Request) -> Response {
         fresh_mfa_at_issue: grant.fresh_mfa_at_issue,
         trigger: None,
     };
-    if backends
-        .token_insert_issued(&record, &metadata)
-        .await
-        .is_err()
-    {
-        return storage(id);
+    if let Err(error) = backends.token_insert_issued(&record, &metadata).await {
+        return match error {
+            runbook_core::credentials::CredentialError::Invalid("inactive_issuer") => {
+                Response::error(403, "auth.forbidden", id)
+            }
+            _ => storage(id),
+        };
     }
     Response::json(
         200,

@@ -1,3 +1,4 @@
+import { UsedBy } from './UsedBy';
 import { RunnerSlot, RunnerDetailHeader, AllRunnersBadge } from './RunnerHeader';
 import { useFormDraft, useUnsavedForms } from './useUnsavedForms';
 import { useEffect, useState } from 'react';
@@ -1122,6 +1123,7 @@ function EnvironmentForm({
       </fieldset>
       {editable && environment && !environment.is_default && (
         <FormSection title="Remove environment">
+          {deleting && <UsedBy status={status} path={path} />}
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={mutation.isPending}

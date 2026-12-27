@@ -1,3 +1,4 @@
+import { Schedules } from './Schedules';
 import { CalendarClock, Check, ChevronRight, Copy, Webhook } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/primitives/button';
@@ -13,6 +14,7 @@ import {
 } from './TriggerSecurity';
 
 export interface TriggersPanelProps {
+  showActivity?: boolean;
   triggers: RunbookTriggersView;
   projectRef: string;
   runbookSlug: string;
@@ -94,6 +96,7 @@ function WebhookTriggerRow({
 }
 
 export function TriggersPanel({
+  showActivity,
   triggers,
   projectRef,
   runbookSlug,
@@ -101,6 +104,7 @@ export function TriggersPanel({
   origin = window.location.origin,
   manage,
 }: TriggersPanelProps) {
+  const [expanded, setExpanded] = useState(window.location.hash === '#triggers');
   const headingId = useId();
   // Only a published version's triggers have signing secrets.
   const managed = publishedVersion != null ? manage : undefined;
@@ -166,7 +170,12 @@ export function TriggersPanel({
       aria-labelledby={headingId}
       className="mb-6 rounded-lg border border-border bg-surface"
     >
-      <details className="group">
+      <details
+        id="triggers"
+        className="group"
+        open={expanded}
+        onToggle={(e) => setExpanded(e.currentTarget.open)}
+      >
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-4 py-3 hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
           <ChevronRight
             className="size-4 shrink-0 text-fg-muted transition-transform group-open:rotate-90"
@@ -199,6 +208,11 @@ export function TriggersPanel({
               : 'Publish this runbook to activate them.'}{' '}
             Change them in the editor, under Runbook settings → Triggers.
           </p>
+          {showActivity && expanded && publishedVersion != null && (
+            <div className="my-4">
+              <Schedules projectRef={projectRef} slug={runbookSlug} />
+            </div>
+          )}
           {triggers.schedule.length > 0 ? (
             <div className="mt-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">

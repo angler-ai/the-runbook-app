@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionDocumentView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<crate::ExecutionId>,
     pub header: ExecutionView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_enabled: Option<bool>,
     /// In execution step-path order, including iteration/attempt paths; not a map.
     pub sections: Vec<StepSection>,
     /// Google Cloud project used to link this run's traces.
@@ -18,6 +22,13 @@ pub struct ExecutionDocumentView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StepSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<StepRouting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<crate::ExecutionId>,
+    /// Partial outputs allowed on a finished timeout, subject to project admin authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_schema: Option<serde_json::Value>,
     pub step_run_id: StepRunId,
     pub path: String,
     pub title: String,
@@ -128,4 +139,70 @@ pub struct MemoryProposedRef {
 pub struct PagedLogRef {
     pub href: String,
     pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReassignRequest {
+    pub to: String,
+    pub revision: u64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reassignment {
+    pub step_run_id: StepRunId,
+    pub attempt: u32,
+    pub prior_revision: u64,
+    pub revision: u64,
+    pub directory_revision: u64,
+    pub from: Vec<crate::RecipientRef>,
+    pub to: crate::RecipientRef,
+    pub by: crate::UserId,
+    pub reason: Option<String>,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RoutingChoice {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StepRouting {
+    pub revision: u64,
+    pub choices: Vec<RoutingChoice>,
+    pub history: Vec<Reassignment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentInput {
+    pub step_run_id: Option<StepRunId>,
+    pub body: String,
+    /// The sanitized body must contain the corresponding literal @<user id>.
+    #[serde(default)]
+    pub mentions: Vec<crate::UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunComment {
+    pub id: String,
+    pub execution_id: crate::ExecutionId,
+    pub author: crate::UserId,
+    pub created_at_ms: i64,
+    pub edited_at_ms: Option<i64>,
+    pub revision: u64,
+    pub content: CommentInput,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CommentPage {
+    pub recipients: Vec<RoutingChoice>,
+    pub untrusted_comments: Vec<RunComment>,
+    pub next_cursor: Option<String>,
+    pub revision: u64,
+    pub total: u64,
+    pub can_moderate: bool,
+    pub can_post: bool,
 }

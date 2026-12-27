@@ -45,6 +45,11 @@ const diagnostics = () => screen.getByTestId('diagnostics');
 const markers = () => screen.getByRole('list', { name: 'Editor markers' });
 
 beforeEach(() => {
+  server.use(
+    http.get('*/v1/runbooks/:rb/versions/:version', () =>
+      HttpResponse.json({ source: 'previous' }),
+    ),
+  );
   tokenStore.set('trb_pat_test');
   // Every test starts on the default tab (Graph); the choice is remembered.
   rememberEditorTab('graph');
@@ -474,6 +479,7 @@ describe('runbook editor', () => {
     const publish = await screen.findByRole('button', { name: 'Publish' });
 
     await userEvent.click(publish);
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
     expect(
       await screen.findByText(/Publishing did not finish \(storage\.unavailable\)/),
     ).toBeVisible();
@@ -481,6 +487,7 @@ describe('runbook editor', () => {
     expect(await screen.findByText('Published v2.')).toBeVisible();
 
     await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
     expect(await screen.findByText(/Unchanged; same as v2\./)).toBeVisible();
 
     expect(posts).toHaveLength(3);
@@ -502,6 +509,7 @@ describe('runbook editor', () => {
     );
     renderEditor(fakeCompiler(() => []));
     await userEvent.click(await screen.findByRole('button', { name: 'Publish' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
     expect(
       await screen.findByText('Unchanged; same as v3. Nothing new was published.'),
     ).toBeVisible();
@@ -516,6 +524,7 @@ describe('runbook editor', () => {
     );
     renderEditor(fakeCompiler(() => []));
     await userEvent.click(await screen.findByRole('button', { name: 'Publish' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
     expect(await screen.findByText(/Not published: the server found 1 problem/)).toBeVisible();
     expect(within(diagnostics()).getByRole('heading')).toHaveTextContent('Server diagnostics (1)');
     expect(within(markers()).getByText('server 3:5 identity.unknown_team')).toBeVisible();
@@ -549,8 +558,10 @@ describe('runbook editor', () => {
     await screen.findByRole('button', { name: 'Publish' });
     live.draft = { source: `${SOURCE}  title: Theirs\n`, revision: 3 };
     await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
     const conflict = await screen.findByTestId('conflict');
     await userEvent.click(within(conflict).getByRole('button', { name: 'Keep mine and retry' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
     expect(await screen.findByText('Published v2.')).toBeVisible();
     expect(calls).toEqual([`POST ${etagOf(2)}`, `PATCH ${etagOf(3)}`, `POST ${etagOf(4)}`]);
   });
@@ -785,4 +796,120 @@ describe('Git proposals', () => {
       ],
     ]);
   });
+});
+
+it('saves a changed graph once on the command shortcut', async () => {
+  let writes = 0;
+  server.use(
+    ...editorHandlers(state()),
+    http.patch('*/v1/runbooks/:rb/draft', async ({ request }) => {
+      writes++;
+      const { source } = (await request.json()) as { source: string };
+      return HttpResponse.json(
+        { source, revision: 3, runbook_id: RB, diagnostics: [] },
+        { headers: { ETag: etagOf(3) } },
+      );
+    }),
+  );
+  renderEditor(fakeCompiler(() => []));
+  await edit(SOURCE + '# revised\n');
+  fireEvent.keyDown(window, { key: 's', metaKey: true });
+  fireEvent.keyDown(window, { key: 's', metaKey: true, repeat: true });
+  await waitFor(() => expect(writes).toBe(1));
+});
+
+it('saves before testing, submits both schemas against that revision and reports conflicts', async () => {
+  const user = userEvent.setup();
+  let revision = 2;
+  let posted: unknown;
+  const form = {
+    inputs: { type: 'object', properties: { region: { type: 'string', default: 'west' } } },
+    fields: { type: 'object', properties: { severity: { type: 'string', default: 'low' } } },
+  };
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { recovery: true } })),
+    http.get('*/v1/projects/:p/members', () =>
+      HttpResponse.json({ items: [{ user_id: 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAA', role: 'editor' }] }),
+    ),
+    http.get('*/v1/runbooks/:rb/draft', () =>
+      HttpResponse.json(
+        { source: revision === 2 ? SOURCE : EDITED, revision, runbook_id: RB, test_form: form },
+        { headers: { etag: etagOf(revision) } },
+      ),
+    ),
+    http.patch('*/v1/runbooks/:rb/draft', ({ request }) => {
+      if (request.headers.get('if-match') !== etagOf(2))
+        return problem(412, 'draft.revision_changed');
+      revision = 3;
+      return HttpResponse.json(
+        { source: EDITED, revision, runbook_id: RB, diagnostics: [] },
+        { headers: { etag: etagOf(revision) } },
+      );
+    }),
+    http.post('*/v1/runbooks/:rb/test-runs', async ({ request }) => {
+      posted = {
+        etag: request.headers.get('if-match'),
+        key: request.headers.get('idempotency-key'),
+        body: await request.json(),
+      };
+      return problem(412, 'draft.revision_changed');
+    }),
+    ...editorHandlers(state()),
+  );
+  renderEditor(fakeCompiler(() => []));
+  await edit(EDITED);
+  await user.click(await screen.findByRole('button', { name: 'Test draft' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Test draft' });
+  expect(dialog).toHaveTextContent('Testing revision 3');
+  expect(dialog).toHaveTextContent('deleted after 7 days');
+  await user.click(within(dialog).getByRole('button', { name: 'Start test' }));
+  expect(await screen.findByText(/The draft has changed. Reload it before testing/)).toBeVisible();
+  expect(posted).toEqual({
+    etag: etagOf(3),
+    key: expect.any(String),
+    body: { inputs: { region: 'west' }, fields: { severity: 'low' } },
+  });
+});
+
+it('explains function refusals and shows draft diagnostics in the editor', async () => {
+  const user = userEvent.setup();
+  const responses = [
+    problem(403, 'auth.browser_session_required'),
+    problem(422, 'function.admission_unavailable'),
+    problem(422, 'test.invalid_draft', [unknownTeam]),
+  ];
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { recovery: true } })),
+    http.get('*/v1/projects/:p/members', () =>
+      HttpResponse.json({ items: [{ user_id: 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAA', role: 'editor' }] }),
+    ),
+    http.post('*/v1/runbooks/:rb/test-runs', () => responses.shift()!),
+    ...editorHandlers(state()),
+  );
+  renderEditor(fakeCompiler(() => []));
+  await user.click(await screen.findByRole('button', { name: 'Test draft' }));
+  const start = await screen.findByRole('button', { name: 'Start test' });
+  await user.click(start);
+  expect(await screen.findByText(/Sign in through your browser/)).toBeVisible();
+  await user.click(start);
+  expect(await screen.findByText(/No eligible runner/)).toBeVisible();
+  await user.click(start);
+  expect(await screen.findByText(/Fix the draft problems/)).toBeVisible();
+  expect(diagnostics()).toHaveTextContent('unknown team oncall');
+});
+
+it.each([
+  [false, 'editor'],
+  [true, 'operator'],
+] as const)('gates draft testing on recovery %s and role %s', async (recovery, role) => {
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { recovery } })),
+    http.get('*/v1/projects/:p/members', () =>
+      HttpResponse.json({ items: [{ user_id: 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAA', role }] }),
+    ),
+    ...editorHandlers(state()),
+  );
+  renderEditor(fakeCompiler(() => []));
+  await yaml();
+  expect(screen.queryByRole('button', { name: 'Test draft' })).toBeNull();
 });

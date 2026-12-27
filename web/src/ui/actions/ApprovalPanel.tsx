@@ -248,7 +248,12 @@ export function ApprovalPanel({
               return (
                 <Button
                   key={option.id}
-                  variant={destructive ? 'destructive' : 'secondary'}
+                  variant={destructive ? 'destructive' : option.primary ? 'primary' : 'secondary'}
+                  className={
+                    destructive && option.primary
+                      ? 'ring-2 ring-danger-text ring-offset-2'
+                      : undefined
+                  }
                   size="default"
                   disabled={disabled}
                   onClick={() => setPendingOption(option)}

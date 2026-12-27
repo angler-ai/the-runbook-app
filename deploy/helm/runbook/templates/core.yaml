@@ -40,11 +40,17 @@ spec:
             {{- include "runbook.containerSecurity" . | nindent 12 }}
           ports:
             - {name: http, containerPort: 8080}
+            {{- if $core.metrics.enabled }}
+            - {name: metrics, containerPort: {{ $core.metrics.port }}}
+            {{- end }}
             {{- if $core.userContentOrigin }}
             - {name: content, containerPort: 8081}
             {{- end }}
           env:
             {{- include "runbook.coreEnv" . | nindent 12 }}
+            {{- if $core.metrics.enabled }}
+            - {name: RUNBOOK_METRICS_LISTEN, value: "0.0.0.0:{{ $core.metrics.port }}"}
+            {{- end }}
           startupProbe:
             httpGet: {path: /health/ready, port: http}
             periodSeconds: 2
@@ -81,6 +87,9 @@ spec:
     {{- $selector | nindent 4 }}
   ports:
     - {name: http, port: 8080, targetPort: http}
+    {{- if $core.metrics.enabled }}
+    - {name: metrics, port: {{ $core.metrics.port }}, targetPort: metrics}
+    {{- end }}
     {{- if $core.userContentOrigin }}
     - {name: content, port: 8081, targetPort: content}
     {{- end }}

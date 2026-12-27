@@ -69,6 +69,26 @@ async fn check_backfill(
         0
     );
     let sql = f.admin.client();
+    {
+        use runbook_core::{catalog::CatalogStore, search::RunFilters};
+        let kind: String = sql
+            .query_one("SELECT start_kind FROM runbook.analytics_run", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let page = store
+            .search_runs(
+                RunFilters {
+                    trigger: Some(kind),
+                    ..Default::default()
+                },
+                None,
+                25,
+            )
+            .await?;
+        assert_eq!(page.runs.len(), 1);
+        assert_eq!(page.runs[0].execution_id, id);
+    }
     let first: i64 = sql
         .query_one("SELECT at_ms FROM runbook.analytics_cost", &[])
         .await
@@ -284,6 +304,22 @@ async fn check_queries(
         ..Default::default()
     };
     let ask = |q| query(&f.config, &org, q);
+    let mut drill = base.clone();
+    drill.drill = Some(Default::default());
+    let page = ask(drill.clone()).await?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 3);
+    assert_eq!(page["items"][0]["deleted"], true);
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["deleted"], 3);
+    assert_eq!(page["untied_usd"], 1.5);
+    let mut empty = drill.clone();
+    empty.drill.as_mut().unwrap().before = Some("a".into());
+    let end = ask(empty).await?;
+    assert_eq!(end["total"], 3);
+    assert!(end["items"].as_array().unwrap().is_empty());
+    drill.by = Some("step".into());
+    drill.drill.as_mut().unwrap().key = Some("rb/work".into());
+    assert_eq!(ask(drill).await?["items"][0]["id"], "one");
     let mut bad_zone = base.clone();
     bad_zone.tz = "Unknown/Zone".into();
     assert_eq!(

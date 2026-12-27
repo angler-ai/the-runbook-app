@@ -176,3 +176,62 @@ async fn function_storage_upgrades_populated_0053() {
     }).catch_unwind().await;
     db.finish(result).await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn runner_config_upgrade_allows_live_group_grants() {
+    let mut db = TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let mut store = PostgresStore::connect(db.config()).await.unwrap();
+        apply_migration_prefix(&store, 70).await;
+        let legacy = PostgresStore::connect(db.config()).await.unwrap();
+        legacy.client().batch_execute(
+            "INSERT INTO runbook.organization (org_id,title) VALUES ('org','Legacy');
+             INSERT INTO runbook.runner_installs
+               (id,org_id,url,version,contract_version,directory_token_hash,release_token_hash,join_token_hash,created_at_ms)
+               VALUES ('i','org','https://runner.example','0.5.2',4,'d','r','j',1);
+             INSERT INTO runbook.runner_groups(id,install_id,org_id,name) VALUES ('g','i','org','group');"
+        ).await.unwrap();
+        legacy.client().batch_execute(
+            "BEGIN;
+             SELECT id FROM runbook.runner_groups WHERE id='g' FOR UPDATE;
+             UPDATE runbook.runner_groups SET all_projects=false WHERE id='g';
+             INSERT INTO runbook.runner_group_projects VALUES ('g','p');"
+        ).await.unwrap();
+        store.client().batch_execute("SET lock_timeout='500ms'").await.unwrap();
+        store.migrate().await.unwrap();
+        legacy.client().batch_execute(
+            "INSERT INTO runbook.runner_group_access_audit
+                (group_id,org_id,actor,all_projects,project_ids,occurred_at_ms,proposal_id)
+             VALUES ('g','org','admin',false,'[\"p\"]',1,'old'); COMMIT;"
+        ).await.unwrap();
+        assert_eq!(store.client().query_one(
+            "SELECT project_id FROM runbook.runner_group_projects WHERE group_id='g'", &[]
+        ).await.unwrap().get::<_,String>(0), "p");
+    }).catch_unwind().await;
+    db.finish(result).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn upgrade_retries_a_blocked_column_addition() {
+    let mut db = TestDatabase::create_from_env().await.unwrap();
+    let result = AssertUnwindSafe(async {
+        let mut store = PostgresStore::connect(db.config()).await.unwrap();
+        apply_migration_prefix(&store, 70).await;
+        let reader = PostgresStore::connect(db.config()).await.unwrap();
+        reader
+            .client()
+            .batch_execute("BEGIN; SELECT FROM runbook.execution_start")
+            .await
+            .unwrap();
+        let (version, ()) = tokio::join!(store.migrate(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(2400)).await;
+            reader.client().batch_execute("ROLLBACK").await.unwrap();
+        });
+        assert_eq!(version.unwrap(), runbook_store_postgres::SCHEMA_VERSION);
+    })
+    .catch_unwind()
+    .await;
+    db.finish(result).await;
+}

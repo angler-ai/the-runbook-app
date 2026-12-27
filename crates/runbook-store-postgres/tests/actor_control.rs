@@ -1319,6 +1319,13 @@ async fn admin_release_audits_admin_and_fences_owner() {
         let claim=claim_step(w,&owner,&sr,&ClaimRequest{session_id:"web".into(),actor:None,take_over:false},"clm_00000000000000000000000001".parse().unwrap(),None).await.unwrap();
         assert!(admin_release(work(&store,&directory).await,&human(2),&sr,"reassign",None).await.is_err());
         assert!(admin_release(work(&store,&directory).await,&human(3),&sr,"  ",None).await.is_err());
+        let mut stale=claim.clone();
+        stale.generation=(claim.generation.get()+1).try_into().unwrap();
+        let error=runbook_core::claims::admin_release_checked(work(&store,&directory).await,&human(3),&sr,"reassign",Some(&stale),None).await.unwrap_err();
+        assert_eq!(error.code(),"claim.stale_generation");
+        stale.generation=claim.generation;
+        stale.id="clm_00000000000000000000000002".parse().unwrap();
+        assert!(runbook_core::claims::admin_release_checked(work(&store,&directory).await,&human(3),&sr,"reassign",Some(&stale),None).await.is_err());
         let replay=Replay{key:"admin-release".into(),principal:human(3).principal,request_hash:[1;32]};
         store.fail_after(runbook_core::WriteStage::Claims);
         assert!(admin_release(work(&store,&directory).await,&human(3),&sr,"reassign",Some(&replay)).await.is_err());

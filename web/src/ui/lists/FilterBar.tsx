@@ -41,6 +41,7 @@ export interface FilterBarProps {
   tags?: string[];
   onTagsChange?: (tags: string[]) => void;
   /** Reset all filters */
+  additionalFiltersActive?: boolean;
   onReset?: () => void;
   className?: string;
 }
@@ -53,6 +54,7 @@ export function FilterBar({
   runbookOptions,
   tags = [],
   onTagsChange,
+  additionalFiltersActive,
   onReset,
   className,
 }: FilterBarProps) {
@@ -87,7 +89,8 @@ export function FilterBar({
     onTagsChange?.(tags.filter((t) => t !== tagToRemove));
   };
 
-  const hasActiveFilters = statuses.length > 0 || runbook.trim().length > 0 || tags.length > 0;
+  const hasActiveFilters =
+    additionalFiltersActive || statuses.length > 0 || runbook.trim().length > 0 || tags.length > 0;
 
   return (
     <div

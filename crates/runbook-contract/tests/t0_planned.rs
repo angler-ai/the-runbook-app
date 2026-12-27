@@ -109,9 +109,16 @@ fn cookie_scheme_sits_beside_bearer_on_human_routes() {
                 "/v1/device/approve"
                     | "/v1/device/lookup"
                     | "/v1/me/security"
+                    | "/v1/orgs/{org}/analytics/delivery"
+                    | "/v1/orgs/{org}/projects/{project}/function-capacity"
                     | "/v1/orgs/{org}/git-publish-policy"
                     | "/v1/projects/{p}/git/reviews/{batch}/decision"
                     | "/v1/orgs/{org}/users/{user}/mfa/reset"
+                    | "/v1/orgs/{org}/users/{user}/role"
+                    | "/v1/orgs/{org}/audit"
+                    | "/v1/orgs/{org}/audit.csv"
+                    | "/v1/orgs/{org}/runner/config-policy"
+                    | "/v1/orgs/{org}/users/{user}/offboarding"
             ) || (path == "/v1/orgs/{org}/security" && method == "put");
             if cookie && !session_only {
                 assert!(bearer, "{method} {path}");

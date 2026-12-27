@@ -3,6 +3,7 @@
 // started it), the right pane is the run itself. The first run is selected
 // until another is picked; the choice is in the URL (`?run=`). On a phone
 // the list is the page and a run opens on its own page.
+import { RunFilters } from './RunFilters';
 import { Link } from '@tanstack/react-router';
 import { ExternalLink, PlayCircle } from 'lucide-react';
 import { useState } from 'react';
@@ -74,13 +75,18 @@ export function RunbookRuns({
   const current = selected ?? entries[0]?.id;
 
   const filterBar = (
-    <FilterBar
-      statuses={filters.statuses}
-      onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
-      tags={filters.tags}
-      onTagsChange={(tags) => onFiltersChange({ ...filters, tags })}
-      onReset={() => onFiltersChange({ statuses: [], runbook: '', tags: [] })}
-    />
+    <RunFilters filters={filters} project={project?.id} onFiltersChange={onFiltersChange}>
+      <FilterBar
+        additionalFiltersActive={Boolean(
+          filters.actor || filters.text || filters.from || filters.to || filters.trigger,
+        )}
+        statuses={filters.statuses}
+        onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
+        tags={filters.tags}
+        onTagsChange={(tags) => onFiltersChange({ ...filters, tags })}
+        onReset={() => onFiltersChange({ statuses: [], runbook: '', tags: [] })}
+      />
+    </RunFilters>
   );
 
   if (search.isLoading) {

@@ -175,6 +175,23 @@ impl AuthLinkStore for MemoryDirectory {
         sort_invitations(&mut out);
         Ok(out)
     }
+    async fn revoke_invitation_as(
+        &self,
+        org: &OrganizationId,
+        id: &InvitationId,
+        now_ms: i64,
+        actor: &UserId,
+    ) -> Result<bool, DirectoryError> {
+        let snapshot = self.snapshot(org).await?;
+        if !snapshot
+            .users
+            .get(actor)
+            .is_some_and(|u| u.active && u.role != OrgRole::Member)
+        {
+            return Ok(false);
+        }
+        self.revoke_invitation(org, id, now_ms).await
+    }
     async fn revoke_invitation(
         &self,
         org: &OrganizationId,

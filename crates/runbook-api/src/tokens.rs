@@ -133,6 +133,13 @@ async fn create<B: Backends>(
     }
     let request: CreateTokenRequest =
         serde_json::from_value(r.body.clone()).map_err(|_| (422, "request.invalid"))?;
+    if request
+        .name
+        .as_deref()
+        .is_some_and(|name| name.contains('\0'))
+    {
+        return Err((422, "tokens.invalid_name"));
+    }
     let id: TokenId = new_id(backends, "tok_", now)
         .map_err(storage)?
         .parse()
@@ -171,7 +178,10 @@ async fn create<B: Backends>(
         payload: r.body.clone(),
         response: json!(token),
     };
-    match backends.token_issue(&issue).await.map_err(storage)? {
+    match backends.token_issue(&issue).await.map_err(|e| match e {
+        CredentialError::Invalid("inactive_issuer") => (403, "auth.forbidden"),
+        _ => storage(e),
+    })? {
         IssueOutcome::Issued => Ok((201, json!(TokenSecretView { token, secret }))),
         IssueOutcome::AlreadyIssued => Err((409, "tokens.secret_already_issued")),
         IssueOutcome::KeyReused => Err((409, "request.idempotency_key_reused")),

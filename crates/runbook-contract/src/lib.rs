@@ -29,18 +29,18 @@ pub fn openapi() -> Value {
         $(let _ = $generator.subschema_for::<$ty>();)+
     }; }
     register!(requests; ExecutionTokenPair, ClaimedStepRead, ClaimedDecisionRead, SkillFileRead);
-    register!(requests; StartRequest, RerunRequest, ReportRequest, ClaimRequest,
+    register!(requests; StartRequest, RerunRequest, RerunForm, ContinueRequest, ContinuationView, CommentInput, CommentPage, RunComment, ReportRequest, ClaimRequest,
         HeartbeatRequest, ReleaseRequest, LogsRequest, ChecklistRequest, DecisionRequest, SignalRequest,
-        ExecutionPatchRequest, RefreshRequest, MintTokenRequest, OverrideRequest,
+        ExecutionPatchRequest, RefreshRequest, MintTokenRequest, OverrideRequest, ReassignRequest, Reassignment,
         CreateProjectRequest, CreateUserRequest, UpdateUserRequest, CreateTeamRequest,
-        ProjectMemberRequest, TeamMemberRequest, CreateRunbookRequest, SaveDraftRequest,
+        ProjectMemberRequest, TeamMemberRequest, CreateRunbookRequest, RunbookArchiveState, SaveDraftRequest,
         ValidateRequest, DraftView, PublishedVersionView, VersionView, ValidateResponse);
     register!(requests; RunSearchPage, StepView, ExecutionView, ApprovalView, ResumeBrief, Problem, ClaimRef, DecisionRecord);
     register!(requests; MemoryEntryView, SaveMemoryRequest, MemoryReadRef, MemoryPatchRequest, MemoryPage, MemoryRevisionPage, ExecutionDocumentView);
     register!(requests; InboxPage);
-    register!(requests; analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
+    register!(requests; analytics_api::FunctionCapacity, analytics_api::CostReportSettings, analytics_api::AnalyticsRuns, analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
     register!(requests; TriggerResponse);
-    register!(requests; MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
+    register!(requests; TriggerStatusList, ScheduleChange, MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
     register!(requests; StepLogPage);
     git_sync::schemas(&mut requests);
     register!(requests; Jwks, RunnerBootstrapRequest, RunnerBootstrapView, RunnerRegisterRequest,
@@ -57,7 +57,7 @@ pub fn openapi() -> Value {
         WebhookTargetDeliveryView, WebhookTargetDeliveryPage, FunctionInvocationView, FunctionInvocationPage,
         FunctionInvocationReceiptView, ResolveInvocationReceiptRequest);
     register!(requests; DiscoveryView, MetaView, ApiLimits, OrganizationView, DirectoryUserView, ProjectView, TeamView, ProjectVariables, ProjectVariable,
-        DirectoryPage<OrganizationView>, DirectoryPage<DirectoryUserView>, DirectoryPage<ProjectView>, DirectoryPage<TeamView>, DirectoryPage<ProjectMemberRequest>, DirectoryPage<TeamMemberRequest>);
+        AuditPage, ChangeRoleRequest, DirectoryPage<OffboardingItem>, DirectoryPage<OrganizationView>, DirectoryPage<DirectoryUserView>, DirectoryPage<ProjectView>, DirectoryPage<TeamView>, DirectoryPage<ProjectMemberRequest>, DirectoryPage<TeamMemberRequest>);
     register!(requests; DraftWriteView, RunbookCatalogView, VersionSourceView, VersionDiffView, SkillUploadRequest, SkillVersionView, DirectoryPage<RunbookCatalogView>, DirectoryPage<VersionView>, DirectoryPage<SkillVersionView>);
     register!(requests; AuthDiscovery, UploadLimits, DeviceCodeRequest, DeviceCodeView,
         DeviceTokenRequest, DeviceTokenView, DeviceApproveRequest, DeviceLookupRequest,
@@ -65,6 +65,7 @@ pub fn openapi() -> Value {
         InvitationView, DirectoryPage<InvitationView>, CreateEvidenceRequest, EvidenceSlotView,
         EvidenceView, EvidencePage, ArchiveView, ArchivePage, ArchivedRunView, ArchivedFileView,
         ArchivedEvidenceView);
+    register!(requests; RunnerConfigPolicy, SetRunnerConfigPolicy);
     let mut schemas = requests.definitions().clone();
     git_sync::describe_sync(&mut schemas);
 
@@ -139,6 +140,24 @@ pub fn openapi() -> Value {
             "/v1/projects/{p}/slack",
             "put",
             Some("ProjectSlackRequest"),
+            Some("ProjectSlackView"),
+        ),
+        (
+            "/v1/projects/{p}/schedules",
+            "get",
+            None,
+            Some("TriggerStatusList"),
+        ),
+        (
+            "/v1/projects/{p}/schedules",
+            "put",
+            Some("ScheduleChange"),
+            Some("TriggerStatusList"),
+        ),
+        (
+            "/v1/projects/{p}/slack/test",
+            "post",
+            None,
             Some("ProjectSlackView"),
         ),
         ("/v1/projects/{p}/slack", "delete", None, None),
@@ -260,6 +279,48 @@ pub fn openapi() -> Value {
             None,
             Some("TriggerResponse"),
         ),
+        (
+            "/v1/executions/{exe}/comments",
+            "get",
+            None,
+            Some("CommentPage"),
+        ),
+        (
+            "/v1/executions/{exe}/comments",
+            "post",
+            Some("CommentInput"),
+            Some("RunComment"),
+        ),
+        (
+            "/v1/executions/{exe}/comments/{comment}",
+            "patch",
+            Some("CommentInput"),
+            Some("RunComment"),
+        ),
+        (
+            "/v1/executions/{exe}/comments/{comment}",
+            "delete",
+            None,
+            None,
+        ),
+        (
+            "/v1/executions/{exe}/continuation",
+            "get",
+            None,
+            Some("ContinuationView"),
+        ),
+        (
+            "/v1/executions/{exe}/continue",
+            "post",
+            Some("ContinueRequest"),
+            Some("ExecutionView"),
+        ),
+        (
+            "/v1/executions/{exe}/rerun-form",
+            "get",
+            None,
+            Some("RerunForm"),
+        ),
         ("/v1/executions/{exe}", "get", None, Some("ExecutionView")),
         (
             "/v1/executions/{exe}",
@@ -292,6 +353,12 @@ pub fn openapi() -> Value {
             None,
         ),
         ("/v1/executions/{exe}/next", "get", None, None),
+        (
+            "/v1/executions/{exe}/document",
+            "get",
+            None,
+            Some("ExecutionDocumentView"),
+        ),
         (
             "/v1/executions/{exe}/report",
             "get",
@@ -336,6 +403,12 @@ pub fn openapi() -> Value {
             "post",
             Some("DecisionRequest"),
             Some("ApprovalView"),
+        ),
+        (
+            "/v1/step-runs/{sr}/reassign",
+            "post",
+            Some("ReassignRequest"),
+            Some("Reassignment"),
         ),
         (
             "/v1/step-runs/{sr}/overrides",
@@ -581,6 +654,39 @@ pub fn openapi() -> Value {
             );
             operation["x-implementation"] = json!("implemented");
         }
+        if path == "/v1/projects/{p}/schedules" {
+            operation["description"] = json!(
+                "List published schedules with up to 20 ticks each. Filter by runbook slug to include its webhooks. Editors may pause or resume a schedule without publishing. PUT returns only that schedule. Resume skips past ticks."
+            );
+            if method == "get" {
+                operation["parameters"].as_array_mut().unwrap().push(json!({"name":"runbook","in":"query","required":false,"schema":{"type":"string"}}));
+            }
+            operation["responses"]["200"]["description"] = json!("Project trigger status");
+            operation["summary"] = json!(if method == "get" {
+                "List published triggers and recent starts"
+            } else {
+                "Pause or resume a schedule"
+            });
+            operation["x-implementation"] = json!("implemented");
+            operation["x-required-scopes"] = if method == "get" {
+                json!(["runbooks:read", "executions:read"])
+            } else {
+                json!(["runbooks:read", "executions:read", "runbooks:write"])
+            };
+        }
+        if path == "/v1/projects/{p}/slack/test" {
+            operation["description"] = json!(
+                "A project admin may send a test to the saved destination. One test per project per minute."
+            );
+            operation["responses"]["200"]["description"] =
+                json!("Message sent. Returns saved settings without the webhook URL.");
+            operation["summary"] =
+                json!("Send a test message to the saved Slack destination once per minute");
+            operation["x-implementation"] = json!("implemented");
+            operation["x-required-scopes"] = json!(["project:admin"]);
+            operation["responses"]["429"] =
+                problem_response("Test message limit reached.", &["slack.test_limited"]);
+        }
         if path == "/v1/projects/{p}/slack" {
             operation["summary"] = json!("Project Slack notifications");
             operation["description"] = json!(
@@ -588,7 +694,7 @@ pub fn openapi() -> Value {
             );
             if method == "put" {
                 operation["description"] = json!(
-                    "Set an incoming webhook or Slack app channel. Omit both to update notify_run_started on an existing target. This preference defaults to false on first configuration and is retained when omitted."
+                    "Set an incoming webhook or Slack app channel. Omit both to update muted_events or notify_run_started on an existing target. This preference defaults to false on first configuration and is retained when omitted."
                 );
                 operation["responses"]["409"] = problem_response(
                     "Slack configuration conflict.",
@@ -695,6 +801,12 @@ pub fn openapi() -> Value {
         }
         let public = matches!(route.path, "/v1/meta" | "/.well-known/runbook");
         let mut op = json!({"operationId":format!("{}_{}",method,route.path.trim_start_matches('/').replace(['/', '{', '}'],"_")),"x-implementation":"implemented","summary":"Public pilot directory operation","description":"Bearer credentials only. D37 directory reads require active membership and a directory-capable read scope (runbooks:read, executions:read or project:admin). Users/teams are org-wide recipient identities; project lists intersect membership, org role, and token project restrictions. Service credentials may read recipients in their own project's org. Directory mutations require a human owner/admin plus project:admin and an unrestricted project list. Project variable reads require runbooks:read, writes project:admin with project role checks; If-Match fences writes, and D34 secret-like values return 422 vars.secret_like. No cookie/session authorization or private UI API.","security":if public {json!([])}else{json!([{"bearerAuth":[]}])},"parameters":parameters,"responses":{}});
+        if route.path.ends_with("/offboarding") || route.path.ends_with("/role") {
+            op["security"] = json!([{"cookieAuth":[]}]);
+            op["description"] = json!(
+                "Organization administrator browser session. Only owners may manage owners. Role changes require the current role and sensitive-route verification."
+            );
+        }
         for status in [
             "400", "401", "403", "404", "405", "409", "412", "413", "415", "422", "428", "503",
             "default",
@@ -723,6 +835,24 @@ pub fn openapi() -> Value {
         op["responses"][route.status.to_string()]["headers"] = json!({"X-Request-ID":{"schema":{"type":"string"}},"X-RateLimit-Limit":{"schema":{"type":"string"},"description":"unlimited on native"}});
         if route.path.contains("/vars") {
             op["responses"][route.status.to_string()]["headers"]["ETag"] = json!({"schema":{"type":"string"},"description":"Strong project-variable revision ETag"});
+        }
+        if route.path.starts_with("/v1/orgs/{org}/audit") {
+            op["security"] = json!([{"cookieAuth":[]}]);
+            op["description"] = json!(
+                "Organization audit for active administrators in browser sessions. Inclusive UTC days. CSV is limited to 10,000 records and 5 MiB."
+            );
+            for name in ["actor", "project", "action", "from", "until"] {
+                op["parameters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"name":name,"in":"query","schema":{"type":"string"}}));
+            }
+            if route.path.ends_with(".csv") {
+                op["responses"]["200"]["content"] =
+                    json!({"text/csv":{"schema":{"type":"string"}}});
+            } else {
+                op["parameters"].as_array_mut().unwrap().extend([json!({"name":"cursor","in":"query","schema":{"type":"string"}}),json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":50}})]);
+            }
         }
         if let Some(request) = route.request {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});

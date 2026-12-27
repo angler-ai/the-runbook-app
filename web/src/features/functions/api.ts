@@ -257,11 +257,12 @@ export const functionApi = {
     p: string,
     receipt: Receipt,
     request: { action: 'applied' | 'no_effect_verified'; reason: string; provider_ref?: string },
+    key: string,
   ) {
     return body<Receipt>(
       await api.POST('/v1/projects/{p}/function-receipts/{receipt}/resolve', {
         params: { path: { p, receipt: receipt.id } },
-        headers: actionHeaders(receipt.etag),
+        headers: actionHeaders(receipt.etag, key),
         body: request,
       }),
     );

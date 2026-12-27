@@ -47,6 +47,8 @@
 
 /// The engine semantics this build writes for new runs.
 pub const ENGINE_VERSION: u32 = 9;
+/// Opt in only for recovery logs. Ordinary starts must still roll back to 0.5.2.
+pub const RECOVERY_VERSION: u32 = 10;
 /// The version of logs recorded before the marker existed.
 pub const LEGACY_ENGINE_VERSION: u32 = 1;
 
@@ -86,7 +88,7 @@ pub const COST_ADJUSTMENTS: u32 = 9;
 pub(crate) const FUNCTION_PROVISION_ALLOWANCE: u32 = 9;
 
 pub(crate) fn check(version: u32) -> Result<(), crate::EngineError> {
-    if (LEGACY_ENGINE_VERSION..=ENGINE_VERSION).contains(&version) {
+    if (LEGACY_ENGINE_VERSION..=RECOVERY_VERSION).contains(&version) {
         Ok(())
     } else {
         Err(crate::EngineError::new(

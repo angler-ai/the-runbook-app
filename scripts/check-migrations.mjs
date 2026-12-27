@@ -429,11 +429,18 @@ export function findings(sql, { history = '' } = {}) {
       }
       if (!before.has(`INDEX:${own.name}`)) created.add(`INDEX:${own.name}`);
     } else if (own?.kind === 'TRIGGER') {
+      // PostgreSQL event names only. Keep the full function arguments, body and
+      // any other text under the destructive-word check.
+      const triggerText = s.text.replace(
+        /^(CREATE\s+TRIGGER\s+\w+\s+(?:BEFORE|AFTER)\s+)(?:INSERT|UPDATE|DELETE|TRUNCATE)(?:\s+OR\s+(?:INSERT|UPDATE|DELETE|TRUNCATE))*(?=\s+ON\s+)/i,
+        '$1',
+      );
+      const triggerFinding = (rule) => flag('unprovable', rule, triggerText);
       if (!isNew('TABLE', own.table) && !replacing.has(`TRIGGER:${own.name}`)) {
-        unprovable('a trigger on an existing table changes what the previous release\'s writes do');
+        triggerFinding('a trigger on an existing table changes what the previous release\'s writes do');
       }
       const fn = new RegExp(String.raw`\bEXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(${NAME})\s*\(`, 'iu').exec(t);
-      if (fn) unprovable(`a trigger runs ${fn[1]}, which can do anything`);
+      if (fn) triggerFinding(`a trigger runs ${fn[1]}, which can do anything`);
       if (!before.has(`TRIGGER:${own.name}`)) created.add(`TRIGGER:${own.name}`);
     } else if (/^CREATE\s+RULE\b/i.test(t)) {
       contract('CREATE RULE rewrites what the previous release\'s statements do');

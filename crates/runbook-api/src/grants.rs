@@ -281,6 +281,21 @@ pub(crate) async fn step_operation<B: Backends>(
                 .map_err(crate::function_runner::function_actor_error)
                 {
                     Ok(claimed) => claimed,
+                    Err(problem @ (_, "function.capacity")) => {
+                        let (_, work) =
+                            self::work(backends, &target.scope, &target.execution_id).await?;
+                        if work.snapshot.revision == revision {
+                            runbook_core::grants::waiting(
+                                work,
+                                &sr,
+                                "function.capacity",
+                                Some("the function concurrency limit has been reached"),
+                            )
+                            .await
+                            .map_err(crate::function_runner::function_actor_error)?;
+                        }
+                        return Err(problem);
+                    }
                     Err(problem) => {
                         let Some(summary) = runbook_core::grants::refusal_summary(problem.1) else {
                             return Err(problem);
@@ -755,6 +770,19 @@ pub(crate) async fn events<B: Backends>(
 ) -> Result<(u16, Value), Error> {
     use runbook_core::webhooks::{ProjectEvent, WebhookStore, derived_id, plan_project_fan_out};
     let request: RunnerEventRequest = crate::runners::decode(r)?;
+    if request.kind == "runner.audit" {
+        use runbook_core::directory_operations::DirectoryOperations;
+        let batch = (!request.data.is_null()).then_some(request.data);
+        let cursor = backends
+            .directory()
+            .audit_import(Some(&runner.install_id), batch)
+            .await
+            .map_err(|_| (503, "audit.unavailable"))?;
+        return Ok((200, json!({"cursor":cursor})));
+    }
+    if request.kind == "runner.notice" {
+        return crate::runner_notice::handle(backends, runner, &request.data).await;
+    }
     if request.kind == "runner.decision_cost" {
         let data: RunnerDecisionCost =
             serde_json::from_value(request.data).map_err(|_| (422, "request.invalid"))?;
@@ -917,7 +945,11 @@ pub(crate) async fn events<B: Backends>(
         }
     }
     let budget = request.kind == "runner.budget_threshold";
-    let budget_project = if budget {
+    let security = matches!(
+        request.kind.as_str(),
+        "runner.release_denied" | "runner.binding_mismatch" | "runner.secret_in_response"
+    );
+    let budget_project = if budget || security {
         let invalid = (422, "request.invalid");
         event_key = request.data["event_id"]
             .as_str()
@@ -933,11 +965,16 @@ pub(crate) async fn events<B: Backends>(
             .as_i64()
             .filter(|ms| *ms > 0 && *ms <= at_ms + 300_000)
             .ok_or(invalid)?;
-        match budget_event_project(&request.data) {
-            Some(project) => project,
-            // Older scoped outbox rows did not identify a project. Drop
-            // those rows rather than sending them to unrelated subscribers.
-            None => return Ok((204, Value::Null)),
+        if security {
+            data = security_payload(&request.data).ok_or(invalid)?;
+            Some(request.data["project_id"].as_str().ok_or(invalid)?)
+        } else {
+            match budget_event_project(&request.data) {
+                Some(project) => project,
+                // Older scoped outbox rows did not identify a project. Drop
+                // those rows rather than sending them to unrelated subscribers.
+                None => return Ok((204, Value::Null)),
+            }
         }
     } else {
         None
@@ -954,7 +991,7 @@ pub(crate) async fn events<B: Backends>(
         };
         let event = ProjectEvent {
             invocation_origin: originating_invocation.as_ref().map(|job| job.id.clone()),
-            event_id: if budget {
+            event_id: if budget || security {
                 derived_id(
                     "evt_",
                     0, // The outbox identity is independent of the reported occurrence time.
@@ -988,6 +1025,24 @@ pub(crate) async fn events<B: Backends>(
             .map_err(crate::runners::storage)?;
     }
     Ok((204, Value::Null))
+}
+
+// Never forward arbitrary gateway diagnostics, even from an authenticated install.
+fn security_payload(data: &Value) -> Option<Value> {
+    let id = |key: &str| {
+        data[key]
+            .as_str()
+            .filter(|s| s.len() <= 128 && crate::runner_proxy::plain_segment(s))
+    };
+    let connection = if data["connection_id"].is_null() {
+        None
+    } else {
+        Some(id("connection_id")?)
+    };
+    Some(json!({
+        "project_id": id("project_id")?, "agent_id": id("agent_id")?,
+        "connection_id": connection, "suppressed": data["suppressed"].as_u64()?,
+    }))
 }
 
 fn budget_event_project(data: &Value) -> Option<Option<&str>> {
@@ -1129,6 +1184,17 @@ pub(crate) async fn finish_decision<B: Backends>(
 #[cfg(test)]
 mod budget_event_tests {
     use super::*;
+
+    #[test]
+    fn security_payload_is_closed_and_scoped() {
+        let mut input = json!({"project_id":"p","agent_id":"a","suppressed":3,"matched":"private"});
+        assert_eq!(
+            security_payload(&input),
+            Some(json!({"project_id":"p","agent_id":"a","connection_id":null,"suppressed":3}))
+        );
+        input["project_id"] = Value::Null;
+        assert!(security_payload(&input).is_none());
+    }
 
     #[test]
     fn scoped_budget_events_require_the_owning_project() {

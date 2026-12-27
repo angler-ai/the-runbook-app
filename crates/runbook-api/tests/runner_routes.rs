@@ -111,3 +111,46 @@ fn mfa_proposal_endpoint_is_core_only_and_sensitive_exclusions_stay_excluded() {
         assert!(route.sensitive && !route.core_only, "{route:?}");
     }
 }
+
+#[test]
+fn config_metadata_does_not_relax_mfa_or_enable_the_legacy_proposal_transport() {
+    let reviewed: Vec<_> = routes()
+        .routes
+        .iter()
+        .filter(|r| r.config_review.is_some())
+        .collect();
+    assert_eq!(reviewed.len(), 18);
+    for route in reviewed {
+        assert!(route.sensitive && !route.core_only);
+        assert_eq!(
+            route.mfa_proposal,
+            !route.path.ends_with("/discover") && !route.path.ends_with("/pin")
+        );
+    }
+    let path = "/v1/orgs/o/runner/config-policy";
+    assert!(runbook_api::mfa::sensitive("PUT", path));
+    assert!(!runbook_api::mfa::sensitive("GET", path));
+}
+
+#[test]
+fn proxy_preconditions_come_only_from_transport_headers() {
+    use runbook_api::http::{Headers, decode};
+    let mut headers = Headers::new();
+    headers.push("content-type", "application/json");
+    headers.push("if-match", "W/\"base\"");
+    headers.push("idempotency-key", "operation");
+    let decoded = decode(
+        "PATCH",
+        "/v1/runners/i/proxy/runner/v1/groups/g",
+        None,
+        &headers,
+        br#"{"if_match":"forged","idempotency_key":"other"}"#,
+        None,
+        "test",
+        "nonce".into(),
+    )
+    .unwrap();
+    assert_eq!(decoded.body["if_match"], "W/\"base\"");
+    assert_eq!(decoded.body["idempotency_key"], "operation");
+    assert_eq!(decoded.body["body"]["if_match"], "forged");
+}

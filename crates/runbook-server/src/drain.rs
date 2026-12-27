@@ -169,6 +169,7 @@ pub struct Drainer {
     mail: Option<crate::email::NativeMail>,
     warned_no_mail: bool,
     analytics_outage: bool,
+    last_cost_poll: Option<std::time::Instant>,
     transport: crate::webhooks::HttpTransport,
     sealer: Option<crate::webhooks::AeadSealer>,
     delivery: DeliverySettings,
@@ -195,6 +196,7 @@ impl Drainer {
             mail: config.email.clone().map(crate::email::NativeMail::new),
             warned_no_mail: false,
             analytics_outage: false,
+            last_cost_poll: None,
             transport: crate::webhooks::HttpTransport::new(host.policy, host.resolve),
             sealer: host.sealer,
             delivery: DELIVERY_ROUND,
@@ -264,6 +266,25 @@ impl Drainer {
                 .await
             {
                 crate::log::warning("drain", &format!("receipt sweep failed: {error:?}"));
+            }
+            if let Err(e) = store.expire_tests(self.settings.batch).await {
+                crate::log::warning("drain", &format!("draft test expiry failed {e:?}"));
+            }
+            match store.mentions(self.settings.batch).await {
+                Err(_) => crate::log::warning("drain", "mention lookup failed"),
+                Ok(notices) => {
+                    for notice in notices {
+                        let Ok(notice) = notice else {
+                            crate::log::warning("drain", "invalid mention deferred");
+                            continue;
+                        };
+                        if self.queue_email(&scope, &notice, "").await.is_err()
+                            || store.ack_mention(&notice.event_id).await.is_err()
+                        {
+                            crate::log::warning("drain", "mention delivery deferred");
+                        }
+                    }
+                }
             }
             let leases = store
                 .claim_due(self.settings.batch, self.settings.lease_ms)
@@ -374,6 +395,18 @@ impl Drainer {
             self.warn_analytics_outage(error_code(&error));
             Error("analytics.refresh_failed")
         })?;
+        if self
+            .last_cost_poll
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+        {
+            self.last_cost_poll = Some(std::time::Instant::now());
+            crate::cost_reports::poll(
+                &self.config.database,
+                self.config.slack.as_ref(),
+                &self.config.origin,
+            )
+            .await;
+        }
         for (id, code) in batch.parked {
             crate::log::warning("analytics", &format!("parked execution {id} ({code})"));
         }
@@ -481,6 +514,7 @@ impl Drainer {
             .await
             .map_err(|_| Error("drain.scopes_unavailable"))?;
         let reports = ArchiveReports(crate::executions::PostgresExecutionBackend {
+            upload_quota: runbook_core::uploads::quota(&self.config.uploads.limits),
             config: self.config.database.clone(),
             objects: self.objects.clone(),
         });
@@ -585,6 +619,35 @@ impl Drainer {
         Ok(stats)
     }
 
+    async fn queue_email(
+        &self,
+        scope: &TenantScope,
+        intent: &runbook_engine::NotificationIntent,
+        title: &str,
+    ) -> Result<(), ()> {
+        let fanned = runbook_core::notify::fanout::fan_out_email(
+            &self.notify,
+            &self.directory,
+            scope,
+            intent,
+            title,
+            &self.config.origin,
+            || {
+                let mut bytes = [0u8; 16];
+                if getrandom::fill(&mut bytes).is_ok() {
+                    bytes.iter().map(|b| format!("{b:02x}")).collect()
+                } else {
+                    // No entropy: an empty salt matches no token, so the
+                    // links fail closed instead of being guessable.
+                    String::new()
+                }
+            },
+        )
+        .await
+        .map_err(|_| ())?;
+        let _ = fanned;
+        Ok(())
+    }
     /// One delivery round: at most `delivery.batch` deliveries for each
     /// tenant in turn, each under its own lease, with no store transaction
     /// open during the POST. Without a sealing key nothing is sent.
@@ -605,6 +668,10 @@ impl Drainer {
         let Some(intent) = run.outbox.get(event_id) else {
             return Ok(());
         };
+        if matches!(intent.kind.as_str(),"step.reassigned"|"step.reminder"|"approval.requested") &&
+            run.events.iter().any(|e| e.seq>intent.sequence && matches!(&e.event,runbook_engine::Event::StepReassigned{change} if intent.step_run_ids.contains(&change.step_run_id))) {
+            return Ok(());
+        }
         let title = store
             .get_run(&lease.id.execution_id)
             .await
@@ -612,27 +679,26 @@ impl Drainer {
             .flatten()
             .map(|summary| summary.title)
             .unwrap_or_default();
-        let fanned = runbook_core::notify::fanout::fan_out_email(
-            &self.notify,
-            &self.directory,
-            scope,
-            intent,
-            &title,
-            &self.config.origin,
-            || {
-                let mut bytes = [0u8; 16];
-                if getrandom::fill(&mut bytes).is_ok() {
-                    bytes.iter().map(|b| format!("{b:02x}")).collect()
-                } else {
-                    // No entropy: an empty salt matches no token, so the
-                    // links fail closed instead of being guessable.
-                    String::new()
-                }
-            },
-        )
-        .await
-        .map_err(|_| ())?;
-        let _ = fanned;
+        let mut sponsored;
+        let intent = if intent.kind == "execution.completed"
+            && intent
+                .detail
+                .as_ref()
+                .is_some_and(|d| d["status"] == "failed")
+            && let Some(user) = store
+                .webhook_sponsor(&intent.execution_id)
+                .await
+                .map_err(|_| ())?
+        {
+            sponsored = intent.clone();
+            sponsored
+                .recipients
+                .push(runbook_model::RecipientRef::User(user));
+            &sponsored
+        } else {
+            intent
+        };
+        self.queue_email(scope, intent, &title).await?;
         // SLACK1 stage 1: best-effort beside the durable channels. A
         // Slack outage is logged by ureq's caller shape only as a failed
         // post; the lease still completes through webhooks/email.
@@ -778,6 +844,9 @@ impl Drainer {
             Err(e) => {
                 crate::log::warning("blob", &format!("sweeper failed: {e:?}"));
             }
+        }
+        if let Err(e) = self.notify.sweep_alerts().await {
+            crate::log::warning("alerts", &format!("sweeper failed: {e:?}"));
         }
         self.last_swept = Some(std::time::Instant::now());
         Ok(stats)

@@ -162,6 +162,38 @@ async fn team_in_org(c: &Client, org: &str, team: &TeamId) -> Result<bool, Direc
     .map_err(db)
 }
 
+async fn close_invitations(
+    c: &Client,
+    org: &str,
+    user: &str,
+    remaining: Option<OrgRole>,
+) -> Result<(), DirectoryError> {
+    c.execute("UPDATE runbook.invitation SET state='revoked',closed_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+        WHERE org_id=$1 AND state='pending' AND (
+          (invited_by=$2 AND (NOT $3 OR role='owner')) OR
+          (email IN (SELECT email FROM runbook.verified_email WHERE user_id=$2 UNION SELECT email FROM runbook.auth_link WHERE org_id=$1 AND user_id=$2)
+           AND ($4 OR role='owner' OR (NOT $3 AND role='admin'))))",
+        &[&org,&user,&(remaining==Some(OrgRole::Admin)),&remaining.is_none()]).await.map_err(db)?;
+    Ok(())
+}
+
+async fn suspend(c: &Client, org: &str, user: &str) -> Result<(), DirectoryError> {
+    close_invitations(c, org, user, None).await?;
+    let keys: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&org, &user];
+    c.execute("UPDATE runbook.credential SET revoked_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+        WHERE org_id=$1 AND revoked_at IS NULL AND replace(payload,'\\u0000','\\ufffd')::jsonb #>> '{principal,User,user_id}'=$2",keys).await.map_err(db)?;
+    c.execute("DELETE FROM runbook.device_code WHERE org_id=$1 AND replace(payload,'\\u0000','\\ufffd')::jsonb #>> '{state,Approved,user_id}'=$2",keys).await.map_err(db)?;
+    c.execute(
+        "DELETE FROM runbook.cli_signin_grant WHERE org_id=$1 AND user_id=$2",
+        keys,
+    )
+    .await
+    .map_err(db)?;
+    c.execute("INSERT INTO runbook.session_cutoff(org_id,user_id,cutoff_ms) VALUES($1,$2,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+        ON CONFLICT(org_id,user_id) DO UPDATE SET cutoff_ms=excluded.cutoff_ms",keys).await.map_err(db)?;
+    Ok(())
+}
+
 /// Checks then writes, inside the caller's transaction with the revision row
 /// locked. Mutation order and error variants match directory::memory::apply.
 pub(crate) async fn apply(
@@ -187,6 +219,22 @@ pub(crate) async fn apply(
         return Err(DirectoryError::Invalid("empty commit"));
     }
     let revision = old.checked_add(1).ok_or(DirectoryError::RevisionOverflow)?;
+    c.batch_execute("SET LOCAL runbook.strict_audit='on'")
+        .await
+        .map_err(db)?;
+    // CLI issue/redeem lock bootstrap before either the owner or the grant.
+    if commit
+        .mutations
+        .iter()
+        .any(|m| matches!(m, DirectoryMutation::SetUserActive { active: false, .. }))
+    {
+        c.query_opt(
+            "SELECT singleton FROM runbook.instance_bootstrap WHERE org_id=$1 FOR UPDATE",
+            &[&org],
+        )
+        .await
+        .map_err(db)?;
+    }
     let had_owner = has_active_owner(c, org).await?;
     // The revision row is inserted with the organization, so it marks existence.
     let mut exists = locked.is_some();
@@ -344,6 +392,22 @@ pub(crate) async fn apply(
                 .map_err(db)?;
             }
             DirectoryMutation::SetOrgRole { user_id, role } => {
+                let old = c
+                    .query_opt(
+                        "SELECT org_role FROM runbook.org_user WHERE org_id=$1 AND user_id=$2",
+                        &[&org, &user_id.as_str()],
+                    )
+                    .await
+                    .map_err(db)?
+                    .ok_or(DirectoryError::NotFound)?;
+                let old = org_role_of(old.get(0))?;
+                if matches!(
+                    (old, role),
+                    (OrgRole::Owner, OrgRole::Admin | OrgRole::Member)
+                        | (OrgRole::Admin, OrgRole::Member)
+                ) {
+                    close_invitations(c, org, user_id.as_str(), Some(role)).await?;
+                }
                 let updated = c
                     .execute(
                         "UPDATE runbook.org_user SET org_role = $3 WHERE org_id = $1 AND user_id = $2",
@@ -415,6 +479,9 @@ pub(crate) async fn apply(
                     .map_err(db)?;
                 if updated == 0 {
                     return Err(DirectoryError::NotFound);
+                }
+                if !active {
+                    suspend(c, org, user_id.as_str()).await?;
                 }
             }
             DirectoryMutation::GrantProjectRole {
@@ -848,7 +915,9 @@ impl DirectoryStore for PostgresDirectory {
     }
 }
 
+mod audit;
 mod auth_links;
+mod drafts;
 pub(crate) mod operations;
 
 mod recovery;

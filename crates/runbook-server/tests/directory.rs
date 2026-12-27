@@ -16,6 +16,7 @@ async fn directory_routes_enforce_scope_and_roles() {
         cases::directory_routes_enforce_scope_and_roles(
             runbook_store_postgres::PostgresDirectory::new(db.config().clone()),
             runbook_store_postgres::PostgresCredentials::new(db.config().clone()),
+            401, // Suspension also revokes the token in PostgreSQL.
         )
         .await;
         use runbook_core::directory::DirectoryStore;

@@ -89,7 +89,12 @@ pub(crate) async fn apply_derived(
     }
     // D40: proposals first, each idempotent by (execution, sequence) on its
     // own, so a later summary never hides an earlier row's proposals.
-    crate::memory_entries::apply_derived(c, scope, &update).await?;
+    if crate::draft_test::check(c, &id).await? {
+        update.assignments.clear();
+        update.memory.clear();
+    } else {
+        crate::memory_entries::apply_derived(c, scope, &update).await?;
+    }
     let prior = c
         .query_opt(
             "SELECT sequence, created_at_ms FROM runbook.run_summary WHERE execution_id = $1 FOR UPDATE",
@@ -425,7 +430,7 @@ impl CatalogStore for PostgresExecutionStore {
             .query(
                 "SELECT r.body FROM runbook.run_summary r \
                  JOIN runbook.execution_owner o USING (execution_id) \
-                 WHERE o.org_id = $1 AND o.project_id = $2 ORDER BY r.execution_id",
+                 WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=r.execution_id) ORDER BY r.execution_id",
                 &[&org, &project],
             )
             .await
@@ -1153,6 +1158,9 @@ impl PostgresExecutionStore {
         let runbook = crate::publish::lock_runbook(c, &self.scope, id).await?;
         if runbook.origin == runbook_core::catalog::RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
+        }
+        if runbook.archived {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
         }
         if runbook.draft_revision != expected_revision {
             return Ok(CommitResult::Conflict);

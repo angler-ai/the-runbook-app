@@ -60,6 +60,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_draft_returns_function_diagnostics_without_changing_publication_review() {
+        let mut request = Request {
+            method: "POST".into(),
+            path: "/v1/runbooks/r/test-runs".into(),
+            query: Default::default(),
+            body: Value::Null,
+            credential: None,
+            idempotency_key: None,
+            request_id: "test".into(),
+            new_id: String::new(),
+            if_match: None,
+            client_ip: None,
+        };
+        let diagnostics = json!([{"code":"spec.invalid_schema","path":"/spec/inputs"}]);
+        let blocked = response(200, json!({"diagnostics":diagnostics}));
+        let refusal = review::blocked_review(&request, &blocked);
+        assert_eq!(refusal.body["code"], "test.invalid_draft");
+        assert_eq!(refusal.body["errors"], diagnostics);
+        request.path = "/v1/runbooks/r/versions".into();
+        assert_eq!(
+            review::blocked_review(&request, &blocked).body["code"],
+            "function.review_stale"
+        );
+    }
+
+    #[test]
     fn recognizes_function_routes() {
         for path in [
             "/v1/runner-installs/install/function-invocations",
@@ -141,6 +167,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         if route.path.starts_with("/v1/step-runs/") {
             return Err(error(r, 403, "auth.forbidden"));
         }
+        if route.path == "/v1/me/publication-reviews" {
+            return Box::pin(self.waiting_reviews(backends, r)).await;
+        }
         if route.path.contains("/publish-policy") || route.path.contains("/publish-proposals") {
             return Box::pin(self.publication_routes(backends, r, &params)).await;
         }
@@ -185,6 +214,123 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             .function_policy()
             .await
             .map_err(|e| function_error(r, e))?;
+        if route.path.ends_with("/test-runs") {
+            use crate::executions::{DraftInvocation, ExecutionBackend};
+            if !matches!(principal, Principal::Human { .. }) {
+                return Err(error(r, 403, "auth.forbidden"));
+            }
+            if !backends.v06_formats_enabled() {
+                return Err(error(r, 409, "test.disabled"));
+            }
+            let rb = runbook.ok_or_else(|| error(r, 404, "resource.not_found"))?;
+            let map = |e: crate::executions::ExecutionApiError| {
+                let mut problem = error(r, e.status, e.code);
+                if !e.diagnostics.is_empty() {
+                    problem.body["errors"] = json!(e.diagnostics);
+                }
+                problem
+            };
+            let mut token =
+                crate::executions::identity(r, &principal, &["test.start", rb.as_str()])
+                    .map_err(map)?;
+            token.request_hash = fingerprint(&json!([r.if_match, r.body]));
+            let executions = backends.executions();
+            if let Some(saved) = executions.find_replay(&tenant, &token).await.map_err(map)? {
+                return Ok(response(201, json!(saved)));
+            }
+            let catalog = store.catalog();
+            let book = catalog
+                .read_runbook(&rb)
+                .await
+                .map_err(|e| store_error(r, e))?
+                .ok_or_else(|| error(r, 404, "resource.not_found"))?;
+            let draft = catalog
+                .get_draft(&rb)
+                .await
+                .map_err(|e| store_error(r, e))?
+                .ok_or_else(|| error(r, 404, "resource.not_found"))?;
+            require_match(r, &draft_etag(&draft), "draft.revision_changed")?;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Values {
+                #[serde(default)]
+                inputs: Data,
+                #[serde(default)]
+                fields: Data,
+            }
+            let input: Values = parse(r, &r.body)?;
+            crate::field_caps::json(
+                "",
+                &(&input.inputs, &input.fields),
+                crate::field_caps::DATA_BYTES,
+            )
+            .map_err(|e| map(e.into()))?;
+            let publication = if source_uses_functions(&draft.source) {
+                // Unpublished code runs only for a signed-in person, as in the function tester.
+                if !r.is_browser_session() {
+                    return Err(error(r, 403, "auth.browser_session_required"));
+                }
+                let submitter = proposals::credential(r, &credential)?;
+                let reviewed = Box::pin(self.prepare_publication(
+                    backends,
+                    r,
+                    &directory,
+                    &tenant,
+                    &store,
+                    &rb,
+                    &policy,
+                    &credential,
+                    submitter,
+                    now,
+                    None,
+                    None,
+                ))
+                .await?;
+                let prepared = reviewed
+                    .map_err(|blocked| review::blocked_review(r, &blocked))?
+                    .publication;
+                if prepared.source != draft.source {
+                    return Err(error(r, 412, "draft.revision_changed"));
+                }
+                prepared
+            } else {
+                let context = self
+                    .compile_context(r, &directory, &project, &store, &draft.source)
+                    .await?;
+                runbook_core::publish::prepare(
+                    &book.slug,
+                    &draft.source,
+                    &context,
+                    parse_id(r, &format!("rbv_{}", r.new_id))?,
+                )
+                .map_err(|errors| {
+                    let mut problem = diagnostics_error(r, errors);
+                    problem.body["code"] = json!("test.invalid_draft");
+                    problem
+                })?
+            };
+            let vars = self
+                .directory
+                .project_variables(&tenant.org_id, &tenant.project_id)
+                .await
+                .map_err(|_| error(r, 503, "storage.unavailable"))?;
+            let id = parse_id(r, &format!("exe_{}", r.new_id))?;
+            let request = DraftInvocation {
+                url: execution_api_url(origin, &id),
+                id,
+                runbook: rb,
+                revision: draft.revision.get(),
+                publication,
+                identity: token,
+                inputs: input.inputs,
+                fields: input.fields,
+                project_vars: vars.variables.values,
+            };
+            return Ok(response(
+                201,
+                json!(executions.start_test(&tenant, request).await.map_err(map)?),
+            ));
+        }
         if policy_route {
             let Principal::Human { user_id } = principal else {
                 return Err(error(r, 403, "auth.forbidden"));

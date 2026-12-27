@@ -572,6 +572,12 @@ impl<B: Backends, S: CallSlots> AsyncBackend for RouterBackend<'_, B, S> {
                 (!query.is_empty()).then_some(query.as_str()),
                 request.body,
             );
+            if let Some(key) = &request.idempotency_key {
+                request.body["idempotency_key"] = Value::String(key.clone());
+            }
+            if let Some(tag) = &request.if_match {
+                request.body["if_match"] = Value::String(tag.clone());
+            }
         }
         let response = {
             let _slot = self.slots.acquire().await.map_err(busy)?;

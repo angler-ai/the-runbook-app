@@ -7,6 +7,7 @@ fn directory_routes_enforce_scope_and_roles() {
     let mut f = Box::pin(support::cases::directory_routes_enforce_scope_and_roles(
         runbook_core::directory::memory::MemoryDirectory::default(),
         runbook_core::credentials::memory::MemoryCredentials::default(),
+        403, // Independent memory stores only deny membership.
     ));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(matches!(
@@ -22,7 +23,7 @@ fn replay_expires_at_twenty_four_hours() {
     let mut test = Box::pin(async {
         let d = runbook_core::directory::memory::MemoryDirectory::default();
         let c = runbook_core::credentials::memory::MemoryCredentials::default();
-        support::cases::directory_routes_enforce_scope_and_roles(d.clone(), c.clone()).await;
+        support::cases::directory_routes_enforce_scope_and_roles(d.clone(), c.clone(), 403).await;
         d.set_time_ms(86_400_000);
         let service = Service::new(
             d.clone(),

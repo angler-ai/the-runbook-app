@@ -30,9 +30,12 @@ type Selections = Pick<
   operations['get_v1_orgs_org_analytics_summary']['parameters']['query'],
   Dimension
 >;
+export type Selection = { by?: string; key?: string; date?: string; bucket?: string };
 export type AnalyticsSearch = Selections &
   Partial<Range> & {
     range?: Preset;
+    tz?: string;
+    matching?: Selection;
     view?: (typeof views)[number];
     bucket?: Bucket;
     split?: Split;
@@ -88,6 +91,27 @@ export function validFilter(key: Dimension, value: string) {
 }
 export function validateAnalyticsSearch(search: Record<string, unknown>): AnalyticsSearch {
   const result: AnalyticsSearch = {};
+  if (search.matching && typeof search.matching === 'object' && !Array.isArray(search.matching)) {
+    const { by, key, date, bucket } = search.matching as Selection;
+    if (
+      typeof by === 'string' &&
+      [...dimensions, 'step'].includes(by) &&
+      typeof key === 'string' &&
+      !key.includes('\0')
+    )
+      result.matching = { by, key };
+    else if (validDate(date) && (bucket === 'day' || bucket === 'month'))
+      result.matching = { date, bucket };
+    else if (!Object.keys(search.matching).length) result.matching = {};
+  }
+  if (typeof search.tz === 'string') {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: search.tz });
+      result.tz = search.tz;
+    } catch {
+      /* Ignore invalid zones in links. */
+    }
+  }
   const preset = parsePreset(search.range);
   if (validRange(search.from, search.to)) {
     result.from = search.from as string;
@@ -116,6 +140,7 @@ export function analyticsFilters({
   to,
   range,
   view: _view,
+  matching: _matching,
   bucket: _bucket,
   split: _split,
   ...filters
@@ -123,6 +148,6 @@ export function analyticsFilters({
   return {
     ...filters,
     ...(from && to ? { from, to } : dateRange(range)),
-    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    tz: filters.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   };
 }

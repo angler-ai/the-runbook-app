@@ -266,8 +266,19 @@ pub(crate) async fn handle<B: Backends>(
             return Err(error);
         }
         let claim_id = crate::runners::id(backends, "clm_")?;
+        let digest = r
+            .idempotency_key
+            .as_ref()
+            .map(|key| {
+                let bytes =
+                    serde_json::to_vec(&(key, &r.body)).map_err(|_| (422, "request.invalid"))?;
+                Ok::<_, Error>(runbook_core::authoring::hex(
+                    &runbook_core::portable::sha256(&bytes),
+                ))
+            })
+            .transpose()?;
         let claim = backends
-            .claim_invocation(&job, &worker, &claim_id)
+            .claim_invocation(&job, &worker, &claim_id, digest.as_deref())
             .await
             .map_err(invocation_error)?;
         return Ok((

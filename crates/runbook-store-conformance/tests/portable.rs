@@ -270,7 +270,7 @@ fn version_1_archives_still_import() {
         serde_json::to_vec_pretty(&m).unwrap(),
     );
     assert!(portable::decode(&mislabeled).is_err());
-    m["schema_version"] = 3.into();
+    m["schema_version"] = 4.into();
     mislabeled.files.insert(
         "manifest.json".into(),
         serde_json::to_vec_pretty(&m).unwrap(),

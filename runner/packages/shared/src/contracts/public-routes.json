@@ -22,6 +22,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner group configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -30,6 +31,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner group configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -59,6 +61,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes model provider configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -67,6 +70,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes model provider configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -96,6 +100,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner profile configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -104,6 +109,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner profile configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -133,6 +139,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes upstream MCP configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -141,6 +148,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes upstream MCP configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -162,7 +170,8 @@
       "path": "/runner/v1/mcp-servers/{server_id}/pin",
       "scope": "runner:admin",
       "sensitive": true,
-      "mfa_reason": "Changes the trusted upstream tool snapshot"
+      "mfa_reason": "Changes the trusted upstream tool snapshot",
+      "config_review": "conditional"
     },
     {
       "method": "GET",
@@ -198,6 +207,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner credentials",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -206,6 +216,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner credentials",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -293,6 +304,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes runner policy",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -315,6 +327,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes registered agent configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -323,6 +336,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes registered agent configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -353,6 +367,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes registered agent availability",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -438,6 +453,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes sandbox environment configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -446,6 +462,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes sandbox environment configuration",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {
@@ -477,6 +494,7 @@
       "scope": "runner:admin",
       "sensitive": true,
       "mfa_reason": "Changes allowed sandbox image registries",
+      "config_review": "conditional",
       "mfa_proposal": true
     },
     {

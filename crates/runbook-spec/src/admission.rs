@@ -450,6 +450,9 @@ fn node_source(n: &Node) -> Result<Value, Vec<Diagnostic>> {
                             m.insert("id".into(), text(&o.id));
                             m.insert("title".into(), text(&o.title));
                             m.insert("auto".into(), o.auto.into());
+                            if o.primary {
+                                m.insert("primary".into(), true.into());
+                            }
                             Value::Object(m)
                         })
                         .collect(),

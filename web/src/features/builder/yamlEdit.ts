@@ -230,7 +230,7 @@ export function keyOrder(path: YamlPath): readonly string[] {
   if (typeof last === 'number') {
     if (typeof parent === 'string' && BODY_KEYS.has(parent)) return STEP_ORDER;
     if (parent === 'cases') return ['when', 'steps'];
-    if (parent === 'options') return ['id', 'title', 'auto'];
+    if (parent === 'options') return ['id', 'title', 'auto', 'primary'];
     return [];
   }
   if (parent === 'inputs' || parent === 'fields' || parent === 'outputs' || parent === 'properties')

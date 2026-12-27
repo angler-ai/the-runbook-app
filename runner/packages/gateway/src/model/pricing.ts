@@ -42,6 +42,14 @@ export function estimateTokens(text: string): number {
   return Math.ceil(ascii / ASCII_CHARS_PER_TOKEN) + Buffer.byteLength(text, 'utf8') - ascii;
 }
 
+// Only protects other callers while this one's measured usage is unknown.
+// Count byte fallback, provider framing, the highest cache rate and tier.
+export function concurrentUpper(profile: ModelPricing, input: unknown, output: number) {
+  const tokens = Buffer.byteLength(JSON.stringify(input)) + 1024;
+  const rate = Math.max(profile.inputUsdPerMillion, profile.cacheReadUsdPerMillion ?? 0, profile.cacheWriteUsdPerMillion ?? 0);
+  return Math.max(1, profile.longContext?.multiplier ?? 1) * (tokens * rate + output * profile.outputUsdPerMillion) / 1_000_000;
+}
+
 export function estimateWorstCase(profile: ModelPricing, request: ModelRequest): number {
   // Allow room for framing and provider overhead. A Claude prompt is marked
   // for caching, so its input may all be written at the cache-write rate.

@@ -105,7 +105,7 @@ export async function startServer(env: Record<string, string | undefined> = proc
   }
   if (settings.problems.length > 0) throw new ConfigError(settings.problems);
 
-  const sql = postgres(settings.database!.url, { ...settings.database!.options, onnotice: () => {} });
+  const sql = postgres(settings.database!.url, { ...settings.database!.options, connection: { application_name: 'runbook-auth-audit' }, onnotice: () => {} });
   const db = drizzle(sql, { schema });
   try {
     const lock = await sql.reserve();
@@ -179,7 +179,7 @@ export async function startServer(env: Record<string, string | undefined> = proc
 async function operatorReset(email: string): Promise<void> {
   const settings = serverSettings(process.env);
   if (settings.problems.length || !settings.database) throw new ConfigError(settings.problems);
-  const sql = postgres(settings.database.url, { ...settings.database.options, onnotice: () => {} });
+  const sql = postgres(settings.database.url, { ...settings.database.options, connection: { application_name: 'runbook-auth-audit' }, onnotice: () => {} });
   try {
     let config: AuthConfig | null = null;
     try {

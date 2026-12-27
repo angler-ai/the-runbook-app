@@ -264,7 +264,22 @@ pub struct StartRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RerunForm {
+    pub schema: Value,
+    pub inputs: Data,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RerunRequest {
+    /// Complete replacement. Omit to reuse all original inputs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "replacement_inputs"
+    )]
+    #[schemars(with = "Data")]
+    pub inputs: Option<Data>,
     /// Omitted reuses the original run's version, including a preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<VersionSelector>,
@@ -443,7 +458,8 @@ pub struct StepView {
     pub completed_at_ms: Option<i64>,
     pub claim: Option<ClaimRef>,
     #[schemars(range(max = 4294967295_u64))]
-    pub attempt: NonZeroU32,
+    /// Zero for a copied result, which performed no attempts.
+    pub attempt: u32,
     pub satisfied: bool,
     pub exhausted: bool,
     pub checklist: Vec<ChecklistTick>,
@@ -660,6 +676,10 @@ pub struct ExecutionParentView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_root_id: Option<ExecutionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
     /// Milestones that passed their run-relative deadline and are still unfinished.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overdue_steps: Vec<OverdueStepView>,
@@ -721,6 +741,8 @@ pub struct ExecutionView {
     pub amendments: Vec<Amendment>,
     pub stale_step_ids: Vec<StepRunId>,
     pub rerun_of: Option<ExecutionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_from: Option<ExecutionId>,
     pub resume_brief: Option<ResumeBrief>,
     /// Human notifications that reached no subscriber (C1). Recording an
     /// event alone never counts as notifying anyone.
@@ -805,6 +827,8 @@ pub struct ApprovalOption {
     pub id: String,
     pub title: String,
     pub auto: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1084,6 +1108,8 @@ pub struct HeartbeatRequest {
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AdminReleaseRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_claim: Option<ClaimRef>,
     #[schemars(regex(pattern = "\\S"))]
     pub reason: String,
 }
@@ -1132,7 +1158,16 @@ pub struct SaveDraftRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DraftTestForm {
+    pub inputs: Value,
+    pub fields: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DraftView {
+    /// Start form schemas for this exact draft revision, when testing is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_form: Option<DraftTestForm>,
     pub runbook_id: RunbookId,
     pub source: String,
     #[schemars(range(max = 18446744073709551615_u64))]
@@ -1155,6 +1190,10 @@ pub struct PublishedVersionView {
 /// never count as latest. Branch and commit identify Git previews.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VersionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at_ms: Option<i64>,
     pub runbook_id: RunbookId,
     pub runbook_version_id: VersionId,
     #[schemars(range(max = 4294967295_u64))]
@@ -1322,3 +1361,7 @@ pub struct SkillFileRead {
 pub mod step_logs;
 pub use step_logs::*;
 pub mod analytics_api;
+
+fn replacement_inputs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Data>, D::Error> {
+    Data::deserialize(d).map(Some)
+}

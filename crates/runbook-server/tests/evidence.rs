@@ -1655,3 +1655,83 @@ async fn animations_gifs_and_the_pixel_cap_through_the_routes() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires private DATABASE_URL and RUNBOOK_ENABLE_V06_FORMATS=1"]
+async fn continuation_owns_independent_image_and_thumbnail() {
+    if !runbook_server::v06_formats_enabled() {
+        return;
+    }
+    with_fixture(configured(),async |f|{
+   let (exe,agent)=f.run(1).await;
+   let sr=f.ready(&agent,&exe,"shot").await;
+   let claim=f.claim(&agent,&sr,1).await;
+   let image=f.upload(&agent,&sr,"image/png",png(),"shot").await;
+   let old=image.body["id"].as_str().unwrap();
+   let response=f.report(&agent,&sr,&claim,json!([old])).await;
+   assert_eq!(response.status,200,"{}",response.text);
+   let sign=f.ready(&f.owner,&exe,"sign").await;
+   let claim=f.owner("POST",&format!("/v1/step-runs/{sign}/claim"),json!({"session_id":"person-1"}),Some("claim-sign")).await;
+   let file=f.upload(&f.owner,&sign,"application/pdf",pdf(),"file").await;
+   let failure=f.owner("POST",&format!("/v1/step-runs/{sign}/report"),json!({"step_run_id":sign,"claim":claim.body,"status":"failed","evidence":[file.body["id"]]}),Some("failed")).await;
+   assert_eq!(failure.status,200,"{}",failure.text);
+   let plan=f.owner("GET",&format!("/v1/executions/{exe}/continuation"),Value::Null,None).await;
+   assert_eq!(plan.status,200,"{}",plan.text);
+   let result=f.owner("POST",&format!("/v1/executions/{exe}/continue"),json!({"source_sequence":plan.body["source_sequence"]}),Some("copy")).await;
+   assert_eq!(result.status,201,"{}",result.text);
+   let dest=result.body["id"].as_str().unwrap();
+   f.drain().await;
+   let list=f.owner("GET",&format!("/v1/executions/{dest}/evidence"),Value::Null,None).await;
+   assert_eq!(list.body["items"].as_array().unwrap().len(),1);
+   let new=&list.body["items"][0];
+   assert_ne!(new["id"],old);
+   for field in ["url","thumbnail_url"]{
+     let a=f.fetch(image.body[field].as_str().unwrap()).await;
+     let b=f.fetch(new[field].as_str().unwrap()).await;
+     assert_eq!(b.status,200,"{}",b.text);
+     assert_eq!(a.bytes,b.bytes);
+   }
+   let doc=f.owner("GET",&format!("/v1/executions/{dest}/report"),Value::Null,None).await;
+   assert_eq!(doc.body["sections"][0]["evidence"][0],new["id"],"{}",doc.text);
+   assert_eq!(doc.body["header"]["steps"][0]["attempt"],0);
+
+   // Move both immutable source blobs to the in-memory object backend.
+   // A failed quota check must leave the destination id and replay key free.
+   use runbook_api::executions::{ExecutionBackend, StartIdentity};
+   use runbook_core::{blob::BlobStore, uploads::{self, UploadStore}};
+   use runbook_store_objects::{ObjectStorage, object_store::memory::InMemory};
+   use std::sync::Arc;
+   let storage = Arc::new(ObjectStorage::new(Arc::new(InMemory::new()), "runbook/"));
+   let scope = f.scope();
+   let store = runbook_store_postgres::PostgresExecutionStore::new(f.database.clone(),scope.clone())
+       .with_objects(Some(storage.clone()));
+   let source = store.get_evidence(&scope,&old.parse().unwrap()).await.unwrap().unwrap();
+   let mut originals = vec![];
+   for key in [uploads::stored_key(&source),uploads::thumbnail_key(&source)] {
+       let bytes = store.get(&key).await.unwrap();
+       store.delete(&key).await.unwrap();
+       store.put(key.clone(),&bytes).await.unwrap();
+       originals.push(bytes);
+   }
+   let mut backend = runbook_server::executions::PostgresExecutionBackend::new(f.database.clone())
+       .with_objects(Some(storage));
+   let next: runbook_model::ExecutionId = "exe_00000000000000000000000042".parse().unwrap();
+   let copy = async |b: &runbook_server::executions::PostgresExecutionBackend| {
+       b.continue_run(&scope,&exe.parse().unwrap(),next.clone(),format!("{ORIGIN}/x/{next}"),
+           StartIdentity{key:"object-copy".into(),principal:"test".into(),request_hash:[4;32]},
+           plan.body["source_sequence"].as_u64().unwrap()).await
+   };
+   backend.upload_quota.storage_bytes=Some(1);
+   assert_eq!(copy(&backend).await.unwrap_err().code,"continuation.storage_quota");
+   backend.upload_quota.storage_bytes=None;
+   backend.upload_quota.files_per_execution=Some(0);
+   assert_eq!(copy(&backend).await.unwrap_err().code,"continuation.file_limit");
+   backend.upload_quota.files_per_execution=Some(1);
+   copy(&backend).await.unwrap();
+   f.drain().await;
+   let view = backend.report(&scope,&next).await.unwrap();
+   let copied = store.get_evidence(&scope,&view.sections[0].evidence[0].parse().unwrap()).await.unwrap().unwrap();
+   assert_eq!(store.get(&uploads::stored_key(&copied)).await.unwrap(),originals[0]);
+   assert_eq!(store.get(&uploads::thumbnail_key(&copied)).await.unwrap(),originals[1]);
+ }).await;
+}

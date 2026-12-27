@@ -67,3 +67,49 @@ this request groups charges by day in Los Angeles.
 ```http
 GET /v1/orgs/{org}/analytics/series?from=2026-11-01&to=2026-11-30&tz=America%2FLos_Angeles&bucket=day
 ```
+
+## Find the runs behind a number
+
+Select a row label, a chart bar or the run count in **Period total**.
+Each bar opens the runs for its entire day or month, across the stacked
+segments. Copy the URL to share the same runs, dates and time zone.
+Use Back to return to the report. The total includes deleted runs, which
+have a status but no link. The dialog also shows any webhook charges
+without a run. A step can run several times within one run.
+The overview compares equal calendar periods and omits percentage change
+when the earlier value was zero.
+
+On **Runs**, combine status, runbook, person, trigger, tags, creation dates
+and words from titles or tags. Search **Started by** for a person, an agent
+or a service token. On a phone, open **Filters** first. Dates include both
+endpoints in UTC.
+Trigger classification comes from analytics and can lag a new run. Copy
+the URL to share the filters. Each viewer needs access to the project.
+
+## Send costs to Slack
+
+An organization owner or admin can open **Slack cost reports** in Analytics
+and enter a channel ID for the server's Slack app. Choose a channel whose
+members may see the whole organization's spend. No messages go out until
+you save a channel. Clear the channel to stop both messages.
+
+The default report covers the previous seven complete days and goes out
+Monday at 09:00 UTC. Choose another time zone, daily delivery for the previous
+day, or **Off**. The alert is independent. It fires once per local day when
+today's spend is at least $10 and exceeds twice the previous 14 days' daily
+average, counting zero-spend days. You can edit both thresholds.
+
+Every message links to the same period in Analytics. Check **Slack cost
+reports** for the last successful send or a later failure. If Slack refuses
+the message, check the channel ID and invite the Slack app. The server
+tries again after 10 minutes, then at increasing intervals for the rest of
+the local day. If Slack may already have received a message, the server
+skips retries to avoid duplicates.
+
+## Read a transcript
+
+Open transcript evidence from a step or a recent agent activity entry.
+Each folded tool shows its name, a short result and whether it failed.
+Expand it to see the redacted result. New native tool entries also show
+elapsed milliseconds. **Raw view** shows the stored entries. **Back to run
+step** returns to the linked step.

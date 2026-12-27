@@ -29,7 +29,7 @@ it('reports installed runner capacity and leases, tolerating one failed worker p
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({ authorization: 'Bearer test-token' }),
-        body: JSON.stringify({ version: RUNNER_VERSION,
+        body: JSON.stringify({ config_review_v1: true, version: RUNNER_VERSION,
           runners: [{ id: 'runner_test', status, capacity: 2, running: 1, version: RUNNER_VERSION,
             ...(status === 'ready' && { function_restrictions: { withdrawn: true } }) }] }),
       }));
@@ -122,18 +122,24 @@ it.skipIf(!hasTestDatabase)('advertises live function bindings for each allowed 
       hosts: ['provider.example'],
       request_policy: { version: 1, max_requests: 8, routes: [{ id: 'lookup', method: 'GET', path: '/lookup', effect: 'read' }] },
     };
+    const { bindingHash } = await import('@runbook/runner-shared/binding');
+    const hash = bindingHash('secret', binding);
     await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,binding,binding_hash,label,sharing,delivery,status)
-      VALUES ('credential','org','lookup','secret',$1,decode(repeat('a',64),'hex'),'read',
-        '{"projects":["p"]}','["proxy"]','active')`, [binding]);
+      VALUES ('credential','org','lookup','secret',$1,$2,'read',
+        '{"projects":["p"]}','["proxy"]','active')`, [binding, hash]);
     // Without JSON body auth the second lookup credential is ineligible.
     const body = { ...binding, auth_placement: { type: 'json_body' } };
     await db.admin().query(`INSERT INTO credentials(id,org_id,scope,project_id,name,type,binding,binding_hash,label,sharing,delivery,status)
       VALUES ('body','org','project','p','lookup','secret',$1,decode(repeat('b',64),'hex'),'read',
         '{"projects":["p"]}','["proxy"]','active')`, [body]);
+    let supporting = true;
     let probing = true;
     let reachable = true;
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
+      if (url.hostname === 'core') return new Response(null, {
+        status: 204, headers: supporting ? { 'runbook-binding-comparison': '1' } : {},
+      });
       if (url.hostname === 'worker' && !reachable) throw new Error('timeout');
       if (url.pathname === '/health/function') {
         if (!probing) return new Response(null, { status: 503 });
@@ -151,9 +157,12 @@ it.skipIf(!hasTestDatabase)('advertises live function bindings for each allowed 
       return JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0];
     };
     expect((await beat()).functions.bindings).toEqual({ p: { lookup: {
-      pin: { connection_id: 'credential', fingerprint: 'a'.repeat(64), privilege: 'read', permits_mutation: false },
+      pin: { connection_id: 'credential', fingerprint: hash.toString('hex'), privilege: 'read', permits_mutation: false },
       rules: binding,
     } } });
+    supporting = false;
+    expect((await beat()).functions.bindings.p.lookup.rules._comparison).toMatchObject({ version: 1 });
+    expect((await beat()).functions.bindings.p.lookup.rules).toEqual(binding);
     probing = false;
     expect((await beat()).function_restrictions.bindings.p.lookup.connection_id).toBe('credential');
     await db.admin().query(`INSERT INTO credentials(id,org_id,name,type,binding,binding_hash,label,sharing,delivery,status)
@@ -279,4 +288,22 @@ it('leaves out only a connection whose request policy this release cannot read',
   const query = vi.fn().mockResolvedValue({ rows: [row('readable', policy), row('newer', { ...policy, version: 99 })] });
   const bindings = await functionBindingsForProject({ query } as unknown as pg.Pool, 'org', 'rg_native', 'p', false, true);
   expect(Object.keys(bindings)).toEqual(['readable']);
+});
+
+it('commits every hidden binding input and omits comparisons without an exact canonical fingerprint',async()=>{
+ const {bindingHash}=await import('@runbook/runner-shared/binding');
+ const select=async(key:string,source:string,hosts:string[],valid=true)=>{
+  const binding={hosts,secret_source:source,request_policy:{version:1,max_requests:1,routes:[{id:'lookup',method:'GET',path:'/lookup',effect:'read'}]}};
+  const row={id:'id',type:'api-key',name:'key',label:'read',fingerprint:valid?bindingHash('api-key',binding).toString('hex'):'a'.repeat(64),binding};
+  const query=vi.fn().mockResolvedValue({rows:[row]});
+  const result=await functionBindingsForProject({query} as unknown as pg.Pool,'org','group','p',false,true,key);
+  expect(JSON.stringify(result)).not.toContain(source);
+  return (result.key!.rules._comparison as {remaining:string}|undefined)?.remaining;
+ };
+ const first=await select('epoch','private-reference',['a','b']);
+ expect(first).toHaveLength(64);
+ expect(await select('epoch','private-reference',['a'])).toBe(first);
+ expect(await select('epoch','other-reference',['a'])).not.toBe(first);
+ expect(await select('rotation','private-reference',['a'])).not.toBe(first);
+ expect(await select('epoch','private-reference',['a'],false)).toBeUndefined();
 });

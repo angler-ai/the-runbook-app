@@ -442,3 +442,76 @@ describe('the runbook page', () => {
     ).not.toBeInTheDocument();
   });
 });
+
+it('shows the archive impact and disables starts after confirmation', async () => {
+  const user = userEvent.setup();
+  let archived = false;
+  server.use(
+    http.get('*/v1/runbooks/:rb', () =>
+      HttpResponse.json({
+        runbook_id: RB,
+        slug: 'post-deploy',
+        origin: 'ui',
+        archived,
+        latest_version: 2,
+        active_runs: 1,
+      }),
+    ),
+    http.get('*/v1/projects/:p/runbooks', ({ request }) =>
+      HttpResponse.json({
+        items:
+          new URL(request.url).searchParams.get('calls') === 'post-deploy'
+            ? [{ slug: 'parent' }]
+            : [{ runbook_id: RB, slug: 'post-deploy' }],
+      }),
+    ),
+    http.get('*/v1/projects/:p/schedules', () => HttpResponse.json({ items: [] })),
+    http.get('*/v1/projects/:p/executions', () =>
+      HttpResponse.json({ items: [{ id: 'exe_1', title: 'In progress', status: 'running' }] }),
+    ),
+    http.patch('*/v1/runbooks/:rb', async ({ request }) => {
+      archived = ((await request.json()) as { archived: boolean }).archived;
+      return HttpResponse.json({ archived });
+    }),
+    ...handlers(2),
+  );
+  renderPage(`/p/prod/runbooks/${RB}`, compiler());
+  await user.click(await screen.findByRole('button', { name: 'More runbook actions' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+  const dialog = within(await screen.findByRole('alertdialog'));
+  expect(await dialog.findByText(/Published callers: parent/)).toBeVisible();
+  expect(dialog.getByText(/In progress/)).toBeVisible();
+  expect(archived).toBe(false);
+  await user.click(dialog.getByRole('button', { name: 'Archive' }));
+  expect(await screen.findByRole('button', { name: 'Restore' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Start run' })).toBeNull();
+});
+
+it('lists omitted triggers before creating a draft and shows slug conflicts', async () => {
+  const user = userEvent.setup();
+  const source = PUBLISHED.replace(
+    'spec:\n',
+    'spec:\n  triggers:\n    schedule: [{id: nightly, cron: "0 2 * * *"}]\n    webhook: [{id: on_deploy}]\n',
+  );
+  let body: { source: string; slug: string } | undefined;
+  server.use(
+    http.get('*/v1/runbooks/:rb/versions/:version', () => HttpResponse.json({ source })),
+    http.post('*/v1/projects/:p/runbooks', async ({ request }) => {
+      body = (await request.json()) as typeof body;
+      return HttpResponse.json({ code: 'catalog.runbook_slug_conflict' }, { status: 409 });
+    }),
+    ...handlers(2),
+  );
+  renderPage(`/p/prod/runbooks/${RB}`, compiler());
+  await user.click(await screen.findByRole('button', { name: 'More runbook actions' }));
+  const button = await screen.findByRole('menuitem', { name: 'Duplicate' });
+  await waitFor(() => expect(button).toBeEnabled());
+  await user.click(button);
+  const dialog = within(await screen.findByRole('alertdialog'));
+  expect(dialog.getByText(/Schedules: nightly/)).toBeVisible();
+  expect(dialog.getByText(/Webhooks: on_deploy/)).toBeVisible();
+  await user.click(dialog.getByRole('button', { name: 'Create draft' }));
+  expect(await dialog.findByRole('alert')).toHaveTextContent('already exists');
+  expect(body?.slug).toBe('post-deploy-copy');
+  expect(body?.source).not.toContain('triggers');
+});

@@ -61,6 +61,7 @@ pub(crate) fn draft_view(
     revision: i64,
 ) -> Result<DraftView, StoreError> {
     Ok(DraftView {
+        test_form: None,
         runbook_id: id.clone(),
         source,
         revision: uint(revision)?
@@ -70,6 +71,7 @@ pub(crate) fn draft_view(
 }
 
 pub(crate) struct LockedRunbook {
+    pub(crate) archived: bool,
     pub(crate) origin: RunbookOrigin,
     pub(crate) draft_source: String,
     pub(crate) draft_revision: u64,
@@ -82,7 +84,7 @@ pub(crate) async fn lock_runbook(
 ) -> Result<LockedRunbook, StoreError> {
     let row = c
         .query_opt(
-            "SELECT origin, draft_source, draft_revision, slug FROM runbook.runbook \
+            "SELECT origin, draft_source, draft_revision, slug, archived FROM runbook.runbook \
              WHERE org_id = $1 AND project_id = $2 AND runbook_id = $3 FOR UPDATE",
             &[
                 &scope.org_id.as_str(),
@@ -98,11 +100,12 @@ pub(crate) async fn lock_runbook(
         draft_source: decode_draft_source(row.get(1))?,
         draft_revision: uint(row.get(2))?,
         slug: row.get(3),
+        archived: row.get(4),
     })
 }
 
 pub(crate) const VERSION_COLUMNS: &str = "version_id, number, branch, commit_sha, semantic_hash, \
-     snapshot_digest, snapshot_size, source, pins";
+     snapshot_digest, snapshot_size, source, pins, published_by, published_at_ms";
 pub(crate) fn version_record(row: &tokio_postgres::Row) -> Result<VersionRecord, StoreError> {
     Ok(VersionRecord {
         version_id: parse_id(row.get(0))?,
@@ -120,6 +123,8 @@ pub(crate) fn version_record(row: &tokio_postgres::Row) -> Result<VersionRecord,
         snapshot_size: uint(row.get(6))?,
         source: row.get(7),
         pins: decode(row.get(8))?,
+        published_by: row.get(9),
+        published_at_ms: row.get(10),
     })
 }
 
@@ -135,8 +140,8 @@ async fn insert_version(
     c.execute(
         &format!(
             "INSERT INTO runbook.runbook_version \
-             (org_id, project_id, runbook_id, {VERSION_COLUMNS}) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+             (org_id, project_id, runbook_id, {VERSION_COLUMNS}, trigger_index) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
         ),
         &[
             &scope.org_id.as_str(),
@@ -151,6 +156,12 @@ async fn insert_version(
             &int(prepared.snapshot_size)?,
             &prepared.source,
             &encode(&prepared.pins)?,
+            &prepared.publication.as_ref().map(|v| &v.0),
+            &prepared.publication.as_ref().map(|v| v.1),
+            &crate::schedules::index(&prepared.source)
+                .as_ref()
+                .map(encode)
+                .transpose()?,
         ],
     )
     .await
@@ -200,7 +211,9 @@ impl PostgresExecutionStore {
     ) -> Result<VersionView, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
             crate::functions::check_publication(c, &self.scope, &prepared).await?;
-            lock_runbook(c, &self.scope, id).await?;
+            if lock_runbook(c, &self.scope, id).await?.archived {
+                return Err(StoreError::InvalidBatch("runbook.archived"));
+            }
             if let Some(row) = c
                 .query_opt(
                     &format!(
@@ -216,6 +229,8 @@ impl PostgresExecutionStore {
             }
             insert_version(c, &self.scope, id, &prepared, None, &branch, &commit_sha).await?;
             Ok(VersionView {
+                published_by: None,
+                published_at_ms: None,
                 runbook_id: id.clone(),
                 runbook_version_id: prepared.version_id.clone(),
                 runbook_version: None,
@@ -376,6 +391,9 @@ impl PostgresExecutionStore {
         if runbook.origin == RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
         }
+        if runbook.archived {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
+        }
         if runbook.draft_revision != expected_revision || runbook.draft_source != prepared.source {
             return Err(StoreError::InvalidBatch("catalog.draft_conflict"));
         }
@@ -387,6 +405,12 @@ impl PostgresExecutionStore {
             )
             .await
             .map_err(db)?;
+        if prepared
+            .expected_base
+            .is_some_and(|n| n != latest.as_ref().map_or(0, |row| row.get::<_, i32>(1) as u32))
+        {
+            return Err(StoreError::InvalidBatch("catalog.draft_conflict"));
+        }
         if let Some(review) = &prepared.function_review
             && latest.as_ref().map(|row| row.get::<_, &str>(0))
                 != review
@@ -489,6 +513,9 @@ impl PostgresExecutionStore {
         lock_project_catalog(c, &self.scope).await?;
         crate::functions::check_publication(c, &self.scope, &prepared).await?;
         let runbook = lock_runbook(c, &self.scope, id).await?;
+        if runbook.archived && runbook.origin != RunbookOrigin::Git {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
+        }
         let source = if anchor.is_some_and(|(_, refresh)| !refresh) {
             &runbook.draft_source
         } else {
@@ -503,7 +530,7 @@ impl PostgresExecutionStore {
                 .ok_or(StoreError::InvalidBatch("catalog.revision_overflow"))?
         };
         c.execute(
-            "UPDATE runbook.runbook SET origin = 'git', archived = false, draft_source = $4, \
+            "UPDATE runbook.runbook SET origin = 'git', restored_at_ms = CASE WHEN archived THEN floor(extract(epoch FROM clock_timestamp())*1000)::bigint ELSE restored_at_ms END, archived = false, draft_source = $4, \
              draft_revision = $5, git_detached = false, git_import_anchor = COALESCE($6, git_import_anchor) WHERE org_id = $1 AND project_id = $2 AND runbook_id = $3",
             &[
                 &self.scope.org_id.as_str(),

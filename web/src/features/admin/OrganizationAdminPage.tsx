@@ -1,3 +1,5 @@
+import { OrganizationAudit, type AuditFilters } from './OrganizationAudit';
+import { Offboarding } from './Offboarding';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { GitPublishPolicy } from '../git/GitPublishPolicy';
@@ -72,7 +74,7 @@ type AdminAction = {
   run: () => Promise<unknown>;
 };
 
-type SettingsSearch = AnalyticsSearch & { tab?: string };
+type SettingsSearch = AnalyticsSearch & { tab?: string; audit?: AuditFilters; member?: string };
 export function OrganizationAdminPage({
   search,
   onChange,
@@ -94,6 +96,7 @@ export function OrganizationAdminPage({
     'teams',
     'tokens',
     'security',
+    ...(me.data?.credential.kind === 'session' ? ['audit'] : []),
     ...(analytics ? ['analytics'] : []),
   ].includes(selected)
     ? selected
@@ -107,6 +110,10 @@ export function OrganizationAdminPage({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [createTokenOpen, setCreateTokenOpen] = useState(false);
+  const [localMember, setLocalMember] = useState<string>();
+  const managed = search?.member ?? localMember;
+  const setManaged = (member?: string) =>
+    onChange ? onChange({ tab: 'members', member }) : setLocalMember(member);
   const [action, setAction] = useState<AdminAction>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -243,6 +250,55 @@ export function OrganizationAdminPage({
     );
   }
 
+  const confirmation = action && (
+    <ConfirmDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !pending) {
+          setAction(undefined);
+          setError('');
+        }
+      }}
+      title={action.title}
+      description={action.description}
+      confirmLabel={action.label}
+      destructive={action.destructive ?? true}
+      pending={pending}
+      error={error}
+      onConfirm={() => void confirm(action)}
+    />
+  );
+  if (managed) {
+    const user = users.find((u) => u.id === managed);
+    return (
+      <div className="min-w-0 space-y-5">
+        <Button variant="secondary" onClick={() => setManaged()}>
+          Back to members
+        </Button>
+        {orgId &&
+        user &&
+        (isOwner || user.role !== 'owner') &&
+        me.data?.credential.kind === 'session' ? (
+          <Offboarding
+            key={user.id}
+            org={orgId}
+            user={user}
+            users={users}
+            owner={isOwner}
+            projects={projects.data ?? []}
+            self={user.id === me.data.user?.id}
+            changeActive={() =>
+              updateUserMutation.mutateAsync({ userId: user.id, active: !user.active })
+            }
+            confirm={setAction}
+          />
+        ) : (
+          <p role="status">{usersQuery.isPending ? 'Loading member…' : 'Member unavailable'}</p>
+        )}
+        {confirmation}
+      </div>
+    );
+  }
   return (
     <div className="w-full">
       <PageHeader
@@ -300,7 +356,21 @@ export function OrganizationAdminPage({
               <span>Security</span>
             </TabsTrigger>
           ) : null}
+          {me.data?.credential.kind === 'session' && (
+            <TabsTrigger value="audit">Audit log</TabsTrigger>
+          )}
         </TabsList>
+        {orgId && me.data?.credential.kind === 'session' && (
+          <TabsContent value="audit">
+            <OrganizationAudit
+              org={orgId}
+              users={users}
+              projects={projects.data ?? []}
+              filters={search?.audit ?? {}}
+              change={(audit) => onChange?.({ tab: 'audit', audit })}
+            />
+          </TabsContent>
+        )}
 
         {analytics && me.data && (
           <TabsContent value="analytics" className="pt-3">
@@ -397,7 +467,19 @@ export function OrganizationAdminPage({
                                   Reset MFA
                                 </Button>
                               ) : null}
-                              {user.id !== me.data?.user?.id && user.role !== 'owner' ? (
+                              {me.data?.credential.kind === 'session' &&
+                                (isOwner || user.role !== 'owner') && (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    aria-label={`Manage ${user.name}`}
+                                    onClick={() => setManaged(user.id)}
+                                  >
+                                    Manage
+                                  </Button>
+                                )}
+                              {user.id !== me.data?.user?.id &&
+                              (isOwner || user.role !== 'owner') ? (
                                 <Button
                                   variant="secondary"
                                   size="sm"
@@ -408,7 +490,7 @@ export function OrganizationAdminPage({
                                       label: user.active ? 'Deactivate' : 'Reactivate',
                                       destructive: user.active,
                                       description: user.active
-                                        ? 'This member will lose access to this organization until reactivated.'
+                                        ? 'This member will lose access immediately. Their tokens, sessions and outstanding invitations will be revoked. Memberships and assignments remain.'
                                         : 'This member will regain access with their existing permissions.',
                                       run: () =>
                                         updateUserMutation.mutateAsync({
@@ -874,24 +956,7 @@ export function OrganizationAdminPage({
         </TabsContent>
       </Tabs>
 
-      {action && (
-        <ConfirmDialog
-          open
-          onOpenChange={(open) => {
-            if (!open && !pending) {
-              setAction(undefined);
-              setError('');
-            }
-          }}
-          title={action.title}
-          description={action.description}
-          confirmLabel={action.label}
-          destructive={action.destructive ?? true}
-          pending={pending}
-          error={error}
-          onConfirm={() => void confirm(action)}
-        />
-      )}
+      {confirmation}
       <ConfirmDialog
         open={resetTarget !== null}
         onOpenChange={(open) => (open ? undefined : setResetTarget(null))}

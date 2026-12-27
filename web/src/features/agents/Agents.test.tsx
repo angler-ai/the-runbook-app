@@ -383,7 +383,7 @@ test('agent_page_lists_recent_decisions_and_abstentions', () => {
   expect(table).toHaveTextContent('No canary data yet.');
   expect(
     screen.getAllByRole('link', { name: 'Transcript' }).map((link) => link.getAttribute('href')),
-  ).toContain('/runner/agents/web/transcripts/sr_gate');
+  ).toContain('/runner/agents/web/transcripts/sr_gate?execution=exe_1');
 });
 
 test('agent_on_anthropic_group_limits_profiles_and_shows_limits', async () => {
@@ -470,4 +470,29 @@ test('agent_page_says_when_there_are_no_decisions', () => {
   expect(
     screen.getByText('This agent has not decided or abstained on an approval lately.'),
   ).toBeVisible();
+});
+
+test('restore confirms and sends editable fields without old skill pins', async () => {
+  const restore = vi.fn(async () => {});
+  render(
+    <Versions
+      restore={restore}
+      versions={[
+        { id: 'new', version: 2, config: { instructions: 'New' } },
+        {
+          id: 'old',
+          version: 1,
+          config: { instructions: 'Old', skill_pins: [{ body: 'historical' }] },
+        },
+      ]}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Restore version 1' }));
+  expect(restore).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+  expect(await screen.findByText('Restored as a new version.')).toBeVisible();
+  expect(restore).toHaveBeenCalledWith(expect.objectContaining({ instructions: 'Old' }));
+  expect(restore).not.toHaveBeenCalledWith(
+    expect.objectContaining({ skill_pins: expect.anything() }),
+  );
 });

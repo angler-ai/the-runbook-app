@@ -151,6 +151,7 @@ pub(crate) async fn read_slice(
     }
     blob_keys.sort();
     Ok(ExecutionSlice {
+        discussion: crate::comments::export(c, id).await?,
         scope: scope.clone(),
         actor_replays: crate::actor_replay::export(c, id).await?,
         run,
@@ -192,6 +193,9 @@ async fn existing_tombstone(
 impl RunStore for PostgresExecutionStore {
     async fn export_execution(&self, id: &ExecutionId) -> Result<ExecutionSlice, StoreError> {
         self.transaction(SNAPSHOT_READ, async |c| {
+            if crate::draft_test::check(c, id).await? {
+                return Err(StoreError::InvalidBatch("test.report_unavailable"));
+            }
             let slice = read_slice(c, &self.scope, id).await?;
             if !finished(slice.run.projection.status) {
                 return Err(StoreError::InvalidBatch("store.execution_open"));
@@ -256,13 +260,19 @@ impl RunStore for PostgresExecutionStore {
                     None => Err(StoreError::NotFound),
                 };
             };
-            if !finished(head.projection.status) {
+            let test=c.query_opt("SELECT expires_at_ms<=extract(epoch FROM clock_timestamp())*1000 FROM runbook.draft_test WHERE execution_id=$1 FOR UPDATE",&[&id.as_str()]).await.map_err(db)?;
+            let expiry=reason=="test.expired"&&test.as_ref().is_some_and(|r|r.get::<_,bool>(0));
+            if reason=="test.expired"&&!expiry{return Err(StoreError::NotFound);}
+            if !expiry && !finished(head.projection.status) {
                 return Err(StoreError::InvalidBatch("store.execution_open"));
             }
             // ARC2: retention deletes live detail only while the run's file
             // is current and holds this revision (rechecked here, under the
             // head lock, not from the job's earlier snapshot).
-            if let Some(seed) = seed {
+            if test.is_some(){
+                self.settle_test_costs(c,id,head.projection.sequence,seed.ok_or(StoreError::Backend("test.cost_unavailable"))?).await?;
+                catalog::release_admission(c,&self.scope,id).await?;
+            }else if let Some(seed) = seed {
                 self.refresh_before_delete(c, id, head.projection.sequence, seed).await?;
             }
             if retention
@@ -404,6 +414,9 @@ impl RunStore for PostgresExecutionStore {
                 .await
                 .map_err(db)?;
             }
+            if test.is_some(){
+                c.execute("DELETE FROM runbook.admission_pool p WHERE p.org_id=$1 AND p.project_id=$2 AND p.key LIKE 'test/%' AND NOT EXISTS(SELECT FROM runbook.admission a WHERE a.org_id=p.org_id AND a.project_id=p.project_id AND a.key=p.key)",&[&self.scope.org_id.as_str(),&self.scope.project_id.as_str()]).await.map_err(db)?;
+            }
             crate::webhooks::delete_run_rows(c, &self.scope, id).await?;
             // ARC2: retention keeps the summary row (the archive is the
             // copy); any other deletion takes the run out of its file.
@@ -462,7 +475,7 @@ impl RunStore for PostgresExecutionStore {
                 "SELECT e.execution_id FROM runbook.execution e \
                  JOIN runbook.execution_owner o USING (execution_id) \
                  WHERE o.org_id = $1 AND o.project_id = $2 AND e.runbook_id = $3 \
-                 AND e.status IN ('succeeded', 'failed', 'cancelled') \
+                 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id) AND e.status IN ('succeeded', 'failed', 'cancelled') \
                  AND e.completed_at_ms >= $4 AND e.completed_at_ms < $5 \
                  ORDER BY e.completed_at_ms, e.execution_id",
                 &[

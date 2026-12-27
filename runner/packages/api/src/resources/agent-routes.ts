@@ -15,6 +15,7 @@ import { applyEnvironment } from './environment-agent.ts';
 import { createProposal } from './proposals.ts';
 
 interface StoredAgent {
+  current_version_id: string;
   id: string; name: string; description: string; group_id: string;
   status: 'draft' | AgentDirectoryEntry['status'];
   config: (AgentConfig & { instructions?: string; skills?: string[] }) | null;
@@ -44,7 +45,7 @@ function absent(): never {
  * for a type that supports it. Returns the bindings whose setting changed.
  */
 export async function checkEnvValues(client: pg.PoolClient, claims: PublicRequest['claims'], projectId: string,
-  current: AgentConfig | null | undefined, config: AgentConfig): Promise<[string, boolean][]> {
+  current: AgentConfig | null | undefined, config: AgentConfig, preview = false): Promise<[string, boolean][]> {
   const ids = (items: AgentConfig['credentials'] | undefined) => new Set((items ?? [])
     .filter((item) => item.env_value === true && item.delivery === 'proxy').map(({ credential_id }) => credential_id));
   const before = ids(current?.credentials);
@@ -54,7 +55,7 @@ export async function checkEnvValues(client: pg.PoolClient, claims: PublicReques
   if (added.length) {
     const projectAdmin = claims.principal === 'human' && claims.scopes.includes('runner:admin') &&
       Object.hasOwn(claims.project_roles, projectId) && claims.project_roles[projectId] === 'admin';
-    if (!projectAdmin) {
+    if (!projectAdmin && !preview) {
       throw new HttpError(403, 'agent.env_value_forbidden', 'only a project admin can put a real secret value in the sandbox environment');
     }
     const { rows } = await client.query<{ id: string; type: string }>(
@@ -97,8 +98,16 @@ async function pinSkills(directory: SkillDirectory | undefined, project: string,
   return pins;
 }
 
+export interface WriteReview {
+  stage: 'resolve' | 'locked' | 'apply';
+  id: string;
+  pins?: AgentConfig['skill_pins'];
+  check?: (result: Record<string,unknown>) => void;
+}
+
 export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directory?: SkillDirectory, archives?: ArchiveReader) {
-  return async ({ method, claims, body, target, proposeOnly }: PublicRequest, projectId: string, id?: string, operation?: string, transaction?: pg.PoolClient) => {
+  return async ({ method, claims, body, target, proposeOnly }: PublicRequest, projectId: string, id?: string, operation?: string, transaction?: pg.PoolClient, review?: WriteReview) => {
+    const preview = review && review.stage !== 'apply';
     const resource = { kind: 'agent', projectId } as const;
     if (method === 'GET') {
       if (authorize(claims, 'read', resource) !== 'allow') denied();
@@ -162,29 +171,32 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
 
     if (operation || !['POST', 'PATCH'].includes(method) || !body || typeof body !== 'object' || Array.isArray(body)) invalid();
     const input = body as Record<string, unknown>;
-    const keys = Object.keys(input);
+    const keys = Object.keys(input).filter(key => key !== 'expected_version_id');
+    if ('expected_version_id' in input && (!id || typeof input.expected_version_id !== 'string' || !keys.length)) invalid();
     if (keys.some((key) => !['name', 'description', 'group_id', 'status', 'instructions', 'skills',
       'profiles', 'credentials', 'limits', 'egress', 'mcp', 'sandbox', 'environment_id'].includes(key)) || findSecretShapedValues(input).length) invalid();
-    const editableFields = claims.principal === 'human' ? ['description', 'instructions', 'skills'] : ['description'];
+    const editableFields = claims.principal === 'human' || preview ? ['description', 'instructions', 'skills'] : ['description'];
     const action = id && keys.every((key) => editableFields.includes(key)) ? 'edit' : 'widen';
     const access = authorize(claims, action, resource);
     if (access === 'deny') denied();
-    if (access === 'proposal' || proposeOnly) {
+    if (!preview && (access === 'proposal' || proposeOnly)) {
       return { status: 202, body: await createProposal(pool, claims, {
         kind: 'agent.change', targetType: 'agent', targetId: id ?? null, diff: { ...input, project_id: projectId },
       }) };
     }
 
     const changesBudget = !id || 'limits' in input || 'environment_id' in input;
-    if (changesBudget && (claims.principal !== 'human' || !claims.session_hash)) denied();
+    if (!preview && changesBudget && (claims.principal !== 'human' || !claims.session_hash)) denied();
 
     const write = async (client: pg.PoolClient) => {
       const { rows: [current] } = id ? await client.query<StoredAgent>(
-        `SELECT a.id, a.name, a.description, a.group_id, a.status, v.config, v.ceiling
+        `SELECT a.current_version_id, a.id, a.name, a.description, a.group_id, a.status, v.config, v.ceiling
          FROM agents a LEFT JOIN agent_versions v ON v.id = a.current_version_id
          WHERE a.id = $1 AND a.project_id = $2 FOR UPDATE OF a`, [id, projectId],
       ) : { rows: [] };
       if (id && !current) absent();
+      if (input.expected_version_id !== undefined && current?.current_version_id !== input.expected_version_id)
+        throw new HttpError(409, 'agent.version_conflict', 'The agent changed. Reload before saving.');
       const name = input.name ?? current?.name;
       const group = input.group_id ?? current?.group_id;
       const description = input.description ?? current?.description ?? '';
@@ -219,9 +231,11 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
             (entry.env_value !== undefined && (entry.env_value !== true || entry.delivery !== 'proxy'))) ||
           !config.limits || typeof config.limits !== 'object' ||
           !Array.isArray(config.mcp) || config.mcp.some((entry) => !entry || typeof entry.server_id !== 'string' || typeof entry.tool !== 'string')) invalid();
+      if (config.profiles.length)
+        await client.query('SELECT id FROM profiles WHERE id=ANY($1) ORDER BY id FOR KEY SHARE', [config.profiles]);
       await checkProviderKind(client, group, config.profiles);
       await checkAnthropicVaultItems(client, group, config);
-      const enabled = await checkEnvValues(client, claims, projectId, current?.config, config);
+      const enabled = await checkEnvValues(client, claims, projectId, current?.config, config,preview);
       const proxyOnly = config.credentials.filter((item) => item.delivery === 'proxy' && item.env_value !== true)
         .map(({ credential_id }) => credential_id);
       if (proxyOnly.length) {
@@ -239,12 +253,14 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
       if (action === 'widen' || !ceiling) {
         ceiling = await loadCeiling(client, config, projectId, claims.org_id);
       }
-      config.skill_pins = await pinSkills(directory, projectId, config.skills);
-      const agentId = current?.id ?? randomUUID();
+      config.skill_pins = review?.pins ?? await pinSkills(directory, projectId, config.skills);
+      const agentId = current?.id ?? review?.id ?? randomUUID();
+      const resolved = { id:agentId, project_id:projectId, group_id:group, name, description, status, config, ceiling };
+      if (preview) return resolved;
+      review?.check?.(resolved);
       await client.query(
         `INSERT INTO agents(id,project_id,group_id,name,description,status) VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (id) DO UPDATE SET group_id = EXCLUDED.group_id, name = EXCLUDED.name,
-           description = EXCLUDED.description, status = EXCLUDED.status`, [agentId, projectId, group, name, description, status],
+         ${id ? 'ON CONFLICT (id) DO UPDATE SET group_id = EXCLUDED.group_id, name = EXCLUDED.name, description = EXCLUDED.description, status = EXCLUDED.status' : ''}`, [agentId, projectId, group, name, description, status],
       );
       const version = await saveAgentVersionInTransaction(client, { agentId, projectId, actorId: claims.user_id, config, ceiling });
       for (const [credentialId, on] of enabled) {

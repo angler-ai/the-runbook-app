@@ -43,11 +43,15 @@ async fn locked<T>(
     store: &PostgresCredentials,
     column: &str,
     hash: &SecretHash,
+    approver: Option<(&str, &str)>,
     f: impl FnOnce(Option<&mut DeviceCodeRecord>) -> T,
 ) -> Result<T, CredentialError> {
     let mut conn = store.pool.get().await.map_err(db)?;
     conn.begin(READ_COMMITTED).await.map_err(db)?;
     let result = async {
+        if let Some((org,user))=approver && conn.client().query_opt("SELECT user_id FROM runbook.org_user WHERE org_id=$1 AND user_id=$2 AND active FOR SHARE",&[&org,&user]).await.map_err(db)?.is_none(){
+            return Ok(f(None));
+        }
         let row = conn
             .client()
             .query_opt(
@@ -156,7 +160,7 @@ impl DeviceCodeStore for PostgresCredentials {
         token_id: &runbook_model::TokenId,
         now_ms: i64,
     ) -> Result<DevicePoll, CredentialError> {
-        locked(self, "device_code_hash", device_code_hash, |record| {
+        locked(self, "device_code_hash", device_code_hash, None, |record| {
             record.map_or(DevicePoll::Expired, |r| apply_poll(r, token_id, now_ms))
         })
         .await
@@ -168,9 +172,17 @@ impl DeviceCodeStore for PostgresCredentials {
         decision: DeviceDecision,
         now_ms: i64,
     ) -> Result<bool, CredentialError> {
-        locked(self, "user_code_hash", user_code_hash, |record| {
-            record.is_some_and(|r| apply_decision(r, org, decision, now_ms))
-        })
+        let approver = match &decision {
+            DeviceDecision::Approve(g) => Some(g.user_id.clone()),
+            _ => None,
+        };
+        locked(
+            self,
+            "user_code_hash",
+            user_code_hash,
+            approver.as_ref().map(|u| (org.as_str(), u.as_str())),
+            |record| record.is_some_and(|r| apply_decision(r, org, decision, now_ms)),
+        )
         .await
     }
 }

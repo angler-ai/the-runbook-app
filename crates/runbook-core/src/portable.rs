@@ -190,6 +190,21 @@ pub struct RunUnit {
     pub start_replays: Vec<StartReplayRow>,
     pub claim_logs: Vec<ClaimLog>,
 }
+impl RunUnit {
+    pub(crate) fn needs_v3(&self) -> bool {
+        !self.slice.discussion.empty()
+            || self
+                .start
+                .as_ref()
+                .is_some_and(|s| s.continuation.is_some())
+            || self
+                .slice
+                .run
+                .events
+                .iter()
+                .any(|e| matches!(e.event, runbook_engine::Event::StepReassigned { .. }))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct EventRow {
     execution_id: ExecutionId,
@@ -800,10 +815,15 @@ fn encode_with_function_context(
         });
         archive.files.insert(path, bytes.to_vec());
     }
+    let recovery = r.runs.iter().any(RunUnit::needs_v3);
     let manifest = Manifest {
         format: FORMAT.into(),
-        schema_version: SCHEMA_VERSION,
-        engine_version: runbook_engine::ENGINE_VERSION,
+        schema_version: if recovery { 3 } else { SCHEMA_VERSION },
+        engine_version: if recovery {
+            runbook_engine::RECOVERY_VERSION
+        } else {
+            runbook_engine::ENGINE_VERSION
+        },
         org_id: data.scope.org_id.clone(),
         project_id: data.scope.project_id.clone(),
         created_at_ms,
@@ -881,7 +901,7 @@ fn decode_for(
     // D42: a version 1 archive has no memory tables; it still imports.
     let table_count = match manifest.schema_version {
         SCHEMA_VERSION_V1 => TABLES_V1,
-        SCHEMA_VERSION => TABLES.len(),
+        SCHEMA_VERSION | 3 => TABLES.len(),
         _ => {
             return Err(PortableError::at(
                 "archive.unsupported_schema_version",
@@ -889,7 +909,10 @@ fn decode_for(
             ));
         }
     };
-    if manifest.engine_version > runbook_engine::ENGINE_VERSION {
+    if manifest.engine_version > runbook_engine::RECOVERY_VERSION
+        || (manifest.schema_version == 3)
+            != (manifest.engine_version == runbook_engine::RECOVERY_VERSION)
+    {
         return Err(PortableError::at(
             "archive.unsupported_engine_version",
             MANIFEST,
@@ -1083,6 +1106,9 @@ fn decode_for(
         },
         webhooks: rows!(15),
     };
+    if data.rows.runs.iter().any(RunUnit::needs_v3) != (manifest.schema_version == 3) {
+        return Err(PortableError::at("archive.invalid_manifest", MANIFEST));
+    }
     validate(&data)?;
     Ok((manifest, data))
 }
@@ -1302,8 +1328,79 @@ pub fn validate(data: &ProjectData) -> Result<(), PortableError> {
     if r.tombstones.iter().any(|t| &t.scope != scope) {
         return Err(mismatch());
     }
+    let mut comment_ids = BTreeSet::new();
     for run in &r.runs {
         check_run(scope, run)?;
+        if run.start.as_ref().is_some_and(|s|s.draft_test.is_some()) || run.slice.run.events.iter().any(|e|matches!(&e.event,runbook_engine::Event::ExecutionStarted{data,..}|runbook_engine::Event::ExecutionCancelledBeforeStart{data,..} if data.draft_test.is_some())){
+            return Err(PortableError::archive("test.private_version"));
+        }
+        let discussion = &run.slice.discussion;
+        let mut previous = None;
+        for comment in &discussion.comments {
+            let key = (comment.created_at_ms, &comment.id);
+            if previous.is_some_and(|p| p >= key)
+                || !comment_ids.insert(&comment.id)
+                || !comment
+                    .id
+                    .strip_prefix("cmt_")
+                    .is_some_and(|s| s.len() == 26 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+                || comment.revision == 0
+                || comment.revision > discussion.revision
+                || comment.execution_id != run.slice.run.projection.execution_id
+                || comment
+                    .edited_at_ms
+                    .is_some_and(|t| t < comment.created_at_ms)
+                || !data.directory.users.iter().any(|u| u.id == comment.author)
+                || comment
+                    .content
+                    .mentions
+                    .iter()
+                    .any(|id| !data.directory.users.iter().any(|u| u.id == *id))
+                || comment.content.step_run_id.as_ref().is_some_and(|id| {
+                    !run.slice
+                        .run
+                        .projection
+                        .steps
+                        .iter()
+                        .any(|s| s.step_run_id == *id)
+                })
+                || crate::comments::sanitize(comment.content.clone()).as_ref()
+                    != Ok(&comment.content)
+            {
+                return Err(PortableError::archive("archive.invalid_comment"));
+            }
+            previous = Some(key);
+        }
+        if let Some(record) = run.start.as_ref().filter(|_| run.needs_v3()) {
+            let invalid = || PortableError::archive("archive.invalid_events");
+            let bytes = data
+                .rows
+                .blobs
+                .iter()
+                .find(|b| {
+                    b.key
+                        == crate::blob::BlobKey::Shared {
+                            hash: record.snapshot_digest,
+                        }
+                })
+                .ok_or_else(invalid)?;
+            let compiled = runbook_spec::restore(&bytes.bytes).map_err(|_| invalid())?;
+            if compiled.hash() != &record.semantic_hash {
+                return Err(invalid());
+            }
+            let mut state = runbook_engine::ExecutionState::new(
+                run.slice.run.projection.execution_id.clone(),
+                std::rc::Rc::new(compiled),
+            );
+            for event in &run.slice.run.events {
+                if let runbook_engine::Event::ExecutionStarted { data, .. } = &event.event
+                    && data.continuation != record.continuation
+                {
+                    return Err(invalid());
+                }
+                state = runbook_engine::apply(&state, event).map_err(|_| invalid())?;
+            }
+        }
     }
     check_pools(data)?;
     check_references(data)?;

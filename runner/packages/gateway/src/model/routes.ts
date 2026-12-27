@@ -2,7 +2,7 @@ import { fetchWithTrace, inSpan, setLabels } from '@runbook/runner-shared/teleme
 import { createLogger } from '@runbook/runner-shared/log';
 import type { Config } from '@runbook/runner-shared/config';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
-import type { Redaction } from '@runbook/runner-shared/redact';
+import { RELEASED_MARKER, type Redaction } from '@runbook/runner-shared/redact';
 import type { CapabilityVerifier } from '../capability.ts';
 import { secretFieldValues, type MaterialStore } from '../material.ts';
 import { generateModel, matchesModelMaterial, type ModelProfile } from './endpoint.ts';
@@ -53,6 +53,10 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
         throw new HttpError(400, 'model.invalid', 'output token limit exceeded');
       }
       setLabels({ project: claims.project_id, step_run: claims.sub });
+      function reportSecret(credential_id: string) {
+        void api('/internal/egress/audit', { capability:input.capability, action:'runner.secret_in_response',
+          credential_id, detail:{} }).catch(() => undefined);
+      }
       const now = Date.now();
       const availableMs = Math.min(claims.timeout_ms ?? Infinity, claims.exp * 1000 - now,
         (claims.step_deadline_ms ?? Infinity) - now);
@@ -90,6 +94,7 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
         const secrets = currentSecrets();
         const cacheKey = JSON.stringify([claims.sub, claims.claim_id, claims.generation, profile.model]);
         return streamModel(streamInput, profile, {
+          onSecret: () => reportSecret(profile.credentialId),
           signal, availableMs, secrets, cacheWarm: promptCache.warm(cacheKey),
           async reserve(request) {
             return await (await api('/internal/ledger/reserve', request, 402)).json() as
@@ -137,10 +142,11 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
           signal.throwIfAborted();
           if (!release) throw new Error('model release unavailable');
           const secrets = [...store.forStep(claims).flatMap(({ material }) => Object.values(material.fields)), ...store.retiredValues(claims)];
-          return invokeModel(profile, request, release.material.fields, signal, dispatched, respond).then((result) => ({
-            ...result,
-            text: redaction.redact(result.text, secrets),
-          }));
+          return invokeModel(profile, request, release.material.fields, signal, dispatched, respond).then((result) => {
+            const text = redaction.redact(result.text, secrets);
+            if (text !== result.text && text.includes(RELEASED_MARKER)) reportSecret(profile.credentialId);
+            return { ...result, text };
+          });
         },
         async settle(request) {
           await api('/internal/ledger/settle', { ...request, capability: input.capability });

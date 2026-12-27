@@ -57,6 +57,7 @@ type AgentOverrides = {
 };
 
 export type Agent = {
+  current_version_id?: string;
   id: string;
   name: string;
   description: string;

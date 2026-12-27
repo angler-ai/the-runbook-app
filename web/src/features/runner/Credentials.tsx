@@ -1,3 +1,4 @@
+import { UsedBy } from './UsedBy';
 import { RunnerSlot, RunnerDetailHeader } from './RunnerHeader';
 import {
   CREDENTIAL_TYPES,
@@ -1080,6 +1081,7 @@ export function Credentials({
               role="group"
               aria-label="Confirm credential action"
             >
+              <UsedBy status={status} path={`/credentials/${credential.id}`} />
               <p className="text-sm">
                 {confirm === 'delete'
                   ? 'Delete this credential and destroy its stored secret?'

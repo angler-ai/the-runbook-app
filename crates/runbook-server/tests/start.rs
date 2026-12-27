@@ -425,8 +425,8 @@ async fn start_replay_is_atomic_and_authorized() {
         .await
         .unwrap();
         let denied = f.start(payload, Some("same")).await;
-        assert_eq!(denied.status, 403);
-        assert_eq!(denied.body["code"], "auth.forbidden");
+        assert_eq!(denied.status, 401);
+        assert_eq!(denied.body["code"], "auth.invalid_credential");
     })
     .await;
 }
@@ -1160,7 +1160,8 @@ async fn expired_stream_authorizes_before_disclosing_retention() {
         .await
         .unwrap();
         let result = call(&f.app, &f.token, "GET", &path, Value::Null, None, None).await;
-        assert_eq!(result.status, 404);
+        assert_eq!(result.status, 401);
+        assert_eq!(result.body["code"], "auth.invalid_credential");
     })
     .await;
 }
@@ -2343,6 +2344,47 @@ spec:
             .filter(|r| r["created_by"] == "schedule:minutely")
             .count();
         assert!((1..=2).contains(&scheduled), "{}", runs.body);
+        let path=format!("/v1/projects/{}/schedules",f.project);
+        let status=call(&f.app,&f.token,"GET",&path,Value::Null,None,None).await;
+        assert_eq!(status.status,200,"{}",status.body);
+        assert_eq!(status.body["items"].as_array().unwrap().len(),1);
+        let detail=call(&f.app,&f.token,"GET",&format!("{path}?runbook=deploy-check"),Value::Null,None,None).await;
+        assert_eq!(detail.body["items"].as_array().unwrap().len(),3);
+        let schedule=&status.body["items"][0];
+        assert_eq!(schedule["runbook_title"],"Deploy check");
+        assert!(schedule["next_at_ms"].is_number(), "{}",status.body);
+        assert!(schedule["history"][0]["execution_id"].is_string());
+        assert!(schedule["last_run_status"].is_string());
+        for paused in [true,false]{
+            let reply=call(&f.app,&f.token,"PUT",&path,json!({"runbook_id":rb,"trigger_id":"minutely","paused":paused}),None,None).await;
+            assert_eq!(reply.status,200,"{}",reply.body);
+            assert_eq!(reply.body["items"].as_array().unwrap().len(),1);
+            let row=&reply.body["items"][0];
+            assert_eq!(row["paused"],paused);
+            assert_eq!(row["next_at_ms"].is_null(),paused);
+            assert!(row["changed_by"].is_string());
+            if paused {
+                let webhook = format!("/v1/projects/{}/runbooks/deploy-check/triggers/on_deploy", f.project);
+                for archived in [true, false] {
+                    let changed = call(
+                        &f.app, &f.token, "PATCH", &format!("/v1/runbooks/{rb}"),
+                        json!({"archived":archived}), None, None,
+                    ).await;
+                    assert_eq!(changed.status, 200);
+                    let schedules = call(&f.app, &f.token, "GET", &path, Value::Null, None, None).await;
+                    let rows = schedules.body["items"].as_array().unwrap();
+                    if archived {
+                        assert!(rows.is_empty());
+                        let refused = call(&f.app, &f.token, "POST", &webhook, json!({}), None, None).await;
+                        assert_eq!(refused.status, 404, "{}", refused.body);
+                    } else {
+                        assert_eq!(rows[0]["paused"], true);
+                        assert!(rows[0]["next_at_ms"].is_null());
+                        assert_eq!(rows[0]["history"], schedule["history"]);
+                    }
+                }
+            }
+        }
     })
     .await;
 }
@@ -2595,6 +2637,504 @@ async fn people_rename_themselves_and_set_pictures_and_projects_change_settings(
         assert_eq!(restored.status, 200, "{}", restored.body);
         assert!(restored.body.get("archived").is_none(), "{}", restored.body);
         assert_eq!(restored.body["title"], "Payments again");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn alert_claims_and_pause_fence_survive_competing_workers() {
+    use runbook_api::{
+        backends::Backends,
+        executions::ExecutionBackend,
+        triggers::{SchedulePass, due_schedules},
+    };
+    use runbook_core::{catalog::TenantScope, notify::NotifyStore, triggers::TriggerChange};
+    use runbook_store_postgres::{PostgresNotify, PostgresStore};
+    with_fixture(async |f, db| {
+        let rb = f.create("nightly").await;
+        f.publish(&rb,"apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: nightly, title: Nightly}\nspec:\n  triggers:\n    schedule:\n      - {id: hourly, cron: '* * * * *'}\n  steps: [{id: check, title: Check}]\n".into(),"v1").await;
+        let one = PostgresNotify::new(db.config().clone());
+        let two = PostgresNotify::new(db.config().clone());
+        let scope = TenantScope {
+            org_id: f.org.clone(),
+            project_id: f.project.clone(),
+        };
+        let muted = vec!["execution.completed".to_owned()];
+        one.save_slack_events(
+            &scope,
+            Some("C012345678".into()),
+            Some(true),
+            Some(muted.clone()),
+        )
+        .await
+        .unwrap();
+        let saved = two
+            .save_slack_settings(&scope, None, Some(false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.muted_events, muted);
+        assert!(!saved.notify_run_started);
+        let key = "schedule:hourly";
+        let now = one.notify_time_ms().await.unwrap();
+        let attempt = || {
+            TriggerChange::Attempt(TriggerAttempt {
+                at_ms: now,
+                code: Some("trigger.failed".into()),
+                execution_id: None,..Default::default()
+            })
+        };
+        let (a, b) = tokio::join!(
+            one.change_trigger(&scope, &rb, key, attempt()),
+            two.change_trigger(&scope, &rb, key, attempt())
+        );
+        assert_ne!(a.unwrap(), b.unwrap());
+        let (a, b) = tokio::join!(
+            one.claim_slack(&scope, "event"),
+            two.claim_slack(&scope, "event")
+        );
+        assert_ne!(a.unwrap(), b.unwrap());
+        let backend = runbook_server::backends::PostgresBackends::new(
+            &f.config,
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            None,
+        );
+        let stale = due_schedules(&backend, now, &mut SchedulePass::default())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        for paused in [true, false] {
+            one.change_trigger(
+                &scope,
+                &rb,
+                key,
+                TriggerChange::Pause {
+                    paused,
+                    actor: f.user.to_string(),
+                    at_ms: now,
+                },
+            )
+            .await
+            .unwrap();
+            let invocation = stale.invocation(
+                "exe_00000000000000000000000001".parse().unwrap(),
+                &f.config.origin,
+                Data::new(),
+            );
+            let err = backend
+                .executions()
+                .start(&scope, invocation)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "schedule.paused");
+        }
+        let raw = PostgresStore::connect(db.config()).await.unwrap();
+        let count:i64=raw.client().query_one("SELECT count(*) FROM runbook.schedule_audit WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3",&[&f.org.as_str(),&f.project.as_str(),&rb]).await.unwrap().get(0);
+        assert_eq!(count, 2);
+        raw.client().batch_execute("UPDATE runbook.slack_claim SET created_at=now()-interval '31 days';
+            INSERT INTO runbook.trigger_state VALUES('old','old','deleted','schedule:gone','')").await.unwrap();
+        assert!(one.claim_slack(&scope,"fresh").await.unwrap());
+        one.sweep_alerts().await.unwrap();
+        assert!(!one.claim_slack(&scope,"fresh").await.unwrap());
+        assert!(one.claim_slack(&scope,"event").await.unwrap());
+        assert_eq!(raw.client().query_one("SELECT count(*) FROM runbook.trigger_state",&[]).await.unwrap().get::<_,i64>(0),1);
+        assert_eq!(raw.client().query_one("SELECT count(*) FROM runbook.schedule_audit",&[]).await.unwrap().get::<_,i64>(0),2);
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn trigger_failure_rearms_and_queued_mail_rechecks_membership() {
+    use runbook_core::notify::NotifyStore;
+    use runbook_store_postgres::{PostgresNotify, PostgresStore};
+    with_fixture(async |f, db| {
+        let rb = f.create("post-check").await;
+        f.publish(&rb,"apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: post-check, title: Post check}\nspec:\n  triggers:\n    webhook:\n      - id: hook\n        payload:\n          name: {type: string, required: true}\n  steps: [{id: check, title: Check}]\n".into(),"v1").await;
+        let raw = PostgresStore::connect(db.config()).await.unwrap();
+        raw.client()
+            .execute(
+                "INSERT INTO runbook.verified_email(email,user_id) VALUES('owner@example.test',$1)",
+                &[&f.user.as_str()],
+            )
+            .await
+            .unwrap();
+        let path = format!("/v1/projects/{}/runbooks/{rb}/triggers/hook", f.project);
+        for (body, status) in [
+            (json!({}), 422),
+            (json!({}), 422),
+            (json!({"name":"ok"}), 201),
+            (json!({}), 422),
+        ] {
+            let reply = call(&f.app, &f.token, "POST", &path, body, None, None).await;
+            assert_eq!(reply.status, status, "{}", reply.body);
+        }
+        let count:i64=raw.client().query_one("SELECT count(*) FROM runbook.email_delivery WHERE org_id=$1 AND user_id=$2 AND kind='trigger.failed'",&[&f.org.as_str(),&f.user.as_str()]).await.unwrap().get(0);
+        assert_eq!(count, 2);
+        raw.client()
+            .execute(
+                "UPDATE runbook.org_user SET active=false WHERE org_id=$1 AND user_id=$2",
+                &[&f.org.as_str(), &f.user.as_str()],
+            )
+            .await
+            .unwrap();
+        let notify = PostgresNotify::new(db.config().clone());
+        assert!(notify.claim_emails(10, 1000).await.unwrap().is_empty());
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn corrupt_pause_state_only_blocks_its_schedule() {
+    with_fixture(async |f, db| {
+        let rb = f.create("two-ticks").await;
+        f.publish(
+            &rb,
+            r#"apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: {id: two-ticks, title: "Daily <checks> & more"}
+spec:
+  triggers:
+    schedule:
+      - {id: broken, cron: "* * * * *"}
+      - {id: bad_history, cron: "* * * * *"}
+      - {id: healthy, cron: "* * * * *"}
+  steps: [{id: check, title: Check}]
+"#
+            .into(),
+            "v1",
+        )
+        .await;
+        let raw = runbook_store_postgres::PostgresStore::connect(db.config())
+            .await
+            .unwrap();
+        raw.client()
+            .execute(
+                r#"INSERT INTO runbook.trigger_state VALUES ($1,$2,$3,'schedule:broken','invalid'),
+                ($1,$2,$3,'schedule:bad_history','{"paused":false,"changed_at_ms":null,"history":"invalid"}')"#,
+                &[&f.org.as_str(), &f.project.as_str(), &rb],
+            )
+            .await
+            .unwrap();
+        let mut worker = runbook_server::drain::Drainer::new(f.config.clone(), Default::default());
+        let pass = worker.schedule_if_due().await.unwrap().unwrap();
+        assert_eq!(pass.started, 2);
+        assert_eq!(
+            pass.failed,
+            vec![(format!("{rb}/schedule:broken"),"schedule.pause_state_unavailable"),
+                  (format!("{rb}/schedule:bad_history"),"trigger.result_unavailable")]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn archive_refuses_fresh_starts_but_preserves_history_and_replay() {
+    with_fixture(async |f, db| {
+        let rb = f.create("plain").await;
+        f.publish(&rb, spec("plain", "One", false), "v1").await;
+        let start = json!({"runbook":"plain"});
+        let run = f.start(start.clone(), Some("first")).await;
+        assert_eq!(run.status, 201, "{}", run.body);
+        for archived in [true, true, false] {
+            let result = call(
+                &f.app,
+                &f.token,
+                "PATCH",
+                &format!("/v1/runbooks/{rb}"),
+                json!({"archived":archived}),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(result.status, 200, "{}", result.body);
+            assert_eq!(result.body["archived"], archived);
+            if archived {
+                let book=call(&f.app,&f.token,"GET",&format!("/v1/runbooks/{rb}"), Value::Null,None,None).await;
+                assert!(book.body["archived_by"].is_string(),"{}",book.body);
+                assert!(book.body["archived_at_ms"].is_number());
+                let blocked = f.start(start.clone(), Some("second")).await;
+                assert_eq!(blocked.status, 409, "{}", blocked.body);
+                assert_eq!(blocked.body["code"], "runbook.archived");
+                assert_eq!(f.get(run.body["id"].as_str().unwrap()).await.status, 200);
+                assert_eq!(
+                    f.start(start.clone(), Some("first")).await.body["id"],
+                    run.body["id"]
+                );
+            }
+        }
+        let conn=runbook_store_postgres::PostgresStore::connect(db.config()).await.unwrap();
+        let rows=conn.client().query("SELECT details FROM runbook.git_audit WHERE runbook_id=$1 AND action='policy_changed' ORDER BY id",&[&rb]).await.unwrap();
+        assert_eq!(rows.len(),2);
+        for (row,archived) in rows.iter().zip([true,false]) {
+            let event:Value=serde_json::from_str(row.get(0)).unwrap();
+            assert_eq!(event["old"]["archived"],!archived);
+            assert_eq!(event["new"]["archived"],archived);
+            assert_eq!(event["event"],if archived {"runbook.archived"}else{"runbook.restored"});
+        }
+        assert_eq!(f.start(start, Some("second")).await.status, 201);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn archive_after_parent_start_refuses_even_a_pinned_child() {
+    with_fixture(async |f, _| {
+        let child = f.create("child").await;
+        f.publish(&child, spec("child", "Child", false), "cv1")
+            .await;
+        let parent = f.create("parent").await;
+        let source = r#"apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: {id: parent, title: Parent}
+spec:
+  steps: [{id: db, call: {runbook: child, version: 1}}]
+"#;
+        f.publish(&parent, source.into(), "pv1").await;
+        let callers = call(
+            &f.app,
+            &f.token,
+            "GET",
+            &format!("/v1/projects/{}/runbooks?calls=child", f.project),
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(callers.body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(callers.body["items"][0]["runbook_id"], parent);
+        let started = f
+            .start(json!({"runbook":"parent"}), Some("parent-first"))
+            .await;
+        let exe = started.body["id"].as_str().unwrap();
+        assert_eq!(
+            call(
+                &f.app,
+                &f.token,
+                "PATCH",
+                &format!("/v1/runbooks/{child}"),
+                json!({"archived":true}),
+                None,
+                None
+            )
+            .await
+            .status,
+            200
+        );
+        let mut drainer = runbook_server::drain::Drainer::new(f.config.clone(), Default::default());
+        for _ in 0..20 {
+            drainer.drain_once().await.unwrap();
+            let view = f.get(exe).await.body;
+            if view["status"] == "failed" {
+                assert_eq!(
+                    view["steps"][0]["call"]["error"], "runbook.archived",
+                    "{view}"
+                );
+                return;
+            }
+        }
+        panic!("parent did not fail");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn archive_wins_while_a_start_waits_for_the_row() {
+    use runbook_store_postgres::PostgresStore;
+    with_fixture(async |f,db| {
+        let rb=f.create("race").await;
+        f.publish(&rb,spec("race","Race",false),"v1").await;
+        let writer=PostgresStore::connect(db.config()).await.unwrap();
+        let c=writer.client();
+        c.batch_execute("BEGIN").await.unwrap();
+        c.execute("UPDATE runbook.runbook SET archived = true WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3",
+            &[&f.org.as_str(),&f.project.as_str(),&rb]).await.unwrap();
+        let start=f.start(json!({"runbook":rb,"version":1}),Some("racing"));
+        let release=async {
+            // Wait for the start's actual row lock, not a guessed sleep.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    c.query_one("SELECT pg_stat_clear_snapshot()", &[]).await.unwrap();
+                    let blocked = "SELECT EXISTS (SELECT FROM pg_stat_activity
+                        WHERE datname=current_database()
+                        AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))";
+                    if c.query_one(blocked,&[]).await.unwrap().get::<_,bool>(0) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.expect("start did not wait on archive");
+            c.batch_execute("COMMIT").await.unwrap();
+        };
+        let (reply,())=tokio::join!(start,release);
+        assert_eq!(reply.status,409,"{}",reply.body);
+        assert_eq!(reply.body["code"],"runbook.archived");
+        assert_eq!(c.query_one("SELECT count(*) FROM runbook.execution_start",&[]).await.unwrap().get::<_,i64>(0),0);
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn archive_restore_drops_a_discovered_tick_without_a_manual_pause() {
+    use runbook_api::{
+        backends::Backends,
+        executions::ExecutionBackend,
+        triggers::{SchedulePass, due_schedules},
+    };
+    use runbook_core::{catalog::TenantScope, notify::NotifyStore};
+    with_fixture(async |f, db| {
+        let rb = f.create("nightly").await;
+        let source = r#"apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: {id: nightly, title: Nightly}
+spec:
+  triggers:
+    schedule:
+      - {id: hourly, cron: '* * * * *'}
+  steps: [{id: check, title: Check}]
+"#;
+        f.publish(&rb, source.into(), "v1").await;
+        let scope = TenantScope {
+            org_id: f.org.clone(),
+            project_id: f.project.clone(),
+        };
+        let now = runbook_store_postgres::PostgresNotify::new(db.config().clone())
+            .notify_time_ms()
+            .await
+            .unwrap();
+        let backend = runbook_server::backends::PostgresBackends::new(
+            &f.config,
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            None,
+        );
+        let stale = due_schedules(&backend, now, &mut SchedulePass::default())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        // No manual pause, so only the runbook's
+        // restore cutoff can exclude this already-discovered tick.
+        for archived in [true, false] {
+            let reply = call(
+                &f.app,
+                &f.token,
+                "PATCH",
+                &format!("/v1/runbooks/{rb}"),
+                json!({"archived":archived}),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            assert!(
+                due_schedules(&backend, now, &mut SchedulePass::default())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let invocation = stale.invocation(
+                "exe_00000000000000000000000001".parse().unwrap(),
+                &f.config.origin,
+                Data::new(),
+            );
+            let err = backend
+                .executions()
+                .start(&scope, invocation)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                if archived {
+                    "runbook.archived"
+                } else {
+                    "schedule.paused"
+                }
+            );
+        }
+        let future = due_schedules(&backend, now + 120_000, &mut SchedulePass::default())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(future.tick_ms > now);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn primary_publication_checks_the_key_even_when_false() {
+    with_fixture(async |f,_|{
+        let rb=f.create("marked").await;
+        for (key,flag) in [("off",false),("on",true)]{
+            let source=format!("apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {{id: marked, title: Marked}}\nspec:\n  steps:\n    - id: gate\n      approval:\n        prompt: Proceed?\n        options: [{{id: ship, primary: {flag}}}, hold]\n        approvers: {{users: [{}]}}\n",f.user);
+            let path=format!("/v1/runbooks/{rb}/draft");
+            let before=call(&f.app,&f.token,"GET",&path,Value::Null,None,None).await;
+            let draft=call(&f.app,&f.token,"PATCH",&path,json!({"source":source}),None,before.etag.as_deref()).await;
+            assert_eq!(draft.status,200,"{}",draft.body);
+            let result=call(&f.app,&f.token,"POST",&format!("/v1/runbooks/{rb}/versions"),json!({}),Some(key),draft.etag.as_deref()).await;
+            if runbook_server::v06_formats_enabled(){assert_eq!(result.status,201,"{}",result.body);}
+            else {assert_eq!(result.body["code"],"spec.primary_disabled","{}",result.body);assert!(result.body.to_string().contains("RUNBOOK_ENABLE_V06_FORMATS"));}
+        }
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn publication_records_creator_and_rejects_changed_base() {
+    with_fixture(async |f, _| {
+        let rb = f.create("history").await;
+        let source = spec("history", "One", false);
+        let first = f.publish(&rb, source.clone(), "v1").await;
+        let path = format!("/v1/runbooks/{rb}/versions");
+        let detail = call(
+            &f.app,
+            &f.token,
+            "GET",
+            &format!("{path}/1"),
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            detail.body["published_by"],
+            format!("human:{}", f.user),
+            "{}",
+            detail.body
+        );
+        assert!(detail.body["published_at_ms"].is_number());
+        let reused = f.publish(&rb, source, "same").await;
+        assert_eq!(first["runbook_version_id"], reused["runbook_version_id"]);
+        let list = call(&f.app, &f.token, "GET", &path, Value::Null, None, None).await;
+        for field in ["published_at_ms", "published_by"] {
+            assert_eq!(list.body["items"][0][field], detail.body[field]);
+        }
+        let draft = call(
+            &f.app,
+            &f.token,
+            "GET",
+            &format!("/v1/runbooks/{rb}/draft"),
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+        let stale = call(
+            &f.app,
+            &f.token,
+            "POST",
+            &format!("{path}?expected_base=0"),
+            json!({}),
+            Some("stale"),
+            draft.etag.as_deref(),
+        )
+        .await;
+        assert_eq!(stale.status, 412, "{}", stale.body);
     })
     .await;
 }

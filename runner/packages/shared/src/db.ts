@@ -159,7 +159,7 @@ export const MIGRATIONS_DIR = new URL('../../api/migrations/', import.meta.url);
 const MIGRATE_LOCK = 7419002;
 
 /**
- * Apply pending migrations, in name order, each in its own transaction, under
+ * Apply pending migrations in name order (transactional except concurrent indexes) under
  * an advisory lock so replicas starting together are safe. Forward-only and
  * checksummed: an applied file that changed is an error.
  */
@@ -170,7 +170,11 @@ export async function migrate(ownerUrl: string, dir: URL = MIGRATIONS_DIR, roleP
   await client.connect();
   const applied: string[] = [];
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [MIGRATE_LOCK]);
+    // A blocking advisory-lock query retains a snapshot that concurrent
+    // index builds on the lock holder may wait for. Sleep outside SQL.
+    while (!(await client.query('SELECT pg_try_advisory_lock($1) AS acquired', [MIGRATE_LOCK])).rows[0].acquired) {
+      await sleep(250);
+    }
     await client.query(`CREATE TABLE IF NOT EXISTS runner_schema_migrations (
       version text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
     if (rolePrefix) {
@@ -204,20 +208,38 @@ export async function migrate(ownerUrl: string, dir: URL = MIGRATIONS_DIR, roleP
         if (previous !== checksum) throw new Error(`migration ${version} changed after it was applied`);
         continue;
       }
-      await client.query('BEGIN');
-      try {
-        const installSql = rolePrefix
-          ? sql.replace(/\brb_(api|scheduler|worker|vault)\b/g, (_match, role: DbRole) => names[role])
-          : sql;
-        await client.query(installSql);
-        await client.query('INSERT INTO runner_schema_migrations (version, checksum) VALUES ($1, $2)', [
-          version,
-          checksum,
-        ]);
-        await client.query('COMMIT');
-      } catch (e) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw e;
+      // The session migration lock still serializes replicas. One concurrent
+      // build per statement, resumable after a crash before the receipt.
+      const online = version.endsWith('_concurrent_indexes');
+      if (online) {
+        for (const line of sql.trim().split('\n')) {
+          const index = /^CREATE INDEX CONCURRENTLY IF NOT EXISTS ([a-z0-9_]+) ON [^;]+;$/.exec(line.trim())?.[1];
+          if (!index) throw new Error('expected a single concurrent index per line');
+          // Interrupted CREATE INDEX leaves an invalid stub which IF NOT
+          // EXISTS alone would silently accept on the next deployment.
+          const invalid = await client.query('SELECT FROM pg_index WHERE indexrelid=to_regclass($1) AND NOT indisvalid', [index]);
+          if (invalid.rowCount) await client.query(`DROP INDEX CONCURRENTLY ${index}`);
+          await client.query(line);
+        }
+      }
+      for (let attempt = 0; ; attempt++) {
+        await client.query('BEGIN');
+        try {
+          const installSql = rolePrefix
+            ? sql.replace(/\brb_(api|scheduler|worker|vault)\b/g, (_match, role: DbRole) => names[role])
+            : sql;
+          if (!online) await client.query(installSql);
+          await client.query('INSERT INTO runner_schema_migrations (version, checksum) VALUES ($1, $2)', [
+            version,
+            checksum,
+          ]);
+          await client.query('COMMIT');
+          break;
+        } catch (e) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          if (version !== '0052_security_windows' || attempt >= 4 || (e as { code?: string }).code !== '55P03') throw e;
+          await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+        }
       }
       applied.push(version);
     }

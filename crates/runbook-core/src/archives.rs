@@ -108,6 +108,8 @@ pub struct ArchivedRun {
     /// while the file was being written is recorded stale (see
     /// [`ArchiveIndex::record_archive`]).
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "crate::comments::zero")]
+    pub discussion_revision: u64,
     /// ARC2: the summary row's content, with the archive location above.
     pub summary: ArchivedRunSummary,
     /// The finalized evidence the file lists for the run; a record whose

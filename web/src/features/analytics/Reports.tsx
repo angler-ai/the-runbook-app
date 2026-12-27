@@ -1,6 +1,7 @@
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { Download } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { DrillContext } from './MatchingRuns';
+import { useContext, type ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { ApiError } from '../../api/client';
 import { EmptyState, ErrorState } from '../../ui/layout';
@@ -35,8 +36,26 @@ export function Result<T>({
   return children(query.data);
 }
 export function Notes({ summary }: { summary: Summary }) {
+  const drill = useContext(DrillContext);
+  const start = Date.parse(summary.from);
+  const hasPrior =
+    summary.data_since &&
+    Date.parse(summary.data_since) <= 2 * start - Date.parse(summary.to) - 86400000;
   return (
     <div className="grid gap-1 text-xs text-fg-muted">
+      <div className="flex flex-wrap gap-4 border-t border-edge py-3 text-sm">
+        <strong>Period total</strong>
+        <button type="button" className="underline" onClick={() => drill?.({})}>
+          {summary.current.runs.toLocaleString()} runs
+        </button>
+        <span>{money(summary.current.total_usd)}</span>
+        <span>{summary.current.failed} failed</span>
+        {hasPrior && (
+          <span>
+            Previous period {summary.previous.runs} runs · {money(summary.previous.total_usd)}
+          </span>
+        )}
+      </div>
       {summary.data_since && summary.from < summary.data_since && (
         <p>History starts on {summary.data_since}.</p>
       )}
@@ -120,6 +139,7 @@ export function ReportTable({
   columns: Column[];
   data: Breakdown;
 }) {
+  const drill = useContext(DrillContext);
   const fields: Column[] = [['label', dimension], ...columns];
   if (data.items.some((item) => item.project_label) && data.by !== 'project')
     fields.push(['project_label', 'Project']);
@@ -133,6 +153,16 @@ export function ReportTable({
       cells: fields.map(([key, , format]) => {
         const value = item[key];
         if (value == null) return '–';
+        if (key === 'label' && drill)
+          return (
+            <button
+              type="button"
+              className="min-w-20 text-left wrap-anywhere underline"
+              onClick={() => drill({ by: data.by, key: item.key })}
+            >
+              {item.label}
+            </button>
+          );
         if (typeof value === 'string')
           return <span className="block min-w-20 wrap-anywhere font-medium">{value}</span>;
         return (

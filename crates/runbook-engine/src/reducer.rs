@@ -11,6 +11,7 @@ pub fn apply(
     if state.sequence.checked_add(1) != Some(envelope.seq) {
         return Err(EngineError::new("event.sequence_conflict"));
     }
+    crate::continuation::check_prefix(state, &envelope.event)?;
     let mut next = state.clone();
     if state
         .steps
@@ -32,6 +33,8 @@ pub fn apply(
             | Event::AgentWorkAvailable { .. }
             | Event::EndSelected { .. }
             | Event::StepLimitExceeded { .. }
+            | Event::StepResultCopied { .. }
+            | Event::TestStepBlocked { .. }
             | Event::StepReady { .. }
             | Event::ExecutionCompleted { .. }
             | Event::DataChanged { .. }
@@ -85,6 +88,7 @@ pub fn apply(
     if matches!(
         envelope.event,
         Event::StepReported { .. }
+            | Event::StepReassigned { .. }
             | Event::FunctionTransientReported { .. }
             | Event::ChecklistUpdated { .. }
             | Event::ApprovalVoted { .. }
@@ -167,6 +171,13 @@ pub fn apply(
         } => {
             if state.sequence != 0 || state.status != ExecutionStatus::Queued {
                 return Err(EngineError::new("execution.already_started"));
+            }
+            if let Some(test) = &data.draft_test {
+                next.draft_test = Some(std::rc::Rc::new(test.clone()));
+                next.engine_version = crate::RECOVERY_VERSION;
+            }
+            if data.continuation.is_some() {
+                return Err(EngineError::new("execution.unsupported_engine_version"));
             }
             next.superseded = crate::state::supersession(superseded_by, started_by);
             crate::data::install_start(&mut next, data, envelope.seq, envelope.at_ms)?;
@@ -351,6 +362,9 @@ pub fn apply(
             }
             let index = crate::handoff::apply(&mut next, handoff, envelope.at_ms)?;
             crate::data::note_step_revision(&mut next, index, envelope.seq);
+        }
+        Event::StepReassigned { change } => {
+            crate::assignment::reassign(&mut next, change, envelope)?
         }
         Event::StepAssigneeResolved { resolution } => {
             if state.status != ExecutionStatus::Running {
@@ -771,7 +785,17 @@ pub fn apply(
                 return Err(EngineError::new("execution.already_started"));
             }
             crate::version::check(*engine_version)?;
+            if let Some(test) = &data.draft_test {
+                if *engine_version < crate::RECOVERY_VERSION
+                    || data.continuation.is_some()
+                    || (data.context.parent.is_none() && test.root != state.id)
+                {
+                    return Err(EngineError::new("test.invalid_seal"));
+                }
+                next.draft_test = Some(std::rc::Rc::new(test.clone()));
+            }
             next.engine_version = *engine_version;
+            crate::continuation::install(&mut next, data)?;
             crate::decider::supported(state)?;
             crate::data::install_start(&mut next, data, envelope.seq, envelope.at_ms)?;
             next.status = ExecutionStatus::Running;
@@ -1029,6 +1053,16 @@ pub fn apply(
             {
                 return Err(EngineError::new("step.not_claimable"));
             }
+            if state.steps[index].deadline_at_ms.is_none()
+                && matches!(state.node(&state.steps[index].step_id).map(|n|&n.kind),Some(runbook_spec::ir::NodeKind::Task(t)) if t.function.is_some())
+                && state.steps[index].runner.waiting_reason.as_deref() == Some("function.capacity")
+            {
+                next.steps[index].deadline_at_ms = crate::deadline::task_deadline(
+                    state,
+                    &state.steps[index].step_id,
+                    envelope.at_ms,
+                )?;
+            }
             next.steps[index].status = StepStatus::Claimed;
             crate::approval::note_contributor(&mut next.steps[index], &envelope.actor);
             next.steps[index].actor = Some(envelope.actor.clone());
@@ -1168,7 +1202,19 @@ pub fn apply(
             }
             crate::data::note_step_revision(&mut next, index, envelope.seq);
         }
-        Event::StepReady {
+        Event::StepResultCopied {
+            step_id,
+            step_run_id,
+            reads,
+            ..
+        }
+        | Event::TestStepBlocked {
+            step_id,
+            step_run_id,
+            reads,
+            ..
+        }
+        | Event::StepReady {
             step_id,
             step_run_id,
             reads,
@@ -1225,6 +1271,30 @@ pub fn apply(
             step.id = Some(step_run_id.clone());
             step.status = StepStatus::Ready;
             step.reads = reads.clone();
+            crate::continuation::materialize(state, step, &envelope.event)?;
+            match &envelope.event {
+                Event::StepReady { .. } if state.test_refusal(step_id).is_some() => {
+                    return Err(EngineError::new("test.write_forbidden"));
+                }
+                Event::TestStepBlocked { code, .. } => {
+                    if state.test_refusal(step_id) != Some(code.as_str())
+                        || !crate::branch::guard(state, step)?.passes
+                    {
+                        return Err(EngineError::new("test.invalid_block"));
+                    }
+                    step.status = StepStatus::Failed;
+                    step.finished_at_ms = Some(envelope.at_ms);
+                    let why = if code == "test.connection_unverified" {
+                        "Connection access could not be verified."
+                    } else {
+                        "This step needs write access."
+                    };
+                    step.summary = Some(format!(
+                        "{code}: {why} Choose a read-only connection and test the draft again."
+                    ));
+                }
+                _ => {}
+            }
             if let Event::StepSkipped { reason, .. } = &envelope.event {
                 step.status = StepStatus::Skipped;
                 step.skip_reason = Some(*reason);
@@ -1271,6 +1341,7 @@ pub fn apply(
             crate::data::note_step_revision(&mut next, index, envelope.seq);
         }
     }
+    crate::continuation::apply_patches(&mut next, envelope)?;
     next.work_reason = if next.phase == crate::ExecutionPhase::Cleanup {
         crate::WorkReason::Cleanup
     } else {

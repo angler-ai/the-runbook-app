@@ -22,15 +22,61 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct PostgresExecutionBackend {
+    pub upload_quota: runbook_core::uploads::UploadQuota,
     pub config: DatabaseConfig,
     pub objects: Option<Arc<runbook_store_objects::ObjectStorage>>,
 }
 
 impl PostgresExecutionBackend {
+    async fn rerun_source(
+        &self,
+        scope: &TenantScope,
+        id: &ExecutionId,
+        version: Option<VersionSelector>,
+    ) -> Result<(StartRecord, VersionId, runbook_spec::CompiledRunbook), Error> {
+        let store = self.store(scope.clone());
+        let original = store
+            .start_record(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| Error::new(404, "resource.not_found"))?;
+        if original.draft_test.is_some() {
+            return Err(Error::new(409, "test.private_version"));
+        }
+        // Omitted version reruns the original's exact pinned version,
+        // including a preview (which keeps a null version number).
+        let selector = version.unwrap_or_else(|| VersionSelector::Id(original.version_id.clone()));
+        let resolved = store
+            .resolve_version(&original.runbook_id, Some(selector))
+            .await
+            .map_err(|e| match e {
+                StoreError::NotFound => Error::new(404, "runbook.version_not_found"),
+                other => store_error(other),
+            })?;
+        let target = store
+            .version_record(&original.runbook_id, &resolved.runbook_version_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| Error::new(404, "runbook.version_not_found"))?;
+        let bytes = store
+            .get(&BlobKey::Shared {
+                hash: target.snapshot_digest,
+            })
+            .await
+            .map_err(store_error)?;
+        let compiled = runbook_spec::restore(&bytes)
+            .map_err(|_| Error::new(503, "execution.snapshot_invalid"))?;
+        if compiled.hash() != &target.semantic_hash {
+            return Err(Error::new(503, "execution.snapshot_invalid"));
+        }
+        Ok((original, resolved.runbook_version_id, compiled))
+    }
+
     pub fn new(config: DatabaseConfig) -> Self {
         Self {
             config,
             objects: None,
+            upload_quota: Default::default(),
         }
     }
 
@@ -59,6 +105,7 @@ fn start_error(e: StartError) -> Error {
             Error::new(409, runbook_core::concurrency::CONTENDED_CODE)
         }
         StartError::ConcurrencyHolderUnavailable(holder) => Error {
+            recovery_target: None,
             status: 409,
             code: runbook_core::concurrency::HOLDER_UNAVAILABLE_CODE,
             diagnostics: vec![Diagnostic {
@@ -72,12 +119,14 @@ fn start_error(e: StartError) -> Error {
             }],
         },
         StartError::Diagnostics(diagnostics) => Error {
+            recovery_target: None,
             status: 422,
             code: "start.invalid",
             diagnostics,
         },
         // U10: the same 422 code and `{path, code, message}` errors as rerun.
         StartError::InvalidData(errors) => Error {
+            recovery_target: None,
             status: 422,
             code: StartError::INVALID_DATA_CODE,
             diagnostics: errors
@@ -93,13 +142,184 @@ fn start_error(e: StartError) -> Error {
         },
     }
 }
+mod continuation;
 impl ExecutionBackend for PostgresExecutionBackend {
+    async fn start_test(
+        &self,
+        scope: &TenantScope,
+        d: runbook_api::executions::DraftInvocation,
+    ) -> Result<ExecutionView, Error> {
+        use runbook_core::agent_directory::AgentDirectory;
+        if !crate::v06_formats_enabled() {
+            return Err(Error::new(409, "test.disabled"));
+        }
+        let mut store = self.store(scope.clone());
+        let seal = std::rc::Rc::new(d.publication);
+        store.test_seal = Some(seal.clone());
+        let version = runbook_core::catalog::VersionRecord {
+            published_at_ms: None,
+            published_by: None,
+            version_id: seal.version_id.clone(),
+            number: None,
+            branch: None,
+            commit_sha: None,
+            semantic_hash: seal.semantic_hash,
+            snapshot_digest: seal.snapshot_digest,
+            snapshot_size: seal.snapshot_size,
+            source: seal.source.clone(),
+            pins: seal.pins.clone(),
+        };
+        let command = StartCommand {
+            execution_id: d.id.clone(),
+            runbook_id: d.runbook,
+            version: None,
+            inputs: d.inputs,
+            fields: d.fields,
+            title: None,
+            tags: vec![],
+            project_vars: d.project_vars,
+            url: d.url,
+            created_by: d.identity.principal.clone(),
+            limits: runbook_engine::ExecutionLimits {
+                max_step_runs: self.config.step_cap(),
+                ..Default::default()
+            },
+            idempotency_key: d.identity.key,
+            principal: d.identity.principal,
+            request_hash: d.identity.request_hash,
+        };
+        let mut commit = runbook_core::start::prepare_snapshot_start(
+            &store,
+            &command,
+            version,
+            &seal.snapshot,
+            true,
+        )
+        .await
+        .map_err(start_error)?;
+        let agents = runbook_store_postgres::PostgresRunners::new(self.config.clone())
+            .project_agents(&scope.org_id, &scope.project_id)
+            .await
+            .map_err(|_| Error::new(503, "directory.unavailable"))?;
+        commit.record.draft_test = Some(runbook_engine::DraftTest {
+            root: d.id,
+            revision: d.revision,
+            expires_at_ms: i64::MAX,
+            agents,
+        });
+        let directory = PostgresDirectory::new(self.config.clone());
+        let outcome = commit_start_with_policy(&store, &directory, scope, commit)
+            .await
+            .map_err(start_error)?;
+        initial_outcome(&store, scope, outcome).await
+    }
+
+    async fn comments(
+        &self,
+        scope: &TenantScope,
+        id: &ExecutionId,
+        q: runbook_api::executions::CommentQuery<'_>,
+    ) -> Result<serde_json::Value, Error> {
+        use runbook_store_postgres::comments::CommentResult;
+        if q.mutation.is_some() && !crate::v06_formats_enabled() {
+            return Err(Error::new(409, "comment.disabled"));
+        }
+        let result = self
+            .store(scope.clone())
+            .discussion(id, q.actor, q.step, q.cursor, q.runner, q.mutation)
+            .await
+            .map_err(|e| match e {
+                StoreError::InvalidBatch(code @ "auth.forbidden") => Error::new(403, code),
+                StoreError::InvalidBatch(code @ "comment.changed") => Error::new(412, code),
+                StoreError::InvalidBatch(
+                    code @ ("comment.invalid_body" | "comment.invalid_mention" | "request.invalid"),
+                ) => Error::new(422, code),
+                other => store_error(other),
+            })?;
+        Ok(match result {
+            CommentResult::Page(mut p) => {
+                p.can_post &= crate::v06_formats_enabled();
+                serde_json::json!(p)
+            }
+            CommentResult::Row(r) => serde_json::json!(r),
+        })
+    }
+    fn continuation_enabled(&self) -> bool {
+        crate::v06_formats_enabled()
+    }
+    async fn preview_continuation(
+        &self,
+        scope: &TenantScope,
+        source: &ExecutionId,
+        dest: ExecutionId,
+        url: String,
+    ) -> Result<ContinuationView, Error> {
+        Ok(self
+            .prepare_recovery(scope, source, dest, url, None)
+            .await?
+            .0)
+    }
+    async fn continue_run(
+        &self,
+        scope: &TenantScope,
+        source: &ExecutionId,
+        dest: ExecutionId,
+        url: String,
+        identity: StartIdentity,
+        sequence: u64,
+    ) -> Result<ExecutionView, Error> {
+        let (_, commit) = self
+            .prepare_recovery(scope, source, dest, url, Some((identity, sequence)))
+            .await?;
+        let store = self.store(scope.clone());
+        let directory = PostgresDirectory::new(self.config.clone());
+        let outcome = commit_start_with_policy(&store, &directory, scope, commit)
+            .await
+            .map_err(start_error)?;
+        initial_outcome(&store, scope, outcome).await
+    }
     async fn report(
         &self,
         scope: &TenantScope,
         execution: &ExecutionId,
     ) -> Result<ExecutionDocumentView, Error> {
-        let (_, mut document) = self.document(scope, execution).await?;
+        let (state, mut document) = self.document(scope, execution, true).await?;
+        if crate::v06_formats_enabled() && state.status == ExecutionStatus::Running {
+            let directory = PostgresDirectory::new(self.config.clone())
+                .snapshot(&scope.org_id)
+                .await
+                .map_err(|_| Error::new(503, "directory.unavailable"))?;
+            for section in &mut document.sections {
+                if let Some(step) = state
+                    .steps
+                    .iter()
+                    .find(|s| s.id.as_ref() == Some(&section.step_run_id))
+                    && runbook_engine::can_route(&state, step)
+                {
+                    section
+                        .routing
+                        .get_or_insert_with(|| StepRouting {
+                            revision: step.revision,
+                            choices: vec![],
+                            history: vec![],
+                        })
+                        .choices = runbook_core::reassignment::choices(
+                        &state,
+                        step,
+                        &directory,
+                        &scope.project_id,
+                    );
+                }
+            }
+        }
+        if document.header.status == ExecutionStatus::Failed {
+            document.continuations = self
+                .store(scope.clone())
+                .continuations_of(execution)
+                .await
+                .map_err(store_error)?;
+        }
+        document.continuation_enabled = crate::v06_formats_enabled().then_some(true);
         document.trace_project = crate::telemetry::project().map(str::to_owned);
         Ok(document)
     }
@@ -108,7 +328,7 @@ impl ExecutionBackend for PostgresExecutionBackend {
         scope: &TenantScope,
         execution: &ExecutionId,
     ) -> Result<String, Error> {
-        let (state, document) = self.document(scope, execution).await?;
+        let (state, document) = self.document(scope, execution, false).await?;
         // Name people the way the page does; the export is read by people.
         let names = self.names(scope).await?;
         Ok(runbook_core::execution_document::render_markdown_named(
@@ -120,10 +340,22 @@ impl ExecutionBackend for PostgresExecutionBackend {
         scope: &TenantScope,
         execution: &ExecutionId,
     ) -> Result<String, Error> {
-        let (state, document) = self.document(scope, execution).await?;
+        let (state, document) = self.document(scope, execution, false).await?;
         let names = self.names(scope).await?;
         Ok(runbook_core::report_junit::render_junit_named(
             &state, &document, &names,
+        ))
+    }
+    async fn rerun_form(
+        &self,
+        scope: &TenantScope,
+        id: &ExecutionId,
+        version: Option<VersionSelector>,
+    ) -> Result<RerunForm, Error> {
+        let (original, _, compiled) = self.rerun_source(scope, id, version).await?;
+        Ok(runbook_core::rerun::form(
+            original.context.inputs,
+            runbook_spec::schema_json(&compiled.ir().inputs),
         ))
     }
     async fn rerun(
@@ -132,39 +364,17 @@ impl ExecutionBackend for PostgresExecutionBackend {
         invocation: RerunInvocation,
     ) -> Result<ExecutionView, Error> {
         let store = self.store(scope.clone());
-        let original = store
-            .start_record(&invocation.original)
-            .await
-            .map_err(store_error)?
-            .ok_or_else(|| Error::new(404, "resource.not_found"))?;
-        // Omitted version reruns the original's exact pinned version,
-        // including a preview (which keeps a null version number).
-        let selector = invocation
-            .version
-            .unwrap_or_else(|| VersionSelector::Id(original.version_id.clone()));
-        let resolved = store
-            .resolve_version(&original.runbook_id, Some(selector))
-            .await
-            .map_err(|e| match e {
-                StoreError::NotFound => Error::new(404, "runbook.version_not_found"),
-                other => store_error(other),
-            })?;
-        let target = store
-            .version_record(&original.runbook_id, &resolved.runbook_version_id)
-            .await
-            .map_err(store_error)?
-            .ok_or_else(|| Error::new(404, "runbook.version_not_found"))?;
-        let bytes = store
-            .get(&BlobKey::Shared {
-                hash: target.snapshot_digest,
-            })
-            .await
-            .map_err(store_error)?;
-        let compiled = runbook_spec::restore(&bytes)
-            .map_err(|_| Error::new(503, "execution.snapshot_invalid"))?;
+        let (mut original, version_id, compiled) = self
+            .rerun_source(scope, &invocation.original, invocation.version)
+            .await?;
+        if let Some(inputs) = invocation.inputs {
+            original.context.inputs = inputs;
+        }
         // The original's resolved inputs and *initial* fields, validated
         // against the target's schemas; nothing is created on rejection.
         let initial = runbook_engine::InitialData {
+            draft_test: None,
+            continuation: None,
             context: original.context.clone(),
             vars: Data::new(),
             reads: vec![],
@@ -179,6 +389,7 @@ impl ExecutionBackend for PostgresExecutionBackend {
             },
         )
         .map_err(|rejected| Error {
+            recovery_target: None,
             status: runbook_core::rerun::RerunRejected::STATUS,
             code: runbook_core::rerun::RerunRejected::CODE,
             diagnostics: rejected
@@ -196,7 +407,7 @@ impl ExecutionBackend for PostgresExecutionBackend {
         let command = StartCommand {
             execution_id: invocation.execution_id,
             runbook_id: original.runbook_id.clone(),
-            version: Some(VersionSelector::Id(resolved.runbook_version_id)),
+            version: Some(VersionSelector::Id(version_id)),
             inputs: context.inputs,
             fields: context.fields,
             project_vars: context.project_vars,
@@ -258,6 +469,19 @@ impl ExecutionBackend for PostgresExecutionBackend {
             .await
             .map_err(store_error)?
             .is_some())
+    }
+    async fn expired_test(
+        &self,
+        scope: &TenantScope,
+        execution: &ExecutionId,
+    ) -> Result<bool, Error> {
+        use runbook_core::retention::RunStore;
+        Ok(self
+            .store(scope.clone())
+            .tombstone(execution)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|t| t.reason == "test.expired"))
     }
     async fn tombstone_project(
         &self,
@@ -338,7 +562,9 @@ impl ExecutionBackend for PostgresExecutionBackend {
                 .map(|r| r.runbook_id)
                 .ok_or_else(|| Error::new(404, "resource.not_found"))?
         };
-        let store = self.store(scope.clone());
+        let mut store = self.store(scope.clone());
+        store.schedule_tick_ms = invocation.schedule_tick_ms;
+        store.webhook_sponsor = invocation.webhook_sponsor;
         let command = StartCommand {
             execution_id: invocation.execution_id,
             runbook_id: rb,
@@ -485,6 +711,8 @@ fn initial_view(
     admission: Option<Admission>,
 ) -> ExecutionView {
     ExecutionView {
+        test_root_id: record.draft_test.as_ref().map(|t| t.root.clone()),
+        expires_at_ms: record.draft_test.as_ref().map(|t| t.expires_at_ms),
         overdue_steps: vec![],
         attention_steps: vec![],
         schema_revision: NonZeroU32::MIN,
@@ -516,6 +744,7 @@ fn initial_view(
         amendments: vec![],
         stale_step_ids: vec![],
         rerun_of: record.rerun_of.clone(),
+        continued_from: record.continuation.as_ref().map(|p| p.source.clone()),
         resume_brief: None,
         notifications_not_delivered: vec![],
         superseded_by: None,
@@ -589,7 +818,15 @@ fn current_view(
         let claim = run
             .claims
             .get(id)
-            .filter(|_| step.status == StepStatus::Claimed)
+            .filter(|c| {
+                !c.released
+                    && (step.status == StepStatus::Claimed
+                        || step
+                            .approval
+                            .as_ref()
+                            .and_then(|a| a.decision_lease.as_ref())
+                            .is_some_and(|lease| lease.lease_id == c.claim_id))
+            })
             .map(|c| {
                 NonZeroU64::new(c.generation)
                     .map(|generation| ClaimRef {
@@ -646,8 +883,7 @@ fn current_view(
             summary: step.summary.clone(),
             actor: step.actor.clone(),
             claim,
-            attempt: NonZeroU32::new(step.attempt)
-                .ok_or_else(|| Error::new(503, "execution.attempt_invalid"))?,
+            attempt: step.attempt,
             satisfied: step.satisfied,
             exhausted: step.exhausted,
             checklist: step.checklist.clone(),
@@ -712,6 +948,7 @@ impl PostgresExecutionBackend {
         &self,
         scope: &TenantScope,
         execution: &ExecutionId,
+        inspect: bool,
     ) -> Result<(runbook_engine::ExecutionState, ExecutionDocumentView), Error> {
         let store = self.store(scope.clone());
         let run = store.load(execution).await.map_err(store_error)?;
@@ -720,6 +957,9 @@ impl PostgresExecutionBackend {
             .await
             .map_err(store_error)?
             .ok_or_else(|| Error::new(404, "resource.not_found"))?;
+        if !inspect && record.draft_test.is_some() {
+            return Err(Error::new(409, "test.report_unavailable"));
+        }
         let admission = effective_admission(
             &store,
             execution,

@@ -239,6 +239,7 @@ impl Worker {
                         directory: PostgresDirectory::new(config.database.clone()),
                         credentials: PostgresCredentials::new(config.database.clone()),
                         backend: crate::executions::PostgresExecutionBackend {
+            upload_quota: runbook_core::uploads::quota(&config.uploads.limits),
                             config: config.database.clone(),
                             objects: backends.objects.clone(),
                         },
@@ -259,6 +260,23 @@ impl Worker {
                     tokio::select! {
                         _ = &mut stopped => {},
                         _ = local.run_until(async move {
+                            let audit_db = config.database.clone();
+                            let audit_auth = worker_auth.clone();
+                            tokio::task::spawn_local(async move {
+                                use runbook_core::directory_operations::DirectoryOperations;
+                                let directory=PostgresDirectory::new(audit_db.clone());
+                                let notify=runbook_store_postgres::PostgresNotify::new(audit_db);
+                                loop {
+                                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                                    if notify.backfill_org_audit().await.is_err(){
+                                        crate::log::warning("audit","source import delayed");
+                                    }
+                                    if let Some(auth)=&audit_auth && let Ok(after)=directory.audit_import(None,None).await
+                                      && let Ok(Some(batch))=auth.auth_internal("audit",&serde_json::json!({"after":after})).await {
+                                          let _=directory.audit_import(None,Some(batch)).await;
+                                    }
+                                }
+                            });
                             tokio::task::spawn_local(serve_runner_calls(runner_rx, router.clone(), runner_concurrency));
                             tokio::task::spawn_local(serve_runner_calls(proxy_rx, router.clone(), 2));
                             tokio::task::spawn_local(async move {
@@ -864,6 +882,7 @@ pub(crate) async fn connect_on_start(
 /// its advisory lock, so replicas starting together apply each migration
 /// once and the rest wait).
 pub struct Listeners {
+    pub(crate) metrics: Option<(tokio::net::TcpListener, Arc<crate::metrics::Metrics>)>,
     pub main: tokio::net::TcpListener,
     /// D50: the user-content origin's own listener, when it has one.
     pub files: Option<tokio::net::TcpListener>,
@@ -900,7 +919,20 @@ impl Listeners {
             ),
             _ => None,
         };
-        Ok(Self { main, files })
+        let metrics = match config.metrics_listen {
+            Some(addr) => Some((
+                tokio::net::TcpListener::bind(addr)
+                    .await
+                    .map_err(|_| Error("server.metrics_listen"))?,
+                crate::metrics::Metrics::new(),
+            )),
+            None => None,
+        };
+        Ok(Self {
+            main,
+            files,
+            metrics,
+        })
     }
 }
 
@@ -911,11 +943,18 @@ pub async fn serve(mut config: ServerConfig) -> Result<(), Error> {
     let listeners = Listeners::bind(&mut config).await?;
     let limits = config.transport.clone();
     let worker = Worker::start(config.clone())?;
-    let main = serve_on(
-        listeners.main,
-        main_router(worker.client(), &config),
-        &limits,
-    );
+    let app = main_router(worker.client(), &config);
+    let main = async {
+        if let Some((listener, metrics)) = listeners.metrics {
+            tokio::try_join!(
+                serve_on(listeners.main, metrics.observe(app), &limits),
+                serve_on(listener, metrics.router(config.database.clone()), &limits)
+            )?;
+            Ok(())
+        } else {
+            serve_on(listeners.main, app, &limits).await
+        }
+    };
     match listeners.files {
         Some(files) => {
             tokio::try_join!(

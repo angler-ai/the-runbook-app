@@ -39,6 +39,7 @@ export async function main(): Promise<void> {
     inSpan('runner.step', async () => {
       const finished = await runClaim(item, {
         ...clients,
+        onCapacityWait: worker.capacityWait,
         onSlotReleaseFailure: (error) => log.warn('scheduler slot release incomplete', workerFailure(error)),
         onSandboxTeardownFailure: (error) => log.error('sandbox teardown failed', workerFailure(error)),
         execute,

@@ -20,6 +20,7 @@ export const RUNNER_STATE_TTL_MS = 90_000;
 
 /** Worker observations and self-reports local to this runner-api. */
 export class RunnerStates {
+  bindingComparison = false;
   readonly jsonBodyAuth = new Map<string, boolean>();
   private readonly states = new Map<string, RunnerState & { at: number }>();
 
@@ -53,7 +54,7 @@ interface HeartbeatOptions {
 }
 
 async function runnerFunctionBindings(
-  { pool, orgId }: NonNullable<HeartbeatOptions['functionDirectory']>, runnerId: string, bodyAuth: boolean,
+  { pool, orgId }: NonNullable<HeartbeatOptions['functionDirectory']>, runnerId: string, bodyAuth: boolean, comparisonKey?: string,
 ): Promise<NonNullable<FunctionRunnerCapability['bindings']>> {
   const { rows: [group] } = await pool.query<{ group_id: string; projects: string[] }>(
     `SELECT g.group_id, g.projects FROM groups g JOIN runners r ON r.group_id=g.group_id
@@ -62,7 +63,7 @@ async function runnerFunctionBindings(
   if (!group) throw new Error('runner directory unavailable');
   for (let offset = 0; offset < group.projects.length; offset += 8) {
     const batch = await Promise.all(group.projects.slice(offset, offset + 8).map(async (project) =>
-      [project, await functionBindingsForProject(pool, orgId, group.group_id, project, bodyAuth, true)] as const));
+      [project, await functionBindingsForProject(pool, orgId, group.group_id, project, bodyAuth, true,comparisonKey)] as const));
     for (const [project, entries] of batch) {
       const count = Object.keys(entries).length;
       if (!count) continue;
@@ -94,11 +95,14 @@ async function functionObservation(options: HeartbeatOptions, id: string, probe:
     if (probe) options.states.jsonBodyAuth.set(id, probe.json_body_auth === true);
     const bodyAuth = options.states.jsonBodyAuth.get(id);
     const bindings = directory && bodyAuth !== undefined && (!probe || probe.environments.length)
-      ? await runnerFunctionBindings(directory, id, bodyAuth) : undefined;
+      ? await runnerFunctionBindings(directory, id, bodyAuth, options.states.bindingComparison ? options.token : undefined) : undefined;
     if (probe) {
       delete probe.json_body_auth;
       delete probe.bindings;
       if (bindings) probe.bindings = bindings;
+      if (bindings && Buffer.byteLength(JSON.stringify(probe)) > 256*1024)
+        for(const entries of Object.values(bindings))for(const binding of Object.values(entries))
+          delete (binding.rules as Record<string,unknown>)._comparison;
       if (Buffer.byteLength(JSON.stringify(probe)) > 256 * 1024) throw new FunctionBindingLimit('capability_256_kib');
       return { functions: probe };
     }
@@ -188,11 +192,17 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
   }));
   const response = await fetcher(`${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}/heartbeat`, {
     method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ version: RUNNER_VERSION, runners: entries }),
+    body: JSON.stringify({ config_review_v1: true, version: RUNNER_VERSION, runners: entries }),
     signal: AbortSignal.timeout(5000), redirect: 'error',
   });
   await response.body?.cancel();
   if (!response.ok) throw new Error('core refused runner heartbeat');
+  options.states.bindingComparison = response.headers.get('runbook-binding-comparison') === '1';
+  const healthy = entries.filter(entry => ['ready','online','busy'].includes(entry.status));
+  if (healthy.length && options.functionDirectory) {
+    await options.functionDirectory.pool.query('UPDATE runners SET last_heartbeat_at=now() WHERE runner_id=ANY($1::text[])',
+      [healthy.map(entry => entry.id)]);
+  }
 }
 
 export function startInstallationHeartbeat(options: HeartbeatOptions, onError: () => void): () => void {

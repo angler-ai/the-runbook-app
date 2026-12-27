@@ -210,7 +210,13 @@ pub fn is_runner(r: &Request) -> bool {
 
 pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
     match dispatch(backends, &r).await {
-        Ok((status, body)) => Response::json(status, body, &r.request_id),
+        Ok((status, body)) => {
+            let mut response = Response::json(status, body, &r.request_id);
+            response.binding_comparison = status == 204
+                && crate::directory::match_path("/v1/runner-installs/{ri}/heartbeat", &r.path)
+                    .is_some();
+            response
+        }
         Err((status, code)) => Response::error(status, code, &r.request_id),
     }
 }

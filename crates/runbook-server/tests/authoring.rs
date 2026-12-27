@@ -182,6 +182,18 @@ async fn write_only_agent_cannot_publish() {
         let a = create(&api, "demo", 10, 2).await;
         assert_eq!(a.status, 201, "{:?}", a.body);
         let rb = a.body["runbook_id"].as_str().unwrap();
+        let denied = api
+            .checked(req(
+                "PATCH",
+                &format!("/v1/runbooks/{rb}"),
+                json!({"archived":true}),
+                11,
+                2,
+                None,
+                None,
+            ))
+            .await;
+        assert_eq!(denied.status, 403);
         let draft = format!("/v1/runbooks/{rb}/draft");
         let versions = format!("/v1/runbooks/{rb}/versions");
         let b = api
@@ -498,7 +510,7 @@ async fn project_context_and_skill_versions_are_pinned() {
  let before=api.directory.snapshot(&org()).await.unwrap();
  api.directory.commit(DirectoryCommit{org_id:org(),expected_revision:before.revision,mutations:vec![DirectoryMutation::CreateTeam(TeamRecord{id:format!("team_{:026}",1).parse().unwrap(),org_id:org(),slug:"oncall".into(),title:"On call".into()})]}).await.unwrap();
  let before=api.directory.snapshot(&org()).await.unwrap();
- api.directory.apply_operation(DirectoryOperation{commit:DirectoryCommit{org_id:org(),expected_revision:before.revision,mutations:vec![]},variables:Some(VariablesWrite{project_id:project(1),expected_revision:0,variables:serde_json::from_value(json!({"declarations":{"region":{"type":"string"}},"values":{"region":"us"}})).unwrap()}),replay:None,response:StoredResponse{status:200,body:Value::Null,etag:None}}).await.unwrap();
+ api.directory.apply_operation(DirectoryOperation{actor:None,commit:DirectoryCommit{org_id:org(),expected_revision:before.revision,mutations:vec![]},variables:Some(VariablesWrite{project_id:project(1),expected_revision:0,variables:serde_json::from_value(json!({"declarations":{"region":{"type":"string"}},"values":{"region":"us"}})).unwrap()}),replay:None,response:StoredResponse{status:200,body:Value::Null,etag:None}}).await.unwrap();
  let contextual="apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: contextual, title: Context, owners: ['team:oncall']}\nspec:\n  vars: {region: '${{ project.vars.region }}'}\n  steps: [{id: work, title: Work, skill: 'skill://inspect'}]\n";
  let aliased=contextual.replace("  steps:","  skills: {inspect: './another/folder/inspect'}\n  steps:").replace("skill: 'skill://inspect'","skill: inspect");
  let validated_alias=api.checked(req("POST","/v1/validate",json!({"source":aliased,"project":project(1)}),19,1,None,None)).await;assert_eq!(validated_alias.body["diagnostics"],json!([]),"{:?}",validated_alias.body);
@@ -1538,7 +1550,7 @@ async fn git_stages_function_source_without_a_runner_even_when_auto_publish_is_e
             json!({"decision":"approve","reason":null}),954,1,Some("approve-unrunnable-function"),review.etag.as_deref());
         approve.credential = Some(runbook_api::Credential::Session(runbook_api::ResolvedSession {
             auth_user_id:"git-reviewer".into(),email:"git-review@example.test".into(),email_verified:true,name:None,picture_url:None,
-            session_id:"git-review-session".into(), publication_session_id: None,expires_at_ms:i64::MAX,mfa_verified_at:None,mfa_method:None,
+            session_id:"git-review-session".into(), issued_at_ms: None, publication_session_id: None,expires_at_ms:i64::MAX,mfa_verified_at:None,mfa_method:None,
             mfa_enrolled:None,principal:Some(Box::new(principal)),scopes:None,
         }));
         let blocked = api.handle_git(&approve).await;

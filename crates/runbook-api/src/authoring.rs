@@ -31,6 +31,7 @@ pub fn recognizes(path: &str) -> bool {
 }
 #[derive(Clone, Debug)]
 pub struct AuthoringLimits {
+    pub v06_formats: bool,
     pub source_bytes: usize,
     pub skill_bytes: u64,
 }
@@ -38,6 +39,7 @@ impl Default for AuthoringLimits {
     fn default() -> Self {
         Self {
             source_bytes: 1_048_576,
+            v06_formats: false,
             skill_bytes: u64::MAX,
         }
     }
@@ -99,6 +101,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             } else if route.path.ends_with("/versions")
                 || route.path.ends_with("/sync")
                 || route.path.ends_with("/detach")
+                || route.path == "/v1/runbooks/{rb}"
             {
                 Scope::RunbooksPublish
             } else {
@@ -182,8 +185,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     .as_deref()
                     .filter(|k| !k.trim().is_empty() && k.len() <= 256)
                     .ok_or_else(|| error(r, 428, "request.idempotency_key_required"))?;
-                let replay = RequestReplay {
-                    principal,
+                let mut replay = RequestReplay {
+                    principal: principal.clone(),
                     operation: format!(
                         "{}:{}:{}:{}",
                         r.method,
@@ -194,6 +197,11 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     key: key.into(),
                     payload: json!({"body":r.body,"if_match":r.if_match}),
                 };
+                if route.path.ends_with("/versions")
+                    && let Some(base) = r.query.get("expected_base")
+                {
+                    replay.payload["expected_base"] = json!(base);
+                }
                 match self
                     .directory
                     .lookup_replay(&s.org_id, s.revision, &replay)
@@ -212,6 +220,18 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 None
             };
             let command = match route.path {
+                "/v1/runbooks/{rb}" => {
+                    let project = project
+                        .as_ref()
+                        .ok_or_else(|| error(r, 404, "resource.not_found"))?;
+                    authorize_scope(r, &record, &s, now, project, Scope::RunbooksRead)?;
+                    let state: RunbookArchiveState = parse(r, &r.body)?;
+                    AuthoringCommand::Archive {
+                        actor: principal,
+                        runbook_id: rb.ok_or_else(|| error(r, 404, "resource.not_found"))?,
+                        archived: state.archived,
+                    }
+                }
                 "/v1/projects/{p}/sync" => {
                     let project = project
                         .as_ref()
@@ -299,6 +319,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                         if !r.body.is_null() && r.body != json!({}) {
                             return Err(error(r, 422, "request.invalid"));
                         }
+                        self.publication_format(r, &draft.source)?;
                         if crate::authoring::functions::source_uses_functions(&draft.source) {
                             return Err(error(r, 409, "function.review_required"));
                         }
@@ -314,13 +335,21 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                                 &draft.source,
                             )
                             .await?;
-                        let prepared = runbook_core::publish::prepare(
+                        let mut prepared = runbook_core::publish::prepare(
                             &record.slug,
                             &draft.source,
                             &context,
                             parse_id(r, &format!("rbv_{}", r.new_id))?,
                         )
                         .map_err(|errors| diagnostics_error(r, errors))?;
+                        prepared.expected_base = r
+                            .query
+                            .get("expected_base")
+                            .map(|n| {
+                                n.parse::<u32>()
+                                    .map_err(|_| error(r, 400, "request.invalid_query"))
+                            })
+                            .transpose()?;
                         catalog
                             .put(
                                 BlobKey::Shared {
@@ -452,6 +481,19 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         Ok((rb, project))
     }
 
+    fn publication_format(&self, r: &Request, source: &str) -> Result<(), Error> {
+        if !self.limits.v06_formats
+            && runbook_spec::parse(source)
+                .is_ok_and(|spec| runbook_spec::capabilities::uses_primary(&spec))
+        {
+            let mut response = error(r, 422, "spec.primary_disabled");
+            response.body["detail"] = json!(
+                "Remove primary or enable RUNBOOK_ENABLE_V06_FORMATS=1 on every server before publishing."
+            );
+            return Err(response);
+        }
+        Ok(())
+    }
     fn source_limit(&self, r: &Request, source: &str) -> Result<(), Error> {
         if source.len()
             > self
@@ -549,7 +591,7 @@ fn authorize_scope(
         response
     })
 }
-fn principal_key(p: Principal) -> String {
+pub(crate) fn principal_key(p: Principal) -> String {
     match p {
         Principal::Human { user_id } => format!("human:{user_id}"),
         Principal::Agent { sponsor } => format!("agent:{sponsor}"),

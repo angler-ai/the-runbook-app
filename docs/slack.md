@@ -33,3 +33,23 @@ In **Project settings → Slack notifications**, paste an incoming-webhook URL (
 Someone whose Slack email doesn't match a Runbook account is told so, and decides in the app instead.
 
 Slack messages are best effort. Email, webhooks and the app's inbox stay the record, and a Slack outage never holds up a run.
+
+## Failure notices and test messages
+
+When a person starts a run that fails, the starter, runbook owners and
+organization owners each get one email, subject to their preferences,
+verified address and current project access. For automation, the service
+uses a recorded human sponsor and the runbook owners. Organization owners
+are the fallback if nobody in that group can read the project.
+
+A failure notice names the step when the run identifies one and links to
+it. The explanation comes from the error code. Provider messages and step
+output are excluded. When several steps failed and no single step can be
+identified, the link opens the run.
+
+Under **Project settings → Slack notifications**, choose the events to
+post and save. Run starts are off by default. **Send a test message** uses
+the saved channel or webhook, even when there are unsaved edits. Project
+admins can send one test per project per minute. Slack delivery is best
+effort. Workers claim an event before posting, so a worker crash can lose
+a Slack post. The cleanup pass removes claims older than 30 days. A replay after cleanup can post again.

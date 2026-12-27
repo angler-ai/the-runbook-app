@@ -188,7 +188,7 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
         .map_err(sql)?
     {
         rows.versions.push(VersionRow {
-            runbook_id: parse(row.get(9))?,
+            runbook_id: parse(row.get(11))?,
             version: version_record(&row)?,
         });
     }
@@ -224,7 +224,7 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
     for row in c
         .query(
             "SELECT key, concurrency_limit, active FROM runbook.admission_pool \
-             WHERE org_id = $1 AND project_id = $2",
+             WHERE org_id = $1 AND project_id = $2 AND key NOT LIKE 'test/%'",
             &tenant,
         )
         .await
@@ -256,7 +256,7 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
         .query(
             "SELECT e.execution_id FROM runbook.execution e \
              JOIN runbook.execution_owner o USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2",
+             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS (SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id)",
             &tenant,
         )
         .await
@@ -279,7 +279,7 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
     }
     for row in c
         .query(
-            "SELECT key FROM runbook.blob b WHERE b.org_id = $1 AND b.project_id = $2
+            "SELECT key FROM runbook.blob b WHERE b.org_id = $1 AND b.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=b.execution_id)
              AND NOT EXISTS (
                 SELECT 1 FROM runbook.git_sync_item i
                 WHERE i.org_id=b.org_id AND i.project_id=b.project_id
@@ -476,6 +476,9 @@ async fn write_project(
     let scope = &data.scope;
     let org = scope.org_id.as_str();
     let project = scope.project_id.as_str();
+    c.batch_execute("SET LOCAL runbook.importing='on'")
+        .await
+        .map_err(sql)?;
     // Serialize concurrent imports of one project ID across organizations.
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -578,7 +581,7 @@ async fn write_project(
             &format!(
                 "INSERT INTO runbook.runbook_version \
                  (org_id, project_id, runbook_id, {VERSION_COLUMNS}) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
             ),
             &[
                 &org,
@@ -593,6 +596,8 @@ async fn write_project(
                 &int(v.snapshot_size)?,
                 &v.source,
                 &encode(&v.pins)?,
+                &v.published_by,
+                &v.published_at_ms,
             ],
         )
         .await
@@ -832,6 +837,7 @@ async fn write_run<'a>(
     )
     .await
     .map_err(sql)?;
+    crate::comments::restore(c, &p.execution_id, &slice.discussion).await?;
     let seqs = run
         .events
         .iter()
@@ -935,6 +941,29 @@ async fn write_run<'a>(
     }
     let catalog_slice = &slice.catalog;
     if let Some(summary) = &catalog_slice.summary {
+        // Offline restore can rewind or replace history at an equal sequence.
+        // Only live runs in this archive replace retained org facts. Cascading
+        // children disappear atomically before the summary queues fresh replay.
+        let keys: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&scope.org_id.as_str(), &id];
+        let retained = c
+            .query_opt(
+                "SELECT project_id FROM runbook.analytics_run \
+             WHERE org_id=$1 AND execution_id=$2 FOR UPDATE",
+                keys,
+            )
+            .await
+            .map_err(sql)?;
+        if let Some(fact) = retained {
+            if fact.get::<_, &str>(0) != scope.project_id.as_str() {
+                return Err(PortableError::Conflict("import.id_conflict"));
+            }
+            c.execute(
+                "DELETE FROM runbook.analytics_run WHERE org_id=$1 AND execution_id=$2",
+                keys,
+            )
+            .await
+            .map_err(sql)?;
+        }
         catalog::write_summary(c, summary, false)
             .await
             .map_err(store)?;

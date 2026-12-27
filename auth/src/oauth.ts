@@ -168,6 +168,7 @@ export function oauthPlugins(origin: string) {
           email_verified: user.emailVerified === true,
           session_id: `oauth:${row.id}`,
           publication_session_id: grant.id,
+          issued_at: grantExpiry(grant) - GRANT_MAX_MS,
           expires_at: expiresAt,
           scope: scopesOf(row.scopes).filter((scope) => scope !== 'runbooks:publish' || publish).join(' '),
           client_id: row.clientId,
@@ -178,10 +179,11 @@ export function oauthPlugins(origin: string) {
       }),
       /** Revalidate the consent and the submitter's original MFA proof independently of token rotation. */
       runbookPublishSubmitter: createAuthEndpoint('/runbook/oauth/publish-submitter', { method: 'POST', metadata: { SERVER_ONLY: true } }, async (ctx) => {
-        const { grant_id, proof } = (ctx.body ?? {}) as PublishSubmitterRequest;
+        const { grant_id, proof, runner } = (ctx.body ?? {}) as PublishSubmitterRequest;
+        const required = runner === true ? RUNNER_ADMIN : 'runbooks:publish';
         const adapter = ctx.context.adapter as unknown as Adapter;
         const grant = await adapter.findOne({ model: 'oauthConsent', where: [{ field: 'id', value: grant_id }] }) as Consent | null;
-        if (!grant || !(grantExpiry(grant) > Date.now()) || !scopesOf(grant.scopes).includes('runbooks:publish')) return null;
+        if (!grant || !(grantExpiry(grant) > Date.now()) || !scopesOf(grant.scopes).includes(required)) return null;
         const client = (await getOAuthProviderApi(ctx as never, opts).getClient(grant.clientId)) as { disabled?: boolean } | null;
         if (!client || client.disabled) return null;
         const user = await ctx.context.internalAdapter.findUserById(grant.userId);
@@ -194,8 +196,9 @@ export function oauthPlugins(origin: string) {
           email_verified: user.emailVerified === true,
           session_id: `oauth:grant:${grant.id}`,
           publication_session_id: grant.id,
+          issued_at: grantExpiry(grant) - GRANT_MAX_MS,
           expires_at: grantExpiry(grant),
-          scope: 'runbooks:publish',
+          scope: required,
           client_id: grant.clientId,
           mfa_enrolled: factors.passkey || factors.totp,
           mfa_verified_at: verified ? proof?.verified_at : null,
@@ -315,6 +318,7 @@ export function oauthPlugins(origin: string) {
 
 /** `/internal/session`'s shape, plus the grant's `scope` and `client_id`. */
 export interface PublishSubmitterRequest {
+  runner?: boolean;
   grant_id: string;
   proof?: { verified_at: number; method: string } | null;
 }

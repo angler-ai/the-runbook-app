@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
-import { tokenStore } from '../../api/token-store';
+import { tokenStore, sessionStore } from '../../api/token-store';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import { OrgProvider } from '../context/OrgContext';
@@ -196,4 +196,56 @@ it('shows the last Git position, an open PR and detached runbooks', async () => 
   expect(screen.queryByRole('link', { name: 'Pull request #13' })).toBeNull();
   expect(screen.getByText('Revision 2 awaiting CI')).toBeVisible();
   expect(screen.getByText('local-deploy')).toBeVisible();
+});
+
+it('sends an explicit null to clear the function limit from a browser session', async () => {
+  const user = userEvent.setup();
+  sessionStore.setCookieSession();
+  try {
+    setupHandlers();
+    const path = '*/v1/orgs/:org/projects/:project/function-capacity';
+    const changes: unknown[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json({ slots: 3 })),
+      http.put(path, async ({ request }) => {
+        changes.push(await request.json());
+        return HttpResponse.json({ slots: null });
+      }),
+    );
+    renderPage();
+    const input = await screen.findByDisplayValue('3');
+    await user.clear(input);
+    await user.click(screen.getByRole('button', { name: 'Save limit' }));
+    await waitFor(() => expect(changes).toEqual([{ slots: null }]));
+  } finally {
+    sessionStore.clearCookieSession();
+  }
+});
+
+it('fences typed project variable edits and retains the value on conflict', async () => {
+  tokenStore.set('trb_pat_admin');
+  setupHandlers();
+  let sent: unknown;
+  server.use(
+    http.get('*/v1/projects/:p/vars', () =>
+      HttpResponse.json(
+        { declarations: { count: { type: 'integer' } }, values: { count: 2 } },
+        { headers: { ETag: '"vars-1"' } },
+      ),
+    ),
+    http.put('*/v1/projects/:p/vars/count', async ({ request }) => {
+      sent = [request.headers.get('if-match'), await request.json()];
+      return HttpResponse.json({ code: 'vars.revision_mismatch' }, { status: 412 });
+    }),
+  );
+  renderPage();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Edit count' }));
+  const field = screen.getByLabelText('Value (JSON)');
+  await user.clear(field);
+  await user.type(field, '7');
+  await user.click(screen.getByRole('button', { name: 'Save variable' }));
+  expect(await screen.findByText(/Variables changed/)).toBeVisible();
+  expect(field).toHaveValue('7');
+  expect(sent).toEqual(['"vars-1"', { declaration: { type: 'integer' }, value: 7 }]);
 });

@@ -15,12 +15,15 @@ export type ExecutionView = components['schemas']['ExecutionView'] & {
   runbook_title?: string | null;
 };
 
-export interface ExecutionTableProps {
-  executions: ExecutionView[];
-  renderTitle?: (execution: ExecutionView) => ReactNode;
+type Row = Pick<ExecutionView, 'id' | 'title' | 'status' | 'started_at_ms'> &
+  Partial<ExecutionView>;
+export interface ExecutionTableProps<T extends Row = ExecutionView> {
+  compact?: boolean;
+  executions: T[];
+  renderTitle?: (execution: T) => ReactNode;
   filters?: ReactNode;
   statusContent?: ReactNode;
-  onSelectExecution?: (execution: ExecutionView) => void;
+  onSelectExecution?: (execution: T) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
   isLoadingMore?: boolean;
@@ -70,7 +73,8 @@ export function startedBy(
   return { kind: 'agent', name: createdBy, principal_id: createdBy, session_id: 'default' };
 }
 
-export function ExecutionTable({
+export function ExecutionTable<T extends Row>({
+  compact,
   executions,
   renderTitle,
   filters,
@@ -83,7 +87,7 @@ export function ExecutionTable({
   now: propNow,
   className,
   nameOf,
-}: ExecutionTableProps) {
+}: ExecutionTableProps<T>) {
   const [mountedNow] = useState(() => Date.now());
   const now = propNow ?? mountedNow;
 
@@ -94,7 +98,11 @@ export function ExecutionTable({
       statusContent={statusContent}
       numericColumns={['Duration']}
       filters={filters}
-      columns={['Run', 'Runbook', 'Status', 'Started by', 'Started', 'Duration']}
+      columns={
+        compact
+          ? ['Run', 'Runbook', 'Status', 'Started']
+          : ['Run', 'Runbook', 'Status', 'Started by', 'Started', 'Duration']
+      }
       emptyState={
         emptyState ?? (
           <EmptyState
@@ -117,17 +125,19 @@ export function ExecutionTable({
         const actorRef = exe.actor ?? startedBy(exe.created_by, nameOf);
         const actorName =
           actorRef?.kind === 'human' ? nameOf?.(actorRef.user_id) : triggerLabel(exe.created_by);
+        const visible = <V,>(values: V[]) =>
+          compact ? values.filter((_, i) => i !== 3 && i !== 5) : values;
         return {
           id: exe.id,
-          values: [
+          values: visible([
             `${exe.title} ${exe.id}`,
             runbookRef,
             exe.status,
             actorName,
             exe.started_at_ms,
             duration,
-          ],
-          cells: [
+          ]),
+          cells: visible([
             <div className="grid min-w-0 gap-0.5 md:w-44 xl:w-52">
               {renderTitle ? (
                 renderTitle(exe)
@@ -142,7 +152,10 @@ export function ExecutionTable({
               ) : (
                 <span className="font-semibold">{exe.title}</span>
               )}
-              <MonoRef title={exe.id} className="truncate text-fg-muted max-md:sr-only">
+              <MonoRef
+                title={exe.id}
+                className={cn('truncate text-fg-muted', !compact && 'max-md:sr-only')}
+              >
                 {exe.id}
               </MonoRef>
             </div>,
@@ -167,12 +180,16 @@ export function ExecutionTable({
               '—'
             ),
             <span className="whitespace-nowrap text-sm text-fg-muted">
-              {exe.started_at_ms ? formatRelativeTime(exe.started_at_ms, now) : '—'}
+              {exe.started_at_ms
+                ? compact
+                  ? new Date(exe.started_at_ms).toLocaleString()
+                  : formatRelativeTime(exe.started_at_ms, now)
+                : '—'}
             </span>,
             <span className="whitespace-nowrap text-sm text-fg-muted">
               {duration === undefined ? '—' : formatDuration(duration)}
             </span>,
-          ],
+          ]),
         };
       })}
     />

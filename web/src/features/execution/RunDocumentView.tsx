@@ -316,6 +316,10 @@ function StepBody({
           </Link>
           {call.error ? <span className="text-fg-muted"> ({call.error})</span> : null}
         </p>
+      ) : call?.error === 'runbook.archived' ? (
+        <p data-slot="doc-call-refused" className="text-sm text-fg-muted">
+          The child run did not start because the called runbook is archived.
+        </p>
       ) : call?.error ? (
         <p data-slot="doc-call-refused" className="text-sm text-fg-muted">
           The child run did not start (<code className="font-mono text-[0.92em]">{call.error}</code>

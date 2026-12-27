@@ -554,6 +554,11 @@ async fn execution_tokens_are_confined_and_memory_stays_data() {
         assert_eq!(foreign.status, 201, "{}", foreign.text);
         assert_eq!(foreign.body["status"], "active");
         let foreign_id = foreign.body["id"].as_str().unwrap().to_owned();
+        for (filter,visible) in [(other.to_string(),true),(rb.to_string(),false),("project".into(),false)]{
+            let result=f.owner_call("GET",&format!("/v1/projects/{project}/memory?scope={filter}"),Value::Null,None).await;
+            assert_eq!(result.status,200,"{}",result.text);
+            assert_eq!(result.text.contains(&foreign_id),visible);
+        }
         // The execution token of a run of `regions` gets 403 for `other`.
         for (method, path, body, key) in [
             ("GET", format!("/v1/runbooks/{other}/memory"), Value::Null, None),

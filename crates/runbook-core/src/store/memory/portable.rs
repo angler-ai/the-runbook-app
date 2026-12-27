@@ -153,6 +153,7 @@ impl MemoryExecutionStore {
             }
             db.owners.insert(id.clone(), scope.clone());
             db.runs.insert(id.clone(), slice.run.clone());
+            db.discussions.insert(id.clone(), slice.discussion.clone());
             for record in &slice.actor_replays {
                 let (prefix, at) = crate::actor::replay_record_parts(record)?
                     .ok_or(StoreError::InvalidBatch("replay.invalid_record"))?;

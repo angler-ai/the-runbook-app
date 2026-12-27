@@ -17,10 +17,12 @@ type Props = {
   onChange?: (value: string) => void;
   onSave?: () => void;
   diagnostics?: Issue[];
+  /** Fill the parent's height instead of using the standard editor height. */
+  fill?: boolean;
 };
 
 export default function MonacoFunction(props: Props) {
-  const { source, original, language, diagnostics, readOnly } = props;
+  const { source, original, language, diagnostics, readOnly, fill } = props;
   const host = useRef<HTMLDivElement>(null);
   const models = useRef<{
     modified: monaco.editor.ITextModel;
@@ -155,7 +157,7 @@ export default function MonacoFunction(props: Props) {
     <div
       data-testid={diff ? 'function-diff' : 'function-editor'}
       ref={host}
-      className="h-[min(56vh,560px)] min-h-64 min-w-0"
+      className={fill ? 'absolute inset-0' : 'h-[min(56vh,560px)] min-h-64 min-w-0'}
     />
   );
 }

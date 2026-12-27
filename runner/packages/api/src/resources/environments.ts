@@ -138,9 +138,12 @@ export async function registryList(db: Db, org: string) {
 
 export function installationImage() {
   const image = process.env.RUNNER_SANDBOX_IMAGE;
-  if (image && process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes' && !digestImage(image))
+  // Docker sandbox-ctl registers the local image ID, which differs from
+  // the registry manifest digest even when the same image is pinned.
+  if (process.env.RUNNER_SANDBOX_BACKEND !== 'kubernetes') return null;
+  if (image && !digestImage(image))
     throw new Error('RUNNER_SANDBOX_IMAGE must be pinned by digest');
-  return image && digestImage(image) ? image : null;
+  return image || null;
 }
 
 export function clusterApproved(image: string) {
@@ -334,10 +337,10 @@ export function environmentResources(pool: pg.Pool) {
     }
     if (authorize(claims, 'widen', { kind: 'org' }) === 'deny') denied();
     if (!proposeOnly && (!claims.session_hash || claims.principal !== 'human')) denied();
-    const propose = async (change: Record<string, unknown>) => ({
+    const propose = async (change: Record<string, unknown>,version?:string) => ({
       status: 202,
       body: await createProposal(pool, claims, {
-        kind: 'catalog.change', targetType: resource, targetId: id ?? null, diff: { resource, method, operation, change },
+        kind: 'catalog.change', targetType: resource, targetId: id ?? null, diff: { resource, method, operation, change, ...(version && {base_version:version}) },
       }),
     });
     const actor = { kind: claims.principal, id: claims.user_id };
@@ -374,7 +377,9 @@ export function environmentResources(pool: pg.Pool) {
     const { name = prior?.name, description = prior?.description ?? '', ...config } =
       environmentConfig(operation ? {} : body, prior?.config);
     if (!name) invalid('name', 'is required');
-    if (proposeOnly) return propose(operation ? {} : object(body));
+    if(proposeOnly && !operation && config.image && config.image!==prior?.config.image && !digestImage(config.image))
+      throw new HttpError(403,'auth.browser_session_required','Ask a person to resolve the image or provide a pinned digest.');
+    if (proposeOnly) return propose(operation ? {} : object(body),prior?.version_id);
     const refresh = operation === 'resolve-digest' || !prior || config.image !== prior.config.image;
     const resolved = refresh && config.image ? await resolveImage(config.image, allowed) : prior?.image_digest;
     const environmentId = id ?? randomUUID();

@@ -24,6 +24,11 @@ pub enum EmailState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailRecord {
+    /// Every project represented by this message, including summary items.
+    #[serde(default)]
+    pub read_projects: Vec<String>,
+    #[serde(default)]
+    pub digest: Option<super::deliver::DigestContent>,
     /// `eml_…`, derived from (event, user) so retries write the same row.
     pub id: String,
     pub org_id: runbook_model::OrganizationId,
@@ -100,11 +105,34 @@ pub fn unsubscribe_token_matches(salt: &str, user_id: &UserId, token: &str) -> b
 /// Internal settings. The stored target may contain a webhook credential.
 #[derive(Clone)]
 pub struct ProjectSlackSettings {
+    pub muted_events: Vec<String>,
     pub target: String,
     pub notify_run_started: bool,
 }
 
 pub trait NotifyStore {
+    /// Published project schedules, or one runbook's triggers by slug.
+    fn trigger_list(
+        &self,
+        _scope: &TenantScope,
+        _slug: Option<&str>,
+        _changed: Option<(&str, &str)>,
+    ) -> impl Future<Output = Result<Vec<runbook_model::TriggerStatus>, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("trigger.list_unavailable")))
+    }
+    fn pause_state(
+        &self,
+        scope: &TenantScope,
+        rb: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<crate::triggers::PauseState, StoreError>>;
+    fn change_trigger(
+        &self,
+        scope: &TenantScope,
+        rb: &str,
+        key: &str,
+        change: crate::triggers::TriggerChange,
+    ) -> impl Future<Output = Result<bool, StoreError>>;
     fn notify_time_ms(&self) -> impl Future<Output = Result<i64, StoreError>>;
     /// The person's preference and unsubscribe salt, if a row exists.
     fn email_preference(
@@ -157,7 +185,21 @@ pub trait NotifyStore {
         &self,
         scope: &TenantScope,
         target: Option<String>,
+        started: Option<bool>,
+    ) -> impl Future<Output = Result<Option<ProjectSlackSettings>, StoreError>> {
+        self.save_slack_events(scope, target, started, None)
+    }
+    fn claim_slack(
+        &self,
+        scope: &TenantScope,
+        event: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>>;
+    fn save_slack_events(
+        &self,
+        scope: &TenantScope,
+        target: Option<String>,
         notify_run_started: Option<bool>,
+        muted: Option<Vec<String>>,
     ) -> impl Future<Output = Result<Option<ProjectSlackSettings>, StoreError>>;
     fn remove_slack_settings(
         &self,

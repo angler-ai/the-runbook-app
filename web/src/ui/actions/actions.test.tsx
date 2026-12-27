@@ -242,6 +242,32 @@ describe('ApprovalPanel', () => {
     await expectNoAxeViolations(container);
   });
 
+  it('marks only the explicit primary and retains destructive warnings', () => {
+    const { rerender } = render(
+      <ApprovalPanel
+        approval={{
+          ...approvalData,
+          options: [
+            { id: 'go', title: 'Go', primary: true, auto: false },
+            { id: 'hold', title: 'Hold', auto: false },
+          ],
+        }}
+        onDecide={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Go' })).toHaveClass('bg-accent');
+    expect(screen.getByRole('button', { name: 'Hold' })).toHaveClass('bg-surface');
+    rerender(
+      <ApprovalPanel
+        approval={{
+          ...approvalData,
+          options: [{ id: 'rollback', title: 'Roll back', primary: true, auto: false }],
+        }}
+        onDecide={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Roll back' })).toHaveClass('bg-danger', 'ring-2');
+  });
   it('keeps options neutral regardless of auto or title', () => {
     render(
       <ApprovalPanel

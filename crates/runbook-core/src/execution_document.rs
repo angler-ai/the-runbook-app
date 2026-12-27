@@ -43,6 +43,8 @@ pub fn build_document(
         header,
         sections,
         trace_project: None,
+        continuations: vec![],
+        continuation_enabled: None,
     }
 }
 
@@ -351,6 +353,9 @@ pub fn task_assignees(
     state: &ExecutionState,
     step: &StepState,
 ) -> Vec<runbook_model::RecipientRef> {
+    if let Some(change) = step.routing() {
+        return vec![change.to.clone()];
+    }
     match state.node(&step.step_id).map(|node| &node.kind) {
         Some(NodeKind::Task(task)) => assignees_of(state, task),
         _ => vec![],
@@ -533,6 +538,29 @@ fn section(
     log_href: &impl Fn(&StepRunId) -> String,
 ) -> StepSection {
     StepSection {
+        routing: (!step.reassignments.is_empty()).then(|| runbook_model::StepRouting {
+            revision: step.revision,
+            choices: vec![],
+            history: step.reassignments.iter().map(|r| (**r).clone()).collect(),
+        }),
+        copied_from: step.copied_from.as_ref().map(|s| s.execution_id.clone()),
+        override_schema: state.node(&step.step_id).and_then(|node| match &node.kind {
+            NodeKind::Task(task) if runbook_engine::can_supply_timeout(state, step) => {
+                let mut schema = runbook_spec::schema_json(&task.outputs);
+                if let Some(map) = schema.as_object_mut() {
+                    map.remove("required");
+                    if let Some(serde_json::Value::Object(props)) = map.get_mut("properties") {
+                        for prop in props.values_mut() {
+                            if let Some(prop) = prop.as_object_mut() {
+                                prop.remove("default");
+                            }
+                        }
+                    }
+                }
+                Some(schema)
+            }
+            _ => None,
+        }),
         path: path_of(step),
         title: runbook_engine::step_title(state, step).unwrap_or_else(|| step.step_id.clone()),
         status: step.status,
@@ -622,6 +650,17 @@ fn assignee_of(
     let NodeKind::Task(task) = &state.node(&step.step_id)?.kind else {
         return None;
     };
+    if let Some(change) = step.routing() {
+        return Some(runbook_model::StepAssigneeView {
+            to: Some(match &change.to {
+                runbook_model::RecipientRef::User(u) => format!("user:{u}"),
+                runbook_model::RecipientRef::Team(t) => format!("team:{t}"),
+            }),
+            strict: true,
+            recipients: vec![change.to.clone()],
+            routing_error: None,
+        });
+    }
     let text = |r: &Recipient| match r {
         Recipient::User(name) => format!("user:{name}"),
         Recipient::Team(name) => format!("team:{name}"),
@@ -715,6 +754,7 @@ fn approval_view(state: &ExecutionState, step: &StepState, id: &StepRunId) -> Op
                 id: option.id.clone(),
                 title: option.title.clone(),
                 auto: option.auto,
+                primary: option.primary,
             })
             .collect(),
         eligible_recipients: approval
@@ -864,6 +904,9 @@ pub fn render_markdown_named(
             escape(&section.path)
         ));
         out.push_str(&format!("- Status: {}\n", serde_label(&section.status)));
+        if let Some(id) = &section.copied_from {
+            out.push_str(&format!("- From run {id}\n"));
+        }
         for (label, writes) in [
             ("Memory proposed", &section.memory_proposed),
             ("Memory saved", &section.memory_saved),

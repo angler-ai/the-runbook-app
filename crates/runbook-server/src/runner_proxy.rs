@@ -92,6 +92,7 @@ pub fn fetch(
     if (300..400).contains(&status) {
         return Err("runner.bad_response");
     }
+    let etag = response.header("etag").map(str::to_owned);
     let content_type = response.header("content-type").map(str::to_owned);
     let mut body = Vec::new();
     response
@@ -103,6 +104,7 @@ pub fn fetch(
         return Err("runner.bad_response");
     }
     Ok(RunnerHttpResponse {
+        etag,
         status,
         content_type,
         body,

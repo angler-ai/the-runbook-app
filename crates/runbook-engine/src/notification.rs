@@ -10,7 +10,11 @@ pub struct FunctionEventContext {
     pub runbook_title: String,
     pub run_title: String,
     pub failed_step_path: Option<String>,
+    /// Rendered for function webhooks. Older queued events can contain private input here.
     pub failed_step_title: Option<String>,
+    /// Email and Slack use only this literal title, or the path for old events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_step_title: Option<String>,
     pub terminal_error_code: Option<String>,
     pub terminal_error_message: Option<String>,
 }
@@ -67,6 +71,11 @@ pub fn notification_for(
         detail: None,
     };
     match &event.event {
+        Event::StepReassigned { change } => {
+            intent.kind = "step.reassigned".into();
+            intent.step_run_ids.push(change.step_run_id.clone());
+            intent.recipients.push(change.to.clone());
+        }
         Event::ApprovalRequested { snapshot } => {
             intent.kind = "approval.requested".into();
             intent
@@ -87,7 +96,7 @@ pub fn notification_for(
                         "options": approval
                             .options
                             .iter()
-                            .map(|o| serde_json::json!({"id": o.id, "title": o.title}))
+                            .map(|o| {let mut option=serde_json::json!({"id": o.id, "title": o.title});if o.primary {option["primary"]=true.into();}option})
                             .collect::<Vec<_>>(),
                     })),
                     _ => None,
@@ -277,12 +286,54 @@ pub fn notification_for(
             .filter(|path| !path.is_empty());
         let identified =
             step.filter(|step| fault.is_none() || causal_path == Some(step.step_id.as_str()));
+        if failed && intent.kind == "execution.completed" {
+            intent.recipients = crate::followup::owner_recipients(state);
+            if let Some((kind @ ("human" | "user" | "agent"), id)) =
+                state.created_by.split_once(':')
+                && let Ok(user) = id.parse()
+            {
+                intent.recipients.push(RecipientRef::User(user));
+                if kind != "agent" {
+                    intent.reason = Some("human".into());
+                }
+            }
+            if let Some(id) = identified.and_then(|step| step.id.clone()) {
+                intent.step_run_ids.push(id);
+            }
+        }
         intent.function_context = Some(FunctionEventContext {
             runbook_title: state.compiled().ir().metadata.title.clone(),
             run_title: state.title.clone(),
             failed_step_path: identified.map(|step| step.step_id.clone()),
             failed_step_title: identified.and_then(|step| crate::step_title(state, step)),
-            terminal_error_code: fault.map(|fault| fault.code.clone()),
+            static_step_title: identified
+                .and_then(|step| state.node(&step.step_id))
+                .and_then(|node| node.title.as_ref())
+                .filter(|title| !title.contains("${{"))
+                .cloned(),
+            terminal_error_code: fault
+                .map(|fault| fault.code.clone())
+                .or_else(|| {
+                    // Leave ordinary whole-run notices without recipients in their
+                    // 0.5.2 form. Delivery can recognize the fixed timeout message.
+                    if identified.is_none() && intent.recipients.is_empty() {
+                        return None;
+                    }
+                    // Terminal reasons can be authored. Only copy exact system codes.
+                    failed
+                        .then_some(state.terminal_reason.as_deref())
+                        .flatten()
+                        .filter(|code| {
+                            !code.starts_with("expression.")
+                                && terminal_error_message(Some(code)).is_some()
+                        })
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    identified
+                        .filter(|step| step.status == runbook_model::StepStatus::TimedOut)
+                        .map(|_| "timeout".into())
+                }),
             terminal_error_message: failed
                 .then(|| terminal_error_message(state.terminal_reason.as_deref()))
                 .flatten(),
@@ -293,7 +344,7 @@ pub fn notification_for(
 
 /// A runbook can supply a terminal reason. The webhook projection exposes
 /// only server-defined reasons because authored text may contain run data.
-fn terminal_error_message(reason: Option<&str>) -> Option<String> {
+pub fn terminal_error_message(reason: Option<&str>) -> Option<String> {
     let message = match reason? {
         "timeout" | "limit.execution_duration" => "The execution exceeded its time limit.",
         "cleanup.timeout" => "Cleanup exceeded its time limit.",

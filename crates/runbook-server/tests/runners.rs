@@ -266,6 +266,7 @@ async fn heartbeat_reports_an_upgraded_runner_version() {
             )
             .await;
         assert_eq!(beat.status, 204, "{}", beat.body);
+        assert_eq!(beat.headers["runbook-binding-comparison"], "1");
         let upgraded = f.call("GET", &path, &reg.admin, Value::Null).await;
         assert_eq!(upgraded.body["version"], "0.2.0", "{}", upgraded.body);
         assert_eq!(upgraded.body["runners"][0]["version"], "0.2.0", "{}", upgraded.body);
@@ -514,4 +515,148 @@ async fn owner_issues_join_token_with_mfa() {
             }
         }
     ).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn config_policy_needs_browser_proof_and_serializes_first_writers() {
+    use runbook_server::config::AuthConfig;
+    let files = auth_stub::Files::new("runner-config-policy");
+    for token in ["fresh", "unenrolled"] {
+        files.put_session(token, "owner-auth", "owner@example.test");
+    }
+    files.update(|sessions| {
+        let fresh = sessions.get_mut("fresh").unwrap();
+        fresh["mfa_verified_at"] = json!(runner_fixture::now_ms());
+        fresh["mfa_method"] = json!("totp");
+        fresh["mfa_enrolled"] = json!(true);
+        sessions.get_mut("unenrolled").unwrap()["mfa_enrolled"] = json!(false);
+    });
+    let mut auth = AuthConfig::new(auth_stub::command("auth_stub_child"));
+    auth.child_env = files.env();
+    auth.methods = vec!["email".into()];
+    with_fixture_config(
+        |config| config.auth = Some(auth),
+        async |f| {
+            assert!(
+                f.worker
+                    .client()
+                    .auth_child()
+                    .unwrap()
+                    .wait_ready(std::time::Duration::from_secs(20))
+            );
+            use runbook_core::directory::{DirectoryCommit, DirectoryMutation, DirectoryStore};
+            let directory =
+                runbook_store_postgres::PostgresDirectory::new(f.config.database.clone());
+            directory
+                .commit(DirectoryCommit {
+                    org_id: f.org.clone(),
+                    expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                    mutations: vec![DirectoryMutation::BindVerifiedEmail {
+                        user_id: f.user.clone(),
+                        email: "owner@example.test".into(),
+                    }],
+                })
+                .await
+                .unwrap();
+            let path = format!("/v1/orgs/{}/runner/config-policy", f.org);
+            let admin = f.admin_pat().await;
+            let member = f.member("Member", Some("admin")).await;
+            let pat = f.pat(&member, ActorKind::Human, &[Scope::RunnerRead]).await;
+            assert_eq!(f.call("GET", &path, &pat, Value::Null).await.status, 403);
+            let first = f.call("GET", &path, &admin, Value::Null).await;
+            assert_eq!(first.body, json!({"agent_config":"propose","revision":0}));
+            let tag = first.headers["etag"].as_str();
+            let body = json!({"agent_config":"auto"});
+            for kind in [ActorKind::Agent, ActorKind::Human] {
+                let pat = f.pat(&f.user, kind, &[Scope::RunnerAdmin]).await;
+                let denied = f
+                    .request("PUT", &path, Some(&pat), &[("if-match", tag)], body.clone())
+                    .await;
+                assert_eq!(
+                    (denied.status, denied.code()),
+                    (403, "auth.browser_session_required")
+                );
+            }
+            let mut headers = [
+                ("origin", "https://runbooks.example"),
+                ("x-runbook-csrf", "1"),
+                ("cookie", "__Host-runbook.session_token=unenrolled"),
+                ("if-match", tag),
+            ];
+            let denied = f.request("PUT", &path, None, &headers, body.clone()).await;
+            assert_eq!((denied.status, denied.code()), (403, "auth.mfa_step_up"));
+            headers[2].1 = "__Host-runbook.session_token=fresh";
+            assert_eq!(
+                f.request("PUT", &path, None, &headers[..3], body.clone())
+                    .await
+                    .status,
+                428
+            );
+            let weak = format!("W/{tag}");
+            headers[3].1 = &weak;
+            assert_eq!(
+                f.request("PUT", &path, None, &headers, body.clone())
+                    .await
+                    .status,
+                412
+            );
+            headers[3].1 = tag;
+            assert_eq!(
+                f.request(
+                    "PUT",
+                    &path,
+                    None,
+                    &headers,
+                    json!({"agent_config":"auto","revision":0})
+                )
+                .await
+                .status,
+                422
+            );
+            let (a, b) = tokio::join!(
+                f.request("PUT", &path, None, &headers, body.clone()),
+                f.request("PUT", &path, None, &headers, body.clone())
+            );
+            let (won, lost) = if a.status == 200 { (a, b) } else { (b, a) };
+            assert_eq!(won.body, json!({"agent_config":"auto","revision":1}));
+            assert_eq!(
+                (lost.status, lost.code()),
+                (412, "runner.config_policy_changed")
+            );
+            let read = f.call("GET", &path, &admin, Value::Null).await;
+            assert_eq!(read.body, won.body);
+            assert_eq!(read.headers["etag"], won.headers["etag"]);
+            headers[3].1 = &read.headers["etag"];
+            let changed = f
+                .request(
+                    "PUT",
+                    &path,
+                    None,
+                    &headers,
+                    json!({"agent_config":"non_widening"}),
+                )
+                .await;
+            assert_eq!(
+                changed.body,
+                json!({"agent_config":"non_widening","revision":2})
+            );
+            let audit = f
+                .sql()
+                .await
+                .client()
+                .query(
+                    "SELECT actor,action FROM runbook.runner_config_policy_audit ORDER BY revision",
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert_eq!(audit.len(), 2);
+            for row in audit {
+                assert_eq!(row.get::<_, &str>(0), f.user.as_str());
+                assert_eq!(row.get::<_, &str>(1), "org.runner_config_policy_changed");
+            }
+        },
+    )
+    .await;
 }

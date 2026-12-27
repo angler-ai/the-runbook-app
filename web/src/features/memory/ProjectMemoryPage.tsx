@@ -70,6 +70,7 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
 
   const memoryQuery = useProjectMemory(projectId, {
     q: debouncedSearch,
+    scope: runbookFilter === 'all' ? undefined : runbookFilter,
     status: statusFilter,
   });
 

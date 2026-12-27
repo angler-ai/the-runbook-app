@@ -190,96 +190,137 @@ async fn call<B: Backends>(
         .iter()
         .find(|t| t.id == *trigger_id)
         .ok_or_else(|| error(404, "trigger.not_found"))?;
-    crate::field_caps::json("", &envelope.payload, crate::field_caps::DATA_BYTES)?;
-    let (inputs, dedupe) = match runbook_engine::webhook_start(trigger, &envelope.payload, now) {
-        Ok(runbook_engine::WebhookOutcome::Start { inputs, dedupe }) => (inputs, dedupe),
-        Ok(runbook_engine::WebhookOutcome::Skipped) => {
+    let sponsor = match &caller {
+        Caller::Token { record, .. } => match &record.principal {
+            CredentialPrincipal::User { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let result: Result<(u16, TriggerResponse), Error> = async {
+        crate::field_caps::json("", &envelope.payload, crate::field_caps::DATA_BYTES)?;
+        let (inputs, dedupe) = match runbook_engine::webhook_start(trigger, &envelope.payload, now)
+        {
+            Ok(runbook_engine::WebhookOutcome::Start { inputs, dedupe }) => (inputs, dedupe),
+            Ok(runbook_engine::WebhookOutcome::Skipped) => {
+                return Ok((
+                    200,
+                    TriggerResponse {
+                        started: false,
+                        duplicate: false,
+                        reason: Some("when".into()),
+                        execution: None,
+                    },
+                ));
+            }
+            Err(runbook_engine::WebhookError::InvalidPayload(errors)) => {
+                let mut refused = error(422, "trigger.invalid_payload");
+                refused.diagnostics = errors
+                    .into_iter()
+                    .map(|e| Diagnostic {
+                        path: e.path,
+                        code: e.code,
+                        message: e.message,
+                        line: None,
+                        column: None,
+                    })
+                    .collect();
+                return Err(refused);
+            }
+            Err(runbook_engine::WebhookError::Evaluation(_)) => {
+                return Err(error(422, "trigger.evaluation_failed"));
+            }
+        };
+        let occasion = match &caller {
+            // The signature covers the timestamp and body only, so an
+            // `Idempotency-Key` header beside it is ignored: honoring it would let
+            // anyone holding one signed request start a run per new key.
+            Caller::Signed(signed) => dedupe.unwrap_or_else(|| signed_occasion(signed)),
+            Caller::Token { .. } => dedupe
+                .or_else(|| r.idempotency_key.clone().filter(|k| !k.trim().is_empty()))
+                .unwrap_or_else(|| r.request_id.clone()),
+        };
+        let key = runbook_core::triggers::start_key(
+            "webhook",
+            &published.runbook_id,
+            trigger_id,
+            &occasion,
+        );
+        let identity = StartIdentity {
+            request_hash: Sha256::digest(key.as_bytes()).into(),
+            key,
+            principal: format!("webhook:{trigger_id}"),
+        };
+        if let Some(view) = executions.find_replay(&tenant, &identity).await? {
             return Ok((
                 200,
                 TriggerResponse {
-                    started: false,
-                    duplicate: false,
-                    reason: Some("when".into()),
-                    execution: None,
+                    started: true,
+                    duplicate: true,
+                    reason: None,
+                    execution: Some(view),
                 },
             ));
         }
-        Err(runbook_engine::WebhookError::InvalidPayload(errors)) => {
-            let mut refused = error(422, "trigger.invalid_payload");
-            refused.diagnostics = errors
-                .into_iter()
-                .map(|e| Diagnostic {
-                    path: e.path,
-                    code: e.code,
-                    message: e.message,
-                    line: None,
-                    column: None,
-                })
-                .collect();
-            return Err(refused);
-        }
-        Err(runbook_engine::WebhookError::Evaluation(_)) => {
-            return Err(error(422, "trigger.evaluation_failed"));
-        }
-    };
-    let occasion = match &caller {
-        // The signature covers the timestamp and body only, so an
-        // `Idempotency-Key` header beside it is ignored: honoring it would let
-        // anyone holding one signed request start a run per new key.
-        Caller::Signed(signed) => dedupe.unwrap_or_else(|| signed_occasion(signed)),
-        Caller::Token { .. } => dedupe
-            .or_else(|| r.idempotency_key.clone().filter(|k| !k.trim().is_empty()))
-            .unwrap_or_else(|| r.request_id.clone()),
-    };
-    let key =
-        runbook_core::triggers::start_key("webhook", &published.runbook_id, trigger_id, &occasion);
-    let identity = StartIdentity {
-        request_hash: Sha256::digest(key.as_bytes()).into(),
-        key,
-        principal: format!("webhook:{trigger_id}"),
-    };
-    if let Some(view) = executions.find_replay(&tenant, &identity).await? {
-        return Ok((
-            200,
+        let variables = directory
+            .project_variables(&tenant.org_id, &tenant.project_id)
+            .await
+            .map_err(unavailable)?;
+        let execution_id: ExecutionId = format!("exe_{}", r.new_id)
+            .parse()
+            .map_err(|_| error(503, "server.invalid_id"))?;
+        let invocation = StartInvocation {
+            schedule_tick_ms: None,
+            webhook_sponsor: sponsor.clone(),
+            url: execution_api_url(origin, &execution_id),
+            execution_id,
+            request: StartRequest {
+                runbook: published.runbook_id.to_string(),
+                version: Some(VersionSelector::Number(published.number)),
+                inputs,
+                fields: Data::new(),
+                title: None,
+                tags: vec![],
+            },
+            identity,
+            project_vars: variables.variables.values,
+        };
+        let view = executions.start(&tenant, invocation).await?;
+        Ok((
+            201,
             TriggerResponse {
                 started: true,
-                duplicate: true,
+                duplicate: false,
                 reason: None,
                 execution: Some(view),
             },
-        ));
+        ))
     }
-    let variables = directory
-        .project_variables(&tenant.org_id, &tenant.project_id)
-        .await
-        .map_err(unavailable)?;
-    let execution_id: ExecutionId = format!("exe_{}", r.new_id)
-        .parse()
-        .map_err(|_| error(503, "server.invalid_id"))?;
-    let invocation = StartInvocation {
-        url: execution_api_url(origin, &execution_id),
-        execution_id,
-        request: StartRequest {
-            runbook: published.runbook_id.to_string(),
-            version: Some(VersionSelector::Number(published.number)),
-            inputs,
-            fields: Data::new(),
-            title: None,
-            tags: vec![],
-        },
-        identity,
-        project_vars: variables.variables.values,
+    .await;
+    if result.as_ref().is_err_and(|e| e.code == "runbook.archived") {
+        return Err(error(404, "resource.not_found"));
+    }
+    let outcome = match &result {
+        Ok((201, reply)) => reply.execution.as_ref().map(|view| Ok(&view.id)),
+        Err(e) => Some(Err(e.code)),
+        _ => None,
     };
-    let view = executions.start(&tenant, invocation).await?;
-    Ok((
-        201,
-        TriggerResponse {
-            started: true,
-            duplicate: false,
-            reason: None,
-            execution: Some(view),
-        },
-    ))
+    if let Some(outcome) = outcome
+        && crate::triggers::attempt(
+            b,
+            &tenant,
+            &published.runbook_id,
+            &format!("webhook:{trigger_id}"),
+            outcome,
+            sponsor,
+            None,
+        )
+        .await
+        .is_err()
+    {
+        b.warn("trigger", "Could not record trigger result");
+    }
+    result
 }
 
 /// A signature, when present, is the whole credential; else the bearer

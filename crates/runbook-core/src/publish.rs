@@ -26,6 +26,9 @@ pub struct SelectedPins {
 /// an unreferenced blob is not a published version.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedPublication {
+    pub publication: Option<(String, i64)>,
+    /// Zero explicitly selects a runbook with no numbered versions.
+    pub expected_base: Option<u32>,
     pub version_id: VersionId,
     pub semantic_hash: [u8; 32],
     pub snapshot_digest: [u8; 32],
@@ -118,6 +121,8 @@ pub fn prepare_compiled(
         version_id,
         function_policy_revision: None,
         function_review: None,
+        publication: None,
+        expected_base: None,
         semantic_hash: *compiled.hash(),
         warnings: wire_all(warnings),
         snapshot_digest: Sha256::digest(&snapshot).into(),
@@ -181,6 +186,7 @@ pub async fn publish_preview(
 /// DraftView from a revision a successful save produced (never zero).
 pub fn draft_view(runbook_id: RunbookId, source: String, revision: u64) -> DraftView {
     DraftView {
+        test_form: None,
         runbook_id,
         source,
         revision: revision.try_into().expect("draft revisions start at 1"),

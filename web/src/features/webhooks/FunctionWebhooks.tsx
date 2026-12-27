@@ -829,7 +829,10 @@ export function FunctionWebhooks({
       {targets.isError ? <p role="alert">{friendlyWebhookError(targets.error)}</p> : null}
       {targets.isLoading ? <p>Loading function targets…</p> : null}
       {!targets.isLoading && !targets.data?.length ? (
-        <p className="text-sm text-fg-muted">No function webhook targets.</p>
+        <p className="text-sm text-fg-muted">
+          No events trigger a function yet. Functions that runbooks call as steps are not listed
+          here. The Functions page shows which runbooks use them.
+        </p>
       ) : null}
       {targets.data?.length ? (
         <FramedCard title="Function targets">
@@ -1120,7 +1123,10 @@ export function FunctionWebhookUsage({
           ))}
         </ul>
       ) : (
-        <p className="text-sm text-fg-muted">No webhook subscriptions use this function.</p>
+        <p className="text-sm text-fg-muted">
+          No events trigger this function. Runbooks that call it as a step are listed in Version
+          history.
+        </p>
       )}
       <Link
         to="/p/$project/webhooks"

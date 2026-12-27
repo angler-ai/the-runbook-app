@@ -209,6 +209,7 @@ pub async fn inbox_tracks_current_access_and_completion<F: CatalogFactory>(
     };
     let assignment =
         |n: u8, kind: AssignmentKind, recipients: Vec<RecipientRef>, updated: i64| Assignment {
+            routing_revision: None,
             execution_id: catalog::id(n),
             step_run_id: format!("sr_{n:026}").parse().unwrap(),
             recipients,

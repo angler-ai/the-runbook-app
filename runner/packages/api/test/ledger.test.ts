@@ -272,6 +272,19 @@ describe.skipIf(!hasTestDatabase)('ledger (Postgres)', () => {
     await settle(pool, { reservation_id: result.reservation_id, actual_usd: 2, usage: { input_tokens: 3 } });
     expect(await reserve(pool, ctx, 3, 'model')).toHaveProperty('reservation_id');
   });
+  it('covers older responses before allowing a final estimated call across replicas', async () => {
+    const pool = db.pool('scheduler');
+    const ctx = { ...context('exposure'), caps: { 'org:day': 10 } };
+    const call = () => withTransaction(pool, client =>
+      reserveInTransaction(client, ctx, 2, 'model', new Date(), 2, 0, 7));
+    const results = await Promise.allSettled([call(),call(),call(),call()]);
+    const accepted = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    expect(accepted).toHaveLength(2);
+    await settle(pool, {reservation_id:accepted[1]!.reservation_id, actual_usd:7, usage:{}});
+    await expect(call()).rejects.toThrow();
+    await settle(pool, {reservation_id:accepted[0]!.reservation_id, actual_usd:7, usage:{}});
+    await expect(call()).rejects.toThrow();
+  });
   it('concurrent_reservations_never_exceed_cap', async () => {
     const pool = db.pool('scheduler');
     const ctx = { ...context('race'), caps: { 'org:day': 50 } };

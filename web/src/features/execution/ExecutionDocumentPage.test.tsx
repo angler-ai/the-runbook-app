@@ -117,6 +117,17 @@ function baseHandlers(doc: Doc | (() => Doc), options: HandlerOptions = {}) {
     },
   };
   return [
+    http.get('*/v1/executions/:exe/comments', () =>
+      HttpResponse.json({
+        can_post: false,
+        total: 0,
+        recipients: [],
+        untrusted_comments: [],
+      }),
+    ),
+    http.get('*/v1/executions/:exe/rerun-form', () =>
+      HttpResponse.json({ schema: {}, inputs: {}, removed: [] }),
+    ),
     http.get('*/v1/me', () => HttpResponse.json(me)),
     http.get('*/v1/projects/:p/members', () =>
       HttpResponse.json({
@@ -210,7 +221,7 @@ it('routes legacy transcript evidence through the app in the Steps view', async 
   renderDoc();
   expect(await screen.findByRole('link', { name: 'View transcript' })).toHaveAttribute(
     'href',
-    '/runner/agents/prj_1/transcripts/sr_1',
+    `/runner/agents/prj_1/transcripts/sr_1?execution=${EXE}`,
   );
 });
 
@@ -372,6 +383,7 @@ describe('execution document actions', () => {
         if (!section || !step) return;
         section.kind = 'approval';
         step.kind = 'approval';
+        if (reviewing) step.claim = { id: 'clm_1', generation: 3 };
         section.status = reviewing ? 'waiting' : 'succeeded';
         step.status = section.status;
         if (!reviewing) {
@@ -2133,6 +2145,137 @@ describe('run controls, rerun, report and signals on the page (U31)', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('shows a safe continuation preview and submits the reviewed sequence', async () => {
+    const doc = runningDoc((d) => {
+      d.continuation_enabled = true;
+      d.header.status = 'failed';
+      d.header.phase = 'completed';
+    });
+    const submitted: unknown[] = [];
+    server.use(
+      ...baseHandlers(doc),
+      http.get('*/v1/executions/:exe/continuation', () =>
+        HttpResponse.json({
+          continuations: [RERUN],
+          source_sequence: 19,
+          failure: 'repair',
+          copied: ['inspect'],
+          repeat_completed: ['cleanup'],
+          repeat_writes: ['send'],
+          repeat_approvals: ['review'],
+          approval_reason: 'Requires a new vote.',
+        }),
+      ),
+      http.post('*/v1/executions/:exe/continue', async ({ request }) => {
+        submitted.push(await request.json());
+        expect(request.headers.get('idempotency-key')).toBeTruthy();
+        return HttpResponse.json({ ...doc.header, id: RERUN });
+      }),
+    );
+    const { router } = renderDoc();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    const dlg = within(await screen.findByRole('alertdialog'));
+    expect(await dlg.findByText('inspect')).toBeVisible();
+    expect(dlg.getByRole('link', { name: 'Continuation 1' })).toHaveAttribute(
+      'href',
+      '/x/' + RERUN,
+    );
+    for (const text of ['repair', 'cleanup', 'send', 'review', 'Requires a new vote.'])
+      expect(dlg.getByText(text)).toBeVisible();
+    expect(submitted).toHaveLength(0);
+    await user.click(dlg.getByRole('button', { name: 'Start continuation' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/x/' + RERUN));
+    expect(submitted).toEqual([{ source_sequence: 19 }]);
+  });
+  it('links a dependent write refusal to the affected sibling', async () => {
+    const doc = runningDoc((d) => {
+      d.continuation_enabled = true;
+      d.header.status = 'failed';
+      d.header.phase = 'completed';
+    });
+    server.use(
+      ...baseHandlers(doc),
+      http.get('*/v1/executions/:exe/continuation', () =>
+        HttpResponse.json(
+          {
+            code: 'continuation.dependent_write',
+            status: 422,
+            title: 'Refused',
+            recovery_target: {
+              execution_id: doc.header.id,
+              step_run_id: 'sr_sibling',
+              path: 'parallel.notify',
+            },
+          },
+          { status: 422, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    );
+    renderDoc();
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Continue' }));
+    expect(
+      await screen.findByRole('link', { name: 'Review step parallel.notify' }),
+    ).toHaveAttribute('href', '/x/' + doc.header.id + '?view=steps&step=sr_sibling');
+  });
+  it.each([null, 'expression.missing', 'execution.outputs_too_large'])(
+    'explains a failed run with no failed step without raising an alert (%s)',
+    async (reason) => {
+      const doc = runningDoc((d) => {
+        d.header.terminal_reason = reason;
+        d.continuation_enabled = true;
+        d.header.status = 'failed';
+        d.header.phase = 'completed';
+      });
+      server.use(
+        ...baseHandlers(doc),
+        http.get('*/v1/executions/:exe/continuation', () =>
+          HttpResponse.json(
+            { code: 'continuation.no_failed_step', status: 422 },
+            { status: 422, headers: { 'content-type': 'application/problem+json' } },
+          ),
+        ),
+      );
+      renderDoc();
+      const proceed = await screen.findByRole('button', { name: 'Continue' });
+      expect(proceed).toHaveClass('bg-accent');
+      expect(screen.getByRole('button', { name: 'Rerun' })).toHaveClass('bg-surface');
+      await userEvent.setup().click(proceed);
+      const dialog = within(await screen.findByRole('alertdialog'));
+      expect(
+        await dialog.findByText(
+          reason
+            ? /while preparing its outputs/
+            : /The runbook ended this run itself.*Use Rerun to start again/,
+        ),
+      ).toBeVisible();
+      expect(dialog.queryByRole('alert')).toBeNull();
+      expect(dialog.getByRole('button', { name: 'Start continuation' })).toBeDisabled();
+    },
+  );
+
+  it('explains a parallel edit and offers a rerun', async () => {
+    const doc = runningDoc((d) => {
+      d.continuation_enabled = true;
+      d.header.status = 'failed';
+      d.header.phase = 'completed';
+    });
+    server.use(
+      ...baseHandlers(doc),
+      http.get('*/v1/executions/:exe/continuation', () =>
+        HttpResponse.json(
+          { code: 'continuation.parallel_edit', title: 'Refused', status: 422 },
+          { status: 422, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    );
+    renderDoc();
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Continue' }));
+    expect(
+      await screen.findByText(/title, tags or fields changed during parallel work.*rerun/i),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Start continuation' })).toBeDisabled();
+  });
   it('Rerun starts a new run with one key and opens it', async () => {
     const doc = runningDoc((d) => {
       d.header.status = 'failed';
@@ -2157,7 +2300,7 @@ describe('run controls, rerun, report and signals on the page (U31)', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(`/x/${RERUN}`));
     expect(requests).toHaveLength(1);
     expect(requests[0]?.key).toBeTruthy();
-    expect(requests[0]?.body).toEqual({});
+    expect(requests[0]?.body).toEqual({ inputs: {} });
     await router.navigate({ to: '/x/$exe', params: { exe: EXE }, search: { view: 'steps' } });
     await user.click(await screen.findByRole('button', { name: 'Rerun' }));
     await user.click(await screen.findByRole('button', { name: 'Start rerun' }));
@@ -2654,8 +2797,15 @@ it.each([1, null])(
     const keys = new Set();
     let latest = 2;
     server.use(
-      ...baseHandlers(doc),
+      http.get('*/v1/executions/:exe/rerun-form', () =>
+        HttpResponse.json({
+          schema: { properties: { region: { type: 'string' }, password: { type: 'string' } } },
+          inputs: { region: 'eu' },
+          removed: [],
+        }),
+      ),
       http.get('*/v1/runbooks/:rb', () => HttpResponse.json({ latest_version: latest })),
+      ...baseHandlers(doc),
       http.post('*/v1/executions/:exe/rerun', async ({ request }) => {
         requests.push(await request.json());
         keys.add(request.headers.get('idempotency-key'));
@@ -2669,14 +2819,21 @@ it.each([1, null])(
     await user.click(await screen.findByRole('button', { name: 'Rerun' }));
     const dlg = within(await screen.findByRole('alertdialog'));
     expect(await dlg.findByLabelText('Latest (v3)')).toBeChecked();
-    expect(dlg.getByText('region=eu')).toBeVisible();
+    const region = await dlg.findByDisplayValue('eu');
+    await user.clear(region);
+    await user.type(region, 'us');
     expect(document.body).not.toHaveTextContent('hide-this');
     expect(requests).toEqual([]);
     await user.click(dlg.getByText('Start rerun'));
     expect(await dlg.findByRole('alert')).toHaveTextContent(/original inputs/);
     await user.click(dlg.getByLabelText('Same as this run (' + (version ? 'v1' : 'preview') + ')'));
     await user.click(dlg.getByText('Start rerun'));
-    await waitFor(() => expect(requests).toEqual([{ version: 3 }, {}]));
+    await waitFor(() =>
+      expect(requests).toEqual([
+        { version: 3, inputs: { region: 'us' } },
+        { inputs: { region: 'eu' } },
+      ]),
+    );
     expect(keys.size).toBe(2);
   },
 );
@@ -2708,7 +2865,9 @@ it.each(['human', 'agent'] as const)('admin releases a %s claim with a reason', 
   expect(confirm).toBeDisabled();
   await user.type(dlg.getByLabelText(/Reason/), ' Away ');
   await user.click(confirm);
-  await waitFor(() => expect(sent).toEqual({ reason: 'Away' }));
+  await waitFor(() =>
+    expect(sent).toEqual({ reason: 'Away', expected_claim: { id: 'clm_x', generation: 1 } }),
+  );
 });
 
 it('keeps admin release hidden from operators', async () => {
@@ -2764,7 +2923,9 @@ it('scrolls to the requested claim button on a phone without a view parameter', 
   const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
   try {
     tokenStore.set('trb_pat_good');
-    const router = createAppRouter(createMemoryHistory({ initialEntries: [`/x/${EXE}?step=${id}`] }));
+    const router = createAppRouter(
+      createMemoryHistory({ initialEntries: [`/x/${EXE}?step=${id}`] }),
+    );
     render(<App router={router} />);
     const claim = await screen.findByRole('button', { name: 'Claim this step' });
     await waitFor(() => expect(claim).toHaveFocus());
@@ -2773,4 +2934,104 @@ it('scrolls to the requested claim button on a phone without a view parameter', 
     scroll.mockRestore();
     narrow.mockRestore();
   }
+});
+
+it('explains why an archived runbook cannot be rerun', async () => {
+  const doc = runningDoc();
+  Object.assign(doc.header, { status: 'failed', phase: 'completed', runbook_id: 'rb_test' });
+  server.use(
+    ...baseHandlers(doc),
+    http.get('*/v1/runbooks/:rb', () => HttpResponse.json({ archived: true })),
+  );
+  renderDoc();
+  expect(await screen.findByText('This runbook is archived.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Rerun' })).toBeDisabled();
+});
+
+it('records a missing timeout result without changing status', async () => {
+  const doc = runningDoc();
+  Object.assign(doc.sections[0]!, {
+    status: 'timed_out',
+    kind: 'task',
+    outputs: {},
+    summary: null,
+    verdict: null,
+    override_schema: { properties: { region: { type: 'string' } } },
+  });
+  Object.assign(doc.header.steps[0]!, { status: 'timed_out' });
+  let sent: unknown;
+  server.use(
+    ...baseHandlers(doc, { projectRole: 'admin', extraScopes: ['executions:admin'] }),
+    http.post('*/v1/step-runs/:sr/overrides', async ({ request }) => {
+      expect(request.headers.get('idempotency-key')).toBeTruthy();
+      sent = await request.json();
+      return HttpResponse.json({});
+    }),
+  );
+  renderDoc();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Supply result' }));
+  const dialog = within(await screen.findByRole('alertdialog'));
+  await user.type(dialog.getByLabelText(/region/i), 'eu');
+  expect(dialog.getByRole('button', { name: 'Record result' })).toBeDisabled();
+  await user.type(dialog.getByLabelText('Reason'), 'Verified manually');
+  await user.click(dialog.getByRole('button', { name: 'Record result' }));
+  await waitFor(() =>
+    expect(sent).toEqual({
+      reason: 'Verified manually',
+      to: { status: 'timed_out', outputs: { region: 'eu' }, summary: null, verdict: null },
+    }),
+  );
+});
+
+it('shows test expiry, blocked step guidance and Test again instead of exports or reruns', async () => {
+  const doc = runningDoc();
+  Object.assign(doc.header, {
+    test_root_id: EXE,
+    runbook_id: 'rb_1',
+    project_id: 'prj_1',
+    expires_at_ms: 1900000000000,
+    status: 'failed',
+    phase: 'completed',
+  });
+  const reason =
+    'This step needs write access. Choose a read-only connection and test the draft again.';
+  Object.assign(doc.sections[0]!, { status: 'failed', summary: reason });
+  Object.assign(doc.header.steps[0]!, { status: 'failed', summary: reason });
+  server.use(
+    http.get('*/v1/meta', () =>
+      HttpResponse.json({ capabilities: { recovery: true }, limits: {} }),
+    ),
+    http.get('*/v1/executions/:exe/document', () => HttpResponse.json(doc)),
+    http.get('*/v1/runbooks/:rb', () =>
+      HttpResponse.json({ origin: 'ui', archived: false, slug: 'deploy' }),
+    ),
+    ...baseHandlers(doc, { projectRole: 'editor', extraScopes: ['runbooks:write'] }),
+  );
+  renderDoc();
+  expect(await screen.findByText('Test')).toBeVisible();
+  expect(screen.getByText(/^Expires /)).toBeVisible();
+  expect(await screen.findByRole('link', { name: 'Test again' })).toHaveAttribute(
+    'href',
+    '/p/prod/runbooks/rb_1/editor#test-draft',
+  );
+  expect(screen.getAllByText(/Choose a read-only connection/).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('button', { name: /^(Export|Rerun|Continue)$/ })).toBeNull();
+});
+
+it('explains the retention period after test deletion', async () => {
+  server.use(
+    http.get('*/v1/meta', () =>
+      HttpResponse.json({ capabilities: { recovery: true }, limits: {} }),
+    ),
+    http.get('*/v1/executions/:exe/document', () =>
+      HttpResponse.json(
+        { code: 'test.expired', status: 410 },
+        { status: 410, headers: { 'content-type': 'application/problem+json' } },
+      ),
+    ),
+    ...baseHandlers(runningDoc()),
+  );
+  renderDoc();
+  expect(await screen.findByText(/Tests are deleted after 7 days/)).toBeVisible();
 });

@@ -68,6 +68,7 @@ export function createApiServer(
         }
       }
       const result = await handle({ method: req.method, target, claims, body, assertion: { token, rawBody: bytes } });
+      if ('etag' in result && typeof result.etag === 'string') res.setHeader('etag', result.etag);
       send(result.status ?? 200, result.body);
     } catch (error) {
       if (error instanceof HttpError) send(error.status, { error: { code: error.code, message: error.message } });

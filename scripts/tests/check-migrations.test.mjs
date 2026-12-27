@@ -450,3 +450,15 @@ test('check() compares a replace with the definition in an earlier file of the s
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('trigger event names are not destructive statements but arguments remain checked', () => {
+  const run = (event, arg = '') => {
+    const root = fixture({ [`${DIRECTORIES[0]}/9001_a.sql`]:
+      `-- expand-only: append history\nCREATE TRIGGER audit AFTER ${event} ON app.members FOR EACH ROW EXECUTE FUNCTION app.record(${arg});` });
+    try { return check({ root, version: '0.5.2', baseline: {}, releases: [] }); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(run('INSERT OR DELETE'), []);
+  assert.deepEqual(run('TRUNCATE'), []);
+  assert.match(run('DELETE', "'DELETE FROM t'").join(), /expand-only cannot cover/);
+});

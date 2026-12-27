@@ -8,6 +8,7 @@ export interface ChartRow {
   values: number[];
 }
 interface Props {
+  onSelect?: (date: string) => void;
   title: string;
   rows: ChartRow[];
   series: ChartSeries[];
@@ -23,6 +24,7 @@ function axisDate(date: string, monthly: boolean) {
   });
 }
 export function BarChart({
+  onSelect,
   title,
   rows,
   series,
@@ -110,7 +112,10 @@ export function BarChart({
                 onMouseLeave={() => setActive(undefined)}
                 onFocus={() => setActive(index)}
                 onBlur={() => setActive(undefined)}
-                onClick={() => setActive(index)}
+                onClick={() => {
+                  setActive(index);
+                  onSelect?.(date);
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') setActive(undefined);
                   const target =

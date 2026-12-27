@@ -118,12 +118,13 @@ impl PostgresExecutionStore {
 }
 
 impl StartStore for PostgresExecutionStore {
-    async fn commit_start(&self, commit: StartCommit) -> Result<StartOutcome, StoreError> {
+    async fn commit_start(&self, mut commit: StartCommit) -> Result<StartOutcome, StoreError> {
         let mut conn = self.pool.get().await.map_err(connection)?;
         conn.begin(READ_COMMITTED).await.map_err(db)?;
         let result = async {
             let c = conn.client();
-            let id = &commit.projection.execution_id;
+            let execution_id = commit.projection.execution_id.clone();
+            let id = &execution_id;
             if let Some(replay) = &commit.replay {
                 // Serialize same-key starts so a racing retry reads the
                 // saved outcome instead of starting twice.
@@ -151,6 +152,32 @@ impl StartStore for PostgresExecutionStore {
                     return Ok(saved.outcome);
                 }
             }
+            // SHARE conflicts with archive/restore, while unrelated starts can proceed.
+            // Take it after replay and before trigger, quota or admission writes.
+            let rb = commit.record.runbook_id.as_str();
+            let lifecycle = c.query_opt(
+                "SELECT archived, restored_at_ms FROM runbook.runbook
+                 WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 FOR SHARE",
+                &[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(), &rb],
+            ).await.map_err(db)?.ok_or(StoreError::NotFound)?;
+            if lifecycle.get::<_, bool>(0) {
+                return Err(StoreError::InvalidBatch("runbook.archived"));
+            }
+            match (&commit.record.continuation, &commit.recovery) {
+                (Some(plan), Some(fence)) if fence.revisions.get(&plan.source) == Some(&plan.sequence) => {
+                    self.check_recovery(c, fence).await?;
+                }
+                (None, None) => {}
+                _ => return Err(StoreError::InvalidBatch("continuation.source_changed")),
+            }
+            if let Some(tick) = self.schedule_tick_ms {
+                let state: runbook_core::triggers::PauseState = crate::notify::lock_trigger_state(
+                    c, &self.scope, rb, &commit.record.context.created_by,
+                ).await?;
+                if !state.after_restore(lifecycle.get(1)).allows(tick) {
+                    return Err(StoreError::InvalidBatch("schedule.paused"));
+                }
+            }
             if tombstoned(c, id).await? {
                 return Err(StoreError::NotFound);
             }
@@ -173,26 +200,23 @@ impl StartStore for PostgresExecutionStore {
             if !insert_head(c, &commit.projection).await? {
                 return Err(StoreError::InvalidBatch("store.execution_exists"));
             }
+            let now = clock_ms(c).await?;
+            self.seal(c, &mut commit, now).await?;
             c.execute(
-                "INSERT INTO runbook.execution_start (execution_id, org_id, project_id, body) \
-                 VALUES ($1, $2, $3, $4)",
+                "INSERT INTO runbook.execution_start (execution_id, org_id, project_id, body, webhook_sponsor) \
+                 VALUES ($1, $2, $3, $4,$5)",
                 &[
                     &id.as_str(),
                     &self.scope.org_id.as_str(),
                     &self.scope.project_id.as_str(),
-                    &encode(&commit.record)?,
+                    &encode(&commit.record)?,&self.webhook_sponsor.as_ref().map(|id|id.as_str()),
                 ],
             )
             .await
             .map_err(db)?;
-            let now: i64 = c
-                .query_one(
-                    "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
-                    &[],
-                )
-                .await
-                .map_err(db)?
-                .get(0);
+            if let Some(fence) = &commit.recovery {
+                crate::uploads::copy_evidence(c, &self.scope, id, &fence.evidence, &fence.quota).await?;
+            }
             let admission = match &commit.admission {
                 Some(request) => {
                     let first = self.resolve_conflict(c, &commit, request).await?;
@@ -204,7 +228,7 @@ impl StartStore for PostgresExecutionStore {
                 None => None,
             };
             // C1: a queued start's `execution.queued` intent commits with it.
-            if let Some(intent) = runbook_core::start::queued_outbox(
+            if commit.record.draft_test.is_none() && let Some(intent) = runbook_core::start::queued_outbox(
                 id,
                 &commit.record,
                 admission.as_ref(),
@@ -414,5 +438,98 @@ impl runbook_core::quotas::QuotaStore for PostgresExecutionStore {
             running: u64::try_from(row.get::<_, i64>(1)).unwrap_or(0),
             limits: self.quota,
         })
+    }
+}
+
+async fn recovery_receipts(
+    c: &tokio_postgres::Client,
+    scope: &runbook_core::catalog::TenantScope,
+    ids: &[String],
+    steps: &[String],
+) -> Result<Vec<runbook_core::operation_receipts::OperationReceipt>, StoreError> {
+    c.query(
+        "SELECT body FROM runbook.operation_receipt
+         WHERE org_id=$1 AND project_id=$2
+           AND coalesce(body::jsonb->'owner'->>'step_run_id',body::jsonb->'last_owner'->>'step_run_id')=ANY($4::text[])
+           AND coalesce(body::jsonb->'owner'->>'execution_id',body::jsonb->'last_owner'->>'execution_id')=ANY($3::text[])
+         ORDER BY runbook_id,node_id,key_hmac",
+        &[&scope.org_id.as_str(), &scope.project_id.as_str(), &ids, &steps],
+    )
+    .await
+    .map_err(db)?
+    .iter()
+    .map(|row| decode(row.get(0)))
+    .collect()
+}
+
+impl PostgresExecutionStore {
+    async fn check_recovery(
+        &self,
+        c: &tokio_postgres::Client,
+        fence: &runbook_core::start::RecoveryFence,
+    ) -> Result<(), StoreError> {
+        let changed = || StoreError::InvalidBatch("continuation.source_changed");
+        // Same order as receipt resolution. The replay lock stays first.
+        crate::operation_receipts::lock(c, &self.scope).await?;
+        for (source, revision) in &fence.revisions {
+            let head = self.lock_head(c, source).await?.ok_or_else(changed)?;
+            if head.revision != *revision || tombstoned(c, source).await? {
+                return Err(changed());
+            }
+        }
+        let ids = fence
+            .revisions
+            .keys()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        if recovery_receipts(c, &self.scope, &ids, &fence.step_ids).await? != fence.receipts {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    pub async fn continuation_receipts(
+        &self,
+        ids: &[String],
+        steps: &[String],
+    ) -> Result<Vec<runbook_core::operation_receipts::OperationReceipt>, StoreError> {
+        self.transaction(READ_COMMITTED, async |c| {
+            recovery_receipts(c, &self.scope, ids, steps).await
+        })
+        .await
+    }
+}
+impl PostgresExecutionStore {
+    pub async fn webhook_sponsor(
+        &self,
+        id: &ExecutionId,
+    ) -> Result<Option<runbook_model::UserId>, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        let row=conn.client().query_opt("SELECT webhook_sponsor FROM runbook.execution_start WHERE org_id=$1 AND project_id=$2 AND execution_id=$3",&[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&id.as_str()]).await.map_err(db)?;
+        row.as_ref()
+            .and_then(|r| r.get::<_, Option<&str>>(0))
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| StoreError::Backend("trigger.invalid_sponsor"))
+            })
+            .transpose()
+    }
+}
+
+impl PostgresExecutionStore {
+    pub async fn continuations_of(
+        &self,
+        source: &ExecutionId,
+    ) -> Result<Vec<ExecutionId>, StoreError> {
+        self.transaction(READ_COMMITTED, async |c| {
+            c.query("SELECT s.execution_id FROM runbook.execution_start s
+                WHERE s.org_id=$1 AND s.project_id=$2 AND s.body LIKE '%\"continuation\":{%'
+                AND (CASE WHEN s.body LIKE '%\"continuation\":{%'
+                    THEN replace(s.body, '\\u0000', '\\ufffd')::jsonb #>> '{continuation,source}' END)=$3
+                AND NOT EXISTS (SELECT 1 FROM runbook.tombstone t WHERE t.execution_id=s.execution_id)
+                ORDER BY s.execution_id DESC",
+                &[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(), &source.as_str()])
+                .await.map_err(db)?.iter().map(|r| r.get::<_,&str>(0).parse().map_err(|_| StoreError::Backend("postgres.invalid_id"))).collect()
+        }).await
     }
 }

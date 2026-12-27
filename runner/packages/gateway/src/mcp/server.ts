@@ -12,7 +12,7 @@ import type { Label } from '@runbook/runner-shared/contracts/core';
 import type { Config } from '@runbook/runner-shared/config';
 import { CAPABILITY_HEADER, type ToolCallRecord, type McpDiscoveryRequest } from '@runbook/runner-shared/contracts/internal';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
-import { redactValue, type Redaction } from '@runbook/runner-shared/redact';
+import { RELEASED_MARKER, redactValue, type Redaction } from '@runbook/runner-shared/redact';
 import type { CapabilityVerifier } from '../capability.ts';
 import { materialValues, type MaterialStore } from '../material.ts';
 import { StepTools, upstreamHeaders, type PinnedTool } from './snapshot.ts';
@@ -55,14 +55,14 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
       const server = new Server({ name: 'runbook-gateway', version: '1' }, { capabilities: { tools: {} } });
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       let record: ToolCallRecord | undefined;
-      async function snapshot(): Promise<StepSnapshot> {
+      async function snapshot(requested?:string): Promise<StepSnapshot> {
         const response = await fetchWithTrace(`${config.urls.api}/internal/mcp/snapshot`, {
           method: 'POST',
           headers: {
             authorization: `Bearer ${config.outboundTokens.api}`,
             'content-type': 'application/json',
           },
-          body: JSON.stringify({ capability }),
+          body: JSON.stringify({ capability, requested }),
           signal: AbortSignal.timeout(10_000),
           redirect: 'error',
         });
@@ -161,7 +161,8 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
       server.setRequestHandler(CallToolRequestSchema, ({ params: call }) => inSpan('mcp.tool.call', async (span) => {
         const started = Date.now();
         try {
-          const pinned = await snapshot();
+          const name = redaction.redact(call.name, store.redactionValues(claims));
+          const pinned = await snapshot(name === call.name ? name : '');
           const matches = pinned.servers.flatMap((entry) => entry.tools
             .filter(({ tool }) => `${entry.id}__${tool.name}` === call.name)
             .map(({ tool, label }) => ({ entry, name: tool.name, label })));
@@ -200,7 +201,19 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
             } : undefined;
             const raw = await tools.call(match.name, args, context.keyed ? undefined : idempotency, beforeSend);
             // Redact decoded values before serialization so JSON escaping cannot hide secrets.
-            const safe = redactValue(raw, (value) => redaction.redact(value, secrets)) as CallToolResult;
+            let matched = false;
+            const safe = redactValue(raw, (value) => {
+              const masked = redaction.redact(value, secrets);
+              matched ||= masked !== value && masked.includes(RELEASED_MARKER);
+              return masked;
+            }) as CallToolResult;
+            if (matched) {
+              void fetchWithTrace(`${config.urls.api}/internal/egress/audit`, {
+                method:'POST', redirect:'error',signal:AbortSignal.timeout(10_000),
+                headers:{ authorization:`Bearer ${config.outboundTokens.api}`, 'content-type':'application/json' },
+                body:JSON.stringify({capability, action:'runner.secret_in_response', credential_id:match.entry.credential_id ?? match.entry.id, detail:{} }),
+              }).catch(() => undefined);
+            }
             // An upstream server cannot manufacture the gateway's exchange header.
             if (safe._meta) delete safe._meta['runbook/exchange-id'];
             if (exchange && exchanges) {

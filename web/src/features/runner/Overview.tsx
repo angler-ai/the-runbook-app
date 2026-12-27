@@ -181,6 +181,8 @@ function SetupList({
 }
 
 interface SetupProgress {
+  missing_cost_limit?: boolean;
+  agent_name?: string;
   project_id: string;
   group_id: string;
   agent_id: string;
@@ -364,6 +366,48 @@ export function Overview({
           )
         : undefined,
   });
+  const findings = [
+    ...agents
+      .filter((agent) => agent.missing_cost_limit)
+      .map((agent) => (
+        <span key={agent.agent_id}>
+          Set a maximum step cost for{' '}
+          <a
+            className="text-accent underline"
+            href={href(
+              `/runner/agents/${byProject.get(agent.project_id)!.slug}/${agent.agent_id}?tab=configuration`,
+            )}
+          >
+            {agent.agent_name || 'this Anthropic agent'}
+          </a>
+          .
+        </span>
+      )),
+    ...(!runners.length ? ['Join a runner and start its processes.'] : []),
+    ...runners.flatMap((runner) => [
+      ...(!['ready', 'online', 'busy'].includes(runner.status) || !runner.last_heartbeat_at
+        ? [`${runner.name || 'A runner'} has no healthy heartbeat. Check the runner process.`]
+        : []),
+      ...(status.version && runner.version !== status.version
+        ? [
+            `${runner.name || runner.id} differs from the installation version. Deploy the same release to every process.`,
+          ]
+        : []),
+      ...(['native', 'anthropic'].includes(runner.kind) && runner.decision_contract !== 1
+        ? [
+            `${runner.name || runner.id} has no supported decision contract. Check its gateway and vault.`,
+          ]
+        : []),
+    ]),
+    ...(profiles.isError || providers.isError
+      ? ['Check runner API connectivity and catalog permissions.']
+      : []),
+    ...(providers.data && !providers.data.items.length ? ['Add a model provider.'] : []),
+    ...(profiles.data && !profiles.data.items.length
+      ? ['Add a model profile and share it with the project.']
+      : []),
+    ...(open?.length ? [`Review ${open.length} pending proposals.`] : []),
+  ];
   const loadingSetup =
     projectsLoading || [profiles, progress].some((query) => query.isEnabled && query.isPending);
   const finished = !setupQuery.size && setup.every((item) => item.done);
@@ -567,6 +611,16 @@ export function Overview({
         onToggle={(event) => setDiagnostics(event.currentTarget.open)}
       >
         <summary className="cursor-pointer font-semibold">Runner diagnostics</summary>
+        <h3 className="mt-3 font-medium">Doctor findings</h3>
+        {findings.length ? (
+          <ul className="list-disc pl-5">
+            {findings.map((finding, index) => (
+              <li key={index}>{finding}</li>
+            ))}
+          </ul>
+        ) : (
+          <p>{loadingSetup ? 'Checking runner…' : 'No issues found.'}</p>
+        )}
         {status.last_heartbeat_at && (
           <p className="mt-2 text-sm text-fg-muted">
             Last heartbeat {new Date(status.last_heartbeat_at).toLocaleString()}

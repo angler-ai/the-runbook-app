@@ -168,6 +168,7 @@ fn search_query(r: &Request) -> Result<(MemoryQuery, Option<String>, usize), Err
     let (mut cursor, mut limit) = (None, 50);
     for (key, value) in &r.query {
         match key.as_str() {
+            "scope" if r.path.starts_with("/v1/projects/") => {}
             "q" => query.text = Some(value.clone()),
             "tags" => {
                 query.tags = value
@@ -428,6 +429,26 @@ async fn principal<B: Backends>(
         // A runbook's memory is its own entries plus the project's.
         if route == RUNBOOK {
             query.within = vec![memory_scope, MemoryScope::Project];
+        } else if let Some(filter) = r.query.get("scope") {
+            match filter.as_str() {
+                "all" => {}
+                "project" => query.within = vec![MemoryScope::Project],
+                id => {
+                    let runbook_id = id
+                        .parse()
+                        .map_err(|_| Error::new(400, "request.invalid_query"))?;
+                    if backends
+                        .runbook_project(&tenant.org_id, &runbook_id)
+                        .await
+                        .map_err(storage)?
+                        .as_ref()
+                        != Some(&tenant.project_id)
+                    {
+                        return Err(not_found());
+                    }
+                    query.within = vec![MemoryScope::Runbook { runbook_id }];
+                }
+            }
         }
         return page(
             memory::search(&store, &tenant, &query, cursor, limit)
@@ -721,6 +742,9 @@ async fn execution<B: Backends>(
             return Err(forbidden());
         }
         query.status = Some(MemoryStatus::Active);
+        if r.query.contains_key("scope") {
+            return Err(Error::new(400, "request.invalid_query"));
+        }
         query.within = readable.to_vec();
         return page(
             memory::search(&store, &tenant, &query, cursor, limit)

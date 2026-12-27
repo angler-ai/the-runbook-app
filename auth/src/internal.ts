@@ -111,6 +111,16 @@ export function mountInternal(
     }
   });
 
+  app.post('/internal/oauth/runner-submitter', async (c) => {
+    const { grant_id } = (await body(c)) ?? {};
+    if (!oauth || typeof grant_id !== 'string' || !grant_id || grant_id.length > 256)
+      return unauthorized('auth.no_session', 'No active runner grant.');
+    try {
+      const found = await oauth.api.runbookPublishSubmitter({ body: { grant_id, runner: true } });
+      return found ? c.json(found) : unauthorized('auth.no_session', 'No active runner grant.');
+    } catch { return unavailable(); }
+  });
+
   app.post('/internal/oauth/publish-submitter', async (c) => {
     const { grant_id, proof } = (await body(c)) ?? {};
     if (!oauth || typeof grant_id !== 'string' || grant_id.length === 0 || grant_id.length > 256) {
@@ -132,6 +142,12 @@ export function mountInternal(
   //   POST /internal/oauth/grants          {"auth_user_ids": [...]}  -> {grants: [...]}
   //   POST /internal/oauth/grants/revoke   {"auth_user_ids": [...], "client_id"} -> {revoked}
   // Re-check 1: a person's connected apps, for Rust's /v1/me/apps.
+  app.post('/internal/audit', async (c) => {
+    const {after}=(await body(c))??{};
+    if (!auth) return unavailable();
+    if (typeof after !== 'string' || after.length>128) return c.json({code:'auth.invalid_request'},400);
+    try { return c.json(await deps.store.auditPage(after)); } catch { return unavailable(); }
+  });
   app.post('/internal/mfa/enrollment', async (c) => {
     const { auth_user_ids } = (await body(c)) ?? {};
     if (!auth) return unavailable();

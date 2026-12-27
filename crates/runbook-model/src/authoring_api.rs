@@ -11,6 +11,10 @@ pub struct RunbookCatalogView {
     pub slug: String,
     pub origin: String,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at_ms: Option<i64>,
     /// Draft metadata title (slug when the draft does not parse).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -247,7 +251,20 @@ pub struct DetachView {
 /// The most files one sync takes.
 pub const SYNC_MAX_FILES: usize = 500;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunbookArchiveState {
+    pub archived: bool,
+}
+
 pub const AUTHORING_ROUTES: &[PublicRoute] = &[
+    PublicRoute {
+        method: "PATCH",
+        path: "/v1/runbooks/{rb}",
+        request: Some("RunbookArchiveState"),
+        response: Some("RunbookArchiveState"),
+        status: 200,
+    },
     // Git sync: a Git-managed runbook editable in the app again (runbooks:publish).
     PublicRoute {
         method: "POST",
@@ -421,6 +438,13 @@ pub const FUNCTION_ROUTES: &[PublicRoute] = &[
     },
     PublicRoute {
         method: "GET",
+        path: "/v1/me/publication-reviews",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
         path: "/v1/projects/{p}/publish-proposals",
         request: None,
         response: None,
@@ -586,6 +610,13 @@ pub const FUNCTION_ROUTES: &[PublicRoute] = &[
         request: None,
         response: None,
         status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/runbooks/{rb}/test-runs",
+        request: None,
+        response: None,
+        status: 201,
     },
     PublicRoute {
         method: "POST",

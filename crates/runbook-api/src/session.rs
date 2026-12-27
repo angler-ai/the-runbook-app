@@ -186,6 +186,7 @@ pub fn parse_session(v: &Value) -> Option<ResolvedSession> {
             .filter(|n| !n.is_empty()),
         picture_url: text("image").filter(|url| url.starts_with("https://")),
         session_id: text("session_id")?,
+        issued_at_ms: v.get("issued_at").and_then(Value::as_i64),
         publication_session_id: text("publication_session_id"),
         expires_at_ms,
         mfa_verified_at,
@@ -332,6 +333,8 @@ pub async fn link<B: Backends>(
         .snapshot(&link.org_id)
         .await
         .map_err(directory_failure)?;
+    // Preserve the inactive membership response. After reactivation the
+    // grant itself is stale, even when the provider still vouches for it.
     let mut principal = session_credential(
         &snapshot,
         &link.user_id,
@@ -339,6 +342,14 @@ pub async fn link<B: Backends>(
         session.expires_at_ms,
     )
     .ok_or((403, "auth.forbidden"))?;
+    if directory
+        .session_cutoff(&link.org_id, &link.user_id)
+        .await
+        .map_err(directory_failure)?
+        .is_some_and(|cutoff| session.issued_at_ms.is_none_or(|issued| issued <= cutoff))
+    {
+        return Err((401, "auth.invalid_credential"));
+    }
     // MCP2: an OAuth access token authorizes as an agent of its user, with
     // the granted scopes narrowed to the user's own (never wider than the
     // role).

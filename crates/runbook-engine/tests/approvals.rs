@@ -663,6 +663,7 @@ spec:
         "approval.review_missing_report"
     );
     let step = trace.step("each[west].work");
+    assert!(runbook_engine::can_supply_timeout(&trace.state, step));
     let id = step.id.clone().unwrap();
     let amendment = validate_override(
         &trace.state,

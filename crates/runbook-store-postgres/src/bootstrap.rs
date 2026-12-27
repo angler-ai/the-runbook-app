@@ -93,7 +93,15 @@ impl PostgresStore {
         fail: Option<BootstrapFault>,
         enrollment: Option<BootstrapEnrollment>,
     ) -> Result<(), Error> {
-        self.client().batch_execute("BEGIN").await?;
+        for attempt in 0.. {
+            self.client().batch_execute("BEGIN").await?;
+            if let Err(error) = migrate::apply(self.client(), false).await {
+                self.client().batch_execute("ROLLBACK").await?;
+                migrate::retry(attempt, error).await?;
+            } else {
+                break;
+            }
+        }
         let result = self.bootstrap_inner(seed, fail, enrollment).await;
         match result {
             Ok(()) => {
@@ -114,7 +122,7 @@ impl PostgresStore {
     ) -> Result<(), Error> {
         let c = self.client();
         // A fresh instance only: never on a newer release's schema.
-        migrate::apply(c, false).await?;
+
         // Migration advisory lock serializes concurrent bootstrap attempts.
         let occupied: bool = c.query_one("SELECT EXISTS (SELECT 1 FROM runbook.organization) OR EXISTS (SELECT 1 FROM runbook.instance_bootstrap)", &[]).await?.get(0);
         if occupied {

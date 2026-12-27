@@ -1,6 +1,12 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "metricsSelector": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "matchLabels": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}}
+      }
+    },
     "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$"},
     "secretKeyRef": {
       "type": "object",
@@ -161,6 +167,16 @@
       "type": "object",
       "properties": {
         "enabled": {"type": "boolean"},
+        "metrics": {
+          "type": "object", "additionalProperties": false,
+          "required": ["enabled", "port", "namespaceSelector", "podSelector"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535, "not": {"enum": [8080, 8081]}},
+            "namespaceSelector": {"$ref": "#/definitions/metricsSelector"},
+            "podSelector": {"$ref": "#/definitions/metricsSelector"}
+          }
+        },
         "developmentHTTP": {"type": "boolean"},
         "origin": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},
         "userContentOrigin": {"type": "string", "pattern": "^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"},

@@ -17,6 +17,9 @@ export interface VersionListProps {
   versions: VersionView[];
   selectedVersionId?: string;
   onSelectVersion?: (version: VersionView) => void;
+  onRestore?: (number: number) => void;
+  /** Turns a recorded `published_by` principal into a name. */
+  authorOf?: (principal: string) => string;
   onCompare?: (v1: VersionView, v2: VersionView) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
@@ -29,6 +32,8 @@ export function VersionList({
   versions,
   selectedVersionId,
   onSelectVersion,
+  onRestore,
+  authorOf = (principal) => principal,
   onCompare,
   onLoadMore,
   hasMore = false,
@@ -156,25 +161,47 @@ export function VersionList({
 
                   {/* Created relative time */}
                   <td role="cell" data-label="Created" className="py-3 px-4 text-fg-muted">
-                    {version.created_at_ms ? formatRelativeTime(version.created_at_ms) : '—'}
+                    {version.published_at_ms != null
+                      ? new Date(version.published_at_ms).toLocaleString()
+                      : version.created_at_ms
+                        ? formatRelativeTime(version.created_at_ms)
+                        : '—'}
+                    {version.published_by && (
+                      <div className="text-xs wrap-anywhere">{authorOf(version.published_by)}</div>
+                    )}
                   </td>
 
                   {/* Actions (e.g. Compare with previous) */}
                   <td role="cell" data-label="Actions" className="py-3 px-4 text-right">
-                    {onCompare && nextVersion && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCompare(version, nextVersion);
-                        }}
-                        className="h-7 px-2 text-2xs gap-1 text-fg-muted hover:text-fg"
-                      >
-                        <ArrowLeftRight className="size-3" aria-hidden="true" />
-                        Compare
-                      </Button>
-                    )}
+                    <div className="inline-grid grid-cols-[8.5rem_6.5rem] items-center justify-items-end gap-2">
+                      {onRestore && version.runbook_version != null && !isLatest && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="col-start-1 row-start-1"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRestore(version.runbook_version!);
+                          }}
+                        >
+                          Restore as draft
+                        </Button>
+                      )}
+                      {onCompare && nextVersion && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCompare(version, nextVersion);
+                          }}
+                          className="col-start-2 row-start-1"
+                        >
+                          <ArrowLeftRight className="size-3" aria-hidden="true" />
+                          Compare
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );

@@ -29,6 +29,7 @@ use std::{
 #[derive(Clone, Default)]
 struct Database {
     runs: BTreeMap<ExecutionId, StoredExecution>,
+    discussions: BTreeMap<ExecutionId, crate::comments::Discussion>,
     actor_replays: BTreeMap<(ExecutionId, String, i64), IdempotencyRecord>,
     tombstones: BTreeMap<ExecutionId, crate::retention::Tombstone>,
     owners: BTreeMap<ExecutionId, TenantScope>,
@@ -750,6 +751,14 @@ impl crate::start::StartStore for MemoryExecutionStore {
                     return Ok(saved.outcome.clone());
                 }
             }
+            if db
+                .catalog
+                .read_runbook(&self.scope, &commit.record.runbook_id)
+                .ok_or(StoreError::NotFound)?
+                .archived
+            {
+                return Err(StoreError::InvalidBatch("runbook.archived"));
+            }
             let id = &commit.projection.execution_id;
             if db.tombstones.contains_key(id) {
                 return Err(StoreError::NotFound);
@@ -1244,6 +1253,8 @@ mod memory_git {
                     return Err(StoreError::InvalidBatch("function.review_stale"));
                 }
                 let Some((id, url)) = proposal else {
+                    let mut prepared = prepared;
+                    prepared.publication = Some((intent.publisher(), now));
                     let version = publish_review_version(db, scope, now, &intent, *prepared)?;
                     supersede(git, &intent.runbook_id, now);
                     return Ok(response(201, version, None));
@@ -1391,6 +1402,9 @@ mod memory_git {
                         if row.intent.publish_policy_revision == git.publish_policy.revision
                             && row.intent.snapshot_digest == prepared.snapshot_digest =>
                     {
+                        let mut prepared = prepared;
+                        prepared.publication =
+                            row.approver.as_ref().map(|u| (format!("human:{u}"), now));
                         match publish_review_version(db, scope, now, &row.intent, *prepared) {
                             Ok(version) => {
                                 row.status = ProposalStatus::Approved;
@@ -1481,6 +1495,24 @@ mod memory_git {
                 .collect())
         }
 
+        async fn archive_stamp(&self, id: &RunbookId) -> Result<Option<(String, i64)>, StoreError> {
+            let s = &self.store;
+            Ok(s.database
+                .borrow()
+                .git
+                .audit
+                .iter()
+                .rev()
+                .find(|(org, project, _, a)| {
+                    org == &s.scope.org_id
+                        && project.as_ref() == Some(&s.scope.project_id)
+                        && a.runbook_id.as_ref() == Some(id)
+                        && a.details
+                            .as_ref()
+                            .is_some_and(|d| d["event"] == "runbook.archived")
+                })
+                .map(|(_, _, ctx, _)| (format!("{}:{}", ctx.actor.kind, ctx.actor.id), ctx.now_ms)))
+        }
         async fn version_data(
             &self,
             id: &RunbookId,
@@ -1589,6 +1621,21 @@ mod memory_git {
                     AuthoringCommand::PublishReview(command) => {
                         publish_review(db, scope, &mut git, now, *command)?
                     }
+                    AuthoringCommand::Archive { actor,
+                        runbook_id,
+                        archived,
+                    } => {
+                        if db.catalog.set_archived(scope, &runbook_id, archived)? {
+                            let (kind,id)=actor.split_once(':').unwrap_or(("principal",&actor));
+                            let event=if archived {"runbook.archived"}else{"runbook.restored"};
+                            db.git.audit.push((scope.org_id.clone(),Some(scope.project_id.clone()),GitMutationContext{directory_revision:revision, actor:GitActor{kind:kind.into(),id:id.into()},now_ms:now},Audit{details:Some(serde_json::json!({"event":event,"actor":{"kind":kind,"id":id},"runbook_id":runbook_id,"old":{"archived":!archived},"new":{"archived":archived}})),runbook_id:Some(runbook_id),..Audit::new("policy_changed")}));
+                        }
+                        StoredResponse {
+                            status: 200,
+                            body: serde_json::json!({"archived":archived}),
+                            etag: None,
+                        }
+                    }
                     AuthoringCommand::Create {
                         record,
                         source,
@@ -1623,7 +1670,7 @@ mod memory_git {
                         revision,
                         prepared,
                     } => {
-                        let fresh = prepared.version_id.clone();
+                        let mut prepared=prepared;prepared.publication=replay.as_ref().map(|r|(r.principal.clone(),now));let fresh = prepared.version_id.clone();
                         let view =
                             db.catalog
                                 .publish_revision(scope, &runbook_id, revision, *prepared)?;
@@ -1682,10 +1729,10 @@ mod memory_git {
                                     op.prepared.source.clone(),
                                 )?;
                             }
-                            let view = db.catalog.publish_git(
+                            let mut prepared=(*op.prepared).clone();prepared.publication=replay.as_ref().map(|r|(r.principal.clone(),now));let view = db.catalog.publish_git(
                                 scope,
                                 &op.runbook_id,
-                                (*op.prepared).clone(),
+                                prepared,
                                 branch.clone(),
                                 commit_sha.clone(),
                             )?;
@@ -1884,8 +1931,9 @@ mod memory_git {
             db: &mut Database,
             scope: &TenantScope,
             batch: &Batch,
-            now: i64,
+            context: &GitMutationContext,
         ) -> Result<(), StoreError> {
+            let now = context.now_ms;
             let candidates = self.dependencies.get(&batch.batch_id);
             if let Some(candidates) = candidates {
                 if Self::dependency_heads_changed(db, scope, candidates) {
@@ -1941,6 +1989,7 @@ mod memory_git {
                 {
                     return Err(StoreError::Backend("git_sync.invalid_snapshot"));
                 }
+                p.publication = Some((format!("{}:{}", context.actor.kind, context.actor.id), now));
                 p.snapshot = bytes.clone();
                 p.function_policy_revision = candidates.and_then(|c| c.function_policy_revision);
                 if item.action == GitSyncAction::Create {
@@ -2299,10 +2348,10 @@ mod memory_git {
                             }
                             git.items.insert(batch.batch_id.clone(), items);
                             if batch.state != GitSyncState::Pending {
-                                git.promote(db, scope, &batch, context.now_ms)?;
+                                git.promote(db, scope, &batch, &context)?;
                             }
                         }
-                        Effect::Promote(batch) => git.promote(db, scope, &batch, context.now_ms)?,
+                        Effect::Promote(batch) => git.promote(db, scope, &batch, &context)?,
                         Effect::Detach(id) => {
                             db.catalog.detach_git(scope, &id)?;
                             git.detached.insert(id);

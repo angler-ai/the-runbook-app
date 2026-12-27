@@ -1,0 +1,2 @@
+-- Preserve manual trigger pauses independently of the runbook lifecycle.
+-- Column additions deferred to 0085, after indexes on existing tables.

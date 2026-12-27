@@ -19,15 +19,18 @@ pub mod me_tasks;
 pub mod memory;
 pub mod mfa;
 pub mod oauth;
+mod org_audit;
 pub mod pictures;
 pub mod problem;
 pub mod router;
 pub mod routes;
 pub mod runner_access;
 mod runner_context;
+mod runner_notice;
 mod runner_oauth;
 pub mod runner_proxy;
 pub mod runners;
+pub mod schedules;
 pub mod session;
 pub mod slack;
 pub mod slack_app;
@@ -105,6 +108,8 @@ pub struct ResolvedSession {
     /// they upload one.
     pub picture_url: Option<String>,
     pub session_id: String,
+    /// Browser sign-in or OAuth consent time. Older auth services omit it.
+    pub issued_at_ms: Option<i64>,
     /// Publication identity: browser session family or OAuth consent ID.
     pub publication_session_id: Option<String>,
     pub expires_at_ms: i64,

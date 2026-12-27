@@ -67,6 +67,7 @@ pub const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/step-runs/{sr}/checklist", "checklist"),
     ("POST", "/v1/step-runs/{sr}/release", "release"),
     ("POST", "/v1/step-runs/{sr}/decisions", "decision"),
+    ("POST", "/v1/step-runs/{sr}/reassign", "reassign"),
     ("POST", "/v1/step-runs/{sr}/overrides", "override"),
     ("PATCH", "/v1/executions/{exe}", "patch"),
     ("POST", "/v1/executions/{exe}/signals/{name}", "signal"),
@@ -178,6 +179,12 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
                 ),
                 _ => err(401, "auth.invalid_credential"),
             })?;
+        if op == "reassign"
+            && (!matches!(principal, Principal::Human { .. })
+                || !record.scopes.contains(&Scope::ExecutionsRead))
+        {
+            return Err(err(403, "auth.forbidden"));
+        }
         let admin_release = op == "release" && r.body.get("claim").is_none();
         // Admin-only operations recheck the human project-admin role here,
         // before any replay lookup (D20: authorization precedes replay).
@@ -230,6 +237,15 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
         let request = if admin_release {
             ActorRequest::AdminRelease {
                 reason: admin_release_reason(&r.body)?.to_owned(),
+                expected_claim: r
+                    .body
+                    .get("expected_claim")
+                    .map(|v| {
+                        serde_json::from_value(v.clone()).map_err(|_| {
+                            crate::executions::ExecutionApiError::new(422, "request.invalid")
+                        })
+                    })
+                    .transpose()?,
             }
         } else {
             decode(

@@ -1,3 +1,4 @@
+import { UsedBy } from './UsedBy';
 import { RunnerSlot, RunnerDetailHeader } from './RunnerHeader';
 import { DataTable } from '../../ui/lists/DataTable';
 import { useState } from 'react';
@@ -1068,6 +1069,7 @@ function ConnectionDetail({
               title="Remove connection"
               description="Projects and agents will lose access to this connection’s tools."
             >
+              {deleting && <UsedBy status={status} path={path} />}
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant={deleting ? 'destructive' : 'secondary'}

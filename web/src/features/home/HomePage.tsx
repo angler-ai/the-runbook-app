@@ -1,3 +1,4 @@
+import { WaitingReviews } from '../functions/WaitingReviews';
 import { WeeklyFigures } from './WeeklyFigures';
 import { RunProgress } from './RunProgress';
 import { Link } from '@tanstack/react-router';
@@ -106,6 +107,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
         onStart={() => setStartOpen(true)}
         onCreate={() => setCreateOpen(true)}
       />
+      <WaitingReviews project={project.id} />{' '}
       {empty ? (
         <GettingStarted
           projectRef={project.slug}

@@ -1,26 +1,16 @@
+import { ResolveReceipt } from './ResolveReceipt';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { nativeSelectClasses } from '../../ui/primitives/input';
 import { useNavigate, useParams, useSearch, Link } from '@tanstack/react-router';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
-import { ApiError } from '../../api/client';
+import { useState } from 'react';
 import { useMeta } from '../../api/hooks';
 import { ErrorState, PageHeader } from '../../ui/layout';
-import { Button, Input, Textarea } from '../../ui/primitives';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '../../ui/primitives/dialog';
+import { Button } from '../../ui/primitives';
 import { useOrgContext } from '../context/OrgContext';
 import { Rows } from '../runner/presentation';
 import { textLink } from '../runner/runnerForms';
 import {
   functionsUnavailableMessage,
-  functionApi,
   functionError,
   receiptLabel,
   useFunctionAccess,
@@ -187,128 +177,5 @@ export function ReceiptsPage() {
         </>
       )}
     </>
-  );
-}
-
-function ResolveReceipt({
-  project,
-  receipt,
-  onClose,
-}: {
-  project: string;
-  receipt: Receipt;
-  onClose: () => void;
-}) {
-  const referenceField = useId();
-  const reasonField = useId();
-  const [action, setAction] = useState<'applied' | 'no_effect_verified'>('applied');
-  const [current, setCurrent] = useState(receipt);
-  const [reason, setReason] = useState('');
-  const [reference, setReference] = useState('');
-  const client = useQueryClient();
-  const resolve = useMutation({
-    mutationFn: () =>
-      functionApi.resolve(project, current, {
-        action,
-        reason: reason.trim(),
-        ...(action === 'applied' && { provider_ref: reference.trim() }),
-      }),
-    onError: async (error) => {
-      if (error instanceof ApiError && error.code === 'receipt.revision_changed') {
-        const latest = error.body.current as Receipt | undefined;
-        if (latest?.id === receipt.id && typeof latest.etag === 'string') setCurrent(latest);
-        await client.invalidateQueries({ queryKey: ['operation-receipts', project] });
-      }
-    },
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ['operation-receipts', project] });
-      onClose();
-    },
-  });
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !resolve.isPending) onClose();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Resolve receipt</DialogTitle>
-          <DialogDescription>Record what you verified for {receipt.node_id}.</DialogDescription>
-        </DialogHeader>
-        <form
-          className="grid gap-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            resolve.mutate();
-          }}
-        >
-          <label className="grid gap-1 text-sm">
-            Verified outcome
-            <select
-              className={nativeSelectClasses}
-              value={action}
-              onChange={(event) =>
-                setAction(event.target.value === 'applied' ? 'applied' : 'no_effect_verified')
-              }
-            >
-              <option value="applied">Operation applied</option>
-              <option value="no_effect_verified">No effect verified</option>
-            </select>
-          </label>
-          {action === 'applied' && (
-            <label htmlFor={referenceField} className="grid gap-1 text-sm">
-              Provider reference{' '}
-              <Input
-                id={referenceField}
-                required
-                maxLength={512}
-                value={reference}
-                onChange={(event) => setReference(event.target.value)}
-              />
-            </label>
-          )}
-          <label htmlFor={reasonField} className="grid gap-1 text-sm">
-            Reason{' '}
-            <Textarea
-              id={reasonField}
-              required
-              maxLength={2048}
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </label>
-          {resolve.isError && (
-            <p role="alert">
-              {current.etag !== receipt.etag
-                ? `Current status: ${receiptLabel(current.state)}. Review before submitting again.`
-                : functionError(resolve.error)}
-            </p>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={resolve.isPending}
-              onClick={onClose}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={
-                current.state !== 'outcome_unknown' ||
-                !reason.trim() ||
-                (action === 'applied' && !reference.trim()) ||
-                resolve.isPending
-              }
-            >
-              Record resolution
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }

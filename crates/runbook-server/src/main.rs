@@ -22,7 +22,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .skip(1)
         .map(|arg| {
             arg.into_string().map_err(|_| {
-                Error("usage: runbook-server <bootstrap|signin-link|doctor|migrate|copy-blobs|serve|admin|assign-owner|export|import|--version>")
+                Error("usage: runbook-server <bootstrap|signin-link|doctor|migrate|function-limit|copy-blobs|serve|admin|assign-owner|export|import|--version>")
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -36,6 +36,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     if command == Command::Version {
         println!("{}", runbook_server::version_line());
+        return Ok(());
+    }
+    if let Command::FunctionLimit(change) = command {
+        let database =
+            runbook_store_postgres::DatabaseConfig::from_env().map_err(|error| Error(error.0))?;
+        let value = runbook_store_postgres::function_capacity::limit(&database, None, change)
+            .await
+            .map_err(|_| Error("Could not read or change the installation function limit."))?;
+        println!(
+            "Installation function limit: {}",
+            value.map_or_else(|| "unlimited".to_owned(), |n| n.to_string())
+        );
         return Ok(());
     }
     if command == Command::Migrate {
@@ -95,7 +107,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // (`runbook_server::lifecycle`).
         Command::Serve => Ok(runbook_server::lifecycle::run(config).await?),
         // Answered above, before serving configuration is read.
-        Command::Migrate => Ok(()),
+        Command::Migrate | Command::FunctionLimit(_) => Ok(()),
         Command::CopyBlobs => {
             let storage = config
                 .blob_store

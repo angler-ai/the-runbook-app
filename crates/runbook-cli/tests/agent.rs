@@ -707,7 +707,15 @@ fn decide_and_release_send_their_bodies() {
     let o = cli(
         &host,
         home.path(),
-        &["step", "release", SR, "--reason", "stuck agent"],
+        &[
+            "step",
+            "release",
+            SR,
+            "--reason",
+            "stuck agent",
+            "--expected-claim",
+            &format!("{CLAIM}:4"),
+        ],
         &token,
         None,
     );
@@ -722,7 +730,10 @@ fn decide_and_release_send_their_bodies() {
         body_of(&seen[1]),
         json!({"claim":{"id":CLAIM,"generation":4}})
     );
-    assert_eq!(body_of(&seen[2]), json!({"reason":"stuck agent"}));
+    assert_eq!(
+        body_of(&seen[2]),
+        json!({"reason":"stuck agent","expected_claim":{"id":CLAIM,"generation":4}})
+    );
     for request in &seen {
         assert!(header(request, "idempotency-key").is_some_and(|k| !k.is_empty()));
     }

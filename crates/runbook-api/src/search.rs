@@ -34,6 +34,9 @@ pub fn parse_query(query: &BTreeMap<String, String>) -> Result<SearchQuery, Erro
                 parsed.filters.tags_all.dedup();
             }
             "runbook" => parsed.runbook = Some(value.clone()),
+            "trigger" if runbook_model::analytics_api::START_KINDS.contains(&value.as_str()) => {
+                parsed.filters.trigger = Some(value.clone())
+            }
             "actor" => parsed.filters.actor = Some(value.clone()),
             "text" => parsed.filters.text = Some(value.clone()),
             "from" => parsed.filters.created_from_ms = Some(value.parse().map_err(|_| bad())?),

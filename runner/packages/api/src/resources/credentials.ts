@@ -65,6 +65,11 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       redirect: 'error', signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok) {
+      if(path.startsWith('/internal/config-review/')){
+        const failure=await response.json().catch(()=>null) as {error?:{code?:string;message?:string}}|null;
+        if(failure?.error?.code && response.status<500)throw new HttpError(response.status,failure.error.code,failure.error.message??'Reload the credential.');
+        throw new HttpError(503,'credential.vault_unavailable','Upgrade the vault before reviewing credential changes.');
+      }
       if (path.startsWith('/internal/oauth/')) {
         const failure = await response.json().catch(() => null) as { error?: { code?: string } } | null;
         const messages: Record<string, string> = {
@@ -216,7 +221,7 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         throw new HttpError(403, 'auth.denied', 'runner resource unavailable');
       }
       const { unrestricted_ack: _ack, ...diff } = change;
-      if (diff.label !== undefined) throw new HttpError(403, 'auth.denied', 'credential labels must be set directly by an administrator');
+      if (diff.label !== undefined && project) throw new HttpError(403,'auth.browser_session_required','Ask a credential administrator to set the label.');
       return { status: 202, body: await createProposal(pool, claims, {
         kind: 'credential.change', targetType: 'credential', targetId: identifier ?? null, projectId: project, diff,
       }) };
@@ -272,7 +277,7 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       if (proposeOnly || projectPropose) {
         // Active Runbook-managed OAuth revocation requires a human OAuth disconnect.
         if (credential.type === 'mcp-oauth' && credential.storage !== 'anthropic_vault' && credential.status !== 'revoked') {
-          throw new HttpError(403, 'auth.denied', 'OAuth operation refused');
+          throw new HttpError(403, 'auth.browser_session_required', 'Disconnect this OAuth credential in the browser first.');
         }
         const proposalProject = credential.project_id ?? unrestrictedProject;
         return { status: 202, body: await createProposal(pool, claims, {
@@ -360,6 +365,10 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
       // A disconnected vault-stored connection is archived there: its key leaves the directory.
       if (operation === 'disconnect' && body.anthropic_archived !== undefined) await sync();
       return { status: operation === 'disconnect' && body.pending_purge ? 202 : 200, body };
+    },
+    async review(request:PublicRequest){
+      if(!request.assertion)throw new HttpError(401,'assertion.invalid','Missing assertion.');
+      return vault<{body?:unknown;status:number;etag?:string}>(request.target.replace('/runner/v1/','/internal/'),undefined,request.assertion);
     },
     async applyRevocation(request: PublicRequest, id: string) {
       if (!request.assertion) throw new HttpError(401, 'assertion.invalid', 'invalid runner assertion');

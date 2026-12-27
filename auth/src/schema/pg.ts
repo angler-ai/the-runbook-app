@@ -291,4 +291,4 @@ export const mfaAudit = authSchema.table('mfa_audit', {
   notification: text('notification'),
   notifyAttemptedAt: at('notify_attempted_at'),
   notifiedAt: at('notified_at'),
-}, (table) => [index('auth_mfa_audit_user_idx').on(table.userId, table.occurredAt)]);
+}, (table) => [index('auth_audit_cursor_idx').on(table.occurredAt,table.id), index('auth_mfa_audit_user_idx').on(table.userId, table.occurredAt)]);

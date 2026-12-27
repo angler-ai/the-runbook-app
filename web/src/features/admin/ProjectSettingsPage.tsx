@@ -1,6 +1,9 @@
+import { ProjectVariables } from './ProjectVariables';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { PublishPolicySettings } from '../functions/PublishPolicySettings';
+import { FunctionLimit } from '../functions/FunctionLimit';
+import { sessionStore } from '../../api/token-store';
 import { FunctionPolicy } from '../functions/FunctionPolicy';
 import { GitStatusSection } from '../git/GitStatusSection';
 import { useMemo, useState } from 'react';
@@ -114,7 +117,14 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
           description={`Manage project membership and access controls for ${currentProject.title} (${currentProject.slug}).`}
         />
         {me.data.credential.scopes?.includes('runbooks:read') ? (
-          <GitStatusSection key={currentProject.id} project={currentProject.id} />
+          <>
+            <ProjectVariables
+              key={'variables-' + currentProject.id}
+              project={currentProject.id}
+              admin={false}
+            />
+            <GitStatusSection key={'git-' + currentProject.id} project={currentProject.id} />
+          </>
         ) : null}
         <div
           role="status"
@@ -149,12 +159,29 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
             canEdit={canManage && hasProjectAdminScope}
           />
         </FramedCard>
-        <GitStatusSection key={currentProject.id} project={currentProject.id} />
+        <GitStatusSection key={'git-' + currentProject.id} project={currentProject.id} />
         <FunctionPolicy
-          key={currentProject.id}
+          key={'functions-' + currentProject.id}
           project={currentProject.id}
           canManage={canManage && hasProjectAdminScope}
         />
+        {isOrgAdmin &&
+          hasProjectAdminScope &&
+          me.data?.user &&
+          sessionStore.getKind() === 'cookie' && (
+            <FunctionLimit
+              key={'limit-' + currentProject.id}
+              project={currentProject.id}
+              org={me.data.org.id}
+            />
+          )}
+        {me.data?.credential.scopes.includes('runbooks:read') && (
+          <ProjectVariables
+            key={'variables-' + currentProject.id}
+            project={currentProject.id}
+            admin={canManage && hasProjectAdminScope}
+          />
+        )}
         <PublishPolicySettings
           project={currentProject.id}
           canManage={canManage && hasProjectAdminScope}

@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 
 pub const SLACK_ROUTES: &[PublicRoute] = &[
     PublicRoute {
+        method: "POST",
+        path: "/v1/projects/{p}/slack/test",
+        request: None,
+        response: Some("ProjectSlackView"),
+        status: 200,
+    },
+    PublicRoute {
         method: "GET",
         path: "/v1/projects/{p}/slack",
         request: None,
@@ -38,6 +45,8 @@ pub const SLACK_ROUTES: &[PublicRoute] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectSlackView {
+    #[serde(default)]
+    pub muted_events: Vec<String>,
     pub configured: bool,
     /// Post to the configured Slack destination when a run starts.
     #[serde(default)]
@@ -59,6 +68,8 @@ pub struct ProjectSlackView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSlackRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_events: Option<Vec<String>>,
     /// Change the run-start setting. Omit to retain the previous value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_run_started: Option<bool>,
@@ -80,3 +91,45 @@ pub struct SlackInteractionEnvelope {
     pub signature: Option<String>,
 }
 pub const SLACK_INTERACTIONS: &str = "/v1/slack/interactions";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+pub struct TriggerAttempt {
+    #[serde(default)]
+    pub tick_ms: Option<i64>,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default)]
+    pub explanation: Option<String>,
+    pub at_ms: i64,
+    pub code: Option<String>,
+    pub execution_id: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TriggerStatus {
+    pub runbook_title: String,
+    /// Current state of the most recently started run, if retained and the latest attempt started one.
+    pub last_run_status: Option<crate::ExecutionStatus>,
+    pub runbook_id: String,
+    pub slug: String,
+    pub trigger_id: String,
+    pub schedule: bool,
+    pub cron: Option<String>,
+    pub timezone: Option<String>,
+    pub next_at_ms: Option<i64>,
+    pub paused: bool,
+    pub changed_by: Option<String>,
+    pub changed_at_ms: Option<i64>,
+    pub history: Vec<TriggerAttempt>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TriggerStatusList {
+    pub items: Vec<TriggerStatus>,
+    pub can_edit: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleChange {
+    pub runbook_id: String,
+    pub trigger_id: String,
+    pub paused: bool,
+}

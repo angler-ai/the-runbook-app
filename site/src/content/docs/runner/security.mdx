@@ -129,3 +129,32 @@ already dispatched to an upstream may still finish. Rotate the value at the
 provider if it may have been exposed. The core records releases and
 revocations, and flags a claim that received a release but ended without
 reporting.
+
+## Investigate a runner event
+
+Organization owners and admins can open **Runner → Audit**. Filter by actor
+ID, resource ID or type, and local time. The start is inclusive and the end
+is exclusive. Open **Details** for the writer and recorded fields. **Next
+page** continues below the last sequence you saw, even if more events arrive.
+**First page** returns to recent entries.
+
+Choose **Verify chain** to check the entries that existed when you started.
+Leave the page open while the browser checks up to 1,000 entries per request.
+A failed check identifies the first broken link. Compare with your independent
+checkpoint if you suspect that someone removed the end of the log.
+
+Subscribe in the affected project to `runner.release_denied`,
+`runner.binding_mismatch` or `runner.secret_in_response`. Each kind sends
+at most one event per agent and connection every 15 minutes. The next event's
+`suppressed` field counts attempts held back since the last delivery window.
+The event omits matched text and provider diagnostics.
+
+An agent's **Activity** shows recent blocked destinations. Attempts by the
+same agent in one step run against the same destination and policy layer
+share a 15-minute window. The next audit entry's `suppressed` count shows
+how many repeats occurred in the previous window. An unlisted name
+is withheld because the request itself can contain a secret. Organization
+admins can follow the policy link to investigate. Before deleting a provider,
+profile, environment, connection or credential, check **Used by**. A count
+represents resources you cannot read. Revocation remains available during
+an incident even when agents depend on the credential.

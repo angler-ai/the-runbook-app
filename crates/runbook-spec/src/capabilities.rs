@@ -273,7 +273,7 @@ impl Context {
             }
             (Approval, "options") => Options,
             (Options, _) if index => Option,
-            (Option, "id" | "title" | "auto") => Atom("A6/A16"),
+            (Option, "id" | "title" | "auto" | "primary") => Atom("A6/A16"),
             (Approval, "approvers") => Approvers,
             (Approvers, "users" | "teams") => Data("A6/A16"),
             (Approval, "on_timeout") => TimeoutPolicy,
@@ -460,6 +460,23 @@ pub fn validate_capabilities(spec: &crate::Spec) -> Vec<crate::Diagnostic> {
     let mut diagnostics = Vec::new();
     visit(spec, "", spec.source_json(), &mut diagnostics);
     diagnostics
+}
+
+/// Match only option keys, including explicit false, before normalization.
+pub fn uses_primary(spec: &crate::Spec) -> bool {
+    fn visit(c: Context, v: &Value) -> bool {
+        match v {
+            Value::Object(m) => m.iter().any(|(key, v)| {
+                matches!(c, Context::Option) && key == "primary"
+                    || c.child(key).is_some_and(|next| visit(next, v))
+            }),
+            Value::Array(a) => c
+                .child("0")
+                .is_some_and(|next| a.iter().any(|v| visit(next, v))),
+            _ => false,
+        }
+    }
+    visit(Context::Root, spec.source_json())
 }
 
 /// Discover the PostgreSQL-only authoring shape before normalization.

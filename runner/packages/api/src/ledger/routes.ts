@@ -37,6 +37,8 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
         const request = body as ReserveRequest | undefined;
         if (!request || typeof request.capability !== 'string' || typeof request.amount_usd !== 'number' ||
             (request.kind !== 'model' && request.kind !== 'compute') ||
+            (request.concurrent_upper_usd !== undefined && (request.kind !== 'model' ||
+              !Number.isFinite(request.concurrent_upper_usd) || request.concurrent_upper_usd < request.amount_usd)) ||
             (request.minimum_usd !== undefined && (request.kind !== 'model' ||
               !Number.isFinite(request.minimum_usd) || request.minimum_usd < 0 || request.minimum_usd > request.amount_usd)) ||
             (request.headroom_usd !== undefined && (request.minimum_usd === undefined ||
@@ -137,7 +139,7 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
             };
             const reservation = await inSpan('ledger.reserve', async () => {
               setLabels({ org: orgId, project: claims.project_id, run: context.execution_id, step_run: claims.sub });
-              return tryReserve(client, budgetContext!, request.amount_usd, request.kind, new Date(), request.minimum_usd, request.headroom_usd);
+              return tryReserve(client, budgetContext!, request.amount_usd, request.kind, new Date(), request.minimum_usd, request.headroom_usd, request.concurrent_upper_usd);
             });
             if (reservation instanceof CapExceeded) return reservation;
             await client.query(`UPDATE ledger_reservations SET capability_hash = $2, decision_lease_id = $3, slot_id = $4,

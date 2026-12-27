@@ -185,6 +185,150 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         }
     }
 
+    pub(super) async fn waiting_reviews<B: Backends>(
+        &self,
+        backends: &B,
+        r: &Request,
+    ) -> Result<StoredResponse, Error> {
+        let (record, directory, now) = self.authenticate(r).await?;
+        if !r.is_browser_session() {
+            return Err(error(r, 403, "auth.forbidden"));
+        }
+        let owner = credential(r, &record)?.key();
+        let bad = || error(r, 400, "request.invalid_query");
+        let own = match r.query.get("view").map(String::as_str) {
+            None | Some("review") => false,
+            Some("mine") => true,
+            _ => return Err(bad()),
+        };
+        let limit = r
+            .query
+            .get("limit")
+            .map_or(Ok(25), |v| v.parse::<usize>())
+            .map_err(|_| bad())?;
+        if !(1..=100).contains(&limit) {
+            return Err(bad());
+        }
+        let selected = r.query.get("project");
+        let binding = runbook_core::git_sync::git_digest(
+            json!([directory.org_id, owner, own, selected])
+                .to_string()
+                .as_bytes(),
+        );
+        let mut after = r
+            .query
+            .get("cursor")
+            .map(|cursor| cursor.strip_prefix(&format!("{binding}:")).ok_or_else(bad))
+            .transpose()?;
+        let mut items = vec![];
+        let mut last = None;
+        for project in directory.projects.keys() {
+            if directory.archived_projects.contains(project)
+                || selected.is_some_and(|p| p != project.as_str())
+            {
+                continue;
+            }
+            let Ok(principal) =
+                authorize_scope(r, &record, &directory, now, project, Scope::RunbooksPublish)
+            else {
+                continue;
+            };
+            if authorize_scope(r, &record, &directory, now, project, Scope::RunbooksRead).is_err() {
+                continue;
+            }
+            let reviewer = admin(&principal, &directory, project);
+            if !own && reviewer.is_none() {
+                continue;
+            }
+            let store = self.factory.scoped(TenantScope {
+                org_id: directory.org_id.clone(),
+                project_id: project.clone(),
+            });
+            if own {
+                let policy = store
+                    .functions()
+                    .ok_or_else(|| error(r, 503, "function.storage_unavailable"))?
+                    .function_policy()
+                    .await
+                    .map_err(|e| function_error(r, e))?;
+                if !publish_role(&record, &directory, project, &policy) {
+                    continue;
+                }
+            }
+            let policy = store
+                .publish_policy()
+                .await
+                .map_err(|e| store_error(r, e))?;
+            let mut before = None;
+            loop {
+                let rows = store
+                    .publish_proposals(ProposalQuery {
+                        id: None,
+                        owner: own.then(|| owner.clone()),
+                        status: Some(ProposalStatus::Open),
+                        limit: 100,
+                        before,
+                    })
+                    .await
+                    .map_err(|e| store_error(r, e))?;
+                let more = rows.len() == 100;
+                before = rows.last().map(|v| (v.created_at, v.proposal_id.clone()));
+                for row in rows {
+                    if row.status != ProposalStatus::Open || row.expires_at <= now {
+                        continue;
+                    }
+                    let Some(book) = store
+                        .catalog()
+                        .read_runbook(&row.intent.runbook_id)
+                        .await
+                        .map_err(|e| store_error(r, e))?
+                    else {
+                        continue;
+                    };
+                    if !own {
+                        if book.archived {
+                            continue;
+                        }
+                        let token = match &row.intent.credential {
+                            SubmitterCredential::Token { id } if policy.independent_review => Some(
+                                backends
+                                    .token_metadata(&directory.org_id, id)
+                                    .await
+                                    .map_err(|_| error(r, 503, "storage.unavailable"))?,
+                            ),
+                            _ => None,
+                        };
+                        if policy.refuses_reviewer(
+                            &row.intent,
+                            reviewer.as_ref().expect("checked above"),
+                            token.as_ref(),
+                        ) {
+                            continue;
+                        }
+                    }
+                    let position = format!("{project}:{}", row.proposal_id);
+                    if let Some(cursor) = after {
+                        if cursor == position {
+                            after = None;
+                        }
+                        continue;
+                    }
+                    if items.len() == limit {
+                        return Ok(response(200, json!({"items":items,"next_cursor":last})));
+                    }
+                    last = Some(format!("{binding}:{position}"));
+                    items.push(json!({"project_id":project,"runbook_id":book.runbook_id,"slug":book.slug,"proposal_id":row.proposal_id,"expires_at":row.expires_at,"action":if own{"withdraw"}else{"review"}}));
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+        if after.is_some() {
+            return Err(error(r, 400, "request.invalid_cursor"));
+        }
+        Ok(response(200, json!({"items":items,"next_cursor":null})))
+    }
     pub(super) async fn publication_routes<B: Backends>(
         &self,
         backends: &B,
@@ -541,6 +685,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             intent.credential.clone(),
             now,
             Some(intent.draft_revision),
+            Some(intent.snapshot_digest),
         ))
         .await;
         match reviewed {

@@ -136,11 +136,13 @@ impl Runtime {
         };
         let next = apply(&self.state, &envelope)?;
         let before = std::mem::replace(&mut self.state, next);
-        self.intents.extend(runbook_engine::notifications_for(
-            &envelope,
-            &before,
-            &self.state,
-        ));
+        if self.state.draft_test.is_none() {
+            self.intents.extend(runbook_engine::notifications_for(
+                &envelope,
+                &before,
+                &self.state,
+            ));
+        }
         self.pending.push(envelope);
         Ok(())
     }
@@ -362,6 +364,32 @@ impl Runtime {
                 step_run_id,
                 target,
             },
+            Command::CopyStepResult {
+                step_id,
+                index,
+                reads,
+            } => E::StepResultCopied {
+                step_id,
+                index,
+                reads,
+                step_run_id: self
+                    .state
+                    .continuation
+                    .as_ref()
+                    .and_then(|p| p.destination(index))
+                    .cloned()
+                    .unwrap_or_else(|| self.run_id()),
+            },
+            Command::MakeStepReady { step_id, reads }
+                if self.state.test_refusal(&step_id).is_some() =>
+            {
+                E::TestStepBlocked {
+                    code: self.state.test_refusal(&step_id).unwrap().into(),
+                    step_id,
+                    step_run_id: self.run_id(),
+                    reads,
+                }
+            }
             Command::MakeStepReady { step_id, reads } => E::StepReady {
                 step_id,
                 step_run_id: self.run_id(),
@@ -634,6 +662,7 @@ pub fn assignments(
             continue;
         };
         let base = |kind, recipients: Vec<RecipientRef>| Assignment {
+            routing_revision: runbook_engine::can_route(state, step).then_some(step.revision),
             execution_id: state.id.clone(),
             step_run_id: step_run_id.clone(),
             sequence,
@@ -670,6 +699,7 @@ pub fn assignments(
                     recipients.push(recipient.clone());
                 }
             }
+            step.route_recipients(&mut recipients);
             let mut voted_by: Vec<runbook_model::UserId> = Vec::new();
             for record in &approval.votes {
                 if let runbook_model::ActorRef::Human { user_id } = &record.vote.actor
@@ -686,6 +716,7 @@ pub fn assignments(
         // Unresolved (waiting) or resolved and ready for a person.
         if (step.status == StepStatus::Waiting
             || (step.status == StepStatus::Ready && step.human_continuation))
+            && step.routing().is_none()
             && let Some(handoff) = &step.handoff
         {
             push(
@@ -727,6 +758,9 @@ pub fn assignments(
             Some(resolved) => resolved.eligible_recipients.clone(),
             None => crate::execution_document::assignees_of(state, task),
         };
+        if let Some(change) = step.routing() {
+            recipients = vec![change.to.clone()];
+        }
         // LANG9: an escalated task also routes to its escalation.
         for recipient in step.followup_escalation.iter().flat_map(|e| &e.recipients) {
             if !recipients.contains(recipient) {

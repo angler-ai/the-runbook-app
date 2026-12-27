@@ -1,3 +1,4 @@
+import {reviewDigest} from '@runbook/runner-shared/config-review';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
@@ -22,7 +23,7 @@ function invalid(): never {
 export function credentialInput(body: unknown): Record<string, unknown> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) invalid();
   const input = body as Record<string, unknown>;
-  if (Object.keys(input).some((key) => !['name', 'type', 'config', 'groups', 'sharing', 'label', 'unrestricted_ack', ...ANTHROPIC_FIELDS].includes(key)) ||
+  if (('request_policy' in input && ('config' in input || !input.request_policy)) || Object.keys(input).some((key) => !['name', 'type', 'config', 'request_policy', 'groups', 'sharing', 'label', 'unrestricted_ack', ...ANTHROPIC_FIELDS].includes(key)) ||
       findSecretShapedValues(input).some((finding) =>
         !(finding.path === 'config.client_id' && finding.reason === 'high-entropy'))) invalid();
   return input;
@@ -236,7 +237,7 @@ export async function writeCredentialMetadata(pool: pg.Pool, claims: UserAsserti
   return withTransaction(pool, (client) => writeMetadata(client, claims, body, id, oauth));
 }
 
-async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims, body: unknown, id?: string, oauth?: OAuthAccessService, proposalProject?: string) {
+export async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims, body: unknown, id?: string, oauth?: OAuthAccessService, proposalProject?: string, reviewedLocal=false) {
   const change = credentialInput(body);
   try {
     if (!id) {
@@ -251,6 +252,11 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
     if (id && !current) throw new HttpError(404, 'credential.not_found', 'credential unavailable');
     if (current?.status === 'revoked') throw new HttpError(409, 'credential.revoked', 'credential is revoked');
 
+    if('request_policy' in change){
+      if(!id||!current)invalid();
+      change.config={...record(current.config),request_policy:change.request_policy};
+      delete change.request_policy;
+    }
     const name = change.name ?? (id ? current?.name : undefined);
     const type = change.type ?? (id ? current?.type : undefined);
     if (typeof name !== 'string' || !name || name.length > 128 || typeof type !== 'string' ||
@@ -289,7 +295,9 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
             'The Anthropic provider must be shared with the vault’s project.');
         }
       }
-    } else if (!credentialAdmin(claims) &&
+    } else if (!(reviewedLocal && id && current?.storage==='runbook' && storage.storage==='runbook' &&
+        type!=='google-identity' && type!=='mcp-oauth' && claims.principal==='agent' && claims.config_review &&
+        claims.scopes.includes('runner:admin') && ['owner','admin'].includes(claims.org_role)) && !credentialAdmin(claims) &&
         !(canAdministerGoogle(claims, type, sharing) && (!current || soleProject(current.sharing) === project))) {
       throw new HttpError(403, 'auth.denied', 'credential operation refused');
     }
@@ -385,7 +393,7 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
       if (change.label !== undefined && (current.label !== label || !current.label_initialized)) {
         await client.query('UPDATE credentials SET label = $2, label_initialized = true WHERE id = $1', [credential, label]);
         await audit(client, {
-          actor: { kind: 'user', id: claims.user_id }, action: 'credential.label_changed',
+          actor: { kind: claims.principal==='agent'?'agent':'user', id: claims.user_id }, action: 'credential.label_changed',
           resource_type: 'credential', resource_id: credential, group_id: null, runner_id: null, detail: { label },
         });
       }
@@ -410,7 +418,7 @@ async function writeMetadata(client: pg.PoolClient, claims: UserAssertionClaims,
     }>(`SELECT ${exposedCredential} FROM credentials WHERE id = $1`, [credential]);
     if (!unchanged || (!current?.label_initialized && change.label !== undefined)) {
       await audit(client, {
-        actor: { kind: 'user', id: claims.user_id }, action: current ? 'credential.updated' : 'credential.created',
+        actor: { kind: claims.principal==='agent'?'agent':'user', id: claims.user_id }, action: current ? 'credential.updated' : 'credential.created',
         resource_type: 'credential', resource_id: credential, group_id: null, runner_id: null, detail: { status: saved?.status },
       });
     }
@@ -438,8 +446,11 @@ export async function approveCredentialProposal(pool: pg.Pool, claims: UserAsser
       await client.query("UPDATE proposals SET status = 'expired' WHERE id = $1", [id]);
       return 410;
     }
+    const expected=(body as {review_digest?:string}|undefined)?.review_digest;
     const change = credentialInput(proposal.diff);
-    if (change.label !== undefined) throw new HttpError(403, 'auth.denied', 'credential labels must be set directly by an administrator');
+    if((expected!==undefined||change.label!==undefined)&&expected!==reviewDigest({id,kind:'credential.change',...proposal}))
+      throw new HttpError(409,'runner.proposal_stale','Review the latest credential proposal.');
+    if (change.label !== undefined && (!claims.session_hash || !credentialAdmin(claims))) throw new HttpError(403, 'auth.denied', 'An administrator must review the label in the browser.');
     // The reviewed request supplies acknowledgment. A proposer's diff cannot supply it.
     await writeMetadata(client, claims, { ...change, unrestricted_ack: (body as { unrestricted_ack?: unknown } | undefined)?.unrestricted_ack },
       proposal.target_id ?? undefined, oauth, proposal.project_id ?? undefined);

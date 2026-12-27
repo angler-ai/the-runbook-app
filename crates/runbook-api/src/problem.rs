@@ -6,6 +6,7 @@ pub struct Response {
     pub body: Value,
     pub request_id: String,
     pub problem: bool,
+    pub binding_comparison: bool,
     pub etag: Option<String>,
     /// A `text/markdown` body instead of JSON (the document export, D34).
     /// Boxed: rare, and `Response` is an error type.
@@ -57,6 +58,7 @@ impl Response {
             attachment: None,
             retry_after: None,
             navigation: None,
+            binding_comparison: false,
             proxied: None,
         }
     }
@@ -87,7 +89,13 @@ impl Response {
             type_uri: format!("urn:runbook:problem:{code}"),
             title: code.into(),
             status,
-            detail: code.into(),
+            detail: match code {
+                "execution.invalid_title" => "Run titles cannot contain a null character.",
+                "execution.invalid_tag" => "Run tags cannot contain a null character.",
+                "tokens.invalid_name" => "Token names cannot contain a null character.",
+                _ => code,
+            }
+            .into(),
             instance: format!("urn:request:{id}"),
             code: code.into(),
             errors: vec![],
@@ -103,6 +111,7 @@ impl Response {
             attachment: None,
             retry_after: None,
             navigation: None,
+            binding_comparison: false,
             proxied: None,
         }
     }

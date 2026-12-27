@@ -16,6 +16,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { parse } from 'yaml';
 import { api, ApiError } from '../../api/client';
 import { runbooksQueryOptions, useMe, useRunbooks } from '../../api/hooks';
+import { authorLabel, useDirectoryNames } from '../context/names';
 import { useOrgContext } from '../context/OrgContext';
 import { useMyProjectRole } from '../execution/hooks';
 import { useCompiler, type CompilerBackend } from '../compile/useCompiler';
@@ -36,6 +37,7 @@ import { Button } from '../../ui/primitives/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/primitives/tabs';
 import { overviewTab, type OverviewSearch, type OverviewTab } from './tabs';
 import { triggersOf } from './triggers';
+import { LifecycleActions } from './LifecycleActions';
 import { TriggersPanel } from './TriggersPanel';
 
 const RunbookGraph = lazy(() =>
@@ -185,7 +187,7 @@ function Overview({
 }) {
   const navigate = useNavigate();
   const me = useMe();
-  const { canWrite } = editorPermissions(me.data?.credential.scopes);
+  const { canWrite, canPublish } = editorPermissions(me.data?.credential.scopes);
   // Trigger signing secrets and the URL token policy are managed like
   // outgoing webhooks: project admin (or org owner/admin) with webhooks:manage.
   const webhooksScope = Boolean(me.data?.credential.scopes?.includes('webhooks:manage'));
@@ -262,18 +264,23 @@ function Overview({
         row={row}
         source={source}
         projectRef={projectRef}
+        projectId={projectId}
+        canPublish={canPublish}
         canWrite={canWrite}
         onStart={() => setStartOpen(true)}
       />
-      <TriggersPanel
-        triggers={triggersOf(source)}
-        projectRef={projectRef}
-        runbookSlug={row.slug}
-        publishedVersion={row.latest_version ?? null}
-        manage={
-          canManageTriggers && projectId ? { projectId, runbookId: row.runbook_id } : undefined
-        }
-      />
+      {!row.archived && (
+        <TriggersPanel
+          showActivity
+          triggers={triggersOf(source)}
+          projectRef={projectRef}
+          runbookSlug={row.slug}
+          publishedVersion={row.latest_version ?? null}
+          manage={
+            canManageTriggers && projectId ? { projectId, runbookId: row.runbook_id } : undefined
+          }
+        />
+      )}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList aria-label="Runbook views">
           {(Object.keys(TAB_LABELS) as OverviewTab[]).map((value) => (
@@ -365,15 +372,20 @@ function OverviewHeader({
   row,
   source,
   projectRef,
+  projectId,
+  canPublish,
   canWrite,
   onStart,
 }: {
   row: RunbookView;
   source: string | undefined;
   projectRef: string;
+  projectId?: string;
+  canPublish: boolean;
   canWrite: boolean;
   onStart(): void;
 }) {
+  const names = useDirectoryNames();
   const owners = useMemo(() => ownersOf(source), [source]);
   const title = row.title || row.slug;
   return (
@@ -389,6 +401,17 @@ function OverviewHeader({
           ) : null}
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
             <span className="font-mono">{row.slug}</span>
+            {row.archived && (
+              <strong>
+                Archived
+                {row.archived_by && row.archived_at_ms != null
+                  ? ' by ' +
+                    authorLabel(row.archived_by, names.nameOf) +
+                    ' · ' +
+                    new Date(row.archived_at_ms).toLocaleString()
+                  : ''}
+              </strong>
+            )}
             {row.latest_version != null ? (
               <span className="rounded border border-border px-1.5 font-mono text-2xs leading-5 text-fg">
                 v{row.latest_version}
@@ -431,23 +454,41 @@ function OverviewHeader({
       }
       actions={
         <>
-          <Button
-            onClick={onStart}
-            disabled={row.latest_version == null}
-            title={row.latest_version == null ? 'Publish a version first' : undefined}
-          >
-            <Play aria-hidden="true" />
-            Start run
-          </Button>
+          {!row.archived && (
+            <Button
+              onClick={onStart}
+              disabled={row.archived || row.latest_version == null}
+              title={
+                row.archived
+                  ? 'This runbook is archived'
+                  : row.latest_version == null
+                    ? 'Publish a version first'
+                    : undefined
+              }
+            >
+              <Play aria-hidden="true" />
+              Start run
+            </Button>
+          )}
           <Button variant="secondary" asChild>
             <Link
               to="/p/$project/runbooks/$rb/editor"
               params={{ project: projectRef, rb: row.runbook_id }}
             >
               <Pencil aria-hidden="true" />
-              {canWrite ? 'Edit' : 'Open editor'}
+              {canWrite && !row.archived ? 'Edit' : 'Open editor'}
             </Link>
           </Button>
+          {projectId && (
+            <LifecycleActions
+              canWrite={canWrite}
+              canPublish={canPublish}
+              row={row}
+              projectId={projectId}
+              projectRef={projectRef}
+              source={source}
+            />
+          )}
         </>
       }
     />

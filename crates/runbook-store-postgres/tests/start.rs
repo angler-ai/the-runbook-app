@@ -577,3 +577,42 @@ async fn queued_start_commits_execution_queued_with_the_start() {
     })
     .await;
 }
+
+/// PostgreSQL cannot read JSON holding an escaped null character, and one
+/// damaged start must not stop the project from starting other runs.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn continuation_lookup_survives_null_characters_and_damaged_starts() {
+    with_factory(async |f| {
+        let store = setup(f).await;
+        publish(&store, 1, &spec("One"), 1).await;
+        for n in 1..=4 {
+            let mut cmd = command(n, None, &format!("k{n}"));
+            cmd.inputs
+                .insert("region".into(), serde_json::json!("a\u{0}b"));
+            start(&store, &cmd).await.unwrap();
+        }
+        let sql = f.admin.client();
+        let source = exe(1);
+        let linked = format!(
+            r#"{{"note":"a\u0000b","path":"c:\\u0000","continuation":{{"source":"{}"}}}}"#,
+            source.as_str()
+        );
+        let nested = format!(
+            r#"{{"inputs":{{"continuation":{{"source":"{}"}}}}}}"#,
+            source.as_str()
+        );
+        for (n, body) in [(2, linked.as_str()), (3, nested.as_str()), (4, "broken")] {
+            sql.execute(
+                "UPDATE runbook.execution_start SET body=$2 WHERE execution_id=$1",
+                &[&exe(n).as_str(), &body],
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(store.continuations_of(&source).await?, vec![exe(2)]);
+        assert!(store.continuations_of(&exe(2)).await?.is_empty());
+        Ok(())
+    })
+    .await;
+}

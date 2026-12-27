@@ -33,3 +33,14 @@ To refresh the recorded fixtures after an intentional semantic change:
 RUNBOOK_UPDATE_FIXTURES=1 cargo test -p runbook-engine --test flagship --locked
 cargo test -p runbook-contract --test draft flagship_examples --locked
 ```
+
+
+## Recovery replay
+
+`spec/continuation.yaml` is the spec portion of a test runbook.
+`execution/continuation.json` records the failed source, the new run and its
+ready work. The continued log contains its complete copy plan. Replay needs
+only the sealed definition and that log. Run
+`cargo test -p runbook-engine --test continuation` to check the fixture and
+the version 1–9 source matrix. Set `RUNBOOK_UPDATE_FIXTURES=1` only when
+intentionally updating the recovery fixture.

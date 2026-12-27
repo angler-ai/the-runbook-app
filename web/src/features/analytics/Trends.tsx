@@ -1,3 +1,5 @@
+import { useContext } from 'react';
+import { DrillContext } from './MatchingRuns';
 import { statusLabel } from '../../ui/status/StatusPill';
 import { BarChart, type ChartRow } from '../../ui/charts/BarChart';
 import type { ChartSeries } from '../../ui/charts/ChartLegend';
@@ -19,8 +21,10 @@ function Trend({
   monthly: boolean;
   cost?: boolean;
 }) {
+  const drill = useContext(DrillContext);
   return (
     <BarChart
+      onSelect={drill ? (date) => drill({ date, bucket: monthly ? 'month' : 'day' }) : undefined}
       title={title}
       series={series}
       rows={rows}

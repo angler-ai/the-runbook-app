@@ -282,6 +282,8 @@ it.skipIf(!hasTestDatabase)('agent saves pin the project skill body for the capa
     capability.agent_version = (edit.body as { version_id: string }).version_id;
     expect((await load()).body).toMatchObject({ skill_pins: [skill] });
     expect(reads).toHaveLength(2);
+    await expect(handle({ method: 'PATCH', target: `${root}/${first.id}`, claims,
+      body: { expected_version_id: first.version_id, instructions: 'stale' } })).rejects.toMatchObject({ code: 'agent.version_conflict' });
   } finally {
     await db.drop();
   }

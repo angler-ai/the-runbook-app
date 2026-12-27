@@ -21,6 +21,12 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                 .replace(['/', '{', '}'], "_")
         ));
         op["security"] = json!([{"bearerAuth":[]}]);
+        let archive = route.method == "PATCH" && route.path == "/v1/runbooks/{rb}";
+        if archive {
+            op["description"] = json!(
+                "Archive or restore a UI-managed runbook. Requires runbooks:read and runbooks:publish. Existing runs continue. Restoring skips missed ticks and preserves manual pauses."
+            );
+        }
         let scope = if route.path.contains("/skills") {
             if route.method == "GET" {
                 "skills:read"
@@ -41,11 +47,16 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             );
         }
         op["x-required-scopes"] = json!([if detach { "runbooks:publish" } else { scope }]);
+        if archive {
+            op["x-required-scopes"] = json!(["runbooks:read", "runbooks:publish"]);
+        }
         let mut parameters:Vec<Value>=route.path.split('/').filter_map(|p|p.strip_prefix('{').and_then(|p|p.strip_suffix('}')).map(|name|json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}))).collect();
         if route.method == "POST" && route.path != "/v1/validate" {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":!detach,"schema":{"type":"string","minLength":1,"maxLength":256}}));
         }
-        if route.method == "PATCH" || route.method == "POST" && route.path.ends_with("/versions") {
+        if route.method == "PATCH" && !archive
+            || route.method == "POST" && route.path.ends_with("/versions")
+        {
             parameters.push(json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string","pattern":"^\"[^\",]+\"$"},"description":"Exact strong ETag selecting the expected draft revision. Missing 428; wildcard/weak/mismatched/stale 412. A prior successful POST replays before this precondition."}));
         }
         if route
@@ -55,6 +66,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             parameters.extend([json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":100}}),json!({"name":"cursor","in":"query","schema":{"type":"string"},"description":"Opaque scope/filter-bound cursor; mismatches return 400 request.invalid_cursor."})]);
         }
         if route.method == "GET" && route.path == "/v1/projects/{p}/runbooks" {
+            parameters.push(json!({"name":"calls","in":"query","schema":{"type":"string"},"description":"Latest published version directly calls this project runbook slug. Follow next_cursor even on empty pages."}));
             parameters.extend([json!({"name":"q","in":"query","schema":{"type":"string"},"description":"UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set: follow next_cursor until it is null; a short page is not the end of the list."}),json!({"name":"tag","in":"query","schema":{"type":"string"},"description":"UI-1: comma-separated tags the runbook must all carry (exact match after trimming). Write a comma inside a tag as \\, and a backslash as \\\\. Empty means absent. Bound into the cursor."})]);
         }
         if route.method == "GET" && route.path == "/v1/projects/{p}/runbooks/{slug}" {
@@ -64,6 +76,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             if let Some(slug) = parameters.iter_mut().find(|p| p["name"] == "slug") {
                 slug["description"] = json!("The runbook's slug (metadata.id), not its rb_ ID.");
             }
+        }
+        if route.method == "POST" && route.path.ends_with("/versions") {
+            parameters.push(json!({"name":"expected_base","in":"query","schema":{"type":"integer","minimum":0,"maximum":4294967295_u64},"description":"Latest numbered version reviewed by the publisher. Zero requires no numbered version. A mismatch returns 412."}));
         }
         if route.method == "GET" && route.path.ends_with("/versions") {
             parameters.extend([json!({"name":"preview","in":"query","schema":{"type":"boolean","default":false}}),json!({"name":"branch","in":"query","schema":{"type":"string"},"description":"Only with preview=true; never changes latest published."})]);
@@ -127,6 +142,14 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             .filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'))
             .map(|name| json!({"in":"path","name":name,"required":true,"schema":{"type":"string"}}))
             .collect();
+        if route.path == "/v1/me/publication-reviews" {
+            paths.entry(route.path).or_insert_with(|| json!({}))[method] = json!({
+                "operationId":"get_v1_me_publication_reviews","description":"Browser session only. Open publication reviews eligible for this viewer, or this session's own submissions.","security":[{"bearerAuth":[]}],"x-required-scopes":["runbooks:read","runbooks:publish"],
+                "parameters":[{"name":"view","in":"query","schema":{"type":"string","enum":["review","mine"]}},{"name":"project","in":"query","schema":{"type":"string"}},{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100}},{"name":"cursor","in":"query","schema":{"type":"string"}}],
+                "responses":{"200":{"description":"Eligible proposals","content":{"application/json":{"schema":{"type":"object","required":["items","next_cursor"],"properties":{"next_cursor":{"type":["string","null"]},"items":{"type":"array","items":{"type":"object","required":["project_id","runbook_id","slug","proposal_id","expires_at","action"],"properties":{"project_id":{"type":"string"},"runbook_id":{"type":"string"},"slug":{"type":"string"},"proposal_id":{"type":"string"},"expires_at":{"type":"integer"},"action":{"type":"string","enum":["review","withdraw"]}}}}}}}}},"400":super::problem_response("Invalid cursor or filter",&["request.invalid_query","request.invalid_cursor"]),"403":super::problem_response("Browser access required",&["auth.forbidden"])}
+            });
+            continue;
+        }
         let query_strings: &[&str] = if route.path.ends_with("/function-receipts") {
             &["cursor", "receipt", "execution_id", "step_run_id", "state"]
         } else if route.path.ends_with("/publish-proposals") {
@@ -204,18 +227,22 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             "auth.forbidden",
             "tokens.project_not_covered"
         ]);
+        let draft_test = route.path.ends_with("/test-runs");
+        if draft_test {
+            responses["201"] = json!({"description":"Sealed private test run","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ExecutionView"}}}});
+        }
         let reviewing = route.path.ends_with("/publish-review");
         let confirming = route.path.ends_with("/publish-review/confirm");
         let policy = route.path.ends_with("/publish-policy");
         let proposals = route.path.contains("/publish-proposals");
         let withdraw = route.path.ends_with("/withdraw");
         let decision = proposals && route.method == "POST" && !withdraw;
-        if reviewing || confirming || (policy && route.method == "PUT") {
+        if draft_test || reviewing || confirming || (policy && route.method == "PUT") {
             parameters.push(
                 json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"}}),
             );
         }
-        if confirming || decision {
+        if draft_test || confirming || decision {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}));
         }
         if reviewing || confirming {
@@ -319,7 +346,9 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
         let mut op = json!({
             "operationId":format!("{}_{}", route.method.to_ascii_lowercase(),
                 route.path.trim_start_matches('/').replace(['/', '{', '}'], "_")),
-            "description":if confirming {
+            "description":if draft_test {
+                "Human editors can seal a saved revision for seven days. Steps that need write access are blocked before dispatch."
+            } else if confirming {
                 "Revalidates the sealed review. A browser checks sensitive MFA. Authorized headless callers publish or open a proposal according to the project policy."
             } else if decision {
                 "Requires a current project admin in a browser with fresh MFA and an idempotency key."
@@ -369,6 +398,10 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             ("POST", path) if path.ends_with("/reconcile-receipts") => {
                 Some(object(&["reason"], json!({"reason":string})))
             }
+            ("POST", path) if path.ends_with("/test-runs") => Some(object(
+                &[],
+                json!({"inputs":{"type":"object","additionalProperties":true},"fields":{"type":"object","additionalProperties":true}}),
+            )),
             ("POST", path) if path.ends_with("/publish-review") => Some(object(&[], json!({}))),
             ("POST", path) if path.ends_with("/publish-review/confirm") => {
                 Some(object(&["review_token"], json!({"review_token":string})))

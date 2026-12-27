@@ -797,6 +797,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/analytics/delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Organization Slack cost reports and spend alerts for an owner or administrator in a browser session. */
+        get: operations["get_v1_orgs_org_analytics_delivery"];
+        /** @description Organization Slack cost reports and spend alerts for an owner or administrator in a browser session. */
+        put: operations["put_v1_orgs_org_analytics_delivery"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/analytics/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Organization analytics runs for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values. */
+        get: operations["get_v1_orgs_org_analytics_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/analytics/series": {
         parameters: {
             query?: never;
@@ -923,6 +958,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/projects/{project}/function-capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Organization owners and admins can read or change the project function limit in a browser session. Set slots to null to clear. */
+        get: operations["get_v1_orgs_org_projects_project_function_capacity"];
+        /** @description Organization owners and admins can read or change the project function limit in a browser session. Set slots to null to clear. */
+        put: operations["put_v1_orgs_org_projects_project_function_capacity"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/runner": {
         parameters: {
             query?: never;
@@ -957,6 +1010,30 @@ export interface paths {
          * @description Create the single-use bootstrap token that registers the organization's runner install at this URL (shown once, valid 24 hours; an earlier unused token stops working). The URL follows the webhook target rules: https, no credentials, never a link-local or metadata host; private addresses only when the operator sets RUNBOOK_RUNNER_PRIVATE_NETWORKS=true. A human org owner or admin with runner:admin and an unrestricted project list.
          */
         post: operations["post_v1_orgs__org__runner_bootstrap_tokens"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/runner/config-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the organization's agent configuration preference as an owner or admin. Delegation remains disabled until runner negotiation.
+         * @description Read the organization's agent configuration preference as an owner or admin. Delegation remains disabled until runner negotiation.
+         */
+        get: operations["get_v1_orgs__org__runner_config_policy"];
+        /**
+         * Save the organization's agent configuration preference. Requires an unrestricted owner or admin browser session, same-origin CSRF proof and fresh MFA. Does not enable delegation.
+         * @description Save the organization's agent configuration preference. Requires an unrestricted owner or admin browser session, same-origin CSRF proof and fresh MFA. Does not enable delegation.
+         */
+        put: operations["put_v1_orgs__org__runner_config_policy"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1938,6 +2015,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{p}/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List published triggers and recent starts
+         * @description List published schedules with up to 20 ticks each. Filter by runbook slug to include its webhooks. Editors may pause or resume a schedule without publishing. PUT returns only that schedule. Resume skips past ticks.
+         */
+        get: operations["get_v1_projects__p__schedules"];
+        /**
+         * Pause or resume a schedule
+         * @description List published schedules with up to 20 ticks each. Filter by runbook slug to include its webhooks. Editors may pause or resume a schedule without publishing. PUT returns only that schedule. Resume skips past ticks.
+         */
+        put: operations["put_v1_projects__p__schedules"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{p}/skills": {
         parameters: {
             query?: never;
@@ -1996,7 +2097,7 @@ export interface paths {
         get: operations["get_v1_projects__p__slack"];
         /**
          * Project Slack notifications
-         * @description Set an incoming webhook or Slack app channel. Omit both to update notify_run_started on an existing target. This preference defaults to false on first configuration and is retained when omitted.
+         * @description Set an incoming webhook or Slack app channel. Omit both to update muted_events or notify_run_started on an existing target. This preference defaults to false on first configuration and is retained when omitted.
          */
         put: operations["put_v1_projects__p__slack"];
         post?: never;
@@ -2005,6 +2106,26 @@ export interface paths {
          * @description Configure an incoming webhook or Slack app channel for a project. The webhook credential is write-only. Run-start notifications are off by default and are best effort alongside email and webhooks.
          */
         delete: operations["delete_v1_projects__p__slack"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/slack/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test message to the saved Slack destination once per minute
+         * @description A project admin may send a test to the saved destination. One test per project per minute.
+         */
+        post: operations["post_v1_projects__p__slack_test"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3651,6 +3772,11 @@ export interface components {
             server_id: string;
         };
         /**
+         * @description Stored delegation preference. No runner may act on it without negotiation.
+         * @enum {string}
+         */
+        AgentConfig: "propose" | "non_widening" | "auto";
+        /**
          * @description `PUT /v1/runner-installs/{ri}/agents/{agent_id}`: one runner agent's
          *     current version, synced by the runner. `(project, name)` is unique.
          */
@@ -3781,6 +3907,25 @@ export interface components {
             succeeded: number;
             /** Format: double */
             total_usd: number;
+        };
+        AnalyticsRunEntry: {
+            deleted: boolean;
+            id: string;
+            runbook_title: string;
+            /** Format: int64 */
+            started_at_ms?: number | null;
+            status: components["schemas"]["ExecutionStatus"];
+            title: string;
+        };
+        AnalyticsRuns: {
+            /** Format: int64 */
+            deleted: number;
+            items: components["schemas"]["AnalyticsRunEntry"][];
+            next_cursor?: string | null;
+            /** Format: int64 */
+            total: number;
+            /** Format: double */
+            untied_usd: number;
         };
         AnalyticsSeries: {
             bucket: string;
@@ -4087,6 +4232,21 @@ export interface components {
              */
             redirect_hosts: string[];
             scopes: string[];
+        };
+        CostReportSettings: {
+            alert: boolean;
+            cadence: string;
+            channel: string;
+            /** Format: int64 */
+            failed_at_ms?: number | null;
+            last_error?: string | null;
+            /** Format: double */
+            minimum_usd: number;
+            /** Format: double */
+            multiplier: number;
+            /** Format: int64 */
+            sent_at_ms?: number | null;
+            tz: string;
         };
         /** @description `POST /v1/step-runs/{sr}/evidence`: ask for an upload slot. */
         CreateEvidenceRequest: {
@@ -4758,6 +4918,10 @@ export interface components {
             code: string;
             message: string;
             path: string;
+        };
+        FunctionCapacity: {
+            /** Format: int32 */
+            slots: number | null;
         };
         /**
          * @description Reviewed binding identity. The fingerprint covers route rules and classification.
@@ -5652,6 +5816,7 @@ export interface components {
         ProjectSlackRequest: {
             /** @description A Slack channel ID (`C…` or `G…`, from the channel's details). */
             channel?: string | null;
+            muted_events?: string[] | null;
             /** @description Change the run-start setting. Omit to retain the previous value. */
             notify_run_started?: boolean | null;
             /** @description A Slack incoming-webhook URL (https://hooks.slack.com/…). */
@@ -5671,6 +5836,8 @@ export interface components {
              */
             channel?: string | null;
             configured: boolean;
+            /** @default [] */
+            muted_events: string[];
             /**
              * @description Post to the configured Slack destination when a run starts.
              * @default false
@@ -6019,6 +6186,11 @@ export interface components {
             expires_at: number;
             token: string;
         };
+        RunnerConfigPolicy: {
+            agent_config: components["schemas"]["AgentConfig"];
+            /** Format: int64 */
+            revision: number;
+        };
         /**
          * @description `POST /v1/runner-installs/{ri}/cost-adjustments`: the runner's ledger
          *     changed a claim's cost after the claim reported it (B8). The core keeps
@@ -6132,6 +6304,8 @@ export interface components {
         };
         /** @description `POST /v1/runner-installs/{ri}/heartbeat` with the directory token. */
         RunnerHeartbeatRequest: {
+            /** @description This install accepts signed, digest-bound configuration reviews. */
+            config_review_v1?: boolean | null;
             /** @default [] */
             groups: components["schemas"]["RunnerGroupRef"][];
             /** @default [] */
@@ -6316,10 +6490,18 @@ export interface components {
             tags: string[];
             title: string;
         };
+        ScheduleChange: {
+            paused: boolean;
+            runbook_id: string;
+            trigger_id: string;
+        };
         /** @description Service credential provenance recorded when work is performed. */
         ServiceTokenAttribution: {
             creator?: components["schemas"]["UserId"] | null;
             owner?: components["schemas"]["UserId"] | null;
+        };
+        SetRunnerConfigPolicy: {
+            agent_config: components["schemas"]["AgentConfig"];
         };
         SignalRequest: {
             /** @default {} */
@@ -7001,6 +7183,24 @@ export interface components {
             /** @description Personal tokens: the owning user. */
             user_id?: components["schemas"]["UserId"] | null;
         };
+        TriggerAttempt: {
+            /** Format: int64 */
+            at_ms: number;
+            code?: string | null;
+            execution_id?: string | null;
+            /** @default null */
+            explanation: string | null;
+            /**
+             * Format: uint32
+             * @default 0
+             */
+            retry_count: number;
+            /**
+             * Format: int64
+             * @default null
+             */
+            tick_ms: number | null;
+        };
         TriggerPolicyView: {
             /** Format: int64 */
             changed_at_ms?: number | null;
@@ -7046,6 +7246,28 @@ export interface components {
             rotated_at_ms: number;
             /** @description Who issued the current secret (`human:usr_…`, `service:tok_…`). */
             rotated_by: string;
+        };
+        TriggerStatus: {
+            /** Format: int64 */
+            changed_at_ms?: number | null;
+            changed_by?: string | null;
+            cron?: string | null;
+            history: components["schemas"]["TriggerAttempt"][];
+            /** @description Current state of the most recently started run, if retained and the latest attempt started one. */
+            last_run_status?: components["schemas"]["ExecutionStatus"] | null;
+            /** Format: int64 */
+            next_at_ms?: number | null;
+            paused: boolean;
+            runbook_id: string;
+            runbook_title: string;
+            schedule: boolean;
+            slug: string;
+            timezone?: string | null;
+            trigger_id: string;
+        };
+        TriggerStatusList: {
+            can_edit: boolean;
+            items: components["schemas"]["TriggerStatus"][];
         };
         /**
          * @description A human event (`approval.requested|escalated|expired`, `step.blocked`)
@@ -11593,6 +11815,246 @@ export interface operations {
             };
         };
     };
+    get_v1_orgs_org_analytics_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cost report settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostReportSettings"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Slack unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid settings */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_orgs_org_analytics_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostReportSettings"];
+            };
+        };
+        responses: {
+            /** @description Cost report settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostReportSettings"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Slack unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid settings */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_analytics_runs: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                tz?: string;
+                project?: string[];
+                runbook?: string[];
+                runner_group?: string[];
+                agent?: string[];
+                model?: string[];
+                status?: ("queued" | "running" | "waiting" | "paused" | "succeeded" | "failed" | "cancelled")[];
+                start_kind?: ("person" | "agent" | "token" | "schedule" | "webhook" | "call" | "other")[];
+                by?: string;
+                key?: string;
+                bucket?: string;
+                date?: string;
+                split?: string;
+                before?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization analytics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsRuns"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid analytics parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Analytics unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_orgs_org_analytics_series: {
         parameters: {
             query: {
@@ -12460,6 +12922,146 @@ export interface operations {
             };
         };
     };
+    get_v1_orgs_org_projects_project_function_capacity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project function limit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FunctionCapacity"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid settings */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_orgs_org_projects_project_function_capacity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FunctionCapacity"];
+            };
+        };
+        responses: {
+            /** @description Project function limit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FunctionCapacity"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid settings */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_orgs__org__runner: {
         parameters: {
             query?: never;
@@ -12589,6 +13191,167 @@ export interface operations {
             };
             /** @description Stable problem details. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs__org__runner_config_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerConfigPolicy"];
+                };
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_orgs__org__runner_config_policy: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "X-Runbook-CSRF": "1";
+            };
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetRunnerConfigPolicy"];
+            };
+        };
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerConfigPolicy"];
+                };
+            };
+            /** @description Stable problem details. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details. */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14357,6 +15120,8 @@ export interface operations {
                 runbook?: string;
                 /** @description Comma-separated tags (all of) */
                 tags?: string;
+                /** @description Optional search filter */
+                trigger?: string;
                 /** @description Optional search filter */
                 actor?: string;
                 /** @description Optional search filter */
@@ -19406,6 +20171,88 @@ export interface operations {
             };
         };
     };
+    get_v1_projects__p__schedules: {
+        parameters: {
+            query?: {
+                runbook?: string;
+            };
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project trigger status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerStatusList"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_v1_projects__p__schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleChange"];
+            };
+        };
+        responses: {
+            /** @description Project trigger status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerStatusList"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_v1_projects__p__skills: {
         parameters: {
             query?: {
@@ -19945,6 +20792,55 @@ export interface operations {
         responses: {
             /** @description Invalid request, including incompatible rerun inputs. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_v1_projects__p__slack_test: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Message sent. Returns saved settings without the webhook URL. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSlackView"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Test message limit reached. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

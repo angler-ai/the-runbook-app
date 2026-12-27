@@ -166,6 +166,44 @@ describe('OrganizationAdminPage', () => {
     await expectNoAxeViolations(container);
   });
 
+  it('checks current ownership and confirms the expected role before changing it', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers({ ...meOwner, credential: { ...meOwner.credential, kind: 'session' } });
+    const writes: unknown[] = [];
+    server.use(
+      http.get('*/v1/orgs/:org/users/:user/offboarding', () =>
+        HttpResponse.json({
+          items: [
+            { id: 'rb1', kind: 'git', project: 'team', label: 'deploy', references: ['Dev David'] },
+            { id: 'exe', kind: 'step', label: 'sr1', revision: 1 },
+          ],
+        }),
+      ),
+      http.put('*/v1/orgs/:org/users/:user/role', async ({ request }) => {
+        writes.push(await request.json());
+        return HttpResponse.json({ id: 'usr_dev', active: true, name: 'Dev David', role: 'admin' });
+      }),
+    );
+    renderPage();
+    const actor = userEvent.setup();
+    await actor.click(await screen.findByRole('button', { name: 'Manage Dev David' }));
+    expect(await screen.findByText('Review Git source')).toHaveAttribute(
+      'href',
+      '/p/team/runbooks/deploy?tab=source',
+    );
+    expect(screen.getByText('Open run')).toHaveAttribute('href', '/x/exe?step=sr1');
+    expect(screen.queryByText('sr1')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reassign' })).toBeNull();
+    await actor.click(screen.getByLabelText('Organization role'));
+    await actor.click(await screen.findByRole('option', { name: 'Admin' }));
+    await actor.click(screen.getByRole('button', { name: 'Change role' }));
+    expect(writes).toHaveLength(0);
+    await actor.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Change role' }),
+    );
+    await waitFor(() => expect(writes).toEqual([{ role: 'admin', expected_role: 'member' }]));
+  });
+
   it('deactivates and reactivates a member', async () => {
     tokenStore.set('trb_pat_owner');
     setupHandlers(meOwner);
@@ -846,4 +884,70 @@ describe('Git sync tokens', () => {
     ).toBeVisible();
     expect(cursors).toContain('tok_svc_99');
   });
+});
+
+it('moves open steps separately and keeps claims linked during offboarding', async () => {
+  tokenStore.set('trb_pat_owner');
+  setupHandlers({ ...meOwner, credential: { ...meOwner.credential, kind: 'session' } });
+  const calls: { id: string; key: string | null; body: unknown }[] = [];
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { recovery: true } })),
+    http.get('*/v1/orgs/:org/users/:user/offboarding', () =>
+      HttpResponse.json({
+        items: [
+          { kind: 'step', id: 'exe', label: 'sr1', revision: 4 },
+          { kind: 'step', id: 'exe', label: 'sr2', revision: 5 },
+          { kind: 'step', id: 'exe', label: 'sr3', revision: 6 },
+          { kind: 'claim', id: 'exe', label: 'sr3' },
+        ],
+      }),
+    ),
+    http.get('*/v1/executions/:exe/document', () =>
+      HttpResponse.json({
+        header: { title: 'Evening deployment' },
+        sections: [{ step_run_id: 'sr3', title: 'Review changes' }],
+      }),
+    ),
+    http.post('*/v1/step-runs/:sr/reassign', async ({ params, request }) => {
+      calls.push({
+        id: String(params.sr),
+        key: request.headers.get('idempotency-key'),
+        body: await request.json(),
+      });
+      return params.sr === 'sr2'
+        ? HttpResponse.json(
+            { code: 'step.assignment_changed' },
+            { status: 409, headers: { 'content-type': 'application/problem+json' } },
+          )
+        : HttpResponse.json({});
+    }),
+  );
+  renderPage();
+  const actor = userEvent.setup();
+  await actor.click(await screen.findByRole('button', { name: 'Manage Dev David' }));
+  expect(await screen.findByText('Release the claim before reassigning.')).toBeVisible();
+  expect(await screen.findByText('Review changes')).toBeVisible();
+  expect(
+    screen
+      .getAllByText('Evening deployment')
+      .some((link) => link.getAttribute('href') === '/x/exe?step=sr3'),
+  ).toBe(true);
+  expect(screen.queryByText('sr3')).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Reassign' })).toHaveLength(2);
+  await actor.click(screen.getByLabelText('Successor'));
+  await actor.click(await screen.findByRole('option', { name: 'Admin Alice' }));
+  const name = 'Reassign all open steps';
+  await actor.click(screen.getByRole('button', { name }));
+  await actor.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name }));
+  expect(await screen.findByText('Reassigned to Admin Alice')).toBeVisible();
+  expect(await screen.findByText('The assignment changed. Refresh and try again.')).toBeVisible();
+  expect(calls.map((c) => c.id)).toEqual(['sr1', 'sr2']);
+  expect(calls[0]!.body).toEqual({ revision: 4, to: 'user:usr_admin', reason: null });
+  expect(calls[0]!.key).toBeTruthy();
+  expect(calls[0]!.key).not.toEqual(calls[1]!.key);
+  await actor.click(screen.getByRole('button', { name: 'Reassign' }));
+  await actor.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reassign' }),
+  );
+  await waitFor(() => expect(calls.map((c) => c.id)).toEqual(['sr1', 'sr2', 'sr2']));
 });

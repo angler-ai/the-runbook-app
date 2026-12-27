@@ -2,7 +2,7 @@
 use crate::PublicRoute;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub const ROUTES: [PublicRoute; 3] = [
+pub const ROUTES: [PublicRoute; 8] = [
     PublicRoute {
         method: "GET",
         path: "/v1/orgs/{org}/analytics/summary",
@@ -24,7 +24,100 @@ pub const ROUTES: [PublicRoute; 3] = [
         response: Some("AnalyticsBreakdown"),
         status: 200,
     },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/analytics/runs",
+        request: None,
+        response: Some("AnalyticsRuns"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/analytics/delivery",
+        request: None,
+        response: Some("CostReportSettings"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "PUT",
+        path: "/v1/orgs/{org}/analytics/delivery",
+        request: Some("CostReportSettings"),
+        response: Some("CostReportSettings"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/projects/{project}/function-capacity",
+        request: None,
+        response: Some("FunctionCapacity"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "PUT",
+        path: "/v1/orgs/{org}/projects/{project}/function-capacity",
+        request: Some("FunctionCapacity"),
+        response: Some("FunctionCapacity"),
+        status: 200,
+    },
 ];
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["slots"]))]
+pub struct FunctionCapacity {
+    pub slots: Option<i32>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CostReportSettings {
+    pub channel: String,
+    pub cadence: String,
+    pub tz: String,
+    pub alert: bool,
+    pub multiplier: f64,
+    pub minimum_usd: f64,
+    pub last_error: Option<String>,
+    pub failed_at_ms: Option<i64>,
+    pub sent_at_ms: Option<i64>,
+}
+impl Default for CostReportSettings {
+    fn default() -> Self {
+        Self {
+            channel: String::new(),
+            cadence: "weekly".into(),
+            tz: "UTC".into(),
+            alert: true,
+            multiplier: 2.,
+            minimum_usd: 10.,
+            last_error: None,
+            failed_at_ms: None,
+            sent_at_ms: None,
+        }
+    }
+}
+#[derive(Default, Clone)]
+pub struct Drill {
+    pub key: Option<String>,
+    pub date: Option<String>,
+    pub before: Option<String>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsRuns {
+    pub total: i64,
+    pub deleted: i64,
+    pub untied_usd: f64,
+    pub items: Vec<AnalyticsRunEntry>,
+    pub next_cursor: Option<String>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AnalyticsRunEntry {
+    pub title: String,
+    pub runbook_title: String,
+    pub started_at_ms: Option<i64>,
+    pub id: String,
+    #[schemars(with = "crate::ExecutionStatus")]
+    pub status: String,
+    pub deleted: bool,
+}
 pub const FILTERS: [&str; 7] = [
     "project",
     "runbook",
@@ -79,6 +172,7 @@ pub const STATUSES: [&str; 7] = [
 ];
 #[derive(Clone)]
 pub struct AnalyticsQuery {
+    pub drill: Option<Drill>,
     pub from: String,
     pub to: String,
     pub tz: String,
@@ -94,6 +188,7 @@ pub struct AnalyticsQuery {
 impl Default for AnalyticsQuery {
     fn default() -> Self {
         Self {
+            drill: None,
             from: String::new(),
             to: String::new(),
             tz: "UTC".into(),

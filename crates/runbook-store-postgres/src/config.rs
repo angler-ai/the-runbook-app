@@ -167,7 +167,7 @@ impl DatabaseConfig {
     }
     pub(crate) fn session_settings(&self) -> String {
         format!(
-            "SET lock_timeout = '{}ms'; SET idle_in_transaction_session_timeout = '{}ms'",
+            "SET runbook.strict_audit = 'on'; SET lock_timeout = '{}ms'; SET idle_in_transaction_session_timeout = '{}ms'",
             self.lock_timeout.as_millis().max(1),
             self.idle_transaction_timeout.as_millis().max(1)
         )

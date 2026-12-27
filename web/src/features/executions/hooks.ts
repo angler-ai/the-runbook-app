@@ -1,26 +1,19 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
 import type { ExecutionView as TableExecutionView } from '../../ui/lists';
-import type { ExecutionFilters } from './filters';
+import { toExecutionSearch, type ExecutionFilters } from './filters';
 
 export type RunSearchEntry = Schemas['RunSearchEntry'];
 export type RunSearchPageData = Schemas['RunSearchPage'];
 
 export const executionSearchKey = (projectId: string, filters: ExecutionFilters) =>
-  [
-    'projects',
-    projectId,
-    'executions',
-    filters.statuses.join(','),
-    filters.runbook,
-    filters.tags.join(','),
-  ] as const;
+  ['projects', projectId, 'executions', toExecutionSearch(filters)] as const;
 
 /** D22 cursor paging: cursors bind scope and filters server-side. */
 export function useExecutionSearch(projectId: string | undefined, filters: ExecutionFilters) {
   return useInfiniteQuery({
     queryKey: executionSearchKey(projectId ?? '', filters),
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && !(filters.from && filters.to && filters.from > filters.to),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       const { data } = await api.GET('/v1/projects/{p}/executions', {
@@ -28,9 +21,9 @@ export function useExecutionSearch(projectId: string | undefined, filters: Execu
           path: { p: projectId as string },
           query: {
             limit: '25',
-            ...(filters.statuses.length ? { status: filters.statuses.join(',') } : {}),
-            ...(filters.runbook ? { runbook: filters.runbook } : {}),
-            ...(filters.tags.length ? { tags: filters.tags.join(',') } : {}),
+            ...toExecutionSearch(filters),
+            from: filters.from ? String(Date.parse(filters.from)) : undefined,
+            to: filters.to ? String(Date.parse(filters.to) + 86400000) : undefined,
             ...(pageParam ? { cursor: pageParam } : {}),
           },
         },

@@ -529,6 +529,7 @@ impl Pg<'_> {
         store: &PostgresExecutionStore,
         batch: &Batch,
         mut items: Vec<Item>,
+        context: &GitMutationContext,
     ) -> GitResult<()> {
         review_items_complete(batch, &items)?;
         validate_intake_size(
@@ -565,6 +566,10 @@ impl Pg<'_> {
             {
                 return Err(GitStoreError::Unavailable);
             }
+            prepared.publication = Some((
+                format!("{}:{}", context.actor.kind, context.actor.id),
+                context.now_ms,
+            ));
             prepared.snapshot = bytes.clone();
             prepared.function_policy_revision =
                 candidates.as_ref().and_then(|c| c.function_policy_revision);
@@ -1048,11 +1053,11 @@ impl PostgresAuthoringCatalog {
                     if batch.state == GitSyncState::Pending {
                         for item in &items { pg.upsert(&rows::ITEM,item).await.map_err(rollback)?; }
                     } else {
-                        pg.promote(store,&batch,items).await.map_err(rollback)?;
+                        pg.promote(store,&batch,items,&context).await.map_err(rollback)?;
                     }
                 }
                 Effect::Promote(batch) => {
-                    pg.promote(store,&batch,approval_items).await.map_err(rollback)?;
+                    pg.promote(store,&batch,approval_items,&context).await.map_err(rollback)?;
                 }
                 Effect::Detach(id) => {
                     let mut args = pg.args();

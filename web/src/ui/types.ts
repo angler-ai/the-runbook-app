@@ -35,7 +35,7 @@ export type OutlineOutput = { name: string; type: string; required?: boolean };
 
 export type OutlineApproval = {
   prompt: string;
-  options: { id: string; title: string; auto?: boolean }[];
+  options: { id: string; title: string; auto?: boolean; primary?: boolean }[];
   /** As written: `team:oncall`, `user:Alice`. */
   approvers: string[];
   min: number;

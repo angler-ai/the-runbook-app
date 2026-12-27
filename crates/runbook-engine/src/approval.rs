@@ -60,7 +60,7 @@ pub(crate) fn definition<'a>(
     };
     Ok(approval)
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Contributors {
     users: BTreeSet<UserId>,
     agents: BTreeSet<String>,
@@ -387,7 +387,7 @@ pub fn apply_vote(state: &ExecutionState, vote: &ResolvedVote) -> Result<Vec<Eve
         vote: Box::new(vote.clone()),
     }])
 }
-fn check_independent_vote(
+pub fn check_independent_vote(
     state: &ExecutionState,
     step: &StepState,
     user: &UserId,

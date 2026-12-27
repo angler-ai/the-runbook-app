@@ -54,8 +54,12 @@ async function errorCode(response: Response): Promise<string | undefined> {
 
 export async function deliverBudgetAlerts(pool: pg.Pool, options: {
   coreUrl: string; installId: string; token: string; fetch?: typeof fetch;
+  noticeRouting?: (eventId: string) => Promise<unknown>;
   log?: { warn(message: string, fields?: Record<string, unknown>): void };
 }, now = new Date()): Promise<void> {
+  await pool.query(`DELETE FROM model_exposure WHERE (bucket_id,reservation_id) IN (
+    SELECT e.bucket_id,e.reservation_id FROM model_exposure e LEFT JOIN ledger_reservations r ON r.id=e.reservation_id
+    WHERE r.id IS NULL OR (r.status <> 'reserved' AND NOT r.usage_pending) LIMIT 2000)`);
   for (let i = 0; i < 25; i++) {
     const found = await withTransaction(pool, async (client) => {
       const { rows: [event] } = await client.query<{ id: string; data: Record<string, unknown>; attempts: number; group_id: string; runner_id: string; kind: string; occurred_at_ms: string }>(
@@ -74,6 +78,9 @@ export async function deliverBudgetAlerts(pool: pg.Pool, options: {
       const adjustment = event.kind === 'runner.cost_adjustment';
       let dropped: { reason: string; status?: number; code?: string } | undefined;
       try {
+        if (event.kind === 'runner.notice') {
+          Object.assign(data, { routing: await options.noticeRouting?.(event.id) ?? {} });
+        }
         const response = await (options.fetch ?? fetch)(
           `${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}/${adjustment ? 'cost-adjustments' : 'events'}`, {
             method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },

@@ -14,7 +14,74 @@ pub struct ExecutionAdmissionView {
     /// Store-clock admission time; the deadline starts here, not at activation.
     pub admitted_at_ms: Option<i64>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContinueRequest {
+    pub source_sequence: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ContinuationView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<ExecutionId>,
+    pub source_sequence: u64,
+    pub failure: String,
+    pub copied: Vec<String>,
+    pub repeat_completed: Vec<String>,
+    pub repeat_writes: Vec<String>,
+    pub repeat_approvals: Vec<String>,
+    pub approval_reason: String,
+}
 pub const EXECUTION_ROUTES: &[PublicRoute] = &[
+    PublicRoute {
+        method: "GET",
+        path: "/v1/executions/{exe}/comments",
+        request: None,
+        response: Some("CommentPage"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/executions/{exe}/comments",
+        request: Some("CommentInput"),
+        response: Some("RunComment"),
+        status: 201,
+    },
+    PublicRoute {
+        method: "PATCH",
+        path: "/v1/executions/{exe}/comments/{comment}",
+        request: Some("CommentInput"),
+        response: Some("RunComment"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "DELETE",
+        path: "/v1/executions/{exe}/comments/{comment}",
+        request: None,
+        response: None,
+        status: 204,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/executions/{exe}/continuation",
+        request: None,
+        response: Some("ContinuationView"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: "/v1/executions/{exe}/continue",
+        request: Some("ContinueRequest"),
+        response: Some("ExecutionView"),
+        status: 201,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/executions/{exe}/rerun-form",
+        request: None,
+        response: Some("RerunForm"),
+        status: 200,
+    },
     PublicRoute {
         method: "GET",
         path: "/v1/projects/{p}/executions",
@@ -34,6 +101,13 @@ pub const EXECUTION_ROUTES: &[PublicRoute] = &[
         path: "/v1/executions/{exe}",
         request: None,
         response: Some("ExecutionView"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/executions/{exe}/document",
+        request: None,
+        response: Some("ExecutionDocumentView"),
         status: 200,
     },
     PublicRoute {

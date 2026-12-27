@@ -54,6 +54,7 @@ async fn check_blob_for(
             if catalog::owner(c, execution_id).await?.as_ref() != Some(scope) {
                 return Err(StoreError::NotFound);
             }
+            crate::draft_test::check(c, execution_id).await?;
             if name.is_empty() || name.chars().any(char::is_control) {
                 return Err(StoreError::InvalidBatch("blob.invalid_name"));
             }
@@ -290,7 +291,10 @@ impl PostgresExecutionStore {
         let row = c.query_opt(
             "SELECT location, sha256 FROM runbook.blob WHERE org_id=$1 AND project_id=$2 AND key=$3",
             &[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(), &key_text],
-        ).await.map_err(db)?.ok_or(StoreError::NotFound)?;
+        ).await.map_err(db)?;
+        let Some(row) = row else {
+            return self.test_snapshot(c, key).await;
+        };
         if row.get::<_, &str>(0) == "postgres" {
             return read_bytes(c, &self.scope, &key_text)
                 .await?
@@ -448,7 +452,9 @@ impl BlobStore for PostgresExecutionStore {
                     )
                     .await
                     .map_err(db)?;
-                let row = row.ok_or(StoreError::NotFound)?;
+                let Some(row) = row else {
+                    return Ok((String::new(), None, Some(self.test_snapshot(c, key).await?)));
+                };
                 let location: String = row.get(0);
                 let sha256: Option<Vec<u8>> = row.get(1);
                 if location == "postgres" {

@@ -227,7 +227,11 @@ export function BuilderView(props: BuilderViewProps) {
             ? d.path === pointer
             : d.path === pointer || d.path.startsWith(`${pointer}/`),
         )
-        .map(diagnosticMessage),
+        .map((d) =>
+          d.line && (d.code.includes('schema') || /^\/spec\/(inputs|outputs|vars)\//.test(d.path))
+            ? `${diagnosticMessage(d)} (line ${d.line}${d.column ? ':' + d.column : ''})`
+            : diagnosticMessage(d),
+        ),
     [diagnostics],
   );
 

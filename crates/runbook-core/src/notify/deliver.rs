@@ -97,16 +97,19 @@ pub async fn assemble_daily_digest<N: NotifyStore, D: DirectoryStore>(
     if leases.is_empty() {
         return Ok(0);
     }
-    let mut by_person: BTreeMap<UserId, Vec<_>> = BTreeMap::new();
+    let mut by_person: BTreeMap<(_, UserId), Vec<_>> = BTreeMap::new();
     for lease in leases {
         // Digest rows always name a person; address-only rows
         // (invitations) are never recorded as digest items.
         if let Some(user_id) = lease.record.user_id.clone() {
-            by_person.entry(user_id).or_default().push(lease);
+            by_person
+                .entry((lease.record.org_id.clone(), user_id))
+                .or_default()
+                .push(lease);
         }
     }
     let mut made = 0;
-    for (user_id, leases) in by_person {
+    for ((org_id, user_id), leases) in by_person {
         let first = &leases[0].record;
         let snapshot = directory
             .snapshot(&first.org_id)
@@ -129,15 +132,38 @@ pub async fn assemble_daily_digest<N: NotifyStore, D: DirectoryStore>(
                 unsubscribe_token(&salt, &user_id)
             ),
         };
-        let (subject, text, html) = digest_message(&facts, &leases, &label);
+        let digest = DigestContent {
+            mentions: leases
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.record.kind == "comment.mentioned")
+                .map(|(i, l)| (i, l.record.event_id.clone()))
+                .collect(),
+            facts,
+            label: label.clone(),
+            lines: leases
+                .iter()
+                .map(|l| (l.record.read_projects.clone(), l.record.subject.clone()))
+                .collect(),
+        };
+        let (subject, text, html) = digest_message(&digest);
         let summary = EmailRecord {
-            id: crate::webhooks::derived_id("eml_", now, &[&format!("digest:{user_id}:{label}")]),
+            digest: Some(digest),
+            read_projects: leases
+                .iter()
+                .flat_map(|l| l.record.read_projects.iter().cloned())
+                .collect(),
+            id: crate::webhooks::derived_id(
+                "eml_",
+                now,
+                &[&format!("digest:{org_id}:{user_id}:{label}")],
+            ),
             org_id: first.org_id.clone(),
             user_id: Some(user_id.clone()),
             email: first.email.clone(),
             kind: "daily_summary".into(),
             execution_id: None,
-            event_id: format!("digest:{user_id}:{label}"),
+            event_id: format!("digest:{org_id}:{user_id}:{label}"),
             subject,
             text,
             html,
@@ -163,24 +189,70 @@ pub async fn assemble_daily_digest<N: NotifyStore, D: DirectoryStore>(
     Ok(made)
 }
 
-fn digest_message(
-    facts: &EmailFacts,
-    leases: &[super::store::EmailLease],
-    label: &str,
-) -> (String, String, String) {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DigestContent {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<(usize, String)>,
+    facts: EmailFacts,
+    label: String,
+    lines: Vec<(Vec<String>, String)>,
+}
+
+impl DigestContent {
+    pub fn retain_mentions(&mut self, valid: &[String]) {
+        let mut index = 0;
+        self.lines.retain(|_| {
+            let keep = !self
+                .mentions
+                .iter()
+                .any(|(i, id)| *i == index && !valid.contains(id));
+            index += 1;
+            keep
+        });
+    }
+}
+impl EmailRecord {
+    /// Rebuild both message parts from authorized lines on every delivery lease.
+    /// Older records without item metadata require access to every listed project.
+    pub fn restrict_projects(&mut self, allowed: &[String]) -> bool {
+        let Some(digest) = &mut self.digest else {
+            return self.read_projects.iter().all(|p| allowed.contains(p));
+        };
+        // No project left also means a deactivated or opted-out person.
+        if allowed.is_empty() {
+            return false;
+        }
+        // A line without projects is an administrator notice, or was queued
+        // by 0.5.x before projects were recorded. Neither names a project
+        // whose access could have changed, so keep it.
+        digest
+            .lines
+            .retain(|(projects, _)| projects.iter().all(|p| allowed.contains(p)));
+        if digest.lines.is_empty() {
+            return false;
+        }
+        (self.subject, self.text, self.html) = digest_message(digest);
+        self.read_projects.retain(|p| allowed.contains(p));
+        true
+    }
+}
+
+fn digest_message(digest: &DigestContent) -> (String, String, String) {
+    let DigestContent {
+        facts,
+        label,
+        lines,
+        ..
+    } = digest;
     let place = if facts.place.is_empty() {
         String::new()
     } else {
         format!("[{}] ", facts.place)
     };
     let subject = format!("{place}Your daily summary for {label}");
-    let lines: Vec<String> = leases
-        .iter()
-        .map(|lease| lease.record.subject.clone())
-        .collect();
     let text_lines = lines
         .iter()
-        .map(|line| format!("- {line}"))
+        .map(|(_, line)| format!("- {line}"))
         .collect::<Vec<_>>()
         .join("\n");
     let text = format!(
@@ -192,7 +264,7 @@ fn digest_message(
     );
     let items = lines
         .iter()
-        .map(|line| format!("<li>{}</li>", super::escape_html_pub(line)))
+        .map(|(_, line)| format!("<li>{}</li>", super::escape_html_pub(line)))
         .collect::<String>();
     let html = format!(
         "<div style=\"font-family:system-ui,sans-serif;max-width:560px;margin:auto;padding:24px\">\
@@ -212,6 +284,34 @@ mod tests {
     use crate::notify::memory::MemoryNotify;
     use std::{cell::RefCell, future::ready};
 
+    #[test]
+    fn summary_omits_only_revoked_projects_in_both_parts() {
+        let mut mail = record("summary");
+        mail.read_projects = vec!["a".into(), "b".into()];
+        mail.digest = Some(DigestContent {
+            mentions: vec![],
+            facts: EmailFacts {
+                recipient_name: "Ada".into(),
+                place: "Org".into(),
+                run_title: String::new(),
+                step_title: None,
+                link: "/tasks".into(),
+                unsubscribe_url: "/unsubscribe".into(),
+            },
+            label: "today".into(),
+            lines: vec![
+                (vec!["a".into()], "private title".into()),
+                (vec!["b".into()], "Visible <task>".into()),
+                (vec![], "Model budget reached 80%".into()),
+            ],
+        });
+        assert!(mail.restrict_projects(&["b".into()]));
+        assert!(!mail.text.contains("private") && !mail.html.contains("private"));
+        assert!(mail.text.contains("Visible <task>") && mail.html.contains("Visible &lt;task&gt;"));
+        assert!(mail.text.contains("Model budget reached 80%"));
+        assert!(!mail.restrict_projects(&[]));
+    }
+
     struct Flaky(RefCell<u32>);
     impl MailTransport for Flaky {
         fn send(&self, _message: &EmailMessage) -> impl Future<Output = Result<(), String>> {
@@ -223,6 +323,8 @@ mod tests {
 
     fn record(id: &str) -> EmailRecord {
         EmailRecord {
+            digest: None,
+            read_projects: vec![],
             id: id.into(),
             org_id: "org_00000000000000000000000001".parse().unwrap(),
             user_id: Some("usr_00000000000000000000000001".parse().unwrap()),

@@ -1,3 +1,5 @@
+import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
+import { DiffView } from '../../ui/lists';
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/primitives/popover';
 import { CircleHelp, ChevronRight } from 'lucide-react';
 import {
@@ -23,6 +25,8 @@ import { toPath } from '../builder/model';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { StartRunDialog } from '../start/StartRunDialog';
+import { useMyProjectRole } from '../execution/hooks';
 import { ApiError, apiRuntime, newActionId, type Schemas } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
 import { useMe, useMeta } from '../../api/hooks';
@@ -335,7 +339,9 @@ function EditorSession({
           : `Created as a draft (revision ${note.revision}). The server found ${count} ${count === 1 ? 'problem' : 'problems'}; fix ${count === 1 ? 'it' : 'them'} before publishing.`,
     };
   });
-  const [busy, setBusy] = useState<'save' | 'publish' | 'reload' | 'proposal' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'publish' | 'test' | 'reload' | 'proposal' | null>(
+    null,
+  );
   // UI-2: Graph first, unless the person last chose another tab here.
   const [tab, setTab] = useState<string>(lastEditorTab);
   /** Bumped when the text is replaced from outside the editor (a reload). */
@@ -413,8 +419,22 @@ function EditorSession({
   const canPropose = Boolean(repository && scopePublish && !proposalRefused && !runbook?.archived);
   const readOnly = gitManaged
     ? !working || !canPropose
-    : !scopeWrite || refused.write || checkingOrigin;
-  const canPublish = !isNew && scopePublish && !gitManaged && !refused.publish && !checkingOrigin;
+    : runbook?.archived || !scopeWrite || refused.write || checkingOrigin;
+  const me = useMe();
+  const recovery = meta.data?.capabilities?.recovery === true;
+  const role = useMyProjectRole(recovery ? project?.id : undefined, me.data?.user?.id);
+  const canTest =
+    recovery && !readOnly && runbook?.origin === 'ui' && (role === 'editor' || role === 'admin');
+  const [testing, setTesting] = useState<LoadedDraft | null>(() =>
+    window.location.hash === '#test-draft' ? initial : null,
+  );
+  const canPublish =
+    !isNew &&
+    !runbook?.archived &&
+    scopePublish &&
+    !gitManaged &&
+    !refused.publish &&
+    !checkingOrigin;
 
   const functionsAvailable = useFunctionsAvailable();
   const functionAccess = useFunctionAccess(
@@ -918,20 +938,31 @@ function EditorSession({
     if (result) setNotice(savedNotice(result.saved, result.problems));
   }
 
-  async function publishFrom(current: Base) {
+  useEffect(() => {
+    if (tab !== 'graph' || readOnly || gitManaged) return;
+    const shortcut = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === 's' &&
+        !e.defaultPrevented &&
+        !document.querySelector('[role="dialog"],[role="alertdialog"]')
+      ) {
+        e.preventDefault();
+        if (!e.repeat) void save();
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  });
+  const [review, setReview] = useState<{ current: Base; before: string; latest: number | null }>();
+  async function publishFrom(current: Base, latest: number | null) {
     if (!runbookId) return;
-    let action = publishAction.current;
-    if (!action) {
-      // The latest version before this action began, to tell "unchanged" (D21) from new.
-      const known = await queryClient
-        .fetchQuery({ ...runbookQueryOptions(runbookId), staleTime: 0 })
-        .catch(() => runbook);
-      action = { id: newActionId(), latestBefore: known?.latest_version ?? null };
-      publishAction.current = action;
-    }
+    const action = (publishAction.current ??= { id: newActionId(), latestBefore: latest });
     try {
       const version = await publishDraft.mutateAsync({
         etag: current.etag ?? '',
+        expectedBase: action.latestBefore ?? 0,
         actionId: action.id,
       });
       publishAction.current = null;
@@ -955,6 +986,11 @@ function EditorSession({
         setReviewingFunctions(true);
       } else if (error instanceof ApiError && error.status === 412) {
         setConflict({ action: 'publish' });
+      } else if (error instanceof ApiError && error.code === 'spec.primary_disabled') {
+        setNotice({
+          tone: 'alert',
+          text: 'Remove primary from approval options or ask an administrator to enable RUNBOOK_ENABLE_V06_FORMATS=1 before publishing.',
+        });
       } else if (error instanceof ApiError && error.status === 422 && error.errors.length > 0) {
         const diagnostics = problemDiagnostics(error);
         setServer({ source: current.source, revision: current.revision, diagnostics });
@@ -973,6 +1009,26 @@ function EditorSession({
     }
   }
 
+  async function testDraft() {
+    if (!canTest || busy) return;
+    setBusy('test');
+    setNotice(null);
+    try {
+      const saved = dirty ? (await writeDraft(source, base.etag))?.saved : base;
+      if (!saved) return;
+      const latest = await freshDraft();
+      if (!latest.etag || latest.etag !== saved.etag) {
+        setNotice({ tone: 'alert', text: 'The draft has changed. Reload it before testing.' });
+        return;
+      }
+      setTesting(latest);
+    } catch {
+      setNotice({ tone: 'alert', text: 'Could not load the saved draft. Try again.' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function publish() {
     if (!canPublish || busy || dirty) return;
     if (hasFunctions) {
@@ -981,8 +1037,27 @@ function EditorSession({
     }
     setBusy('publish');
     setNotice(null);
-    await publishFrom(base);
-    setBusy(null);
+    try {
+      if (!runbookId || !base.etag) return;
+      if (publishAction.current) {
+        await publishFrom(base, publishAction.current.latestBefore);
+        return;
+      }
+      const known = await queryClient.fetchQuery({
+        ...runbookQueryOptions(runbookId),
+        staleTime: 0,
+      });
+      const latest = known.latest_version ?? null;
+      const before = latest ? (await publishedSource(runbookId, latest)).source : '';
+      setReview({ current: base, before, latest });
+    } catch {
+      setNotice({
+        tone: 'alert',
+        text: 'Could not load the published source. Retry to review changes.',
+      });
+    } finally {
+      setBusy(null);
+    }
   }
 
   /** Replace the text with the server's newest draft and start the history over. */
@@ -1081,7 +1156,17 @@ function EditorSession({
         unconfirmed.current = [];
       }
       if (current && action === 'publish') {
-        await publishFrom(current);
+        if (!runbookId) return;
+        const known = await queryClient.fetchQuery({
+          ...runbookQueryOptions(runbookId),
+          staleTime: 0,
+        });
+        const latest = known.latest_version ?? null;
+        setReview({
+          current,
+          latest,
+          before: latest ? (await publishedSource(runbookId, latest)).source : '',
+        });
       } else if (current) {
         setNotice(savedNotice(current, problems));
       }
@@ -1129,12 +1214,88 @@ function EditorSession({
 
   return (
     <>
+      {canTest && testing?.etag && runbookId && (
+        <StartRunDialog
+          open
+          onOpenChange={() => setTesting(null)}
+          projectId={project?.id ?? ''}
+          projectRef={projectRef}
+          runbooks={[]}
+          test={{
+            rb: runbookId,
+            etag: testing.etag,
+            revision: testing.draft.revision,
+            form: testing.draft.test_form ?? {},
+            refused: (error) => {
+              setTesting(null);
+              if (error.status === 412)
+                setNotice({
+                  tone: 'alert',
+                  text: 'The draft has changed. Reload it before testing.',
+                });
+              else {
+                setServer({
+                  source: testing.draft.source,
+                  revision: testing.draft.revision,
+                  diagnostics: problemDiagnostics(error),
+                });
+                setNotice({
+                  tone: 'alert',
+                  text: 'Fix the draft problems below before testing again.',
+                });
+              }
+            },
+          }}
+        />
+      )}
+      {review && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setReview(undefined);
+          }}
+          title="Review publication"
+          description={`Compare ${review.latest ? 'v' + review.latest : 'the first publication'} with saved revision ${review.current.revision}. Check triggers and dependency references before publishing.`}
+          confirmLabel="Confirm publication"
+          confirmDisabled={!canPublish || dirty || review.current.etag !== base.etag || !!busy}
+          onConfirm={async () => {
+            if (!runbookId || dirty || !canPublish || review.current.etag !== base.etag) return;
+            setBusy('publish');
+            setReview(undefined);
+            try {
+              const known = await queryClient.fetchQuery({
+                ...runbookQueryOptions(runbookId),
+                staleTime: 0,
+              });
+              if ((known.latest_version ?? null) !== review.latest) {
+                setNotice({
+                  tone: 'alert',
+                  text: 'The published version changed. Review the new comparison before publishing.',
+                });
+                return;
+              }
+              await publishFrom(review.current, review.latest);
+            } catch {
+              setNotice({
+                tone: 'alert',
+                text: 'Could not verify the latest version. Review the changes again.',
+              });
+            } finally {
+              setBusy(null);
+            }
+          }}
+        >
+          <div className="max-h-[50vh] overflow-auto">
+            <DiffView before={review.before} after={review.current.source} />
+          </div>
+        </ConfirmDialog>
+      )}
       <PageHeader
-        title={isNew ? 'New runbook' : 'Editor'}
+        title={isNew ? 'New runbook' : title || runbook?.slug || 'Editor'}
         description={
           <>
             <span>
-              {title}
+              {isNew ? title : 'Editor'}
               {isNew ? (
                 docId ? (
                   <span className="font-mono text-fg-muted"> · {docId}</span>
@@ -1147,10 +1308,10 @@ function EditorSession({
                 </span>
               ) : null}
             </span>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
               <p role="status" aria-live="polite">
                 {isNew
-                  ? 'Not saved yet. Saving creates the runbook as a draft; publishing is separate.'
+                  ? 'New draft · Not saved yet.'
                   : dirty
                     ? 'Unsaved changes.'
                     : gitManaged && working
@@ -1224,6 +1385,15 @@ function EditorSession({
                   {gitManaged && !working ? 'Edit proposal draft' : proposalLabel}
                 </Button>
               ) : null}
+              {canTest && (
+                <Button
+                  variant="secondary"
+                  disabled={busy !== null || !base.etag}
+                  onClick={() => void testDraft()}
+                >
+                  Test draft
+                </Button>
+              )}
               {canPublish ? (
                 <Button
                   disabled={
@@ -1603,6 +1773,9 @@ function DiagnosticsPanel({
                   <span className="font-mono text-fg-muted">
                     {d.line ? `line ${d.line}${d.column ? `:${d.column}` : ''}` : d.path || '/'}
                   </span>
+                  {d.line && d.path && (
+                    <span className="font-mono text-xs wrap-anywhere">{d.path}</span>
+                  )}
                   {/* The human message first, the code as secondary text (#11). */}
                   <span>{diagnosticMessage(d)}</span>
                   <span className="font-mono text-xs text-fg-muted">{d.code}</span>

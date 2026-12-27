@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::future::Future;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionSlice {
+    #[serde(default, skip_serializing_if = "crate::comments::Discussion::empty")]
+    pub discussion: crate::comments::Discussion,
     pub scope: TenantScope,
     pub run: StoredExecution,
     #[serde(default)]

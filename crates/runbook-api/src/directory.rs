@@ -125,7 +125,15 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
             }
             let s = self.directory.snapshot(&org).await.map_err(db)?;
             let project = p.get("p").map(|p| id::<ProjectId>(p)).transpose()?;
-            let principal = if route.path.contains("/vars") {
+            let manage_user = route.path.ends_with("/role") || route.path.ends_with("/offboarding");
+            let principal = if manage_user {
+                if !matches!(&r.credential, Some(crate::Credential::Session(session)) if session.scopes.is_none())
+                {
+                    return Err((403, "auth.forbidden"));
+                }
+                authorize_organization(&record, &s, now, OrgAction::ManageMemberships)
+                    .map_err(auth)?
+            } else if route.path.contains("/vars") {
                 let project = project.as_ref().ok_or(invalid())?;
                 if !s.projects.contains_key(project) {
                     return Err((404, "resource.not_found"));
@@ -163,7 +171,7 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
             };
             // F47: the D17/R38 rank rule for users. An admin may change
             // members and admins, never an owner. Checked before replay.
-            if route.path == "/v1/orgs/{org}/users/{user}" && r.method == "PATCH" {
+            if manage_user || (route.path == "/v1/orgs/{org}/users/{user}" && r.method == "PATCH") {
                 let rank = |u: Option<&UserRecord>| match u.map(|u| u.role) {
                     Some(OrgRole::Owner) => 2,
                     Some(OrgRole::Admin) => 1,
@@ -179,7 +187,12 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                     .get("user")
                     .and_then(|u| u.parse().ok())
                     .and_then(|u| s.users.get(&u));
-                if target.is_some() && rank(target) > rank(caller) {
+                if (target.is_some() && rank(target) > rank(caller))
+                    || (route.path.ends_with("/role")
+                        && parse::<runbook_model::ChangeRoleRequest>(&r.body)?.role
+                            == runbook_model::OrganizationRole::Owner
+                        && rank(caller) < 2)
+                {
                     return Err((403, "auth.forbidden"));
                 }
             }
@@ -277,6 +290,25 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
             let result = self
                 .directory
                 .apply_operation(DirectoryOperation {
+                    actor: Some(match &record.principal {
+                        CredentialPrincipal::User { user_id, actor } => (
+                            Some(user_id.clone()),
+                            if matches!(actor, runbook_core::credentials::ActorKind::Human) {
+                                "person"
+                            } else {
+                                "agent"
+                            },
+                            match &r.credential {
+                                Some(crate::Credential::Session(s)) if s.scopes.is_some() => {
+                                    "oauth"
+                                }
+                                Some(crate::Credential::Session(_)) => "session",
+                                _ => "personal",
+                            },
+                        ),
+                        CredentialPrincipal::Service { .. } => (None, "service", "service"),
+                        CredentialPrincipal::GitSync { .. } => (None, "service", "git"),
+                    }),
                     commit: DirectoryCommit {
                         org_id: org,
                         expected_revision: s.revision,
@@ -365,6 +397,71 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                 };
                 m.push(DirectoryMutation::CreateTeam(v.clone()));
                 Ok(json!(v))
+            }
+            ("/v1/orgs/{org}/users/{user}/role", "PUT") => {
+                let b: runbook_model::ChangeRoleRequest = parse(&r.body)?;
+                let user = id(&p["user"])?;
+                let mut v = s
+                    .users
+                    .get(&user)
+                    .cloned()
+                    .ok_or((404, "resource.not_found"))?;
+                let role = |r| match r {
+                    runbook_model::OrganizationRole::Owner => OrgRole::Owner,
+                    runbook_model::OrganizationRole::Admin => OrgRole::Admin,
+                    runbook_model::OrganizationRole::Member => OrgRole::Member,
+                };
+                if v.role != role(b.expected_role) {
+                    return Err((409, "directory.role_changed"));
+                }
+                v.role = role(b.role);
+                m.push(DirectoryMutation::SetOrgRole {
+                    user_id: user,
+                    role: v.role,
+                });
+                Ok(json!(v))
+            }
+            ("/v1/orgs/{org}/users/{user}/offboarding", "GET") => {
+                let user = id(&p["user"])?;
+                if !s.users.contains_key(&user) {
+                    return Err((404, "resource.not_found"));
+                }
+                let mut items = self
+                    .directory
+                    .owned_items(&s.org_id, &user)
+                    .await
+                    .map_err(db)?;
+                for ((project, member), role) in &s.project_members {
+                    if member == &user
+                        && let Some(prj) = s.projects.get(project)
+                    {
+                        items.push(runbook_model::OffboardingItem {
+                            kind: "project".into(),
+                            id: project.to_string(),
+                            project: Some(prj.slug.clone()),
+                            label: format!("{} ({role:?})", prj.title),
+                            references: vec![],
+                            revision: None,
+                            expires_at_ms: None,
+                        });
+                    }
+                }
+                for (team, member) in &s.team_members {
+                    if member == &user
+                        && let Some(t) = s.teams.get(team)
+                    {
+                        items.push(runbook_model::OffboardingItem {
+                            kind: "team".into(),
+                            id: team.to_string(),
+                            project: None,
+                            label: t.title.clone(),
+                            references: vec![],
+                            revision: None,
+                            expires_at_ms: None,
+                        });
+                    }
+                }
+                Ok(json!(items))
             }
             ("/v1/orgs/{org}/users/{user}", "PATCH") => {
                 let b: UpdateUserRequest = parse(&r.body)?;
@@ -549,6 +646,11 @@ fn page(
         after = v["after"].as_str().ok_or((400, "cursor.invalid"))?.into();
     }
     let key = |v: &Value| {
+        // A run can have several assignments and claims on the same page.
+        // Bind each to the step, without changing existing directory cursors.
+        if r.path.ends_with("/offboarding") {
+            return json!([v["kind"], v["id"], v["label"]]).to_string();
+        }
         v.get("id")
             .or_else(|| v.get("user_id"))
             .and_then(Value::as_str)
@@ -571,4 +673,33 @@ fn page(
         None
     };
     Ok(json!({"items":items,"next_cursor":cursor}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offboarding_cursor_distinguishes_steps_on_the_same_run() {
+        let mut r = Request {
+            method: "GET".into(),
+            path: "/v1/orgs/o/users/u/offboarding".into(),
+            query: [("limit".into(), "1".into())].into(),
+            body: Value::Null,
+            credential: None,
+            idempotency_key: None,
+            request_id: "r".into(),
+            new_id: String::new(),
+            if_match: None,
+            client_ip: None,
+        };
+        let rows =
+            json!([{"kind":"step","id":"run","label":"a"},{"kind":"step","id":"run","label":"b"}]);
+        let first = page(rows.clone(), &r, "owned", "admin", 1).unwrap();
+        r.query.insert(
+            "cursor".into(),
+            first["next_cursor"].as_str().unwrap().into(),
+        );
+        let second = page(rows, &r, "owned", "admin", 1).unwrap();
+        assert_eq!(second["items"][0]["label"], "b");
+    }
 }

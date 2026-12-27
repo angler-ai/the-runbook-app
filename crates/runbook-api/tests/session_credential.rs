@@ -54,6 +54,7 @@ fn session(principal: Option<CredentialRecord>) -> Credential {
         name: None,
         picture_url: None,
         session_id: "sess_1".into(),
+        issued_at_ms: None,
         publication_session_id: None,
         expires_at_ms: 10_000,
         mfa_verified_at: None,

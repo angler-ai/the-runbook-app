@@ -158,6 +158,7 @@ impl From<StoreError> for RunnerError {
 /// A stored install.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallRecord {
+    pub config_review_v1: bool,
     pub id: RunnerInstallId,
     pub org_id: OrganizationId,
     pub url: String,
@@ -198,6 +199,25 @@ pub struct ReadyProtocols {
 
 /// The registry's storage. Times are the host's epoch milliseconds.
 pub trait RunnerStore {
+    fn config_policy(
+        &self,
+        _org: &OrganizationId,
+    ) -> impl Future<Output = Result<RunnerConfigPolicy, RunnerError>> {
+        std::future::ready(Err(RunnerError::Unsupported))
+    }
+
+    /// Append one audit revision atomically. None means the revision raced.
+    fn set_config_policy(
+        &self,
+        _org: &OrganizationId,
+        _expected: i64,
+        _mode: AgentConfig,
+        _actor: &UserId,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<Option<RunnerConfigPolicy>, RunnerError>> {
+        std::future::ready(Err(RunnerError::Unsupported))
+    }
+
     /// Store a bootstrap token for `org`'s runner at `url`; earlier unused
     /// ones stop working.
     fn create_bootstrap(
@@ -284,6 +304,14 @@ pub trait RunnerStore {
         _now_ms: i64,
     ) -> impl Future<Output = Result<(), RunnerError>> {
         async { Err(RunnerError::Unsupported) }
+    }
+    /// A committed grant wins even when its acknowledgement was lost.
+    fn group_projects_applied(
+        &self,
+        _org: &OrganizationId,
+        _proposal: &str,
+    ) -> impl Future<Output = Result<bool, RunnerError>> {
+        async { Ok(false) }
     }
     fn group_projects_proposal(
         &self,

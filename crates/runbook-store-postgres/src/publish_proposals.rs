@@ -98,7 +98,7 @@ pub(crate) async fn now(c: &Client) -> Result<i64, StoreError> {
     .get(0))
 }
 
-async fn audit(
+pub(crate) async fn audit(
     c: &Client,
     scope: &TenantScope,
     now: i64,
@@ -108,7 +108,10 @@ async fn audit(
     // App and Git publication share the publication audit log. The full
     // app event name distinguishes app decisions from Git workflow events.
     let category = match action {
-        "project.publish_policy_changed" => "policy_changed",
+        "runbook.archived"
+        | "runbook.restored"
+        | "project.function_capacity_changed"
+        | "project.publish_policy_changed" => "policy_changed",
         "runbook.publish_applied" => "published",
         "runbook.publish_proposed" => "proposal_created",
         "runbook.publish_approved" => "approved",
@@ -276,6 +279,8 @@ pub(crate) async fn commit(
                     .await?;
                 return queue(c, scope, now, *intent, review, id, url).await;
             }
+            let mut prepared = prepared;
+            prepared.publication = Some((intent.publisher(), now));
             let new_version = prepared.version_id.clone();
             let published = store
                 .publish_in(
@@ -412,7 +417,8 @@ pub(crate) async fn commit(
                 decision => {
                     let result = match decision {
                         ProposalDecision::Stale { code } => Err(code),
-                        ProposalDecision::Approve(prepared) => {
+                        ProposalDecision::Approve(mut prepared) => {
+                            prepared.publication = Some((format!("human:{user}"), now));
                             if intent.snapshot_digest != prepared.snapshot_digest
                                 || policy(c, scope).await?.revision
                                     != intent.publish_policy_revision

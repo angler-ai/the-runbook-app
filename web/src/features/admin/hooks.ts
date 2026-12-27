@@ -22,9 +22,13 @@ export type TokenSecretView = components['schemas']['TokenSecretView'];
 
 export function friendlyAdminError(err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.code === 'directory.last_owner') return 'Make another active member an owner first.';
+    if (err.code === 'directory.role_changed')
+      return 'The role changed. Refresh the member list and try again.';
     if (err.code === 'tokens.exceeds_caller')
       return 'The requested token exceeds your permissions or allowed lifetime.';
-    if (err.code === 'auth.scope_missing') return 'Your credential lacks the scope for this action.';
+    if (err.code === 'auth.scope_missing')
+      return 'Your credential lacks the scope for this action.';
     const securityMessage = securityCodeMessage(err.code);
     if (securityMessage) return securityMessage;
     if (err.status === 403)

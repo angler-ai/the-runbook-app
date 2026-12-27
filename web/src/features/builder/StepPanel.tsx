@@ -27,7 +27,7 @@ import {
   TextField,
 } from './fields';
 import { derivedTitle, idFromTitle, rawStep, toPath, uniqueId, type Raw } from './model';
-import { idProblem, insertStep, listEdit, setStepField } from './ops';
+import { renameStep, idProblem, insertStep, listEdit, setStepField } from './ops';
 import { deleteIn, insertItem, removeItem, renameKey, setIn, type YamlPath } from './yamlEdit';
 
 // ------------------------------------------------------------------ helpers
@@ -181,7 +181,10 @@ export function StepPanel({ node, onClose }: { node: OutlineNode; onClose(): voi
             {own.map((d, i) => (
               <p key={i} className="flex gap-1.5">
                 <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <span>{d.message}</span>
+                <span>
+                  {d.path.slice(step.pointer.length + 1)}
+                  {d.line ? ` (line ${d.line}:${d.column ?? 1})` : ''} {d.message}
+                </span>
               </p>
             ))}
           </div>
@@ -215,7 +218,7 @@ function IdentityFields({ pointer, raw, kind }: { pointer: string; raw: Raw; kin
     if (idDraft === id) return;
     if (idProblem(api.model, pointer, idDraft)) return;
     api.forgetFresh(id);
-    api.edit(() => setStepField(api.source, pointer, ['id'], idDraft), {
+    api.edit(() => renameStep(api.source, pointer, id, idDraft), {
       announce: `Step ID is now ${idDraft}.`,
     });
   }
@@ -228,8 +231,14 @@ function IdentityFields({ pointer, raw, kind }: { pointer: string; raw: Raw; kin
           const taken = new Set([...api.model.ids].filter((other) => other !== id));
           const next = uniqueId(idFromTitle(title), taken);
           if (next !== id) {
-            result = setStepField(result.text, pointer, ['id'], next);
-            api.renameFresh(id, next);
+            // The title must always stay editable: when a reference elsewhere
+            // blocks the rename, a new step keeps the ID it has.
+            try {
+              result = renameStep(result.text, pointer, id, next);
+              api.renameFresh(id, next);
+            } catch {
+              api.forgetFresh(id);
+            }
           }
         }
         return result;
@@ -258,7 +267,7 @@ function IdentityFields({ pointer, raw, kind }: { pointer: string; raw: Raw; kin
         hint={
           fresh
             ? 'Follows the title until you change it. Other steps refer to it as steps.<ID>.'
-            : 'Other steps refer to it as steps.<ID>; renaming does not update them.'
+            : 'Renaming also updates steps.<ID> references in expressions.'
         }
         problems={[...(idError ? [idError] : []), ...problems(['id'])]}
       >
@@ -680,12 +689,19 @@ function ApprovalFields({ pointer, raw }: { pointer: string; raw: Raw }) {
 function OptionsEditor({ pointer, options }: { pointer: string; options: unknown[] }) {
   const { set, problems } = useStepFields(pointer);
   const rows = options.map((o) =>
-    typeof o === 'string' ? { id: o, title: '' } : { id: str(obj(o).id), title: str(obj(o).title) },
+    typeof o === 'string'
+      ? { id: o, title: '', extra: {} as Raw }
+      : { id: str(obj(o).id), title: str(obj(o).title), extra: obj(o) },
   );
-  function write(next: { id: string; title: string }[]) {
+  function write(next: typeof rows) {
     set(
       ['approval', 'options'],
-      next.map((row) => (row.title ? { id: row.id, title: row.title } : row.id)),
+      next.map(({ extra, id, title }) => {
+        const option = { ...extra, id };
+        Reflect.deleteProperty(option, 'title');
+        if (title) Object.assign(option, { title });
+        return Object.keys(option).length === 1 ? id : option;
+      }),
       false,
     );
   }
@@ -712,6 +728,24 @@ function OptionsEditor({ pointer, options }: { pointer: string; options: unknown
                 write(rows.map((r, j) => (j === i ? { ...r, title: e.target.value } : r)))
               }
             />
+            <label className="flex items-center gap-1 text-xs">
+              <input
+                type="checkbox"
+                aria-label={`Primary option ${i + 1}`}
+                checked={row.extra.primary === true}
+                onChange={(e) =>
+                  write(
+                    rows.map((r, j) => {
+                      const extra = { ...r.extra };
+                      delete extra.primary;
+                      if (e.target.checked && i === j) extra.primary = true;
+                      return { ...r, extra };
+                    }),
+                  )
+                }
+              />
+              Primary
+            </label>
             <IconButton
               label={`Remove option ${i + 1}`}
               disabled={rows.length <= 1}
@@ -724,7 +758,9 @@ function OptionsEditor({ pointer, options }: { pointer: string; options: unknown
       </ul>
       <div>
         <SmallButton
-          onClick={() => write([...rows, { id: `option_${rows.length + 1}`, title: '' }])}
+          onClick={() =>
+            write([...rows, { id: `option_${rows.length + 1}`, title: '', extra: {} }])
+          }
         >
           <Plus className="size-3.5" aria-hidden="true" />
           Add an option

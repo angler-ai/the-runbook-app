@@ -185,7 +185,7 @@ export function behaviourSuite(h) {
     const session = await internalSession(h, cookieHeader(accepted));
     assert.equal(session.status, 200);
     // Google's name (and photo, when the token has one) ride along for the account.
-    assert.deepEqual({ ...(await session.json()), auth_user_id: undefined, session_id: undefined, expires_at: undefined }, { auth_user_id: undefined, email, email_verified: true, mfa_verified_at: null, mfa_method: null, mfa_enrolled: false, name: 'Test Person', session_id: undefined, expires_at: undefined });
+    assert.deepEqual({ ...(await session.json()), auth_user_id: undefined, session_id: undefined, issued_at: undefined, expires_at: undefined }, { auth_user_id: undefined, email, email_verified: true, mfa_verified_at: null, mfa_method: null, mfa_enrolled: false, name: 'Test Person', session_id: undefined, issued_at: undefined, expires_at: undefined });
   });
 
   test('a Google ID token not signed by Google is refused', async () => {
@@ -288,7 +288,8 @@ export function behaviourSuite(h) {
     const ok = await internalSession(h, cookie);
     assert.equal(ok.status, 200);
     const body = await ok.json();
-    assert.deepEqual(Object.keys(body).sort(), ['auth_user_id', 'email', 'email_verified', 'expires_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'session_id']);
+    assert.ok(Number.isSafeInteger(body.issued_at) && body.issued_at <= body.expires_at);
+    assert.deepEqual(Object.keys(body).sort(), ['auth_user_id', 'email', 'email_verified', 'expires_at', 'issued_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'session_id']);
     // UPD1 review #8: every recorded version of this answer (api/internal/)
     // is still met, field by field and type by type.
     for (const name of readdirSync(CONTRACT).filter((n) => /^auth-session\.v\d+\.json$/.test(n))) {

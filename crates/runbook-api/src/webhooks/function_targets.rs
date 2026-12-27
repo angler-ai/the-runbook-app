@@ -162,7 +162,11 @@ fn target_view(subscription: &Subscription, latest: Option<u32>) -> WebhookTarge
         version: target.version.clone(),
         execution: Box::new(target.execution.clone()),
         contract: target.contract.clone(),
-        binding_rules: target.binding_rules.clone(),
+        binding_rules: target
+            .binding_rules
+            .iter()
+            .map(|(name, rules)| (name.clone(), function_admission::display_rules(rules)))
+            .collect(),
         read_source_execution: target.read_source_execution,
         update_available: latest.is_some_and(|latest| latest > target.version.version),
         revision: subscription.revision,
@@ -1167,7 +1171,7 @@ async fn resolve_target<B: Backends>(
             return Err((409, "receipt.import_reconciliation_required"));
         }
         connections.insert(name.clone(), pin.clone());
-        binding_rules.insert(name.clone(), rules.clone());
+        binding_rules.insert(name.clone(), function_admission::display_rules(rules));
     }
     Ok((
         FunctionWebhookTarget {

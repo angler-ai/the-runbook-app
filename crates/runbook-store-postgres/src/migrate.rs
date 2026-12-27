@@ -73,6 +73,21 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0068_trigger_security.sql"),
     include_str!("../migrations/0069_analytics.sql"),
     include_str!("../migrations/0070_analytics_membership.sql"),
+    include_str!("../migrations/0071_alerts.sql"),
+    include_str!("../migrations/0072_report_search.sql"),
+    include_str!("../migrations/0073_function_capacity.sql"),
+    include_str!("../migrations/0074_cost_reports.sql"),
+    include_str!("../migrations/0075_runbook_restore.sql"),
+    include_str!("../migrations/0076_publication_history.sql"),
+    include_str!("../migrations/0077_runner_config.sql"),
+    include_str!("../migrations/0078_config_cleanup.sql"),
+    include_str!("../migrations/0079_runner_review_support.sql"),
+    include_str!("../migrations/0080_org_audit.sql"),
+    include_str!("../migrations/0081_audit_sources.sql"),
+    include_str!("../migrations/0082_metrics.sql"),
+    include_str!("../migrations/0083_continuations.sql"),
+    include_str!("../migrations/0084_discussion.sql"),
+    include_str!("../migrations/0085_draft_test.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -80,11 +95,38 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 const MIGRATION_LOCK: i64 = 0x72756e626f6f6b;
 
 pub(crate) async fn run(client: &mut Client, allow_newer: bool) -> Result<u32, Error> {
-    let transaction = client.transaction().await?;
-    let version = apply(&transaction, allow_newer).await?;
-    transaction.commit().await?;
-    Ok(version)
+    for attempt in 0.. {
+        let transaction = client.transaction().await?;
+        match apply(&transaction, allow_newer).await {
+            Ok(version) => {
+                transaction.commit().await?;
+                return Ok(version);
+            }
+            Err(e) => {
+                transaction.rollback().await?;
+                retry(attempt, e).await?;
+            }
+        }
+    }
+    unreachable!()
 }
+
+pub(crate) async fn retry(attempt: u32, error: Error) -> Result<(), Error> {
+    if attempt >= 3 || error.0 != "postgres.migration_lock_timeout" {
+        return Err(error);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(250 << attempt)).await;
+    Ok(())
+}
+
+fn migration_error(error: tokio_postgres::Error) -> Error {
+    if error.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
+        Error("postgres.migration_lock_timeout")
+    } else {
+        error.into()
+    }
+}
+
 /// Caller owns the transaction. The migration lock stays held until commit,
 /// including all initial directory/credential writes during local bootstrap.
 /// Returns the database's schema version afterwards: this code's, or (only
@@ -96,25 +138,36 @@ pub(crate) async fn apply(
     transaction
         .query_one("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
         .await?;
-    transaction.batch_execute(MIGRATIONS[0]).await?;
+    transaction
+        .batch_execute("SET LOCAL lock_timeout='2s'")
+        .await?;
+    transaction
+        .batch_execute(MIGRATIONS[0])
+        .await
+        .map_err(migration_error)?;
     let history = transaction
         .query(
             "SELECT version, checksum FROM runbook.schema_migration ORDER BY version",
             &[],
         )
-        .await?;
+        .await
+        .map_err(migration_error)?;
     let applied = verify(&history)?;
     if applied > MIGRATIONS.len() {
         return newer(applied, allow_newer);
     }
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
-        transaction.batch_execute(sql).await?;
+        transaction
+            .batch_execute(sql)
+            .await
+            .map_err(migration_error)?;
         transaction
             .execute(
                 "INSERT INTO runbook.schema_migration(version, checksum) VALUES ($1,$2)",
                 &[&(index as i32 + 1), &digest(sql)],
             )
-            .await?;
+            .await
+            .map_err(migration_error)?;
     }
     Ok(SCHEMA_VERSION)
 }

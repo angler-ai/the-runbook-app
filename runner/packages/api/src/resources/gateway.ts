@@ -1,3 +1,7 @@
+import {createHmac} from 'node:crypto';
+import {bindingHash,canonicalJson} from '@runbook/runner-shared/binding';
+import { recordDenial } from './denials.ts';
+import { securityEvent } from '@runbook/runner-shared/security-event';
 import { verifyModelProfile } from './profile-verification.ts';
 import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import type { ReviewedConnection } from '@runbook/runner-shared/gateway-claim';
@@ -86,9 +90,9 @@ export class FunctionBindingLimit extends Error {
 }
 
 /** Server-side publish/heartbeat projection. Runtime always rechecks live rows. */
-export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string, bodyAuth = false, heartbeat = false) {
-  const { rows } = await pool.query<{ id: string; name: string; label: Label; fingerprint: string; binding: Record<string, unknown> }>(
-    `SELECT c.id, c.name, c.label, encode(c.binding_hash, 'hex') AS fingerprint, c.binding
+export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, orgId: string, groupId: string, projectId: string, bodyAuth = false, heartbeat = false, comparisonKey?:string) {
+  const { rows } = await pool.query<{ id: string; name: string; type:string; label: Label; fingerprint: string; binding: Record<string, unknown> }>(
+    `SELECT c.id, c.name, c.type, c.label, encode(c.binding_hash, 'hex') AS fingerprint, c.binding
      FROM groups g
      JOIN credentials c ON c.org_id = $3
      WHERE g.group_id = $1 AND g.kind = 'native' AND (g.all_projects OR g.projects ? $2)
@@ -103,7 +107,7 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
   if (rows.length > 256) denied();
   const bindings = new Map<string, { pin: ReviewedConnection; rules: Record<string, unknown> }>();
   const seen = new Set<string>();
-  for (const { id, name, label, fingerprint, binding } of rows) {
+  for (const { id, name, type:credentialType, label, fingerprint, binding } of rows) {
     if (seen.has(name)) { bindings.delete(name); continue; }
     seen.add(name);
     // A policy this release cannot read (one a newer runner wrote before a
@@ -112,14 +116,22 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
     try { ({ routes } = parseRequestPolicy(binding.request_policy)); } catch { continue; }
     // Do not publish Secret Manager references or secret metadata.
     const { hosts, request_policy, type, mode, service_account, audience, scopes, header_name, header_format, auth_placement } = binding;
+    const {hosts:_hosts,request_policy:_policy,...remaining}=binding;
+    const comparison=heartbeat && comparisonKey && credentialType && bindingHash(credentialType,binding).toString('hex')===fingerprint
+      ? {version:1,connection_id:id,fingerprint,remaining:createHmac('sha256',comparisonKey).update(canonicalJson(['runbook.binding.v1',orgId,id,credentialType,remaining])).digest('hex')}
+      : undefined;
     bindings.set(name, {
       pin: { connection_id: id, fingerprint, privilege: label, permits_mutation: routes.some(({ effect }) => effect !== 'read') },
-      rules: { hosts, request_policy, ...(auth_placement !== undefined && { auth_placement }), ...(typeof header_name === 'string' && { header_name, header_format }),
+      rules: { ...(comparison&&{_comparison:comparison}), hosts, request_policy, ...(auth_placement !== undefined && { auth_placement }), ...(typeof header_name === 'string' && { header_name, header_format }),
         ...(type === 'google-identity' && { type, mode, service_account, ...(typeof audience === 'string' && { audience }), ...(Array.isArray(scopes) && { scopes }) }) },
     });
   }
   const result = Object.fromEntries(bindings);
-  const size = Buffer.byteLength(JSON.stringify(result));
+  let size = Buffer.byteLength(JSON.stringify(result));
+  if(heartbeat && size>256*1024){
+    for(const binding of Object.values(result))delete binding.rules._comparison;
+    size=Buffer.byteLength(JSON.stringify(result));
+  }
   if (heartbeat && size > 256 * 1024) throw new FunctionBindingLimit('capability_256_kib');
   if (size > 1024 * 1024) denied();
   return result;
@@ -414,7 +426,18 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const input = body as { action?: unknown; credential_id?: unknown; detail?: unknown } | null;
       const detail = input?.detail as Record<string, unknown> | undefined;
       const host = typeof detail?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(detail.host);
-      const valid = input?.action === 'credential.env_injected'
+      if (input?.action === 'access.blocked') {
+        const { claims,config } = await pinned(body);
+        // Accept only a configured destination, never a worker's URL, path,
+        // query, tool argument, or an arbitrary DNS label from the sandbox.
+        const destination = config.egress?.find(entry => entry.host === detail?.host);
+        const layer = detail?.layer;
+        if (typeof layer !== 'string' || !['organization','agent','step','environment','connection'].includes(layer)) denied();
+        await recordDenial(pool, claims, destination?.host ?? 'Unlisted host', layer);
+        return { status:204 };
+      }
+      const valid = input?.action === 'runner.secret_in_response' ? !!detail && !Object.keys(detail).length
+        : input?.action === 'credential.env_injected'
         ? typeof detail?.variable === 'string' && /^[A-Z_][A-Z0-9_]{0,127}$/.test(detail.variable) &&
           (Object.keys(detail).length === 1 || (Object.keys(detail).length === 2 && isCredentialFile(detail)))
         : input?.action === 'credential.placeholder_blocked' ? host && Object.keys(detail!).length === 1
@@ -427,6 +450,10 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         throw new HttpError(400, 'egress.invalid_audit', 'invalid egress audit record');
       }
       const claims = await capabilityClaims(body);
+      if (input.action === 'runner.secret_in_response') {
+        await securityEvent(pool, claims, input.action, input.credential_id);
+        return { status: 204 };
+      }
       if (input.action === 'credential.env_injected') {
         const { config } = await pinned(body);
         if (!(await envValues(claims, config)).includes(input.credential_id)) denied();
@@ -475,6 +502,16 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
           ...(row.credential_name && { credential_name: row.credential_name }),
           ...(row.credential_type === 'mcp-oauth' && { oauth: true }), tools }] : [];
       });
+      const requested = (body as { requested?:unknown }).requested;
+      if (typeof requested === 'string' && !servers.some(server =>
+          server.tools.some(entry => server.id+'__'+entry.tool.name === requested))) {
+        const tool = config.mcp?.find(entry => entry.server_id+'__'+entry.tool === requested);
+        const server = rows.find(row => row.id === tool?.server_id);
+        const layer = !tool ? 'agent' : !server || server.never_allowed.includes(tool.tool) ||
+          !sharedWith(server.sharing,claims.project_id) ? 'connection' :
+          claims.reach === 'read' || (!destructive && (server.tool_labels[tool.tool] ?? 'destructive') === 'destructive') ? 'step' : 'connection';
+        await recordDenial(pool, claims, tool?.tool ?? 'Unlisted tool', layer);
+      }
       return { body: { destructive, credentialLabels, servers } };
     },
   }, {

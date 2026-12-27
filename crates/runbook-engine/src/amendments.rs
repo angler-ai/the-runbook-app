@@ -54,14 +54,7 @@ pub fn validate_override(
     if matches!(node.kind, NodeKind::Approval(_)) || step.approval.is_some() {
         return Err(EngineError::new("amendment.approval_forbidden"));
     }
-    let timed_out_task = state.engine_version >= crate::version::SCOPED_INDEPENDENT_APPROVALS
-        && matches!(node.kind, NodeKind::Task(_))
-        && step.status == StepStatus::TimedOut
-        && step.finished_at_ms.is_some()
-        && step
-            .attempt_history
-            .last()
-            .is_some_and(|attempt| attempt.timed_out);
+    let timed_out_task = can_supply_timeout(state, step);
     if !(finished(step) || timed_out_task) {
         return Err(EngineError::new("amendment.step_not_finished"));
     }
@@ -179,4 +172,19 @@ pub(crate) fn mark_stale(state: &mut ExecutionState, amended: &runbook_model::St
     for index in mark {
         state.steps[index].stale = true;
     }
+}
+
+/// A missing timeout result can be amended without reopening the task.
+pub fn can_supply_timeout(state: &ExecutionState, step: &crate::StepState) -> bool {
+    state.engine_version >= crate::version::SCOPED_INDEPENDENT_APPROVALS
+        && matches!(
+            state.node(&step.step_id).map(|node| &node.kind),
+            Some(NodeKind::Task(_))
+        )
+        && step.status == StepStatus::TimedOut
+        && step.finished_at_ms.is_some()
+        && step
+            .attempt_history
+            .last()
+            .is_some_and(|attempt| attempt.timed_out)
 }

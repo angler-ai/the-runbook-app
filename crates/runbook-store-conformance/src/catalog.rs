@@ -28,6 +28,7 @@ pub fn update(n: u8, seq: u64, status: ExecutionStatus) -> DerivedUpdate {
             vec![]
         } else {
             vec![Assignment {
+                routing_revision: None,
                 execution_id: id(n),
                 step_run_id: "sr_00000000000000000000000001".parse().unwrap(),
                 recipients: vec![RecipientRef::User(

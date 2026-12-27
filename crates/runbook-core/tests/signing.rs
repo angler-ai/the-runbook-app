@@ -59,6 +59,7 @@ fn sign_then_verify_round_trips() {
     assert_eq!(back, claims);
 
     let user = UserAssertionClaims {
+        config_review: None,
         session_hash: None,
         fresh_mfa: None,
         group_projects_approval: None,
@@ -83,6 +84,26 @@ fn sign_then_verify_round_trips() {
         .unwrap();
     let back: UserAssertionClaims = verify(&ring.jwks(), &token, USER_TYP, NOW).unwrap();
     assert_eq!(back, user);
+    assert!(
+        serde_json::to_value(&user)
+            .unwrap()
+            .get("config_review")
+            .is_none()
+    );
+    let mut negotiated = serde_json::to_value(&user).unwrap();
+    negotiated["config_review"] = serde_json::json!({
+        "protocol":"config_review_v1", "interaction":"oauth", "credential_id":"consent",
+        "agent_config":"non_widening", "mfa_exempt":false, "policy_revision":3, "method":"PATCH",
+        "target":"/runner/v1/groups/g", "if_match":"tag", "idempotency_key":"key"
+    });
+    let typed: UserAssertionClaims = serde_json::from_value(negotiated.clone()).unwrap();
+    let token = ring
+        .sign(KeyPurpose::UserAssertion, USER_TYP, &typed)
+        .unwrap();
+    let verified: UserAssertionClaims = verify(&ring.jwks(), &token, USER_TYP, NOW).unwrap();
+    assert_eq!(serde_json::to_value(verified).unwrap(), negotiated);
+    negotiated["config_review"]["protocol"] = serde_json::json!("unknown");
+    assert!(serde_json::from_value::<UserAssertionClaims>(negotiated).is_err());
     // The capability kind carries no credential fields on the wire.
     let mut capability = grant(NOW + 600);
     capability.kind = GrantKind::Capability;

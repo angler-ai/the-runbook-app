@@ -74,6 +74,8 @@ pub struct ManifestRun {
     pub folder: String,
     /// The run's event sequence when archived.
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "crate::comments::zero")]
+    pub discussion_revision: u64,
     pub summary: ArchivedRunSummary,
     /// The folder's files (paths relative to the folder), sorted.
     pub files: Vec<ManifestFile>,
@@ -164,6 +166,7 @@ pub fn live_folder(run: LiveRun) -> Result<RunFolder, StoreError> {
         manifest: ManifestRun {
             folder: folder_of(&id),
             revision: unit.slice.run.revision,
+            discussion_revision: unit.slice.discussion.revision,
             execution_id: id,
             summary,
             files: manifest_files(&files),
@@ -217,7 +220,16 @@ pub fn build_day(
     versions.dedup();
     let manifest = DayManifest {
         format: DAILY_FORMAT.into(),
-        schema_version: ARCHIVE_SCHEMA_VERSION,
+        schema_version: if folders.iter().any(|f| {
+            f.files
+                .get(EXECUTION)
+                .and_then(|bytes| serde_json::from_slice::<RunUnit>(bytes).ok())
+                .is_some_and(|u| u.needs_v3())
+        }) {
+            2
+        } else {
+            ARCHIVE_SCHEMA_VERSION
+        },
         org_id: scope.org_id.clone(),
         project_id: scope.project_id.clone(),
         runbook_id: runbook_id.clone(),

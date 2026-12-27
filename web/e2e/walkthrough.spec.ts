@@ -325,7 +325,7 @@ async function tick(page: Page, panel: Locator, exe: string, item: string) {
       saved = r.ok();
       return false;
     }
-    return saved && r.request().method() === 'GET' && path === `/v1/executions/${exe}/report`;
+    return saved && r.request().method() === 'GET' && path === `/v1/executions/${exe}/document`;
   });
   const box = panel.getByRole('checkbox', { name: item });
   await box.click();
@@ -790,7 +790,7 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
       for (const who of [editor, editorPhone]) {
         const e = who.page;
         await e.goto(`/p/pilot/runbooks/${runbookId}/editor`);
-        await expect(e.getByRole('heading', { level: 1, name: 'Editor' })).toBeVisible();
+        await expect(e.getByRole('tab', { name: 'YAML' })).toBeVisible();
         await e.getByRole('tab', { name: 'YAML' }).click();
         await expect(e.getByTestId('yaml-editor').locator('.monaco-editor')).toBeVisible();
         await expect(e.getByTestId('step-budget')).toContainText('Step budget: at most');
@@ -866,6 +866,10 @@ test.describe('flagship walkthrough with screenshots', { tag: '@walkthrough' }, 
         /^Saved revision \d+\. The server found no problems\.$/,
       );
       await e.getByRole('button', { name: 'Publish' }).click();
+      await e
+        .getByRole('alertdialog', { name: 'Review publication' })
+        .getByRole('button', { name: 'Confirm publication' })
+        .click();
       await expect(e.getByTestId('editor-notice')).toHaveText('Published v2.');
       await shot(editor, '14e', 'editor-published', 'saved and published as v2', {
         fullPage: false,

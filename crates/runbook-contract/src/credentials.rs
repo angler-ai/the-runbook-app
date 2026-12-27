@@ -138,7 +138,11 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
     read["x-execution-token-policy"] = json!(
         "D32: an execution token receives only ResumeBrief for its own run. PAT/service receives ExecutionView. Every access rechecks issuer validity and per-org membership."
     );
-    for path in ["/v1/executions/{exe}/events", "/v1/executions/{exe}/report"] {
+    for path in [
+        "/v1/executions/{exe}/events",
+        "/v1/executions/{exe}/document",
+        "/v1/executions/{exe}/report",
+    ] {
         paths[path]["get"]["x-execution-token-policy"] = json!(
             "Always 403 auth.forbidden, including the token's own run. No sanitized stream or report variant."
         );

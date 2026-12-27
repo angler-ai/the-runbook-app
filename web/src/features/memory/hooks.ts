@@ -98,8 +98,10 @@ export const memoryKeys = {
   all: ['memory'] as const,
   runbook: (runbookId: string, filters?: { q?: string; status?: MemoryStatus; tags?: string[] }) =>
     ['runbooks', runbookId, 'memory', filters ?? {}] as const,
-  project: (projectId: string, filters?: { q?: string; status?: MemoryStatus; tags?: string[] }) =>
-    ['projects', projectId, 'memory', filters ?? {}] as const,
+  project: (
+    projectId: string,
+    filters?: { scope?: string; q?: string; status?: MemoryStatus; tags?: string[] },
+  ) => ['projects', projectId, 'memory', filters ?? {}] as const,
   entry: (memoryId: string) => ['memory', memoryId] as const,
   revisions: (memoryId: string) => ['memory', memoryId, 'revisions'] as const,
 };
@@ -139,23 +141,28 @@ export function useRunbookMemory(
 
 export function useProjectMemory(
   projectId: string | undefined,
-  query: { q?: string; status?: MemoryStatus; tags?: string[] } = {},
+  query: { scope?: string; q?: string; status?: MemoryStatus; tags?: string[] } = {},
 ) {
   const q = query.q?.trim() || undefined;
   const status = query.status;
   const tags = query.tags && query.tags.length > 0 ? query.tags.join(',') : undefined;
 
   return useInfiniteQuery({
-    queryKey: memoryKeys.project(projectId ?? '', { q, status, tags: query.tags }),
+    queryKey: memoryKeys.project(projectId ?? '', {
+      q,
+      status,
+      tags: query.tags,
+      scope: query.scope,
+    }),
     enabled: Boolean(projectId),
     initialPageParam: undefined as string | undefined,
-    placeholderData: keepPreviousData,
     queryFn: async ({ pageParam, signal }) => {
       const { data, error } = await api.GET('/v1/projects/{p}/memory', {
         signal,
         params: {
           path: { p: projectId as string },
           query: {
+            scope: query.scope,
             limit: 50,
             ...(pageParam ? { cursor: pageParam } : {}),
             ...(q ? { q } : {}),

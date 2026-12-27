@@ -1912,6 +1912,7 @@ impl Reader<'_> {
                     id: id.into(),
                     title: id.into(),
                     auto: false,
+                    primary: false,
                 }
             } else {
                 let m = self.object(v, &p)?;
@@ -1922,8 +1923,12 @@ impl Reader<'_> {
                         .unwrap_or_else(|| id.clone()),
                     id,
                     auto: self.boolean(m, "auto", &p, false)?,
+                    primary: self.boolean(m, "primary", &p, false)?,
                 }
             };
+            if option.primary && options.iter().any(|o: &ApprovalOption| o.primary) {
+                return Err(self.err("spec.invalid_value", &pointer(&p, "primary")));
+            }
             if option.id.is_empty() || !ids.insert(option.id.clone()) {
                 return Err(self.err("spec.invalid_value", &p));
             }

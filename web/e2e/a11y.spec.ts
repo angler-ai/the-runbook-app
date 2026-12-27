@@ -140,7 +140,7 @@ const ROUTES: RouteCase[] = [
     name: 'runbook editor',
     as: 'alice',
     path: () => `/p/pilot/runbooks/${runbookId}/editor`,
-    ready: heading('Editor'),
+    ready: (page) => expect(page.getByRole('tab', { name: 'YAML' })).toBeVisible(),
   },
   {
     name: 'runbook runs',

@@ -117,11 +117,13 @@ fn render(
 }
 
 fn is_failure(section: &StepSection) -> bool {
-    section.verdict == Some(Verdict::Fail) || section.status == StepStatus::Failed
+    section.copied_from.is_none()
+        && (section.verdict == Some(Verdict::Fail) || section.status == StepStatus::Failed)
 }
 
 fn is_skipped(section: &StepSection) -> bool {
-    matches!(section.status, StepStatus::Skipped | StepStatus::Cancelled)
+    section.copied_from.is_some()
+        || matches!(section.status, StepStatus::Skipped | StepStatus::Cancelled)
 }
 
 fn failure_message(section: &StepSection) -> &str {
@@ -146,6 +148,9 @@ fn runbook_classname(header: &ExecutionView) -> &str {
 }
 
 fn format_system_out(section: &StepSection) -> String {
+    if let Some(id) = &section.copied_from {
+        return format!("From run {id}");
+    }
     let mut out = String::new();
     if let Some(summary) = section.summary.as_deref().filter(|s| !s.is_empty()) {
         out.push_str(summary);

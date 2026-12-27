@@ -1,3 +1,4 @@
+import { UsedBy } from './UsedBy';
 import { useState, type ReactNode } from 'react';
 import { Cpu, Plus } from 'lucide-react';
 import { EmptyState } from '../../ui/layout';
@@ -467,6 +468,7 @@ function ModelForm({
       <fieldset className="grid min-w-0 gap-4" disabled={mutation.isPending}>
         {children}
       </fieldset>
+      {deleting && <UsedBy status={status} path={path} />}
       <Problem>{error}</Problem>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={mutation.isPending}>

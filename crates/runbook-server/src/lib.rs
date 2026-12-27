@@ -1,4 +1,9 @@
 //! Native administrative shell. No listener or network bootstrap endpoint.
+/// Release-wide opt-in for writing formats older installations cannot read.
+pub fn v06_formats_enabled() -> bool {
+    std::env::var("RUNBOOK_ENABLE_V06_FORMATS").as_deref() == Ok("1")
+}
+
 pub mod archive;
 pub mod auth_child;
 pub mod auth_proxy;
@@ -7,6 +12,7 @@ pub mod bootstrap;
 pub mod cli_signin;
 pub mod client_ip;
 pub mod config;
+mod cost_reports;
 pub mod daily_archives;
 pub mod device;
 pub mod drain;
@@ -17,6 +23,7 @@ pub mod images;
 pub mod lifecycle;
 pub mod log;
 mod mcp;
+mod metrics;
 pub mod owner_recovery;
 pub mod runner_proxy;
 pub mod session;
@@ -52,6 +59,7 @@ pub enum Command {
         owner_email: String,
     },
     Doctor,
+    FunctionLimit(Option<Option<i32>>),
     /// UPD1: apply pending migrations and exit (a Kubernetes Job).
     Migrate,
     /// One-off: copy Postgres-held blobs to the configured object store.
@@ -80,7 +88,7 @@ pub enum Command {
         into_existing_org: bool,
     },
 }
-const USAGE: &str = "usage: runbook-server <bootstrap|signin-link|doctor|migrate|copy-blobs|serve|admin|assign-owner|export|import|--version>";
+const USAGE: &str = "usage: runbook-server <bootstrap|signin-link|doctor|migrate|function-limit|copy-blobs|serve|admin|assign-owner|export|import|--version>";
 /// UPD1: what `runbook-server --version` prints: the release (the workspace
 /// version, which `/v1/meta` also reports), the Postgres schema this code
 /// migrates to, and its rollback floor (the oldest release whose code is
@@ -187,6 +195,15 @@ pub fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, 
                 _ => return Err(usage),
             }
         }
+        Some("function-limit") => Command::FunctionLimit(match args.next().as_deref() {
+            None => None,
+            Some("clear") => Some(None),
+            Some(s) => {
+                Some(Some(s.parse::<i32>().ok().filter(|n| *n > 0).ok_or(
+                    Error("usage: function-limit [positive integer|clear]"),
+                )?))
+            }
+        }),
         Some("doctor") => Command::Doctor,
         Some("migrate") => Command::Migrate,
         Some("copy-blobs") => Command::CopyBlobs,
@@ -485,6 +502,19 @@ mod tests {
             Ok(Command::Bootstrap(BootstrapArgs::default()))
         );
         assert_eq!(parse_command(["doctor".into()]), Ok(Command::Doctor));
+        assert_eq!(
+            parse_command(["function-limit".into()]),
+            Ok(Command::FunctionLimit(None))
+        );
+        assert_eq!(
+            parse_command(["function-limit".into(), "clear".into()]),
+            Ok(Command::FunctionLimit(Some(None)))
+        );
+        assert_eq!(
+            parse_command(["function-limit".into(), "4".into()]),
+            Ok(Command::FunctionLimit(Some(Some(4))))
+        );
+        assert!(parse_command(["function-limit".into(), "0".into()]).is_err());
         assert_eq!(parse_command(["migrate".into()]), Ok(Command::Migrate));
         assert_eq!(parse_command(["copy-blobs".into()]), Ok(Command::CopyBlobs));
         for args in [

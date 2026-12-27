@@ -61,3 +61,22 @@ triggered parent's children get the default too.
 engine 9 runs, which older binaries refuse to load. The attention mark is
 derived state. It is also set by `FunctionOutcomeUnknown` on older runs, but
 it changes no status and no replayed outcome.
+
+## Inspect and pause schedules
+
+Open **Schedules** in the project sidebar or expand **Triggers** on
+a runbook. The next run is shown in your local time alongside the schedule's
+time zone. History shows the latest 20 scheduled times or webhook attempts.
+Retries for the same scheduled time update one entry. A later success
+shows how many retries it took. Follow the run link for details. A failed
+start shows a short explanation and its error code.
+
+Project editors can pause or resume without publishing. The runbook and
+schedule ID keep their setting across versions. Changing the ID creates a
+different schedule. The page shows who last changed the setting and when.
+Resuming starts with the next future tick, even with catch-up enabled.
+
+When a schedule or an authenticated webhook cannot start a run, the first
+occurrence of each error code alerts the owners and any known sponsor.
+A successful start resets these alerts. A webhook skipped by its condition
+or replayed with the same key does not count as a new start.

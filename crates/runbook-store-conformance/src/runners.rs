@@ -203,6 +203,7 @@ pub async fn registration_and_rejoin(
         .heartbeat(
             &install.id,
             &RunnerHeartbeatRequest {
+                config_review_v1: None,
                 groups: vec![],
                 version: None,
                 runners: vec![RunnerHeartbeatEntry {
@@ -237,6 +238,7 @@ pub async fn registration_and_rejoin(
         .heartbeat(
             &install.id,
             &RunnerHeartbeatRequest {
+                config_review_v1: None,
                 groups: vec![],
                 version: Some("1.1.0".into()),
                 runners: vec![RunnerHeartbeatEntry {

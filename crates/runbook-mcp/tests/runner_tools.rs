@@ -540,3 +540,45 @@ fn set_group_projects_accepts_all() {
         assert!(runner.calls.is_empty());
     }
 }
+
+#[test]
+fn negotiated_pin_reads_baseline_once_and_keeps_operation_key() {
+    #[derive(Default)]
+    struct Conditional(Vec<HttpCall>);
+    impl Backend for Conditional {
+        fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError> {
+            self.0.push(call);
+            match self.0.len() {
+                1 => Err(BackendError::problem(
+                    428,
+                    "runner.precondition_required",
+                    "read first",
+                )),
+                2 => Ok(HttpReply {
+                    body: json!({}),
+                    etag: Some("\"base\"".into()),
+                }),
+                _ => Err(BackendError::problem(
+                    412,
+                    "runner.resource_changed",
+                    "stale",
+                )),
+            }
+        }
+        fn random_token(&mut self) -> Result<String, BackendError> {
+            Ok("once".into())
+        }
+    }
+    let mut backend = Conditional::default();
+    let reply = call_tool(
+        &mut backend,
+        "pin_runner_mcp_snapshot",
+        &json!({"install_id":"ri_1","id":"mcp","snapshot_id":"fixture"}),
+    );
+    assert_eq!(reply["isError"], true);
+    assert_eq!(backend.0.len(), 3);
+    assert_eq!(backend.0[1].method, "GET");
+    assert!(backend.0[1].path.ends_with("/mcp-servers/mcp"));
+    assert_eq!(backend.0[2].if_match.as_deref(), Some("\"base\""));
+    assert_eq!(backend.0[2].idempotency_key, backend.0[0].idempotency_key);
+}

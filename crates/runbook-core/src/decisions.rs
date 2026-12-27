@@ -501,6 +501,7 @@ pub fn decision_input(
                 id: option.id.clone(),
                 title: option.title.clone(),
                 auto: option.auto,
+                primary: option.primary,
             })
             .collect(),
         model_profile: limits.and_then(|l| l.model.clone()),

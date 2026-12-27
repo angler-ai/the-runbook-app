@@ -160,6 +160,7 @@ impl UploadStore for PostgresExecutionStore {
             {
                 return Err(StoreError::NotFound);
             }
+            crate::draft_test::check(c, &record.execution_id).await?;
             lock_org(c, scope).await?;
             let existing = c
                 .query_opt(
@@ -211,8 +212,14 @@ impl UploadStore for PostgresExecutionStore {
         scope: &TenantScope,
         id: &EvidenceId,
     ) -> Result<Option<EvidenceRecord>, StoreError> {
-        self.transaction(SNAPSHOT_READ, async |c| read(c, scope, id, false).await)
-            .await
+        self.transaction(SNAPSHOT_READ, async |c| {
+            let record = read(c, scope, id, false).await?;
+            if let Some(r) = &record {
+                crate::draft_test::check(c, &r.execution_id).await?;
+            }
+            Ok(record)
+        })
+        .await
     }
 
     async fn finalize_evidence(
@@ -239,6 +246,7 @@ impl UploadStore for PostgresExecutionStore {
             )
             .await
             .map_err(db)?;
+            crate::draft_test::check(c, &run).await?;
             let mut record = read(c, scope, id, true)
                 .await?
                 .ok_or(StoreError::NotFound)?;
@@ -283,6 +291,7 @@ impl UploadStore for PostgresExecutionStore {
         execution_id: &ExecutionId,
     ) -> Result<Vec<EvidenceRecord>, StoreError> {
         self.transaction(SNAPSHOT_READ, async |c| {
+            crate::draft_test::check(c, execution_id).await?;
             c.query(
                 "SELECT body FROM runbook.evidence \
                  WHERE org_id = $1 AND project_id = $2 AND execution_id = $3 \
@@ -352,4 +361,111 @@ impl UploadStore for PostgresExecutionStore {
         })
         .await
     }
+}
+
+/// The caller staged immutable bytes before acquiring locks. Keep the new
+/// chunks and slot in the transaction so neither can survive a rollback.
+pub(crate) async fn copy_evidence(
+    c: &Client,
+    scope: &TenantScope,
+    id: &ExecutionId,
+    files: &[runbook_core::start::EvidenceCopy],
+    quota: &UploadQuota,
+) -> Result<(), StoreError> {
+    use runbook_core::uploads::{stored_key, thumbnail_key};
+    if files.is_empty() {
+        return Ok(());
+    }
+    lock_org(c, scope).await?;
+    // Count verified bytes, including thumbnails. Declared upload sizes can
+    // differ after the image pipeline has stripped metadata.
+    let bytes = files
+        .iter()
+        .fold(0u64, |n, file| n.saturating_add(file.copy.counted_bytes()));
+    if let Some(cap) = quota.storage_bytes
+        && storage_used(c, scope.org_id.as_str(), None)
+            .await?
+            .saturating_add(bytes)
+            > cap
+    {
+        return Err(StoreError::InvalidBatch("continuation.storage_quota"));
+    }
+    let counts = UploadQuota {
+        storage_bytes: None,
+        ..quota.clone()
+    };
+    for file in files {
+        let record = &file.copy;
+        if !within_quota(c, record, &counts).await? {
+            return Err(StoreError::InvalidBatch("continuation.file_limit"));
+        }
+        let changed = || StoreError::InvalidBatch("continuation.source_changed");
+        let current = read(c, scope, &file.original.id, true)
+            .await?
+            .ok_or_else(changed)?;
+        if current != file.original
+            || current.state != EvidenceState::Finalized
+            || record.scope != *scope
+            || record.execution_id != *id
+            || record.id == current.id
+        {
+            return Err(changed());
+        }
+        let verified = current.verified.as_ref().ok_or_else(changed)?;
+        if verified.size != file.bytes.len() as u64
+            || verified.thumbnail != file.thumbnail.is_some()
+            || verified.thumbnail_bytes != file.thumbnail.as_ref().map_or(0, |t| t.len() as u64)
+        {
+            return Err(changed());
+        }
+        // Lock the immutable source keys as well as their evidence record.
+        // Object storage pins a SHA-256, Postgres holds the exact chunks.
+        for (key, bytes) in std::iter::once((stored_key(&current), &file.bytes)).chain(
+            file.thumbnail
+                .as_ref()
+                .map(|b| (thumbnail_key(&current), b)),
+        ) {
+            let key = encode(&key)?;
+            let row = c
+                .query_opt(
+                    "SELECT location,sha256 FROM runbook.blob
+                 WHERE org_id=$1 AND project_id=$2 AND key=$3 FOR SHARE",
+                    &[&scope.org_id.as_str(), &scope.project_id.as_str(), &key],
+                )
+                .await
+                .map_err(db)?
+                .ok_or_else(changed)?;
+            let digest = runbook_core::portable::sha256(bytes);
+            if row.get::<_, String>(0) == "object" {
+                if row.get::<_, Option<Vec<u8>>>(1).as_deref() != Some(digest.as_slice()) {
+                    return Err(changed());
+                }
+            } else {
+                let original = crate::blob::read_bytes(c, scope, &key)
+                    .await?
+                    .ok_or_else(changed)?;
+                if runbook_core::portable::sha256(&original) != digest {
+                    return Err(changed());
+                }
+            }
+        }
+        c.execute(
+            "INSERT INTO runbook.evidence
+             (evidence_id,org_id,project_id,execution_id,step_run_id,state,is_image,declared_size,created_at_ms,body)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            &[&record.id.as_str(),&scope.org_id.as_str(),&scope.project_id.as_str(),
+              &id.as_str(),&record.step_run_id.as_str(),&label(&record.state)?,
+              &record.declared_type.starts_with("image/"),&int(record.declared_size)?,
+              &record.created_at_ms,&encode(record)?],
+        ).await.map_err(db)?;
+        if !crate::blob::insert_blob(c, scope, &stored_key(record), &file.bytes).await? {
+            return Err(changed());
+        }
+        if let Some(bytes) = &file.thumbnail
+            && !crate::blob::insert_blob(c, scope, &thumbnail_key(record), bytes).await?
+        {
+            return Err(changed());
+        }
+    }
+    Ok(())
 }

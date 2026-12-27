@@ -2,7 +2,11 @@
 {{- $name := include "runbook.fullname" . }}
 {{- $core := dict "root" . "role" "core" }}
 {{- $edge := .Values.network.edge }}
-{{- $ingress := or $edge .Values.runner.enabled }}
+{{- $metrics := .Values.core.metrics }}
+{{- $ingress := or $edge .Values.runner.enabled $metrics.enabled }}
+{{- if and $metrics.enabled (or (empty $metrics.namespaceSelector.matchLabels) (empty $metrics.podSelector.matchLabels)) }}
+{{- fail "core.metrics requires both namespaceSelector.matchLabels and podSelector.matchLabels" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -30,6 +34,14 @@ spec:
     - from:
         - {{- include "runbook.peer" (dict "root" . "role" "vault") | nindent 10 }}
       ports: [{port: 8080, protocol: TCP}]
+    {{- end }}
+    {{- if $metrics.enabled }}
+    - from:
+        - namespaceSelector:
+            {{- toYaml $metrics.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $metrics.podSelector | nindent 12 }}
+      ports: [{port: {{ $metrics.port }}, protocol: TCP}]
     {{- end }}
   egress:
     {{- include "runbook.dnsDbEgress" . | nindent 4 }}

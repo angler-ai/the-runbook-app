@@ -129,6 +129,15 @@ function ChecklistRow({
             )}
           >
             {item.title}
+            {item.section?.copied_from ? (
+              <a
+                className="text-xs text-accent hover:underline"
+                href={'/x/' + encodeURIComponent(item.section.copied_from)}
+              >
+                {' '}
+                Copied from an earlier run
+              </a>
+            ) : null}
           </span>
           <StepLabels labels={item.section?.labels} />
           <FollowupTags
@@ -395,9 +404,7 @@ export function RunChecklistView({
                 <h4 className="text-sm font-semibold text-fg">{section.title}</h4>
                 {section.items.map((it) => (
                   <div key={it.key} className="space-y-2">
-                    <p className="text-xs font-medium text-fg-muted">
-                      {it.label}
-                    </p>
+                    <p className="text-xs font-medium text-fg-muted">{it.label}</p>
                     <div className="space-y-2">
                       {it.steps.map((item) => (
                         <ChecklistRow

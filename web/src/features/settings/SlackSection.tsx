@@ -1,3 +1,4 @@
+import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { FramedCard } from '../../ui/layout/FramedCard';
 // SLACK1: where this project's Slack messages go. With the server's Slack
 // app (stage 2) a channel ID, whose approval requests carry one button per
@@ -5,11 +6,22 @@ import { FramedCard } from '../../ui/layout/FramedCard';
 // write-only: the API never returns it, so the field starts empty.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api, type Schemas } from '../../api/client';
+import { api, ApiError, type Schemas } from '../../api/client';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
 
+const events = {
+  'approval.requested': 'Approval requests',
+  'publish.requested': 'Publication reviews',
+  'step.blocked': 'Handoffs',
+  'step.reminder': 'Reminders',
+  'step.overdue': 'Overdue steps',
+  'step.needs_attention': 'Steps needing attention',
+  'step.escalated': 'Escalations',
+  'execution.completed': 'Failed runs',
+  'trigger.failed': 'Failed trigger starts',
+};
 export function SlackSection({ projectRef }: { projectRef: string }) {
   const queryClient = useQueryClient();
   const key = ['projects', projectRef, 'slack'] as const;
@@ -26,8 +38,19 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
   const app = query.data?.app === true;
   const [value, setValue] = useState('');
   const [notifyRunStarted, setNotifyRunStarted] = useState<boolean | null>(null);
+  const [muted, setMuted] = useState<string[] | null>(null);
+  const disabledEvents = muted ?? query.data?.muted_events ?? [];
+  const [confirm, setConfirm] = useState(false);
+  const test = useMutation({
+    mutationFn: async () => {
+      await api.POST('/v1/projects/{p}/slack/test', {
+        params: { path: { p: projectRef }, header: { 'Idempotency-Key': crypto.randomUUID() } },
+      });
+    },
+  });
   const preferenceChanged =
-    notifyRunStarted !== null && notifyRunStarted !== (query.data?.notify_run_started ?? false);
+    muted !== null ||
+    (notifyRunStarted !== null && notifyRunStarted !== (query.data?.notify_run_started ?? false));
   const canSave = value.trim().length > 0 || (query.data?.configured === true && preferenceChanged);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -39,6 +62,7 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
           ? { channel: target }
           : { url: target }
         : {};
+      if (muted) body.muted_events = muted;
       if (notifyRunStarted !== null) body.notify_run_started = notifyRunStarted;
       const { data, error } = await api.PUT('/v1/projects/{p}/slack', {
         params: { path: { p: projectRef } },
@@ -50,13 +74,15 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
     onSuccess: (data) => {
       queryClient.setQueryData(key, data);
       setValue('');
+      setMuted(null);
+      test.reset();
       setNotifyRunStarted(null);
       setSaved(true);
     },
     onError: () =>
       setError(
         value.trim().length === 0
-          ? 'Could not save run-start notifications. Try again.'
+          ? 'Could not save event choices. Try again.'
           : app
             ? 'That channel ID was not accepted. Copy it from the channel’s details in Slack (it starts with C or G).'
             : 'That URL was not accepted. Paste a full https://hooks.slack.com/ URL.',
@@ -71,6 +97,10 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
     },
     onSuccess: () => {
       setNotifyRunStarted(null);
+      setConfirm(false);
+      setMuted(null);
+      test.reset();
+      setSaved(false);
       queryClient.setQueryData(key, { configured: false, app, notify_run_started: false });
     },
     onError: () => setError('The Slack setting could not be removed. Try again.'),
@@ -96,8 +126,35 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
       </div>
       {query.isLoading ? <p role="status">Loading Slack settings…</p> : null}
       {current ? (
-        <p role="status">
+        <div className="flex flex-wrap items-center gap-2">
           {current}{' '}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={test.isPending}
+            onClick={() => test.mutate()}
+          >
+            Send a test message
+          </Button>
+          {test.isSuccess && <span role="status">Test message sent.</span>}
+          {test.isError && (
+            <span role="alert">
+              {test.error instanceof ApiError && test.error.status === 429
+                ? 'Wait a minute before sending another test.'
+                : 'The test message could not be sent. Check the saved destination.'}
+            </span>
+          )}
+          <ConfirmDialog
+            open={confirm}
+            onOpenChange={setConfirm}
+            title="Remove Slack notifications?"
+            description="This removes the saved destination and event choices."
+            destructive
+            confirmLabel="Remove"
+            pending={remove.isPending}
+            error={remove.isError ? 'Could not remove Slack notifications. Try again.' : undefined}
+            onConfirm={() => remove.mutate()}
+          />{' '}
           <Button
             type="button"
             variant="secondary"
@@ -105,12 +162,13 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
             disabled={remove.isPending}
             onClick={() => {
               setError(null);
-              remove.mutate();
+              remove.reset();
+              setConfirm(true);
             }}
           >
             Remove it
           </Button>
-        </p>
+        </div>
       ) : null}
       <form
         className="grid gap-2"
@@ -138,14 +196,34 @@ export function SlackSection({ projectRef }: { projectRef: string }) {
           value={value}
           onChange={(event) => setValue(event.target.value)}
         />
-        <Label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={notifyRunStarted ?? query.data?.notify_run_started ?? false}
-            onChange={(event) => setNotifyRunStarted(event.target.checked)}
-          />
-          Notify when a run starts
-        </Label>
+        <fieldset className="grid gap-2 sm:grid-cols-2">
+          <legend className="py-2 font-medium">Events to post</legend>
+          {Object.entries(events).map(([kind, label]) => (
+            <Label key={kind} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={!disabledEvents.includes(kind)}
+                onChange={(e) => {
+                  setSaved(false);
+                  setMuted(
+                    e.target.checked
+                      ? disabledEvents.filter((k) => k !== kind)
+                      : [...disabledEvents, kind],
+                  );
+                }}
+              />
+              {label}
+            </Label>
+          ))}
+          <Label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={notifyRunStarted ?? query.data?.notify_run_started ?? false}
+              onChange={(event) => setNotifyRunStarted(event.target.checked)}
+            />
+            Notify when a run starts
+          </Label>
+        </fieldset>
         <div>
           <Button type="submit" disabled={save.isPending || !canSave}>
             {save.isPending ? 'Saving…' : 'Save Slack settings'}

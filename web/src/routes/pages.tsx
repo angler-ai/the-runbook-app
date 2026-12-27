@@ -61,9 +61,7 @@ function useExecutionFilters(table: string) {
     Object.values(search).some(Boolean)
       ? search
       : {
-          status: params.get('status') ?? undefined,
-          runbook: params.get('runbook') ?? undefined,
-          tags: params.get('tags') ?? undefined,
+          ...Object.fromEntries(params),
         },
   );
   return {

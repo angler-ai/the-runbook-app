@@ -37,7 +37,7 @@ async function openEditor(page: Page, stack: E2EState) {
   await signInWithFile(page, join(stack.tokensDir, `${stack.editor}.editor`));
   await expectSignedIn(page);
   await page.goto(`/p/pilot/runbooks/${runbookId}/editor`);
-  await expect(page.getByRole('heading', { level: 1, name: 'Editor' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'YAML' })).toBeVisible();
   await page.getByRole('tab', { name: 'YAML' }).click();
   // Monaco is up (lazy chunk) and the browser compiler has run (the wasm worker).
   await expect(page.getByTestId('yaml-editor').locator('.monaco-editor')).toBeVisible();
@@ -106,11 +106,19 @@ test.describe.serial('runbook editor', () => {
     await expect(diagnosticsHeading(page)).toHaveText('Server diagnostics (0)');
 
     await page.getByRole('button', { name: 'Publish' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Review publication' })
+      .getByRole('button', { name: 'Confirm publication' })
+      .click();
     await expect(page.getByTestId('editor-notice')).toHaveText(`Published v${before + 1}.`);
     expect(await latestVersion(stack)).toBe(before + 1);
 
     // Publishing the same draft again changes nothing (D21).
     await page.getByRole('button', { name: 'Publish' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Review publication' })
+      .getByRole('button', { name: 'Confirm publication' })
+      .click();
     await expect(page.getByTestId('editor-notice')).toHaveText(
       `Unchanged; same as v${before + 1}. Nothing new was published.`,
     );
@@ -160,6 +168,10 @@ test.describe.serial('runbook editor', () => {
     );
     await expect(conflict).toBeHidden();
     await page.getByRole('button', { name: 'Publish' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Review publication' })
+      .getByRole('button', { name: 'Confirm publication' })
+      .click();
     await expect(page.getByTestId('editor-notice')).toHaveText(`Published v${before + 1}.`);
 
     await page.goto(`/p/pilot/runbooks/${runbookId}/versions`);

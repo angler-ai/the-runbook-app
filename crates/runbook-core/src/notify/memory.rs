@@ -18,6 +18,9 @@ struct LeasedEmail {
 
 #[derive(Clone, Default)]
 struct Db {
+    triggers:
+        BTreeMap<(crate::catalog::TenantScope, String, String), crate::triggers::TriggerState>,
+    claims: std::collections::BTreeSet<(String, String, String)>,
     preferences: BTreeMap<UserId, (EmailPreference, Option<String>)>,
     emails: BTreeMap<String, LeasedEmail>,
     slack: BTreeMap<(String, String), ProjectSlackSettings>,
@@ -57,6 +60,35 @@ fn claimable(entry: &LeasedEmail, now: i64) -> bool {
 }
 
 impl NotifyStore for MemoryNotify {
+    async fn pause_state(
+        &self,
+        scope: &crate::catalog::TenantScope,
+        rb: &str,
+        key: &str,
+    ) -> Result<crate::triggers::PauseState, StoreError> {
+        Ok(self
+            .db
+            .borrow()
+            .triggers
+            .get(&(scope.clone(), rb.into(), key.into()))
+            .map(|s| s.pause_state())
+            .unwrap_or_default())
+    }
+    async fn change_trigger(
+        &self,
+        scope: &crate::catalog::TenantScope,
+        rb: &str,
+        key: &str,
+        change: crate::triggers::TriggerChange,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .db
+            .borrow_mut()
+            .triggers
+            .entry((scope.clone(), rb.into(), key.into()))
+            .or_default()
+            .apply(change))
+    }
     async fn notify_time_ms(&self) -> Result<i64, StoreError> {
         Ok(self.clock.get())
     }
@@ -233,11 +265,23 @@ impl NotifyStore for MemoryNotify {
             .get(&(scope.org_id.to_string(), scope.project_id.to_string()))
             .cloned())
     }
-    async fn save_slack_settings(
+    async fn claim_slack(
+        &self,
+        scope: &crate::catalog::TenantScope,
+        event: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.db.borrow_mut().claims.insert((
+            scope.org_id.to_string(),
+            scope.project_id.to_string(),
+            event.to_owned(),
+        )))
+    }
+    async fn save_slack_events(
         &self,
         scope: &crate::catalog::TenantScope,
         target: Option<String>,
         notify_run_started: Option<bool>,
+        muted: Option<Vec<String>>,
     ) -> Result<Option<ProjectSlackSettings>, StoreError> {
         self.transaction(|db| {
             let key = (scope.org_id.to_string(), scope.project_id.to_string());
@@ -247,6 +291,9 @@ impl NotifyStore for MemoryNotify {
                 return Ok(None);
             };
             let settings = ProjectSlackSettings {
+                muted_events: muted
+                    .or_else(|| previous.map(|s| s.muted_events.clone()))
+                    .unwrap_or_default(),
                 target,
                 notify_run_started: notify_run_started.unwrap_or_else(|| {
                     previous.is_some_and(|settings| settings.notify_run_started)

@@ -1,3 +1,4 @@
+import { MatchingRuns } from '../analytics/MatchingRuns';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useAnalyticsBreakdown, useAnalyticsSeries, useAnalyticsSummary } from '../analytics/api';
 import { Controls, labels } from '../analytics/Controls';
@@ -38,50 +39,52 @@ export function Costs({ org, group }: { org: string; group: string }) {
     });
   }
   return (
-    <div className="grid min-w-0 gap-4">
-      <Controls runner org={org} filters={filters} search={search} onChange={onChange} />
-      <Result query={summary}>
-        {(data) => (
-          <>
-            <Result query={current}>
-              {(thisMonth) => (
-                <Result query={previous}>
-                  {(lastMonth) => (
-                    <Tiles
-                      items={[
-                        { title: 'This month', value: money(thisMonth.current.total_usd) },
-                        { title: 'Last month', value: money(lastMonth.current.total_usd) },
-                        {
-                          title: 'Average per run',
-                          value:
-                            data.current.cost_per_run_usd == null
-                              ? '–'
-                              : money(data.current.cost_per_run_usd),
-                          detail: 'Selected period',
-                        },
-                      ]}
-                    />
-                  )}
-                </Result>
-              )}
-            </Result>
-            <Result query={series}>
-              {(points) => <CostsTrend data={points} filters={filters} />}
-            </Result>
-            <Result query={table}>
-              {(rows) => (
-                <ReportTable
-                  title={'Cost by ' + labels[split].toLowerCase()}
-                  dimension={labels[split]}
-                  columns={costColumns}
-                  data={rows}
-                />
-              )}
-            </Result>
-            <Notes summary={data} />
-          </>
-        )}
-      </Result>
-    </div>
+    <MatchingRuns org={org} filters={filters} search={search} onChange={onChange}>
+      <div className="grid min-w-0 gap-4">
+        <Controls runner org={org} filters={filters} search={search} onChange={onChange} />
+        <Result query={summary}>
+          {(data) => (
+            <>
+              <Result query={current}>
+                {(thisMonth) => (
+                  <Result query={previous}>
+                    {(lastMonth) => (
+                      <Tiles
+                        items={[
+                          { title: 'This month', value: money(thisMonth.current.total_usd) },
+                          { title: 'Last month', value: money(lastMonth.current.total_usd) },
+                          {
+                            title: 'Average per run',
+                            value:
+                              data.current.cost_per_run_usd == null
+                                ? '–'
+                                : money(data.current.cost_per_run_usd),
+                            detail: 'Selected period',
+                          },
+                        ]}
+                      />
+                    )}
+                  </Result>
+                )}
+              </Result>
+              <Result query={series}>
+                {(points) => <CostsTrend data={points} filters={filters} />}
+              </Result>
+              <Result query={table}>
+                {(rows) => (
+                  <ReportTable
+                    title={'Cost by ' + labels[split].toLowerCase()}
+                    dimension={labels[split]}
+                    columns={costColumns}
+                    data={rows}
+                  />
+                )}
+              </Result>
+              <Notes summary={data} />
+            </>
+          )}
+        </Result>
+      </div>
+    </MatchingRuns>
   );
 }

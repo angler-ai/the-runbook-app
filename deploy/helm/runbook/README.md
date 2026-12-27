@@ -22,7 +22,9 @@ Use separate core and runner databases, with distinct core, migration, API and v
 The runner migration verifier checks both database names and the shared
 connection budget on the same PostgreSQL 16 server. The disposable PostgreSQL
 fixture is in `fixtures/postgres.yaml`. Install and upgrade wait for
-migration hooks before rolling workloads.
+migration hooks before rolling workloads. Allow 30 minutes for the runner migration
+Job. Use `--timeout 35m` or longer on install and upgrade, and check the deployment
+pipeline timeout. Avoid backups and long transactions during the upgrade.
 
 ## Pod scheduling
 
@@ -58,3 +60,55 @@ near or above 200 seconds can make steps that become ready during a rollout
 time out unclaimed. Set it to 0 to release running steps at once.
 A release installed from chart 0.3.2 or earlier has no stored value, so
 `helm upgrade --reuse-values` uses 60.
+
+### Core Prometheus metrics
+
+The core listener is off by default. Outside Kubernetes set
+`RUNBOOK_METRICS_LISTEN=127.0.0.1:9090` and scrape `GET /metrics` on that
+socket. An invalid address or a port already in use stops startup. The endpoint
+is unauthenticated. Keep it private and separate from HTTP ingress.
+
+For a cluster enforcing NetworkPolicy, set both selectors to the labels of
+your monitoring namespace and collector pods. Check the actual labels before
+using this example. The chart adds a ClusterIP port and permits both selectors
+together on that port. Review any additional ingress policies on core pods
+because their allowances combine.
+
+```yaml
+core:
+  metrics:
+    enabled: true
+    port: 9090
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: gmp-system
+    podSelector:
+      matchLabels:
+        app: collector
+```
+
+For GKE managed collection, create this PodMonitoring in the release namespace
+and replace `pilot` with the Helm release name.
+
+```yaml
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: runbook-core
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: pilot
+      runbook.dev/process: core
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+```
+
+Each replica reports its build version, process start, requests by method and
+status class, requests in flight and time to response headers. Queue gauges
+cover ready runner steps, due URL webhooks, email and analytics work. Take the
+maximum across replicas for these database-wide values. Counts saturate at
+100,000. The oldest age is in seconds. Scrapes cache the queue sample for
+15 seconds and omit unavailable gauges on query failure or timeout.

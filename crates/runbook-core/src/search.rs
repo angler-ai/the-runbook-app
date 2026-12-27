@@ -49,6 +49,8 @@ pub struct RunFilters {
     pub created_from_ms: Option<i64>,
     pub created_to_ms: Option<i64>,
     pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

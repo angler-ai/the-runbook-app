@@ -1,5 +1,6 @@
 import { createMemoryHistory } from '@tanstack/react-router';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../App';
@@ -185,4 +186,62 @@ describe('inbox badge past the paging cap (U20)', () => {
     );
     expect(pages).toBe(INBOX_MAX_PAGES);
   });
+});
+
+it('lists only visible project reviews and lets a session withdraw its own submission', async () => {
+  let withdrawn = false;
+  server.use(
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        user: { id: 'usr_1', name: 'Alice' },
+        org: { id: 'org_1', title: 'Acme', role: 'owner' },
+        teams: [],
+        credential: {
+          kind: 'personal',
+          actor_kind: 'human',
+          scopes: ['runbooks:read', 'runbooks:publish', 'executions:read'],
+          projects: null,
+        },
+      }),
+    ),
+    http.get('*/v1/orgs/:org/projects', () =>
+      HttpResponse.json({ items: [{ id: 'prj_1', slug: 'prod', title: 'Production' }] }),
+    ),
+    http.get('*/v1/me/publication-reviews', ({ request }) => {
+      const mine = new URL(request.url).searchParams.get('view') === 'mine';
+      const row = {
+        project_id: 'prj_1',
+        runbook_id: 'rb_1',
+        proposal_id: mine ? 'my-id' : 'their-id',
+        slug: mine ? 'submit' : 'verify',
+        expires_at: 2000000000000,
+        action: mine ? 'withdraw' : 'review',
+      };
+      return HttpResponse.json({
+        items: mine && withdrawn ? [] : [row, { ...row, project_id: 'hidden', slug: 'private' }],
+        next_cursor: null,
+      });
+    }),
+    http.post('*/v1/projects/prj_1/publish-proposals/my-id/withdraw', () => {
+      withdrawn = true;
+      return HttpResponse.json({ status: 'withdrawn' });
+    }),
+    ...handlers({ tasks: 0 }),
+  );
+  sessionStore.setCookieSession();
+  try {
+    render(<App router={createAppRouter(createMemoryHistory({ initialEntries: ['/tasks'] }))} />);
+    expect(await screen.findByText(/Production \/ verify/)).toBeVisible();
+    expect(screen.queryByText(/private/)).toBeNull();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Withdraw' }));
+    expect(withdrawn).toBe(false);
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Withdraw' }),
+    );
+    await waitFor(() => expect(screen.queryByText(/Production \/ submit/)).toBeNull());
+    expect(withdrawn).toBe(true);
+  } finally {
+    sessionStore.clearCookieSession();
+  }
 });

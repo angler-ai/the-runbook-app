@@ -302,6 +302,7 @@ export interface AdmissionResponse {
   items: { step_run_id: string; slot_id: string; kind?: 'step' | 'decision' | 'function' }[];
 }
 export interface ReserveRequest {
+  concurrent_upper_usd?: number;
   minimum_usd?: number;
   headroom_usd?: number;
   capability: string;

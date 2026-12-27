@@ -92,3 +92,28 @@ fn unsubscribe_needs_the_users_token_and_turns_mail_off() {
     )));
     assert_eq!(again.status, 200);
 }
+
+#[test]
+fn slack_test_uses_saved_destination_without_exposing_it() {
+    let api = router(true);
+    let token = run(api.backends.seed());
+    let path = "/v1/projects/api/slack";
+    let url = "https://hooks.slack.com/services/test";
+    let saved = run(api.handle(request(
+        "PUT",
+        path,
+        Some(&token),
+        json!({"url":url,"muted_events":["execution.completed"]}),
+    )));
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(saved.body["muted_events"], json!(["execution.completed"]));
+    let posted = run(api.handle(request(
+        "POST",
+        "/v1/projects/api/slack/test",
+        Some(&token),
+        json!(null),
+    )));
+    assert_eq!(posted.status, 200, "{}", posted.body);
+    assert!(!posted.body.to_string().contains(url));
+    assert_eq!(api.backends.slack.borrow().replies[0].0, url);
+}

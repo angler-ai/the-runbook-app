@@ -2596,7 +2596,7 @@ type: list
 required: yes
 as: step
 
-The choices: strings, or objects with `id`, `title` and `auto`. IDs are
+The choices: strings, or objects with `id`, `title`, `primary` and `auto`. IDs are
 unique and non-empty.
 
 ```yaml
@@ -2636,6 +2636,23 @@ The option's label. Defaults to its ID.
     prompt: Continue?
     options: [{ id: continue, title: "Yes, continue" }, { id: stop, title: Stop here }]
     approvers: { users: [dana] }
+```
+
+## spec.steps[].approval.options[].primary
+type: boolean
+default: false
+as: step
+
+Highlight one choice on the web and in Slack. Every choice still needs
+confirmation in the web UI. This setting grants no permissions and leaves
+automatic decisions unchanged. Publication requires `RUNBOOK_ENABLE_V06_FORMATS=1`.
+
+```yaml
+- id: go_no_go
+  approval:
+    prompt: Continue deployment?
+    options: [{ id: go, primary: true }, stop]
+    approvers: { teams: [oncall] }
 ```
 
 ## spec.steps[].approval.options[].auto

@@ -55,6 +55,37 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 } else {
                     page.examined_to.map(|last| cursor.next(&last))
                 };
+                // Keep the cursor on the last examined row even when none call
+                // the target. Only this explicit filter reads published sources.
+                if let Some(target) = r.query.get("calls") {
+                    if target.contains('@') || parse_runbook_ref(target).is_err() {
+                        return Err(error(r, 400, "request.invalid_query"));
+                    }
+                    let ids = rows
+                        .iter()
+                        .map(|r| r.record.runbook_id.clone())
+                        .collect::<Vec<_>>();
+                    let sources = store
+                        .latest_sources(&ids)
+                        .await
+                        .map_err(|e| store_error(r, e))?;
+                    let mut callers = Vec::new();
+                    for row in rows {
+                        if row.record.slug == *target {
+                            continue;
+                        }
+                        let Some(source) = sources.get(&row.record.runbook_id) else {
+                            continue;
+                        };
+                        if runbook_core::calls::source_call_references(source)
+                            .iter()
+                            .any(|(slug, _)| slug == target)
+                        {
+                            callers.push(row);
+                        }
+                    }
+                    rows = callers;
+                }
                 let items = catalog_views(r, store, rows, with_runs).await?;
                 return Ok(response(200, json!({"items": items, "next_cursor": next})));
             }
@@ -88,11 +119,24 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 return Ok(response(200, json!(view)));
             }
             "/v1/runbooks/{rb}/draft" => {
-                let draft = catalog
+                let mut draft = catalog
                     .get_draft(rb.ok_or_else(|| error(r, 404, "resource.not_found"))?)
                     .await
                     .map_err(|e| store_error(r, e))?
                     .ok_or_else(|| error(r, 404, "resource.not_found"))?;
+                if self.limits.v06_formats
+                    && let Ok(source) = runbook_spec::parse(&draft.source)
+                {
+                    let schema = |map| {
+                        runbook_spec::parse_declarations(&Value::Object(map))
+                            .map(|s| runbook_spec::schema_json(&s))
+                            .unwrap_or(Value::Null)
+                    };
+                    draft.test_form = Some(runbook_model::DraftTestForm {
+                        inputs: schema(source.spec.inputs),
+                        fields: schema(source.spec.fields),
+                    });
+                }
                 return Ok(StoredResponse {
                     status: 200,
                     etag: Some(draft_etag(&draft)),
@@ -106,42 +150,11 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                         if r.query.contains_key("branch") {
                             return Err(error(r, 400, "request.invalid_query"));
                         }
-                        let versions = catalog
-                            .list_versions(rb)
-                            .await
-                            .map_err(|e| store_error(r, e))?;
-                        // Git sync: a Git-managed runbook's versions say
-                        // which branch and commit published them.
-                        let git = catalog
-                            .read_runbook(rb)
-                            .await
-                            .map_err(|e| store_error(r, e))?
-                            .is_some_and(|record| record.origin == RunbookOrigin::Git);
-                        let mut rows = vec![];
-                        for v in versions {
-                            let (branch, commit_sha) = if git {
-                                catalog
-                                    .version_record(rb, &v.runbook_version_id)
-                                    .await
-                                    .map_err(|e| store_error(r, e))?
-                                    .map_or((None, None), |record| {
-                                        (record.branch, record.commit_sha)
-                                    })
-                            } else {
-                                (None, None)
-                            };
-                            rows.push((
-                                format!("{:010}", v.runbook_version),
-                                json!(VersionView {
-                                    runbook_id: v.runbook_id,
-                                    runbook_version_id: v.runbook_version_id,
-                                    runbook_version: Some(v.runbook_version),
-                                    branch,
-                                    commit_sha
-                                }),
-                            ));
-                        }
-                        rows
+                        let versions = store.history(rb).await.map_err(|e| store_error(r, e))?;
+                        versions
+                            .into_iter()
+                            .filter_map(|v| Some((format!("{:010}", v.runbook_version?), json!(v))))
+                            .collect::<Vec<_>>()
                     }
                     Some("true") => catalog
                         .list_previews(rb)
@@ -394,6 +407,16 @@ async fn catalog_views<S: AuthoringStore>(
     } else {
         None
     };
+    let stamp =
+        if rows.len() == 1 && rows[0].record.archived && rows[0].record.origin == RunbookOrigin::Ui
+        {
+            store
+                .archive_stamp(&ids[0])
+                .await
+                .map_err(|e| store_error(r, e))?
+        } else {
+            None
+        };
     Ok(rows
         .into_iter()
         .map(|row| {
@@ -415,6 +438,8 @@ async fn catalog_views<S: AuthoringStore>(
                 runbook_id: record.runbook_id,
                 slug: record.slug,
                 archived: record.archived,
+                archived_by: stamp.as_ref().map(|s| s.0.clone()),
+                archived_at_ms: stamp.as_ref().map(|s| s.1),
                 title: Some(row.title),
                 latest_version: published.map(|(number, _)| number.get()),
                 description: row.description,

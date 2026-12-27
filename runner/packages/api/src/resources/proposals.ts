@@ -1,3 +1,4 @@
+import { external, externalApproval, reviewDigest } from './pending-approval.ts';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { withTransaction } from '@runbook/runner-shared/db';
@@ -36,29 +37,60 @@ export interface Proposal {
 
 type Apply = (request: PublicRequest, proposal: Proposal, client: pg.PoolClient) => Promise<unknown>;
 
-export function proposalResources(pool: pg.Pool, apply: Apply, sync: () => Promise<void>) {
+export function proposalResources(pool: pg.Pool, apply: Apply, sync: () => Promise<void>, reviewed=false) {
   return async (request: PublicRequest, id?: string, operation?: string) => {
     const { claims, method } = request;
     const orgAdmin = claims.org_role === 'owner' || claims.org_role === 'admin';
     if (method === 'GET' && !operation) {
       const { rows } = await pool.query(
-        `SELECT *, CASE WHEN status = 'open' AND expires_at <= now() THEN 'expired' ELSE status END AS status
+        `SELECT id,kind,target_type,target_id,diff,proposed_by,sponsor_id,project_id,reason,
+           created_at,expires_at,decided_at,decided_by,
+           (SELECT attempt FROM pending_approvals WHERE proposal_id=proposals.id) AS retry_attempt,
+           CASE WHEN kind='config.v1' AND EXISTS (SELECT 1 FROM config_withdrawals w WHERE w.proposal_id=proposals.id) THEN 'withdrawn'
+                WHEN kind='config.v1' AND EXISTS (SELECT 1 FROM config_decisions d WHERE d.proposal_id=proposals.id AND d.outcome='stale') THEN 'stale'
+                WHEN status='open' AND EXISTS(SELECT 1 FROM pending_approvals WHERE proposal_id=proposals.id) THEN 'open' WHEN status = 'open' AND expires_at <= now() THEN 'expired' ELSE status END AS status
          FROM proposals WHERE ($1::text IS NULL OR id = $1) AND (
+           (kind='config.v1' AND (sponsor_id=$5 OR (project_id IS NULL AND $3) OR project_id=ANY($4::text[]))
+             AND EXISTS (SELECT 1 FROM config_proposal_details d WHERE d.proposal_id=proposals.id AND d.org_id=$6 AND d.install_id=$7)) OR
            (kind = 'agent.change' AND diff->>'project_id' = ANY($2::text[])) OR
            (kind = 'credential.change' AND project_id = ANY($4::text[])) OR
            (kind IN ('credential.change', 'catalog.change', 'group.projects') AND project_id IS NULL AND $3)
          ) ORDER BY created_at DESC LIMIT 1000`,
         [id ?? null, Object.keys(claims.project_roles), orgAdmin,
-          Object.entries(claims.project_roles).filter(([, role]) => role === 'admin').map(([project]) => project)],
+          Object.entries(claims.project_roles).filter(([, role]) => role === 'admin').map(([project]) => project),claims.user_id,claims.org_id,claims.aud?.slice(7)],
       );
+      if(reviewed) for(const row of rows) if(row.kind!=='config.v1') row.review_digest=reviewDigest(row);
+      for (const row of rows) if (row.kind === 'config.v1') {
+        row.review_digest = row.diff.review_digest;
+        const browser=claims.principal==='human' && !!claims.session_hash;
+        row.can_withdraw=browser && row.sponsor_id===claims.user_id && claims.scopes.includes('runner:admin');
+        const admin=row.project_id ? claims.project_roles[row.project_id]==='admin' : orgAdmin;
+        if(id && browser && admin && claims.scopes.includes('runner:admin')){
+          const {rows:[detail]}=await pool.query(
+            'SELECT before_state,after_state FROM config_proposal_details WHERE proposal_id=$1 AND org_id=$2 AND install_id=$3 AND review_digest=$4',
+            [id,claims.org_id,claims.aud.slice(7),row.review_digest]);
+          if(detail) row.review={before:detail.before_state,after:detail.after_state};
+        }
+      }
       return id ? { status: rows.length ? 200 : 404, body: rows[0] } : { body: { items: rows } };
     }
     if (!id || method !== 'POST' || (operation !== 'approve' && operation !== 'reject')) {
       throw new HttpError(404, 'proposal.not_found', 'proposal unavailable');
     }
+    const closePending = operation === 'reject' && (request.body as { retry_attempt?: unknown } | null)?.retry_attempt != null;
+    if (reviewed && (operation === 'approve' || closePending)) {
+      const p=(await pool.query<Proposal>('SELECT * FROM proposals WHERE id=$1',[id])).rows[0];
+      if(p && external(p)){
+        await externalApproval(pool, request, id, closePending ? undefined : apply);
+        if (!closePending) await sync();
+        return {status:204};
+      }
+    }
     const status = await withTransaction(pool, async (client) => {
       const { rows: [proposal] } = await client.query<Proposal>('SELECT * FROM proposals WHERE id = $1 FOR UPDATE', [id]);
       if (!proposal) throw new HttpError(404, 'proposal.not_found', 'proposal unavailable');
+      if((await client.query('SELECT 1 FROM pending_approvals WHERE proposal_id=$1',[id])).rowCount)
+        throw new HttpError(409,'proposal.pending','Refresh the proposal to retry or close without retrying.');
       let resource: Resource;
       if (proposal.kind === 'agent.change' && typeof proposal.diff.project_id === 'string') {
         resource = { kind: 'agent', projectId: proposal.diff.project_id };
@@ -76,6 +108,8 @@ export function proposalResources(pool: pg.Pool, apply: Apply, sync: () => Promi
         await client.query("UPDATE proposals SET status = 'expired' WHERE id = $1", [id]);
         return 410;
       }
+      if(reviewed && operation==='approve' && (request.body as {review_digest?:string}|undefined)?.review_digest!==reviewDigest(proposal))
+        throw new HttpError(409,'runner.proposal_stale','Review the latest proposal before approving.');
       if (operation === 'approve') await apply(request, proposal, client);
       const decision = operation === 'approve' ? 'approved' : 'rejected';
       await client.query('UPDATE proposals SET status = $2, decided_at = now(), decided_by = $3 WHERE id = $1',

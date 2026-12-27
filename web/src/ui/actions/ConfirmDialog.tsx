@@ -24,7 +24,7 @@ export interface ConfirmDialogProps {
   destructive?: boolean;
   /** Controlled async confirmations close only when the caller reports success. */
   pending?: boolean;
-  error?: string;
+  error?: ReactNode;
   onConfirm: () => void;
 }
 

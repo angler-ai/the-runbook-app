@@ -97,7 +97,7 @@ resource "kubernetes_manifest" "runner_database_migration" {
     }, length(var.labels) == 0 ? {} : { labels = var.labels })
     spec = {
       backoffLimit          = 2
-      activeDeadlineSeconds = 300
+      activeDeadlineSeconds = 1800
       template = {
         metadata = { labels = merge(var.labels, { "runbook.dev/process" = "bootstrap" }) }
         spec = merge({
@@ -133,6 +133,10 @@ resource "kubernetes_manifest" "runner_database_migration" {
         }, local.runner_google_api_host_aliases)
       }
     }
+  }
+  timeouts {
+    create = "35m"
+    update = "35m"
   }
   wait {
     condition {

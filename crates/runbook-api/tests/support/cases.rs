@@ -38,6 +38,7 @@ pub async fn directory_routes_enforce_scope_and_roles<
 >(
     d: D,
     c: C,
+    suspended_token_status: u16,
 ) {
     for n in [1, 2] {
         d.commit(DirectoryCommit {
@@ -406,7 +407,7 @@ pub async fn directory_routes_enforce_scope_and_roles<
         ))
         .await
         .status,
-        403
+        suspended_token_status
     );
     let member = format!("{teams}/{}/members/{}", team_ids[0], created[1]);
     assert_eq!(
@@ -450,6 +451,7 @@ pub async fn directory_routes_enforce_scope_and_roles<
     let before = d.snapshot(&org(1)).await.unwrap();
     let rejected = d
         .apply_operation(DirectoryOperation {
+            actor: None,
             commit: DirectoryCommit {
                 org_id: org(1),
                 expected_revision: before.revision,

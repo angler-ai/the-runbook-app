@@ -30,6 +30,8 @@ export interface AuthStore {
   /** True when the send may proceed; false when a limit refuses it. The window defaults to an hour. */
   pendingMfaNotifications(userId?: string): Promise<Array<{ id: string; email: string; notification: string }>>;
   markMfaNotified(id: string): Promise<void>;
+  auditPage(after:string):Promise<{after:string;next:string;items:unknown[]}>;
+  failedSignin(email:string):Promise<void>;
   auditMfa(userId: string, action: string, actor: string): Promise<void>;
   mfaFactors(ids: string[]): Promise<import('./mfa').MfaFactors[]>;
   mfaGeneration(userId: string): Promise<number>;
@@ -110,6 +112,32 @@ export function drizzleStore(db: any, tables: Tables): AuthStore {
     },
     async markMfaNotified(id) {
       await db.update(mfaAudit).set({ notifiedAt: new Date() }).where(eq(mfaAudit.id, id));
+    },
+    async failedSignin(email) {
+      const [account] = await db.select({id:user.id}).from(user).where(and(eq(user.email,email),eq(user.emailVerified,true))).limit(1);
+      if (account && await this.claim('failed-signin:' + account.id, Date.now(), 0, 10, LIMITS.windowMs)) {
+        await db.insert(mfaAudit).values(event(account.id, 'sign_in.failed', 'system'));
+      }
+    },
+    async auditPage(after) {
+      const [since, id] = after.split('|');
+      const rows = await db.select({
+        id:mfaAudit.id,person:mfaAudit.userId,actor:mfaAudit.actor,action:mfaAudit.action,
+        at_ms:sql<number>`floor(extract(epoch from ${mfaAudit.occurredAt})*1000)::bigint`.mapWith(Number),
+        stamp:sql<string>`to_char(${mfaAudit.occurredAt} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      }).from(mfaAudit).where(and(
+        sql`${mfaAudit.occurredAt} > now()-interval '400 days'`,
+        since ? sql`(${mfaAudit.occurredAt},${mfaAudit.id}) > (${since}::timestamptz,${id})` : undefined,
+      )).orderBy(mfaAudit.occurredAt,mfaAudit.id).limit(200);
+      // A session can commit just before core links its new account. Replay
+      // the recent tail at EOF. A full page always advances, including ties.
+      // Core deduplicates by organization, source and immutable event ID.
+      const last = rows.at(-1);
+      const overlap = new Date(Date.now() - 60_000);
+      const next = last && (rows.length === 200 || last.at_ms <= overlap.getTime())
+        ? last.stamp + '|' + last.id
+        : overlap.toISOString() + '|';
+      return { after, next, items: rows };
     },
     async auditMfa(userId, action, actor) {
       await db.insert(mfaAudit).values(event(userId, action, actor));

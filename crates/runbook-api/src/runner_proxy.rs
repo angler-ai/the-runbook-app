@@ -10,6 +10,8 @@
 //! decides what the person may do. Responses must be JSON (an event stream
 //! only on the transcript route) and are served with `nosniff` and
 //! `Content-Security-Policy: sandbox`, without cookies.
+#[path = "runner_proxy_review.rs"]
+mod review;
 use crate::{Request, backends::Backends, problem::Response};
 use runbook_core::{
     credentials::{ActorKind, AuthError, CredentialPrincipal, Scope},
@@ -61,11 +63,18 @@ pub struct RunnerRoute {
     pub mfa_reason: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mfa_proposal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_review: Option<ConfigReview>,
     /// The route may answer with an event stream.
     #[serde(default, rename = "sse", skip_serializing_if = "std::ops::Not::not")]
     pub stream: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub core_only: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfigReview {
+    #[serde(rename = "conditional")]
+    Conditional,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerRoutes {
@@ -118,6 +127,10 @@ pub(crate) fn plain_segment(segment: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProxyEnvelope {
     pub csrf: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_match: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
     pub query: Option<String>,
     pub body: Value,
 }
@@ -135,6 +148,7 @@ pub struct RunnerHttpRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunnerHttpResponse {
     pub status: u16,
+    pub etag: Option<String>,
     pub content_type: Option<String>,
     pub body: Vec<u8>,
 }
@@ -218,6 +232,18 @@ fn runner_browser_write(method: &str, path: &str, body: &Value, agent: bool) -> 
                         .any(|field| body.get(field).is_some())))
 }
 
+// Families that have switched to reviewed dispatch. Others retain their existing handler.
+fn review_route(route: &RunnerRoute) -> bool {
+    ![
+        "/runner/v1/credentials",
+        "/runner/v1/environment",
+        "/runner/v1/anthropic",
+        "/runner/v1/proposal-requests",
+    ]
+    .iter()
+    .any(|prefix| route.path.starts_with(prefix))
+}
+
 pub(crate) async fn proxy<B: Backends>(
     backends: &B,
     r: &Request,
@@ -249,6 +275,8 @@ async fn proxy_request<B: Backends>(
     let envelope: ProxyEnvelope = if let Some((_, intent)) = group {
         ProxyEnvelope {
             csrf: true,
+            if_match: None,
+            idempotency_key: None,
             query: None,
             body: serde_json::to_value(&intent.change).map_err(|_| (422, "request.invalid"))?,
         }
@@ -296,12 +324,58 @@ async fn proxy_request<B: Backends>(
             AuthError::Forbidden => (403, "auth.forbidden"),
             _ => (401, "auth.invalid_credential"),
         })?;
-    let protected_write = runner_browser_write(
-        &r.method,
-        &route.path,
-        &envelope.body,
-        actor.actor == ActorKind::Agent,
-    );
+    let agent = actor.actor == ActorKind::Agent;
+    let store = backends.runners();
+    let record = store
+        .install_of(&caller.org_id)
+        .await
+        .map_err(|e| e.status())?
+        .filter(|i| i.id == install)
+        .ok_or((404, "resource.not_found"))?;
+    let enabled = record.config_review_v1 && group.is_none() && !oauth_callback;
+    let withdraw = runner_path.starts_with("/runner/v1/proposals/cfg_") && r.method == "PATCH";
+    let decision =
+        withdraw || (runner_path.starts_with("/runner/v1/proposals/cfg_") && r.method == "POST");
+    let local_metadata = r.method == "PATCH"
+        && route.path == "/runner/v1/credentials/{credential_id}"
+        && caller.projects.is_none()
+        && matches!(
+            actor.org_role,
+            runbook_core::directory::OrgRole::Owner | runbook_core::directory::OrgRole::Admin
+        );
+    let delegated = enabled
+        && agent
+        && route.config_review.is_some()
+        && (review_route(route) || local_metadata);
+    let human_only = r.method == "DELETE"
+        || route.path.ends_with("/resolve-digest")
+        || route.path.ends_with("/discover")
+        || route.path.ends_with("/test")
+        || route.path.contains("/secrets/")
+        || route.path.ends_with("/connect")
+        || route.path.ends_with("/disconnect")
+        || route.path.ends_with("/oauth-confirm")
+        || route.path.ends_with("/oauth-discover");
+    if agent
+        && (route.path.ends_with("/discover")
+            || (enabled && human_only)
+            || (enabled && !withdraw && r.method != "GET" && !delegated && review_route(route)))
+    {
+        return Ok(review::browser(backends, r, &route.path));
+    }
+    if decision && !enabled {
+        return Err((409, "runner.config_review_upgrade_required"));
+    }
+    if decision && route.path.ends_with("/approve") && !r.is_browser_session() {
+        return Ok(review::browser(backends, r, &route.path));
+    }
+    let protected_write = !delegated
+        && runner_browser_write(
+            &r.method,
+            &route.path,
+            &envelope.body,
+            actor.actor == ActorKind::Agent,
+        );
     let browser_session = match &r.credential {
         Some(crate::Credential::Session(session))
             if session.scopes.is_none() && actor.actor == ActorKind::Human =>
@@ -311,12 +385,18 @@ async fn proxy_request<B: Backends>(
         _ => None,
     };
     // These routes require a person for direct writes. Other eligible writes retain the runner's direct permissions.
-    let proposal = proposal.or_else(|| {
-        (actor.actor == ActorKind::Agent
-            && route.mfa_proposal
-            && (protected_write || route.path.starts_with("/runner/v1/anthropic/vaults")))
-        .then_some(ProposalTarget::Proxied)
-    });
+    let proposal = if delegated {
+        None
+    } else {
+        proposal.or_else(|| {
+            (actor.actor == ActorKind::Agent
+                && route.mfa_proposal
+                && (protected_write
+                    || (enabled && route.path.ends_with("/revoke"))
+                    || route.path.starts_with("/runner/v1/anthropic/vaults")))
+            .then_some(ProposalTarget::Proxied)
+        })
+    };
     if proposal.is_some()
         && (actor.actor != ActorKind::Agent
             || (group.is_none() && !route.mfa_proposal)
@@ -368,13 +448,6 @@ async fn proxy_request<B: Backends>(
     } else {
         None
     };
-    let store = backends.runners();
-    let record = store
-        .install_of(&caller.org_id)
-        .await
-        .map_err(|e| e.status())?
-        .filter(|i| i.id == install)
-        .ok_or((404, "resource.not_found"))?;
     let status = store
         .status(&caller.org_id, backends.wall_clock_ms())
         .await
@@ -382,7 +455,8 @@ async fn proxy_request<B: Backends>(
     if status.status != RunnerInstallStatus::Online {
         return Err((503, "runner.offline"));
     }
-    let approval_path = (r.method == "POST"
+    let approval_path = (!decision
+        && r.method == "POST"
         && route.path == "/runner/v1/proposals/{proposal_id}/approve")
         .then(|| runner_path.strip_suffix("/approve"))
         .flatten();
@@ -426,6 +500,9 @@ async fn proxy_request<B: Backends>(
                     || view["kind"] != "group.projects"
                     || view["target_id"] != intent.group.as_str()
                     || view["diff"] != json!(intent.change)
+                    || (enabled
+                        && (!view["review_digest"].is_string()
+                            || view["review_digest"] != envelope.body["review_digest"]))
                 {
                     return Err((409, "runner.proposal_mismatch"));
                 }
@@ -480,7 +557,10 @@ async fn proxy_request<B: Backends>(
         _ => ("human", None),
     };
     let claims = UserAssertionClaims {
-        session_hash: if protected_write {
+        config_review: None,
+        session_hash: if protected_write
+            || (enabled && r.method == "GET" && route.path.starts_with("/runner/v1/proposals"))
+        {
             browser_session
         } else if let Some((hash, _)) = &oauth_session {
             Some(hash.clone())
@@ -522,6 +602,20 @@ async fn proxy_request<B: Backends>(
         htu: htu.clone(),
         bh: body_hash(&body),
     };
+    if delegated || decision {
+        return review::dispatch(
+            backends,
+            r,
+            &caller,
+            &snapshot,
+            claims,
+            &record.url,
+            route,
+            &envelope,
+            now,
+        )
+        .await;
+    }
     let keys = backends.signing_keys().await.map_err(|e| (503, e.code()))?;
     let assertion = keys
         .sign(KeyPurpose::UserAssertion, USER_TYP, &claims)
@@ -564,7 +658,32 @@ async fn proxy_request<B: Backends>(
             &r.request_id,
         );
     }
-    runner_response(answer, route, &r.request_id)
+    if agent
+        && answer.status == 403
+        && serde_json::from_slice::<Value>(&answer.body)
+            .is_ok_and(|v| v["error"]["code"] == "auth.browser_session_required")
+    {
+        return Ok(review::browser(backends, r, &route.path));
+    }
+    response_with_tag(answer, route, &r.request_id, enabled && r.method == "GET")
+}
+
+fn response_with_tag(
+    answer: RunnerHttpResponse,
+    route: &RunnerRoute,
+    request_id: &str,
+    enabled: bool,
+) -> Result<Response, Error> {
+    let tag = answer.etag.clone().filter(|v| {
+        enabled
+            && v.len() == 66
+            && v.starts_with('"')
+            && v.ends_with('"')
+            && v.as_bytes()[1..65].iter().all(u8::is_ascii_hexdigit)
+    });
+    let mut response = runner_response(answer, route, request_id)?;
+    response.etag = tag;
+    Ok(response)
 }
 
 fn runner_response(
@@ -609,6 +728,8 @@ fn runner_response(
 /// The proxy body as the host's request decoding builds it.
 pub fn envelope(csrf: Option<&str>, query: Option<&str>, body: Value) -> Value {
     serde_json::to_value(ProxyEnvelope {
+        if_match: None,
+        idempotency_key: None,
         csrf: csrf.is_some_and(|v| v.trim() == "1"),
         query: query.map(str::to_owned),
         body,
@@ -686,6 +807,7 @@ mod tests {
         for code in ["auth.mfa_step_up", "auth.mfa_required"] {
             let response = runner_response(
                 RunnerHttpResponse {
+                    etag: None,
                     status: 403,
                     content_type: Some("application/problem+json".into()),
                     body: serde_json::to_vec(&serde_json::json!({"status": 403, "code": code}))

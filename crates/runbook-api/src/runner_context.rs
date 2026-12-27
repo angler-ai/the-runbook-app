@@ -48,20 +48,39 @@ fn bounded(mut value: Value) -> Value {
             value[key] = Value::Null;
         }
     }
-    let mut remaining = RESPONSE_BYTES - 32;
-    let keys = ["steps", "items", "logs", "evidence", "files"];
+    let mut remaining = RESPONSE_BYTES - 160;
+    let keys = [
+        "untrusted_comments",
+        "steps",
+        "items",
+        "logs",
+        "evidence",
+        "files",
+    ];
     let mut lists = keys.map(|key| value.get_mut(key).map(Value::take));
     remaining = remaining.saturating_sub(value.to_string().len());
     for (key, list) in keys.into_iter().zip(&mut lists) {
         if let Some(Value::Array(items)) = list {
+            let mut full = false;
             items.retain(|item| {
                 let bytes = item.to_string().len() + 1;
-                if bytes >= remaining {
+                if full || bytes >= remaining {
+                    full = true;
                     return false;
                 }
                 remaining -= bytes;
                 true
             });
+            if key == "untrusted_comments"
+                && full
+                && let Some(last) = items.last()
+            {
+                value["next_comment_cursor"] = json!(format!(
+                    "{}:{}",
+                    last["created_at_ms"],
+                    last["id"].as_str().unwrap_or_default()
+                ));
+            }
             value[key] = json!(items);
         }
     }
@@ -143,6 +162,9 @@ pub(crate) async fn handle<B: Backends>(
     let key = runner_key(runner.runner_id.as_ref().ok_or(FORBIDDEN)?);
     let (sr, scope, execution) = grants::step_scope(backends, runner, step).await?;
     let (store, work) = grants::work(backends, &scope, &execution).await?;
+    if request.method != "GET" && work.record.draft_test.is_some() {
+        return Err((403, "test.write_forbidden"));
+    }
     if runbook_core::grants::function_target(&work, &sr).is_some() {
         return Err(FORBIDDEN);
     }
@@ -317,6 +339,24 @@ pub(crate) async fn handle<B: Backends>(
                     &runbook.slug,
                     &current_summary,
                 );
+                use crate::executions::{CommentQuery, ExecutionBackend};
+                let mut page = backends
+                    .executions()
+                    .comments(
+                        &scope,
+                        &execution,
+                        CommentQuery {
+                            actor: None,
+                            step: Some(&sr),
+                            cursor: request.query.get("comment_cursor").map(String::as_str),
+                            runner: true,
+                            mutation: None,
+                        },
+                    )
+                    .await
+                    .map_err(api)?;
+                view["untrusted_comments"] = page["untrusted_comments"].take();
+                view["next_comment_cursor"] = page["next_cursor"].take();
                 view["step"] = json!({
                     "id": current.step_id,
                     "title": runbook_engine::step_title(state, current).as_deref().map(orientation_label),

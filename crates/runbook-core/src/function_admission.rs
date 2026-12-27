@@ -325,14 +325,26 @@ pub fn group_bindings(
     let Some(Some(first)) = facts.next() else {
         return BTreeMap::new();
     };
-    if facts.any(|other| other != Some(first)) {
-        return BTreeMap::new();
+    let mut agreed = first.clone();
+    for other in facts {
+        let Some(other) = other.filter(|catalog| catalog.len() == agreed.len()) else {
+            return BTreeMap::new();
+        };
+        for (name, binding) in &mut agreed {
+            let Some(peer) = other.get(name) else {
+                return BTreeMap::new();
+            };
+            if binding.pin != peer.pin || !same_rules(&binding.rules, &peer.rules) {
+                return BTreeMap::new();
+            }
+            // A worker may omit the optional commitment to fit the probe limit.
+            if binding.rules != peer.rules {
+                binding.rules = display_rules(&binding.rules);
+            }
+        }
     }
-    first
-        .iter()
-        .filter(|(_, binding)| binding_consistent(binding))
-        .map(|(name, binding)| (name.clone(), binding.clone()))
-        .collect()
+    agreed.retain(|_, binding| binding_consistent(binding));
+    agreed
 }
 
 fn binding_consistent(binding: &ReviewedBinding) -> bool {
@@ -368,6 +380,21 @@ pub fn check_bindings(
         .connections
         .iter()
         .all(|(name, wanted)| current.get(name).is_some_and(|live| &live.pin == wanted))
+}
+
+/// Private comparison commitments belong only to immutable publication history.
+pub fn display_rules(rules: &serde_json::Value) -> serde_json::Value {
+    let mut public = rules.clone();
+    if let Some(object) = public.as_object_mut() {
+        object.remove("_comparison");
+    }
+    public
+}
+
+/// A saved review or target may predate negotiation, in either direction.
+/// The caller must still compare the exact connection pin.
+pub fn same_rules(saved: &serde_json::Value, live: &serde_json::Value) -> bool {
+    saved == live || display_rules(saved) == display_rules(live)
 }
 
 pub fn webhook_binding_allowed(binding: &ReviewedBinding) -> bool {
@@ -529,6 +556,62 @@ mod tests {
             ..crate::runners::no_install()
         };
         (registry, project, release)
+    }
+
+    #[test]
+    fn optional_commitment_requires_consensus_but_does_not_invalidate_review() {
+        let (mut registry, project, _) = fixture();
+        let group = registry.groups[0].id.clone();
+        let binding: ReviewedBinding = serde_json::from_value(serde_json::json!({
+            "pin": {"connection_id":"c","fingerprint":"a".repeat(64),"privilege":"read","permits_mutation":false},
+            "rules":{"request_policy":{"routes":[{"effect":"read"}]},"_comparison":{"version":1}}
+        })).unwrap();
+        registry.runners[0]
+            .functions
+            .as_mut()
+            .unwrap()
+            .bindings
+            .insert(
+                project.clone(),
+                BTreeMap::from([("lookup".to_owned(), binding.clone())]),
+            );
+        let mut second = registry.runners[0].clone();
+        second.id = format!("rn_{:026}", 2).parse().unwrap();
+        registry.runners.push(second);
+        let catalog = |registry: &RunnerStatusView| {
+            group_bindings(registry, &project, group.as_str(), 100_000)
+        };
+        assert_eq!(catalog(&registry)["lookup"], binding);
+        let plain = display_rules(&binding.rules);
+        registry.runners[1]
+            .functions
+            .as_mut()
+            .unwrap()
+            .bindings
+            .get_mut(&project)
+            .unwrap()
+            .get_mut("lookup")
+            .unwrap()
+            .rules = plain.clone();
+        let live = catalog(&registry);
+        assert_eq!(live["lookup"].rules, plain);
+        assert!(webhook_binding_allowed(&live["lookup"]));
+        assert!(same_rules(&binding.rules, &live["lookup"].rules));
+        assert!(same_rules(&plain, &binding.rules));
+        registry.runners.reverse();
+        assert_eq!(catalog(&registry), live);
+        registry.runners[0]
+            .functions
+            .as_mut()
+            .unwrap()
+            .bindings
+            .get_mut(&project)
+            .unwrap()
+            .get_mut("lookup")
+            .unwrap()
+            .pin
+            .fingerprint = "b".repeat(64);
+        assert!(catalog(&registry).is_empty());
     }
 
     #[test]

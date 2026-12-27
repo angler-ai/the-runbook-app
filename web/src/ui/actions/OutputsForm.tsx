@@ -49,6 +49,8 @@ export interface OutputsFormProps {
   errors?: ProblemError[];
   onSubmit?: (values: Record<string, unknown>) => void;
   submitLabel?: string;
+  /** Secondary when the surrounding dialog has its own main button. */
+  submitVariant?: 'primary' | 'secondary';
   disabled?: boolean;
   className?: string;
   /** Controlled draft (see `initialDraft`); the parent then owns the values. */
@@ -225,6 +227,7 @@ export function OutputsForm({
   errors = NO_ERRORS,
   onSubmit,
   submitLabel = 'Submit outputs',
+  submitVariant = 'primary',
   disabled = false,
   className,
   values,
@@ -462,7 +465,7 @@ export function OutputsForm({
 
       {onSubmit ? (
         <div className="pt-2">
-          <Button type="submit" disabled={disabled}>
+          <Button type="submit" variant={submitVariant} disabled={disabled}>
             {submitLabel}
           </Button>
         </div>

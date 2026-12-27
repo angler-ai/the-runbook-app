@@ -1,3 +1,8 @@
+import { useQuery } from '@tanstack/react-query';
+import { useMe } from '../../api/hooks';
+import { authorLabel, useDirectoryNames } from '../context/names';
+import { draftQueryOptions, useSaveDraft, useRunbook, publishedSource } from '../editor/hooks';
+import { ConfirmDialog } from '../../ui/actions/ConfirmDialog';
 import { nativeSelectClasses } from '../../ui/primitives/input';
 // Versions page (M3): cursor-paged version list; compare any two
 // versions (selects) or adjacent versions (the list's Compare action)
@@ -21,6 +26,31 @@ export function VersionsPage({
   runbookId: string;
   embedded?: boolean;
 }) {
+  const [restore, setRestore] = useState<number>();
+  const [result, setResult] = useState('');
+  const me = useMe();
+  const names = useDirectoryNames();
+  const book = useRunbook(runbookId);
+  const canRestore =
+    book.data?.origin === 'ui' &&
+    !book.data.archived &&
+    me.data?.credential.scopes.includes('runbooks:write');
+  const save = useSaveDraft(runbookId);
+  const comparison = useQuery({
+    queryKey: ['restore-version', runbookId, restore],
+    enabled: !!restore && !!canRestore,
+    // Keep the ETag tied to the diff the author reviewed, even after tab focus.
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const [before, after] = await Promise.all([
+        draftQueryOptions(runbookId).queryFn(),
+        publishedSource(runbookId, restore!),
+      ]);
+      return { before, after };
+    },
+  });
   const versionsQuery = useVersions(runbookId);
   const versions = (versionsQuery.data?.pages ?? []).flatMap((page) => page.items);
   const [from, setFrom] = useState<string>('');
@@ -44,6 +74,62 @@ export function VersionsPage({
   return (
     <>
       {embedded ? null : <PageHeader title="Versions" />}
+      {result && <p role="status">{result}</p>}
+      {restore && canRestore && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !save.isPending) setRestore(undefined);
+          }}
+          title={`Restore v${restore} as draft?`}
+          description="Replace the current saved draft. Existing versions and runs stay unchanged. Review the new draft in the editor before publishing."
+          destructive
+          confirmLabel="Replace draft"
+          pending={save.isPending}
+          confirmDisabled={
+            !comparison.data?.before.etag ||
+            comparison.isFetching ||
+            comparison.isError ||
+            comparison.data?.before.draft.source === comparison.data?.after.source
+          }
+          error={
+            comparison.isError
+              ? 'Could not load the draft and version. Close and try again.'
+              : comparison.data && !comparison.data.before.etag
+                ? 'Missing draft revision. Reload before restoring.'
+                : save.isError
+                  ? 'Could not restore. Review the refreshed draft before trying again.'
+                  : undefined
+          }
+          onConfirm={() => {
+            const pair = comparison.data;
+            if (!pair?.before.etag) return;
+            save.mutate(
+              { etag: pair.before.etag, source: pair.after.source },
+              {
+                onSuccess: () => {
+                  setResult(
+                    `Restored v${restore} as a draft. Open the editor to review and publish.`,
+                  );
+                  setRestore(undefined);
+                },
+                onError: () => void comparison.refetch(),
+              },
+            );
+          }}
+        >
+          <div className="max-h-[50vh] overflow-auto">
+            {comparison.isFetching
+              ? 'Loading changes…'
+              : comparison.data && (
+                  <DiffView
+                    before={comparison.data.before.draft.source}
+                    after={comparison.data.after.source}
+                  />
+                )}
+          </div>
+        </ConfirmDialog>
+      )}
       {versionsQuery.isLoading ? (
         <div aria-busy="true">
           <p role="status" className="sr-only">
@@ -66,6 +152,16 @@ export function VersionsPage({
       ) : null}
       {versionsQuery.data ? (
         <VersionList
+          authorOf={(principal) => authorLabel(principal, names.nameOf)}
+          onRestore={
+            canRestore
+              ? (n) => {
+                  setResult('');
+                  save.reset();
+                  setRestore(n);
+                }
+              : undefined
+          }
           versions={versions}
           hasMore={Boolean(versionsQuery.hasNextPage)}
           isLoadingMore={versionsQuery.isFetchingNextPage}

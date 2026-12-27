@@ -194,6 +194,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 return Err(error(r, 422, "request.invalid"));
             }
             self.source_limit(r, &file.source)?;
+            self.publication_format(r, &file.source)?;
             let slug = match creation_slug(
                 r,
                 &CreateRunbookRequest {

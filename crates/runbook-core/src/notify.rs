@@ -55,9 +55,12 @@ pub fn emailable(kind: &str) -> bool {
             kind,
             "step.blocked"
                 | "step.reminder"
+                | "comment.mentioned"
+                | "step.reassigned"
                 | "step.overdue"
                 | "step.needs_attention"
                 | "step.escalated"
+                | "trigger.failed"
                 | "execution.completed"
         )
 }
@@ -82,7 +85,7 @@ pub fn plan(preference: EmailPreference, kind: &str) -> EmailPlan {
 
 /// The facts one email is rendered from. The host resolves names and the
 /// run link; nothing here can carry a secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFacts {
     pub recipient_name: String,
     /// e.g. "Acme / Production"; empty when unknown.
@@ -156,6 +159,37 @@ fn frame(
     (subject, text, html)
 }
 
+pub(crate) fn failure_detail(intent: &NotificationIntent) -> String {
+    let context = intent.function_context.as_ref();
+    let step = context.and_then(|c| c.static_step_title.as_ref().or(c.failed_step_path.as_ref()));
+    let code = context
+        .and_then(|c| c.terminal_error_code.as_deref())
+        .or_else(|| {
+            // Older whole-run failures carry only a fixed system message.
+            // Never echo arbitrary text from a stored notification.
+            let message = context?.terminal_error_message.as_deref()?;
+            [
+                "timeout",
+                "cleanup.timeout",
+                "limit.step_runs_exceeded",
+                runbook_engine::OUTPUTS_TOO_LARGE,
+                runbook_engine::RUN_SIZE_EXCEEDED,
+                runbook_engine::QUIESCE_FAULT,
+            ]
+            .into_iter()
+            .find(|code| {
+                runbook_engine::terminal_error_message(Some(code)).as_deref() == Some(message)
+            })
+        })
+        .unwrap_or("execution.failed");
+    let reason = runbook_engine::terminal_error_message(Some(code))
+        .unwrap_or_else(|| "The run could not finish.".into());
+    let prefix = step
+        .map(|title| format!("Step “{title}” failed. "))
+        .unwrap_or_default();
+    format!("{prefix}{reason} ({code})")
+}
+
 /// Render the email for one intent and recipient, or None when the kind
 /// is not emailable or a completed run did not fail (a success is not mail).
 pub fn render(intent: &NotificationIntent, to: &str, facts: &EmailFacts) -> Option<EmailMessage> {
@@ -198,6 +232,18 @@ pub fn render(intent: &NotificationIntent, to: &str, facts: &EmailFacts) -> Opti
                 .reason
                 .as_deref()
                 .map(|_| "Its summary on the run page says what it is waiting on."),
+        ),
+        "comment.mentioned" => frame(
+            facts,
+            "You were mentioned in a comment".into(),
+            "Someone mentioned you in a run comment.",
+            None,
+        ),
+        "step.reassigned" => frame(
+            facts,
+            format!("Work assigned in {run}"),
+            "A step was reassigned to you. Open the run to review it.",
+            None,
         ),
         "step.reminder" => frame(
             facts,
@@ -258,7 +304,7 @@ pub fn render(intent: &NotificationIntent, to: &str, facts: &EmailFacts) -> Opti
                 facts,
                 format!("{}Run failed: {run}", place_prefix(facts)),
                 &format!("The run “{run}” failed."),
-                Some("The run page shows which step failed and what it recorded."),
+                Some(&failure_detail(intent)),
             )
         }
         _ => return None,
@@ -405,10 +451,36 @@ mod tests {
         failed.detail = Some(serde_json::json!({"status": "failed"}));
         let message = render(&failed, "a@b.test", &facts()).unwrap();
         assert!(message.subject.contains("Run failed"));
+        failed.function_context = Some(runbook_engine::FunctionEventContext {
+            runbook_title: String::new(),
+            run_title: String::new(),
+            static_step_title: Some("Check inventory".into()),
+            failed_step_title: Some("secret input".into()),
+            failed_step_path: None,
+            terminal_error_code: Some("timeout".into()),
+            terminal_error_message: Some("private provider message".into()),
+        });
+        let message = render(&failed, "a@b.test", &facts()).unwrap();
+        assert!(message.text.contains("Check inventory"));
+        assert!(!message.text.contains("secret input"));
+        assert!(message.text.contains("time limit") && message.text.contains("(timeout)"));
+        assert!(!message.text.contains("private provider"));
         assert_eq!(
             digest_line(&failed, &facts()).as_deref(),
             Some(message.subject.as_str())
         );
+        failed
+            .function_context
+            .as_mut()
+            .unwrap()
+            .terminal_error_code = None;
+        assert!(failure_detail(&failed).contains("(execution.failed)"));
+        failed
+            .function_context
+            .as_mut()
+            .unwrap()
+            .terminal_error_message = runbook_engine::terminal_error_message(Some("timeout"));
+        assert!(failure_detail(&failed).contains("(timeout)"));
     }
 
     #[test]
