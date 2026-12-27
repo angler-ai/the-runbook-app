@@ -220,6 +220,16 @@ pub(crate) fn waiting(
     {
         return Err(EngineError::new("step.not_waiting"));
     }
+    if state.steps[i].runner.waiting_reason.as_deref() == Some("function.capacity") {
+        return Ok(());
+    }
+    // Reserved by core. The runner waiting route accepts only limit:*
+    // and a closed list of agent reasons, never this reason.
+    if reason == "function.capacity"
+        && matches!(state.node(&state.steps[i].step_id).map(|n|&n.kind),Some(runbook_spec::ir::NodeKind::Task(t)) if t.function.is_some())
+    {
+        next.steps[i].deadline_at_ms = None;
+    }
     next.steps[i].runner.waiting_reason = Some(reason.to_owned());
     next.steps[i].runner.waiting_detail = detail.map(str::to_owned);
     Ok(())

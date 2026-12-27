@@ -484,3 +484,17 @@ it('releases an ambiguous function claim for operator resolution without sending
   expect(report).toHaveBeenCalledTimes(1);
   expect(calls.slice(-3)).toEqual(['sandbox.destroy', 'core.release', 'slot.release']);
 });
+
+it.each(['sr_step', 'inv_job'])('returns the slot and polls capacity without a failed attempt for %s', async (step) => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const failure = vi.fn();
+  const claim = vi.fn().mockRejectedValue(new CoreError(409, 'function.capacity'));
+  const worker = admissionLoop(1, async () => ({ items: [{ step_run_id: step, slot_id: 's', kind: 'function' as const }] }),
+    (item, signal) => runClaim(item, { ...f.deps, claim, onCapacityWait: worker.capacityWait }, signal), failure);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(claim).toHaveBeenCalledTimes(3);
+  expect(f.calls).toEqual(['slot.release', 'slot.release', 'slot.release']);
+  expect(failure).not.toHaveBeenCalled();
+  await worker.close();
+});

@@ -1,3 +1,5 @@
+import { Comments } from './Comments';
+import { Reassign } from './Reassign';
 import { RunFunctionDetails } from '../functions/RunFunctionDetails';
 // UI-3: the graph's side panel during a run: the selected step's run
 // (state, who did it, when, summary, outputs, evidence, log, checklist,
@@ -53,11 +55,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function Heading({ children }: { children: ReactNode }) {
-  return (
-    <h3 className="mb-1.5 mt-4 text-xs font-medium text-fg-muted">
-      {children}
-    </h3>
-  );
+  return <h3 className="mb-1.5 mt-4 text-xs font-medium text-fg-muted">{children}</h3>;
 }
 
 function clock(ms: number): string {
@@ -111,6 +109,11 @@ function RunDetails({
   const strict = section.assignee?.strict ? section.assignee : null;
   return (
     <div data-slot="run-details" data-step-run={section.step_run_id}>
+      {section.copied_from ? (
+        <a href={'/x/' + section.copied_from} className="text-accent">
+          Copied from another run
+        </a>
+      ) : null}
       {record.scope.length > 0 ? (
         <p className="mb-2 text-xs text-fg-muted">{record.scopeNames.join(' · ')}</p>
       ) : null}
@@ -202,7 +205,9 @@ function RunDetails({
               </Link>
             ) : (
               <span className="text-fg-muted">
-                Not started{step.call.error ? ` (${step.call.error})` : ''}
+                {step.call.error === 'runbook.archived'
+                  ? 'The called runbook is archived.'
+                  : `Not started${step.call.error ? ` (${step.call.error})` : ''}`}
               </span>
             )}
           </Fact>
@@ -304,6 +309,18 @@ function RunDetails({
         </div>
       ) : null}
 
+      <Comments
+        key={'discussion-' + section.step_run_id}
+        exe={executionId}
+        step={section.step_run_id}
+        user={me?.user?.id}
+      />
+      <Reassign
+        key={section.step_run_id}
+        section={section}
+        executionId={executionId}
+        nameOf={names.nameOf}
+      />
       <StepActions
         executionId={executionId}
         section={section}
@@ -338,6 +355,7 @@ export function RunStepPanel(props: RunStepPanelProps) {
         <RunDetails {...props} record={record}>
           {node.function && (
             <RunFunctionDetails
+              executionId={props.executionId}
               target={node.function}
               projectId={props.projectId}
               projectSlug={props.projectSlug}

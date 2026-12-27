@@ -7,7 +7,7 @@ use crate::{
     actor::{ActorError, ActorPrincipal, ActorWork},
     session::SessionStore,
 };
-pub use admin::admin_release;
+pub use admin::{admin_release, admin_release_checked};
 use runbook_engine::Event;
 use runbook_model::{
     ActorKind, ActorRef, ChecklistRequest, ClaimId, ClaimRef, ClaimRequest, ExecutionId,
@@ -343,6 +343,13 @@ pub(crate) fn prepare_claim_step<S: SessionStore>(
             return Err(ActorError::rejected("claim.take_over_live_claim"));
         }
     }
+    if work.runtime.state.draft_test.is_some()
+        && declared == Some(ActorKind::Agent)
+        && runner_pin.is_none()
+        && !work.function_claim
+    {
+        return Err(ActorError::rejected("test.connection_unverified"));
+    }
     let kind_allowed = match task.actor {
         _ if step.human_continuation => declared == Some(ActorKind::Human),
         runbook_spec::ir::Actor::Any => true,
@@ -355,7 +362,25 @@ pub(crate) fn prepare_claim_step<S: SessionStore>(
         return Err(ActorError::rejected("claim.actor_mismatch"));
     }
     let mut reresolved = None;
-    if let Some(handoff) = handoff {
+    if let Some(change) = step.routing() {
+        let mut targets = vec![change.to.clone()];
+        targets.extend(
+            step.followup_escalation
+                .iter()
+                .flat_map(|e| e.recipients.iter().cloned()),
+        );
+        if !principal.user_id().is_some_and(|u| {
+            crate::identity::vote_eligibility(
+                &work.runtime.directory,
+                &work.runtime.scope.project_id,
+                u,
+                &targets,
+            )
+            .eligible
+        }) {
+            return Err(ActorError::rejected("claim.not_assignee"));
+        }
+    } else if let Some(handoff) = handoff {
         let eligible = principal.user_id().is_some_and(|user| {
             crate::identity::vote_eligibility(
                 &work.runtime.directory,
@@ -1015,7 +1040,7 @@ pub async fn append_logs(
         .await?)
 }
 
-fn end_decision_lease(
+pub(crate) fn end_decision_lease(
     step: &runbook_engine::StepState,
     claim: &ClaimWrite,
     reason: &str,

@@ -142,14 +142,15 @@ impl<B: Backends> Router<B> {
         {
             return Box::pin(crate::runner_oauth::callback(&self.backends, &request, id)).await;
         }
-        let denied = Box::pin(crate::mfa::gate(&self.backends, &mut request)).await;
-        if let Some(response) = Box::pin(crate::mfa::runner_proposal(
-            &self.backends,
-            &request,
-            denied.as_ref(),
-        ))
+        // Keep the pending denial inside the boxed MFA future. Otherwise
+        // the router holds a full response alongside the session across await.
+        if let Some(response) = Box::pin(async {
+            let denied = crate::mfa::gate(&self.backends, &mut request).await;
+            crate::mfa::runner_proposal(&self.backends, &request, denied.as_ref())
+                .await
+                .or(denied)
+        })
         .await
-        .or(denied)
         {
             return response;
         }
@@ -209,6 +210,7 @@ impl<B: Backends> Router<B> {
             Area::ExecutionAccess => Box::pin(crate::execution_access::handle(b, r)),
             Area::Tokens => Box::pin(crate::tokens::handle(b, r)),
             Area::UniversalSearch => Box::pin(crate::universal::handle(b, r)),
+            Area::Schedules => Box::pin(crate::schedules::handle(b, r)),
             Area::Slack => Box::pin(crate::slack::handle(b, r)),
             Area::SlackInteractions => Box::pin(crate::slack_app::handle(b, r)),
             Area::Pictures => Box::pin(crate::pictures::handle(b, r)),
@@ -290,6 +292,9 @@ impl<B: Backends> Router<B> {
                 }
                 service.handle(r).await
             }),
+            Area::Directory if crate::org_audit::recognizes(&r.path) => {
+                Box::pin(crate::org_audit::handle(b, r))
+            }
             Area::Directory => Box::pin(async move {
                 crate::Service::new(
                     b.directory(),
@@ -319,6 +324,7 @@ impl<B: Backends> Router<B> {
         let limits = &self.config.authoring;
         body["capabilities"]["executions"] = json!(true);
         body["capabilities"]["authoring"] = json!(true);
+        body["capabilities"]["recovery"] = json!(self.backends.v06_formats_enabled());
         body["capabilities"]["functions"] = json!(true);
         body["capabilities"]["function_webhook_targets"] = json!(true);
         body["capabilities"]["webhook_status_filters"] = json!(true);
@@ -358,6 +364,7 @@ pub enum Area {
     Analytics,
     OrgSecurity,
     Me,
+    Schedules,
     Slack,
     /// SLACK1 stage 2: Slack's signed button clicks.
     SlackInteractions,
@@ -406,6 +413,8 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::UniversalSearch
     } else if crate::slack_app::recognizes(path) {
         Area::SlackInteractions
+    } else if crate::directory::match_path(crate::schedules::PATH, path).is_some() {
+        Area::Schedules
     } else if crate::slack::recognizes(path) {
         Area::Slack
     } else if crate::pictures::recognizes(path) {

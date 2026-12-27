@@ -24,6 +24,9 @@ pub(crate) const SNAPSHOT_READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ RE
 /// Tenant-bound handle. Clones share one connection pool; futures are not Send.
 #[derive(Clone)]
 pub struct PostgresExecutionStore {
+    pub test_seal: Option<Rc<runbook_core::publish::PreparedPublication>>,
+    pub schedule_tick_ms: Option<i64>,
+    pub webhook_sponsor: Option<runbook_model::UserId>,
     pub(crate) pool: Rc<Pool>,
     pub(crate) scope: TenantScope,
     fail: Rc<Cell<Option<WriteStage>>>,
@@ -70,6 +73,9 @@ pub(crate) struct Head {
 impl PostgresExecutionStore {
     pub fn new(config: DatabaseConfig, scope: TenantScope) -> Self {
         Self {
+            test_seal: None,
+            schedule_tick_ms: None,
+            webhook_sponsor: None,
             quota: config.quota_limits(),
             run_budget: config.run_budget(),
             quota_clock_offset_ms: 0,
@@ -384,7 +390,23 @@ impl PostgresExecutionStore {
         if head.as_ref().map_or(0, |h| h.revision) != batch.expected_sequence {
             return Ok(CommitResult::Conflict);
         }
+        crate::draft_test::check(c, &batch.execution_id).await?;
         let sequence = batch.validate()?;
+        for event in &batch.events {
+            if let runbook_engine::Event::StepReassigned { change } = &event.event {
+                let revision: i64 = c
+                    .query_one(
+                        "SELECT revision FROM runbook.directory_revision WHERE org_id=$1 FOR SHARE",
+                        &[&self.scope.org_id.as_str()],
+                    )
+                    .await
+                    .map_err(db)?
+                    .get(0);
+                if u64::try_from(revision).ok() != Some(change.directory_revision) {
+                    return Ok(CommitResult::Conflict);
+                }
+            }
+        }
         if batch.events.is_empty() && head.is_none() {
             return Err(StoreError::InvalidBatch("store.replay_projection_changed"));
         }
@@ -476,6 +498,20 @@ impl PostgresExecutionStore {
         // A lost creation race is an ordinary conflict; the caller reloads and retries.
         if head.is_none() && !insert_head(c, &batch.projection).await? {
             return Ok(CommitResult::Conflict);
+        }
+        for event in &batch.events {
+            if matches!(
+                event.event,
+                runbook_engine::Event::ExecutionCredentialsRevoked { .. }
+            ) {
+                let actor = match &event.actor {
+                    runbook_model::ActorRef::Human { user_id } => Some(user_id.as_str()),
+                    _ => None,
+                };
+                c.execute("INSERT INTO runbook.org_audit(org_id,project_id,actor_kind,actor_id,credential_kind,action,target_kind,target_id)
+                    VALUES ($1,$2,CASE WHEN $3::text IS NULL THEN 'system' ELSE 'person' END,$3,'execution','credential.revoked','execution',$4)",
+                    &[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&actor,&id]).await.map_err(db)?;
+            }
         }
         let seqs = batch
             .events
@@ -642,6 +678,30 @@ impl PostgresExecutionStore {
         self.checkpoint(WriteStage::Idempotency)?;
 
         for claim in &batch.claims {
+            if claim.action == runbook_core::ClaimAction::AdminRelease {
+                use runbook_engine::Event;
+                let actor = batch
+                    .events
+                    .iter()
+                    .find_map(|event| match (&event.event, &event.actor) {
+                        (
+                            Event::StepClaimReleased { step_run_id, .. },
+                            runbook_model::ActorRef::Human { user_id },
+                        ) if step_run_id == &claim.step_run_id => Some(user_id),
+                        (
+                            Event::DecisionLeaseEnded {
+                                released_by: Some(user_id),
+                                lease_id,
+                                ..
+                            },
+                            _,
+                        ) if lease_id == &claim.claim_id => Some(user_id),
+                        _ => None,
+                    })
+                    .ok_or(StoreError::InvalidBatch("claim.missing_admin"))?;
+                c.execute("INSERT INTO runbook.org_audit(org_id,project_id,actor_kind,actor_id,action,target_kind,target_id,old_value) VALUES($1,$2,'person',$3,'claim.released','step',$4,$5)",
+                  &[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&actor.as_str(),&claim.step_run_id.as_str(),&claim.expected_generation.to_string()]).await.map_err(db)?;
+            }
             c.execute(
                 "INSERT INTO runbook.execution_claim \
                  (execution_id, step_run_id, generation, body, lease_deadline_at_ms, released) \
@@ -854,6 +914,7 @@ pub(crate) async fn read_stored(c: &Client, head: Head) -> Result<StoredExecutio
 impl ExecutionStore for PostgresExecutionStore {
     async fn load(&self, id: &ExecutionId) -> Result<StoredExecution, StoreError> {
         self.transaction(SNAPSHOT_READ, async |c| {
+            crate::draft_test::check(c, id).await?;
             let row = c
                 .query_opt(
                     "SELECT e.revision, e.projection FROM runbook.execution e \
@@ -1016,6 +1077,7 @@ impl SessionStore for PostgresExecutionStore {
         let opened = async {
             let c = conn.client();
             let head = self.lock_head(c, id).await?.ok_or(StoreError::NotFound)?;
+            crate::draft_test::check(c, id).await?;
             // Sample after the lock: now() is the transaction start, which may precede
             // a lock wait and so be earlier than events another session just committed.
             let at_ms: i64 = c

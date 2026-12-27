@@ -152,6 +152,35 @@ test('shows the Functions list and latest use count to readers', async () => {
   expect(screen.queryByRole('button', { name: 'New function' })).toBeNull();
 });
 
+test('lists each runbook step once per function version and links to its newest version', async () => {
+  open(root + '/greet');
+  const pin = functionVersion.entry.version;
+  const use = (version_id: string, node_id: string) => ({
+    runbook_id: 'rb_greet',
+    version_id,
+    node_id,
+    pin,
+  });
+  server.use(
+    http.get(libraryUrl + '/greet/usage', () =>
+      HttpResponse.json({
+        items: [
+          use('rbv_1', 'greet'),
+          use('rbv_3', 'greet'),
+          use('rbv_2', 'greet'),
+          use('rbv_1', 'close'),
+        ],
+      }),
+    ),
+  );
+  const used = await screen.findByRole('list', { name: 'Used by version 2' });
+  const [greet, close, ...rest] = within(used).getAllByRole('listitem');
+  expect(rest).toEqual([]);
+  expect(greet).toHaveTextContent('rb_greet · greet · 3 runbook versions');
+  expect(within(greet!).getByRole('link').getAttribute('href')).toContain('version=rbv_3');
+  expect(close).toHaveTextContent(/^rb_greet · close$/);
+});
+
 test('shows the empty state and offers both templates to writers', async () => {
   open(root, { items: [] });
   expect(await screen.findByText('No functions yet')).toBeVisible();
@@ -571,6 +600,7 @@ test('run details display exact snapshot pins even when the configured selector 
   render(
     <QueryClientProvider client={new QueryClient()}>
       <RunFunctionDetails
+        executionId="exe_test"
         target={{ runtime: 'node', alias: 'reply', environment: 'tools' }}
         step={step}
         section={section}
@@ -648,6 +678,7 @@ function renderRunFunctionDetails({ listStatus = 200, policyEnabled = true, inli
   const rootRoute = createRootRoute({
     component: () => (
       <RunFunctionDetails
+        executionId="exe_test"
         target={{ runtime: 'node', alias: inline ? undefined : 'reply', environment: 'tools' }}
         projectId={fixture.project.id}
         projectSlug="operations"
@@ -668,6 +699,60 @@ function renderRunFunctionDetails({ listStatus = 200, policyEnabled = true, inli
     </QueryClientProvider>,
   );
 }
+
+test('resolves a verified write from its run with the same key on retry', async () => {
+  renderRunFunctionDetails();
+  const keys: string[] = [];
+  server.use(
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        ...fixture.fixtureMe,
+        org: { ...fixture.fixtureMe.org, role: 'owner' },
+        credential: {
+          ...fixture.fixtureMe.credential,
+          scopes: ['executions:read', 'runbooks:publish'],
+        },
+      }),
+    ),
+    http.get('*/v1/projects/:p/function-receipts', ({ request }) => {
+      const q = new URL(request.url).searchParams;
+      expect(q.get('execution_id')).toBe('exe_test');
+      return HttpResponse.json({
+        items: [
+          {
+            id: 'receipt1',
+            execution_id: 'exe_test',
+            step_run_id: q.get('step_run_id'),
+            state: 'outcome_unknown',
+            node_id: 'reply',
+            etag: '"receipt-1"',
+          },
+        ],
+      });
+    }),
+    http.post('*/v1/projects/:p/function-receipts/:id/resolve', async ({ request }) => {
+      expect(request.headers.get('if-match')).toBe('"receipt-1"');
+      expect(await request.json()).toEqual({
+        action: 'applied',
+        provider_ref: 'P1',
+        reason: 'Verified',
+      });
+      keys.push(request.headers.get('idempotency-key')!);
+      return keys.length === 1
+        ? HttpResponse.json({ code: 'storage.unavailable' }, { status: 503 })
+        : HttpResponse.json({ state: 'confirmed' });
+    }),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Resolve receipt' }));
+  fireEvent.change(screen.getByLabelText(/Provider reference/), { target: { value: 'P1' } });
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Verified' } });
+  fireEvent.click(screen.getByText('Record resolution'));
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByText('Record resolution'));
+  await waitFor(() => expect(keys).toHaveLength(2));
+  expect(keys[0]).toBeTruthy();
+  expect(keys[0]).toBe(keys[1]);
+});
 
 test('run details link to the exact pinned function version that ran', async () => {
   renderRunFunctionDetails();

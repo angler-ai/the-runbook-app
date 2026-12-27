@@ -79,7 +79,9 @@ impl PostgresRunners {
                     r.max_cost_micro_usd, r.decision, r.function_target
                  FROM (
                     SELECT step_run_id, execution_id, org_id, project_id, agent_id, ready_at_ms, max_cost_micro_usd, decision, function_target
-                        FROM runbook.runner_ready_steps
+                        FROM runbook.runner_ready_steps ready
+                        WHERE NOT EXISTS (SELECT FROM runbook.draft_test t WHERE t.execution_id=ready.execution_id
+                            AND t.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000)
                     UNION ALL
                     SELECT id, 'exe_' || substring(id FROM 4), org_id, project_id, 'function',
                         requested_at_ms, NULL, NULL, (payload::jsonb->'execution')::text

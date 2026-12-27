@@ -33,7 +33,9 @@ pub fn record_key(record: &ArchiveRecord) -> BlobKey {
 pub fn parse_manifest(bytes: &[u8]) -> Result<DayManifest, StoreError> {
     let manifest: DayManifest =
         serde_json::from_slice(bytes).map_err(|_| StoreError::Backend("archive.corrupt"))?;
-    if manifest.format != DAILY_FORMAT || manifest.schema_version != ARCHIVE_SCHEMA_VERSION {
+    if manifest.format != DAILY_FORMAT
+        || !matches!(manifest.schema_version, ARCHIVE_SCHEMA_VERSION | 2)
+    {
         return Err(StoreError::Backend("archive.unsupported_schema_version"));
     }
     Ok(manifest)

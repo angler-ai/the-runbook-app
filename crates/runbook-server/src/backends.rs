@@ -31,6 +31,7 @@ pub struct PostgresBackends {
     pub(crate) config: DatabaseConfig,
     pub(crate) webhooks: crate::config::WebhookConfig,
     pub(crate) retention: crate::config::RetentionConfig,
+    upload_quota: runbook_core::uploads::UploadQuota,
     pub(crate) image_caps: crate::images::Caps,
     pub(crate) image_slot: ImageSlot,
     /// AUTH2: the auth child, when sign-in is configured.
@@ -64,6 +65,7 @@ impl PostgresBackends {
             config: server.database.clone(),
             webhooks: server.webhooks.clone(),
             retention: server.retention.clone(),
+            upload_quota: runbook_core::uploads::quota(&server.uploads.limits),
             image_caps: server.uploads.image_caps(),
             image_slot,
             auth,
@@ -96,7 +98,10 @@ pub fn router_config(server: &crate::config::ServerConfig) -> runbook_api::route
             trace_sample_ratio: crate::telemetry::advertised_ratio(),
             step_runs: server.database.step_cap(),
         },
-        authoring: server.authoring.clone(),
+        authoring: runbook_api::authoring::AuthoringLimits {
+            v06_formats: crate::v06_formats_enabled(),
+            ..server.authoring.clone()
+        },
         uploads: server.uploads.settings(&server.origin),
         upload_limits: server.uploads.advertised_limits(),
         sign_in: server
@@ -146,6 +151,25 @@ impl ImagePipeline for NativeImages {
 }
 
 impl Backends for PostgresBackends {
+    fn v06_formats_enabled(&self) -> bool {
+        crate::v06_formats_enabled()
+    }
+    async fn function_limit(
+        &self,
+        scope: &runbook_core::catalog::TenantScope,
+        user: &runbook_model::UserId,
+        change: Option<Option<i32>>,
+    ) -> Result<Option<i32>, runbook_core::StoreError> {
+        runbook_store_postgres::function_capacity::limit(&self.config, Some((scope, user)), change)
+            .await
+    }
+    async fn report_settings(
+        &self,
+        org: &runbook_model::OrganizationId,
+        settings: Option<runbook_model::analytics_api::CostReportSettings>,
+    ) -> Result<runbook_model::analytics_api::CostReportSettings, runbook_core::StoreError> {
+        runbook_store_postgres::cost_reports::settings(&self.config, org, settings).await
+    }
     async fn analytics(
         &self,
         _org: &runbook_model::OrganizationId,
@@ -186,6 +210,7 @@ impl Backends for PostgresBackends {
     }
     fn executions(&self) -> crate::executions::PostgresExecutionBackend {
         crate::executions::PostgresExecutionBackend {
+            upload_quota: self.upload_quota.clone(),
             config: self.config.clone(),
             objects: self.objects.clone(),
         }
@@ -238,9 +263,10 @@ impl Backends for PostgresBackends {
         _invocation: &runbook_core::webhooks::FunctionInvocation,
         _worker: &runbook_model::RunnerId,
         _claim_id: &runbook_model::ClaimId,
+        _request_digest: Option<&str>,
     ) -> Result<runbook_core::webhooks::InvocationClaim, StoreError> {
         self.webhooks()
-            .claim_invocation(_invocation, _worker, _claim_id)
+            .claim_invocation(_invocation, _worker, _claim_id, _request_digest)
             .await
     }
 
@@ -539,6 +565,7 @@ impl Backends for PostgresBackends {
     fn warn(&self, component: &str, message: &str) {
         crate::log::warning(component, message);
     }
+
     fn runner_private_networks(&self) -> bool {
         self.runner.private_networks
     }

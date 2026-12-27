@@ -67,9 +67,11 @@ points to invalid fields. Derived values clear while the header is invalid.
 - Diagnostics show which runtime lines pass, so you can pick a compatible
   version even when the code needs a newer release than the default.
 
-Version history shows author, time, and **Used by** links to the exact
-published runbook versions that pin each version. Links filter by runbook
-read permission. Compare two versions in a side-by-side diff, including
+Version history shows author, time, and the runbook steps that use each
+version under **Used by**. Each step is listed once, with a link to the newest
+published runbook version that pins it and a count when several do. Links
+filter by runbook read permission. **Used by** covers runbook steps only;
+functions that events trigger are under **Webhooks**, **Function targets**. Compare two versions in a side-by-side diff, including
 contract changes.
 
 In the runbook editor, a **Function step** offers **Inline code** or a

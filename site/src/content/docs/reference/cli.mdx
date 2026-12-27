@@ -829,6 +829,7 @@ runbook step release <STEP_RUN_ID> [OPTIONS]
 
 **Options**
 
+- `--expected-claim <EXPECTED_CLAIM>`: Observed admin claim &#60;claim_id&#62;:&#60;generation&#62;. After a conflict, inspect the run and confirm the new claim.
 - `--reason <REASON>`: Admin release reason (project admin; no claim)
 - `--claim <CLAIM>`: Claim reference &#60;claim_id&#62;:&#60;generation&#62; (default: stored)
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
@@ -2118,6 +2119,7 @@ runbook runner [OPTIONS] <COMMAND>
 
 **Commands**
 
+- [`config-policy`](#runbook-runner-config-policy): Read the organization agent configuration policy
 - [`doctor`](#runbook-runner-doctor): Check runner setup using the API and report who can fix each finding
 - [`secrets`](#runbook-runner-secrets): Plan and generate local process secret files
 - [`bootstrap`](#runbook-runner-bootstrap): Issue a one-time runner bootstrap token
@@ -2137,6 +2139,24 @@ runbook runner [OPTIONS] <COMMAND>
 - [`usage`](#runbook-runner-usage): Show model and compute usage for a day or month
 - [`audit`](#runbook-runner-audit): Export the runner audit log, every page (org owners and admins)
 - [`agent-profiles`](#runbook-runner-agent-profiles): Replace the profiles an agent is allowed to use
+
+### `runbook runner config-policy`
+
+Read the organization agent configuration policy
+
+```text
+runbook runner config-policy <COMMAND>
+```
+
+**Commands**
+
+- [`get`](#runbook-runner-config-policy-get)
+
+#### `runbook runner config-policy get`
+
+```text
+runbook runner config-policy get
+```
 
 ### `runbook runner doctor`
 
@@ -2247,6 +2267,8 @@ runbook runner credential <COMMAND>
 
 **Commands**
 
+- [`policy`](#runbook-runner-credential-policy): Replace only the request policy. A binding change requires secret entry again
+- [`delete`](#runbook-runner-credential-delete): Permanently delete a credential and free its name. Requires a person
 - [`list`](#runbook-runner-credential-list): List the runner credentials you can see (metadata only)
 - [`create`](#runbook-runner-credential-create): Create runner credential metadata from JSON
 - [`set`](#runbook-runner-credential-set): Seal a secret from a file, stdin or a hidden prompt and store it in the vault
@@ -2260,6 +2282,48 @@ runbook runner credential <COMMAND>
 - [`test`](#runbook-runner-credential-test): Test a stored credential against its configured destination
 - [`label`](#runbook-runner-credential-label): Set the credential's access label
 - [`share`](#runbook-runner-credential-share): Replace project sharing from JSON containing sharing.projects
+
+#### `runbook runner credential policy`
+
+Replace only the request policy. A binding change requires secret entry again
+
+```text
+runbook runner credential policy <COMMAND>
+```
+
+**Commands**
+
+- [`set`](#runbook-runner-credential-policy-set)
+
+##### `runbook runner credential policy set`
+
+```text
+runbook runner credential policy set <CREDENTIAL> [OPTIONS]
+```
+
+**Arguments**
+
+- `CREDENTIAL`: Required.
+
+**Options**
+
+- `--file <FILE>`: Required.
+
+#### `runbook runner credential delete`
+
+Permanently delete a credential and free its name. Requires a person
+
+```text
+runbook runner credential delete <CREDENTIAL> [OPTIONS]
+```
+
+**Arguments**
+
+- `CREDENTIAL`: Required.
+
+**Options**
+
+- `--yes`: Required.
 
 #### `runbook runner credential list`
 
@@ -2986,6 +3050,7 @@ runbook runner proposal <COMMAND>
 - [`list`](#runbook-runner-proposal-list): List proposals you can review (agent proposals of your projects; credential and catalog proposals for org admins)
 - [`get`](#runbook-runner-proposal-get): Show one proposal and its diff
 - [`reject`](#runbook-runner-proposal-reject): Reject an open proposal. Approving needs the web app
+- [`withdraw`](#runbook-runner-proposal-withdraw): Withdraw a configuration proposal with the credential that filed it
 
 #### `runbook runner proposal list`
 
@@ -3013,6 +3078,18 @@ Reject an open proposal. Approving needs the web app
 
 ```text
 runbook runner proposal reject <PROPOSAL>
+```
+
+**Arguments**
+
+- `PROPOSAL`: Required.
+
+#### `runbook runner proposal withdraw`
+
+Withdraw a configuration proposal with the credential that filed it
+
+```text
+runbook runner proposal withdraw <PROPOSAL>
 ```
 
 **Arguments**

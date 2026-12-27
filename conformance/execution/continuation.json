@@ -1,0 +1,341 @@
+{
+  "continued": [
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 100,
+      "event": {
+        "data": {
+          "context": {
+            "created_by": "",
+            "fields": {},
+            "inputs": {},
+            "limits": {
+              "hard_deadline_at_ms": null,
+              "max_step_runs": null
+            },
+            "project_vars": {},
+            "tags": [],
+            "title": "Test",
+            "url": ""
+          },
+          "continuation": {
+            "assignments": {},
+            "branches": {},
+            "copies": [
+              {
+                "checklist": [],
+                "contributors": {
+                  "agents": [],
+                  "managed_agents": [],
+                  "unknown_service": false,
+                  "users": [
+                    "usr_00000000000000000000000001"
+                  ]
+                },
+                "evidence": [],
+                "files": [],
+                "node": "inspect",
+                "outputs": {},
+                "path": "inspect",
+                "scope": [],
+                "source": {
+                  "child": null,
+                  "execution_id": "exe_00000000000000000000000001",
+                  "revision": 4,
+                  "step_run_id": "sr_00000000000000000000000001"
+                },
+                "status": "succeeded",
+                "summary": null,
+                "verdict": null
+              }
+            ],
+            "failure": "repair",
+            "guard_reads": {
+              "inspect": [],
+              "repair": []
+            },
+            "guards": {
+              "inspect": true,
+              "repair": true
+            },
+            "hash": [
+              245,
+              81,
+              23,
+              147,
+              30,
+              76,
+              151,
+              87,
+              114,
+              221,
+              81,
+              245,
+              109,
+              191,
+              227,
+              89,
+              149,
+              235,
+              111,
+              202,
+              8,
+              231,
+              88,
+              183,
+              136,
+              236,
+              201,
+              13,
+              134,
+              136,
+              44,
+              238
+            ],
+            "iterations": {},
+            "loop_checks": {},
+            "patches": {},
+            "repeat_approvals": [],
+            "repeat_writes": [
+              "repair"
+            ],
+            "sequence": 8,
+            "source": "exe_00000000000000000000000001"
+          },
+          "reads": [],
+          "vars": {}
+        },
+        "engine_version": 10,
+        "type": "ExecutionStarted"
+      },
+      "execution_id": "exe_00000000000000000000000002",
+      "seq": 1
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 100,
+      "event": {
+        "index": 0,
+        "reads": [],
+        "step_id": "inspect",
+        "step_run_id": "sr_00000000000000000000010001",
+        "type": "StepResultCopied"
+      },
+      "execution_id": "exe_00000000000000000000000002",
+      "seq": 2
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 100,
+      "event": {
+        "reads": [],
+        "step_id": "repair",
+        "step_run_id": "sr_00000000000000000000000002",
+        "type": "StepReady"
+      },
+      "execution_id": "exe_00000000000000000000000002",
+      "seq": 3
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 100,
+      "event": {
+        "type": "AgentWorkAvailable",
+        "work": {
+          "base_sequence": 3,
+          "params": null,
+          "reads": [],
+          "ready_steps": [
+            {
+              "actor_kind": "agent",
+              "path": "repair",
+              "step_run_id": "sr_00000000000000000000000002",
+              "title": "Repair"
+            }
+          ],
+          "reason": "initial"
+        }
+      },
+      "execution_id": "exe_00000000000000000000000002",
+      "seq": 4
+    }
+  ],
+  "ready": [
+    "repair"
+  ],
+  "source": [
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 0,
+      "event": {
+        "data": {
+          "context": {
+            "created_by": "",
+            "fields": {},
+            "inputs": {},
+            "limits": {
+              "hard_deadline_at_ms": null,
+              "max_step_runs": null
+            },
+            "project_vars": {},
+            "tags": [],
+            "title": "Test",
+            "url": ""
+          },
+          "reads": [],
+          "vars": {}
+        },
+        "engine_version": 9,
+        "type": "ExecutionStarted"
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 1
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 0,
+      "event": {
+        "reads": [],
+        "step_id": "inspect",
+        "step_run_id": "sr_00000000000000000000000001",
+        "type": "StepReady"
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 2
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 0,
+      "event": {
+        "type": "AgentWorkAvailable",
+        "work": {
+          "base_sequence": 2,
+          "params": null,
+          "reads": [],
+          "ready_steps": [
+            {
+              "actor_kind": "agent",
+              "path": "inspect",
+              "step_run_id": "sr_00000000000000000000000001",
+              "title": "Inspect"
+            }
+          ],
+          "reason": "initial"
+        }
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 3
+    },
+    {
+      "actor": {
+        "kind": "human",
+        "user_id": "usr_00000000000000000000000001"
+      },
+      "at_ms": 0,
+      "event": {
+        "report": {
+          "evidence": [],
+          "logs": [],
+          "outputs": {},
+          "status": "succeeded",
+          "summary": null,
+          "verdict": null
+        },
+        "step_run_id": "sr_00000000000000000000000001",
+        "type": "StepReported"
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 4
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 0,
+      "event": {
+        "reads": [],
+        "step_id": "repair",
+        "step_run_id": "sr_00000000000000000000000004",
+        "type": "StepReady"
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 5
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 0,
+      "event": {
+        "type": "AgentWorkAvailable",
+        "work": {
+          "base_sequence": 5,
+          "params": null,
+          "reads": [],
+          "ready_steps": [
+            {
+              "actor_kind": "agent",
+              "path": "repair",
+              "step_run_id": "sr_00000000000000000000000004",
+              "title": "Repair"
+            }
+          ],
+          "reason": "initial"
+        }
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 6
+    },
+    {
+      "actor": {
+        "kind": "human",
+        "user_id": "usr_00000000000000000000000001"
+      },
+      "at_ms": 0,
+      "event": {
+        "report": {
+          "evidence": [],
+          "logs": [],
+          "outputs": {},
+          "status": "failed",
+          "summary": null,
+          "verdict": null
+        },
+        "step_run_id": "sr_00000000000000000000000004",
+        "type": "StepReported"
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 7
+    },
+    {
+      "actor": {
+        "kind": "system"
+      },
+      "at_ms": 0,
+      "event": {
+        "outputs": {
+          "reads": [],
+          "values": {}
+        },
+        "status": "failed",
+        "type": "ExecutionCompleted"
+      },
+      "execution_id": "exe_00000000000000000000000001",
+      "seq": 8
+    }
+  ]
+}

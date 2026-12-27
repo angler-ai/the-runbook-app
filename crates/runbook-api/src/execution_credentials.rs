@@ -247,7 +247,13 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value)
         if !same && !admin {
             return Err(forbidden());
         }
-        revoke_execution_family(&store, &family)
+        let actor = match &principal {
+            Principal::Human { user_id } => runbook_model::ActorRef::Human {
+                user_id: user_id.clone(),
+            },
+            _ => runbook_model::ActorRef::System,
+        };
+        revoke_execution_family(&store, actor, &family)
             .await
             .map_err(failure)?;
         return Ok((200, Value::Null));

@@ -634,7 +634,8 @@
           "properties": {
             "id": { "$ref": "#/$defs/nonemptyString" },
             "title": { "type": "string" },
-            "auto": { "type": "boolean" }
+            "auto": { "type": "boolean" },
+            "primary": { "type": "boolean" }
           },
           "patternProperties": { "^x-": true },
           "additionalProperties": false

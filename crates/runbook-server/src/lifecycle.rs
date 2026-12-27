@@ -72,12 +72,25 @@ pub async fn serve_until(
         deliveries.degraded(),
         analytics.degraded.clone(),
     ];
-    let main = crate::http::serve_until(
-        listeners.main,
-        crate::http::main_router(client, &config),
-        &limits,
-        stopping.clone(),
-    );
+    let app = crate::http::main_router(client, &config);
+    let app = match &listeners.metrics {
+        Some((_, metrics)) => metrics.observe(app),
+        None => app,
+    };
+    let metrics_stop = stopping.clone();
+    let metrics = async {
+        if let Some((listener, metrics)) = listeners.metrics {
+            crate::http::serve_until(
+                listener,
+                metrics.router(config.database.clone()),
+                &limits,
+                metrics_stop,
+            )
+            .await?;
+        }
+        Ok::<(), Error>(())
+    };
+    let main = crate::http::serve_until(listeners.main, app, &limits, stopping.clone());
     let (files_client, files_limits) = (worker.client(), limits.clone());
     let files = async move {
         match listeners.files {
@@ -107,7 +120,7 @@ pub async fn serve_until(
             }
         ),
     );
-    let serving = async { tokio::try_join!(main, files).map(|_| ()) };
+    let serving = async { tokio::try_join!(main, files, metrics).map(|_| ()) };
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => return result,

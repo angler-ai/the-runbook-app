@@ -270,9 +270,15 @@ impl OperationReceiptStore for PostgresExecutionStore {
                 .await?
                 .ok_or(StoreError::NotFound)?;
             let prepared_at = batch.events.first().map(|event| event.at_ms);
-            self.apply_commit(c, batch, Some(head), prepared_at).await
+            if !crate::function_capacity::step(c, &self.scope, &batch).await? {
+                return Ok(None);
+            }
+            self.apply_commit(c, batch, Some(head), prepared_at)
+                .await
+                .map(Some)
         })
-        .await
+        .await?
+        .ok_or(crate::function_capacity::WAIT)
     }
 
     async fn reserve_operation(
@@ -311,6 +317,9 @@ impl OperationReceiptStore for PostgresExecutionStore {
             {
                 return Err(StoreError::InvalidBatch("receipt.claim_conflict"));
             }
+            if !crate::function_capacity::step(c, &self.scope, &batch).await? {
+                return Ok(None);
+            }
             let replay_authorized = match secret(c, &self.scope).await? {
                 Some(secret) => read(c, &self.scope, &request.id(&secret)?)
                     .await?
@@ -338,12 +347,13 @@ impl OperationReceiptStore for PostgresExecutionStore {
             } else {
                 None
             };
-            Ok(ClaimReservation {
+            Ok(Some(ClaimReservation {
                 outcome,
                 committed_sequence,
-            })
+            }))
         })
-        .await
+        .await?
+        .ok_or(crate::function_capacity::WAIT)
     }
 
     async fn advance_operation(

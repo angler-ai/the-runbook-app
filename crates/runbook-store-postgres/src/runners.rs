@@ -105,6 +105,7 @@ async fn install_row(
             "SELECT id, org_id, url, version, contract_version, created_at_ms, last_heartbeat_at_ms \
              , (SELECT public_key FROM runbook.runner_vault_identity_history h
                  WHERE h.install_id = i.id ORDER BY sequence DESC LIMIT 1)
+             , EXISTS (SELECT 1 FROM runbook.runner_review_support WHERE install_id=i.id)
              FROM runbook.runner_installs i WHERE org_id = $1",
             &[&org.as_str()],
         )
@@ -120,6 +121,7 @@ async fn install_row(
             created_at_ms: row.get(5),
             last_heartbeat_at_ms: row.get(6),
             vault_identity_key: row.get(7),
+            config_review_v1: row.get(8),
         })
     })
     .transpose()
@@ -259,6 +261,64 @@ pub(crate) async fn insert_install(
 }
 
 impl RunnerStore for PostgresRunners {
+    async fn config_policy(&self, org: &OrganizationId) -> Result<RunnerConfigPolicy, RunnerError> {
+        let conn = self.conn().await?;
+        let Some(row) = conn
+            .client()
+            .query_opt(
+                "SELECT revision, agent_config FROM runbook.runner_config_policy_audit
+             WHERE org_id=$1 ORDER BY revision DESC LIMIT 1",
+                &[&org.as_str()],
+            )
+            .await
+            .map_err(store)?
+        else {
+            return Ok(RunnerConfigPolicy::default());
+        };
+        let agent_config = match row.get::<_, &str>(1) {
+            "propose" => AgentConfig::Propose,
+            "non_widening" => AgentConfig::NonWidening,
+            "auto" => AgentConfig::Auto,
+            _ => {
+                return Err(RunnerError::Store(runbook_core::StoreError::Backend(
+                    "postgres.decode_failed",
+                )));
+            }
+        };
+        Ok(RunnerConfigPolicy {
+            agent_config,
+            revision: row.get(0),
+        })
+    }
+
+    async fn set_config_policy(
+        &self,
+        org: &OrganizationId,
+        expected: i64,
+        agent_config: AgentConfig,
+        actor: &UserId,
+        now_ms: i64,
+    ) -> Result<Option<RunnerConfigPolicy>, RunnerError> {
+        let mode = match agent_config {
+            AgentConfig::Propose => "propose",
+            AgentConfig::NonWidening => "non_widening",
+            AgentConfig::Auto => "auto",
+        };
+        // Concurrent requests can see the same MAX. Only one can insert its successor.
+        let conn = self.conn().await?;
+        let row = conn.client().query_opt(
+            "INSERT INTO runbook.runner_config_policy_audit(org_id,revision,agent_config,actor,occurred_at_ms)
+             SELECT $1,$2::bigint+1,$3,$4,$5
+             WHERE $2 = (SELECT COALESCE(MAX(revision),0) FROM runbook.runner_config_policy_audit WHERE org_id=$1)
+             ON CONFLICT (org_id,revision) DO NOTHING RETURNING revision",
+            &[&org.as_str(), &expected, &mode, &actor.as_str(), &now_ms]
+        ).await.map_err(store)?;
+        Ok(row.map(|r| RunnerConfigPolicy {
+            agent_config,
+            revision: r.get(0),
+        }))
+    }
+
     async fn create_bootstrap(
         &self,
         org: &OrganizationId,
@@ -354,6 +414,7 @@ impl RunnerStore for PostgresRunners {
                 contract_version: install.contract_version,
                 created_at_ms: now_ms,
                 last_heartbeat_at_ms: None,
+                config_review_v1:false,
                 vault_identity_key: install.vault_identity_key,
             })
         }
@@ -544,6 +605,9 @@ impl RunnerStore for PostgresRunners {
                 &[&install.as_str(), &now_ms, &heartbeat.version],
             )
             .await?;
+            if heartbeat.config_review_v1 == Some(true) {
+                c.execute("INSERT INTO runbook.runner_review_support(install_id) VALUES ($1) ON CONFLICT DO NOTHING", &[&install.as_str()]).await?;
+            }
             for group in &heartbeat.groups {
                 c.execute(
                     "UPDATE runbook.runner_groups SET name = $3 WHERE id = $1 AND install_id = $2",
@@ -758,7 +822,7 @@ impl RunnerStore for PostgresRunners {
         let inserted = conn.client().execute(
             "WITH expired AS (
                 DELETE FROM runbook.runner_group_proposal_intents
-                WHERE install_id = $1 AND expires_at_ms <= $5 AND proposal_id <> $2
+                WHERE install_id = $1 AND expires_at_ms <= $5 AND proposal_id <> $2 AND NOT EXISTS(SELECT 1 FROM runbook.runner_group_access_audit a WHERE a.proposal_id=runner_group_proposal_intents.proposal_id)
              )
              INSERT INTO runbook.runner_group_proposal_intents (install_id, proposal_id, change, expires_at_ms)
              VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -770,6 +834,14 @@ impl RunnerStore for PostgresRunners {
         Ok(())
     }
 
+    async fn group_projects_applied(
+        &self,
+        org: &OrganizationId,
+        proposal: &str,
+    ) -> Result<bool, RunnerError> {
+        let conn = self.conn().await?;
+        Ok(conn.client().query_opt("SELECT 1 FROM runbook.runner_group_access_audit WHERE org_id=$1 AND proposal_id=$2",&[&org.as_str(),&proposal]).await.map_err(store)?.is_some())
+    }
     async fn group_projects_proposal(
         &self,
         install: &RunnerInstallId,
@@ -780,7 +852,7 @@ impl RunnerStore for PostgresRunners {
         conn.client()
             .query_opt(
                 "SELECT change FROM runbook.runner_group_proposal_intents
-             WHERE install_id = $1 AND proposal_id = $2 AND expires_at_ms > $3",
+             WHERE install_id = $1 AND proposal_id = $2 AND (expires_at_ms > $3 OR EXISTS(SELECT 1 FROM runbook.runner_group_access_audit a JOIN runbook.runner_installs i ON i.org_id=a.org_id WHERE i.id=$1 AND a.proposal_id=$2))",
                 &[&install.as_str(), &proposal, &now_ms],
             )
             .await

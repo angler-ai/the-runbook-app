@@ -172,6 +172,7 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
       return publishApi.decide(project, proposal, action, digest, attempt.current.key);
     },
     onSuccess() {
+      void queryClient.invalidateQueries({ queryKey: ['waiting-reviews'] });
       return queryClient.invalidateQueries({ queryKey: publishKeys.proposals(project) });
     },
     onError(error) {

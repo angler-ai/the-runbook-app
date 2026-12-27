@@ -38,6 +38,7 @@ export interface ClaimDependencies {
   /** Appends lines to the step's log under the claim; used to say why a claim is handed back. */
   logs?(step: string, claim: Claim, logs: string[], signal: AbortSignal): Promise<void>;
   execute(ctx: ExecutionContext): Promise<Outcome>;
+  onCapacityWait?(): void;
   heartbeatMs?: number;
   endClaim?(capability: string): Promise<void>;
   onSlotReleaseFailure?(error: unknown): void;
@@ -175,7 +176,10 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
       }
     }
     return false;
-  } catch {
+  } catch (error) {
+    if (!claim && error instanceof CoreError && error.status === 409 && error.code === 'function.capacity') {
+      deps.onCapacityWait?.();
+    }
     return false;
   } finally {
     // Stop model and tool work before issuing any teardown requests.

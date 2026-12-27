@@ -199,7 +199,7 @@ A saved credential shows **Stored in Anthropic vault** with the vault's name and
 
 ### Named vaults
 
-Each project has its own vaults, listed under **Settings › Anthropic › Vaults**. Every project has `default`, which Runbook creates in the workspace the first time a credential goes there. Add more with **New vault**, for example `marketing-prod`. Names are 1 to 40 lowercase letters, digits or `-`, starting with a letter or digit. A vault holds up to 20 credentials, and a full vault refuses another.
+Each project has its own vaults, listed on the Anthropic runner's **Vaults** page. Every project has `default`, which Runbook creates in the workspace the first time a credential goes there. Add more with **New vault**, for example `marketing-prod`. Names are 1 to 40 lowercase letters, digits or `-`, starting with a letter or digit. A vault holds up to 20 credentials, and a full vault refuses another.
 
 Runbook creates and owns these vaults, named `runbook-<project>-<name>` in the Claude Console. You can rename a vault (not `default`) or archive one that holds no credentials.
 
@@ -222,7 +222,7 @@ Publishing checks the list. `spec.vault_unknown` means the project has no vault 
 
 ### Link Console vaults
 
-A vault made in the Claude Console can be used too. An organization owner links it under **Settings › Anthropic › Vaults › Link a vault**: choose the Console vault, give it the name runbooks use (not `default`) and choose the projects that may use it. Runbooks in those projects can then list it in `vaults`. Only an owner can **Rename** it or change its projects later with **Edit projects**, and **Unlink** makes Runbook forget it.
+A vault made in the Claude Console can be used too. An organization owner links it with **Link a vault** on the Anthropic runner's **Vaults** page: choose the Console vault, give it the name runbooks use (not `default`) and choose the projects that may use it. Runbooks in those projects can then list it in `vaults`. Only an owner can **Rename** it or change its projects later with **Edit projects**, and **Unlink** makes Runbook forget it.
 
 Runbook shows a linked vault's metadata only: each credential's name, type and MCP server URL or environment variable name. The **Vaults** page lists them live from Anthropic. Publishing and the runner's checks use the copy Runbook took when the vault was linked, so after you change a linked vault in the Console, refresh that copy by linking it again with `runbook runner vault link` or `link_runner_vault` (same vault, name and projects). Runbook never edits, archives or deletes anything in a linked vault.
 
@@ -260,7 +260,7 @@ Two settings on the Anthropic runner's **Policy** page apply to the Anthropic Ru
 
 | Setting | Policy field | What it allows |
 | --- | --- | --- |
-| Web tools | `anthropic_web_tools` | Anthropic's `web_search` and `web_fetch` tools for Anthropic agents. |
+| Web search and fetch tools | `anthropic_web_tools` | Anthropic's `web_search` and `web_fetch` tools for Anthropic agents. |
 | Unrestricted network in Anthropic cloud | `anthropic_cloud_unrestricted_network` | Cloud sandboxes can reach any host, not only the agent's allowed hosts. A step that narrows its network stays limited to the hosts it names. |
 
 Turn on web tools only when you accept that Anthropic fetches pages for the agent outside Runbook's egress rules. Both settings change the synced agent or environment, so the next session picks them up.

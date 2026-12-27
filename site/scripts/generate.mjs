@@ -115,7 +115,8 @@ function renderCommand(cmd, depth, lines) {
   if (cmd.subcommands.length) {
     lines.push('**Commands**', '');
     for (const s of cmd.subcommands) {
-      lines.push(`- [${code(s.name)}](#${slug(s.path)}): ${oneLine(s.about ?? '')}`);
+      const summary = oneLine(s.about ?? '');
+      lines.push(`- [${code(s.name)}](#${slug(s.path)})${summary ? `: ${summary}` : ''}`);
     }
     lines.push('');
   }

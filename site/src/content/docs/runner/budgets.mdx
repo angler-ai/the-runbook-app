@@ -28,3 +28,21 @@ The scheduler and ledger read the current cap at each admission. A running attem
 Set a percentage threshold to send a `runner.budget_threshold` webhook once per period when spend reaches it. Project, agent, run, and step alerts go to subscriptions in the owning project. Budgets using the standard alerts retain the 50%, 80%, and 100% thresholds.
 
 The budgets API returns up to 100 rows per page. Pass the returned `next_cursor` as `cursor` to read the next page. A null cursor signals the last page.
+
+## Administrative notices
+
+Organization owners and admins can check **My tasks** for active notices.
+The runner checks daily and monthly budgets at 80% and 100%, OAuth grants
+within 14 days of expiry, and runners without a healthy heartbeat for ten
+minutes. The runner API must be running for these checks. Each condition
+appears once until it clears. Review email preferences and project Slack
+destinations before relying on delivery. Notices name the affected resource
+and link to settings. Organization budgets appear in email and My tasks only.
+Slack delivery requires project access to the affected runner group and,
+for credentials, project sharing. For heartbeat and configuration
+issues, expand **Runner diagnostics** on the overview to see doctor findings.
+
+Model requests use estimated tokens and the expected cache price. While a
+response is outstanding or its cost is provisional, a simultaneous call
+must leave room for the earlier prompt at the highest input and cache rate,
+including the long-context tier and its full output allowance.

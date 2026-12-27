@@ -33,6 +33,30 @@ fn describe(method: &str, path: &str) -> Describe {
 /// The registry (R0-2).
 fn describe_more(method: &str, path: &str) -> Describe {
     match (method, path) {
+        ("GET", "/v1/orgs/{org}/runner/config-policy") => Describe {
+            summary: "Read the organization's agent configuration preference as an owner or admin. Delegation remains disabled until runner negotiation.",
+            principal: "person_or_agent",
+            scopes: &["runner:read"],
+            errors: &[],
+        },
+        ("PUT", "/v1/orgs/{org}/runner/config-policy") => Describe {
+            summary: "Save the organization's agent configuration preference. Requires an unrestricted owner or admin browser session, same-origin CSRF proof and fresh MFA. Does not enable delegation.",
+            principal: "person",
+            scopes: &["runner:admin"],
+            errors: &[
+                (
+                    "403",
+                    &[
+                        "auth.browser_session_required",
+                        "auth.mfa_step_up",
+                        "auth.mfa_required",
+                        "auth.csrf",
+                    ],
+                ),
+                ("412", &["runner.config_policy_changed"]),
+                ("428", &["runner.precondition_required"]),
+            ],
+        },
         ("POST", "/v1/orgs/{org}/runner/bootstrap-tokens") => Describe {
             summary: "Create the single-use bootstrap token that registers the organization's runner install at this URL (shown once, valid 24 hours; an earlier unused token stops working). The URL follows the webhook target rules: https, no credentials, never a link-local or metadata host; private addresses only when the operator sets RUNBOOK_RUNNER_PRIVATE_NETWORKS=true. A human org owner or admin with runner:admin and an unrestricted project list.",
             principal: "person",
@@ -377,6 +401,16 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             None if route.status == 204 => json!({"description":"No content"}),
             None => json!({"description":"The runner's response, passed through"}),
         };
+        if route.path == "/v1/orgs/{org}/runner/config-policy" {
+            op["responses"]["200"]["headers"]["ETag"] = json!({"schema":{"type":"string"}});
+            if route.method == "PUT" {
+                op["security"] = json!([{"cookieAuth":[]}]);
+                op["parameters"].as_array_mut().unwrap().extend([
+                    json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"}}),
+                    json!({"name":"X-Runbook-CSRF","in":"header","required":true,"schema":{"type":"string","const":"1"}}),
+                ]);
+            }
+        }
         if route.path == "/v1/orgs/{org}/runner/groups/{g}/projects" {
             op["responses"]["202"] = json!({
                 "description": "Filed as a proposal for browser approval when an eligible agent write needs fresh MFA.",

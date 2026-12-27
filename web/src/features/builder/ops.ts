@@ -255,3 +255,81 @@ export function listEdit(
   merged.push(...next.slice(k));
   return setIn(text, path, merged);
 }
+
+// Only edit CEL member reads inside interpolation. Skip strings in the
+// expression, ordinary prose, inline programs and unrelated extension data.
+function renamedReferences(input: string, from: string, to: string) {
+  let out = '',
+    at = 0;
+  const unsafe = () =>
+    new Error(
+      'Cannot safely rename this step. Update dynamic or incomplete references in YAML first.',
+    );
+  for (;;) {
+    const start = input.indexOf('${{', at);
+    if (start < 0) return out + input.slice(at);
+    out += input.slice(at, start + 3);
+    at = start + 3;
+    let depth = 0;
+    const tokens = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*|\s+|.)/sy;
+    let prior = '';
+    for (;;) {
+      if (depth === 0 && input.startsWith('}}', at)) {
+        out += '}}';
+        at += 2;
+        break;
+      }
+      tokens.lastIndex = at;
+      const token = tokens.exec(input)?.[0];
+      if (!token || token === "'" || token === '"') throw unsafe();
+      at += token.length;
+      if (token === '{') depth++;
+      if (token === '}') depth--;
+      out += token;
+      if (token === 'steps' && prior !== '.') {
+        const tail = input.slice(at);
+        const read =
+          /^(\s*\.\s*)([A-Za-z_]\w*)/.exec(tail) ??
+          /^(\s*\[\s*["'])([A-Za-z_]\w*)(?=["']\s*\])/.exec(tail);
+        if (!read?.[1] || !read[2]) throw unsafe();
+        const key = read[2];
+        out += read[1] + (key === from ? to : key);
+        at += read[0].length;
+        if (read[1]?.includes('[')) {
+          const end = input.indexOf(']', at) + 1;
+          out += input.slice(at, end);
+          at = end;
+        }
+      }
+      if (token.trim()) prior = token;
+    }
+  }
+}
+
+export function renameStep(text: string, pointer: string, from: string, to: string): OpResult {
+  const doc = parseDocument(text);
+  if (doc.errors.length || !STEP_ID.test(to) || RESERVED_IDS.has(to))
+    throw new Error('Check the step ID and YAML before renaming.');
+  const changes: { path: YamlPath; value: string }[] = [];
+  function visit(value: unknown, path: YamlPath) {
+    if (typeof value === 'string') {
+      if (!value.includes('${{') || !value.includes('steps')) return;
+      const next = renamedReferences(value, from, to);
+      if (next !== value) changes.push({ path, value: next });
+    } else if (Array.isArray(value)) value.forEach((item, i) => visit(item, [...path, i]));
+    else if (value && typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) {
+        if (key.startsWith('x-') || (key === 'script' && path.at(-1) === 'run')) continue;
+        visit(item, [...path, key]);
+      }
+    }
+  }
+  visit(doc.toJS().spec, ['spec']);
+  let result = setStepField(text, pointer, ['id'], to);
+  for (const { path, value } of changes) {
+    if (!result.minimal) throw new Error('Update these references in YAML to preserve comments.');
+    result = { ...setIn(result.text, path, value), pointer };
+  }
+  if (!result.minimal) throw new Error('Update the step ID in YAML to preserve comments.');
+  return result;
+}

@@ -94,7 +94,21 @@ impl MockRunner {
                     }
                 }
                 let mut status = "200 OK";
-                let data = if target == "/runner/v1/proposal-requests" {
+                let data = if target == "/runner/v1/config-review/v1/prepare" {
+                    let claims: UserAssertionClaims = serde_json::from_slice(
+                        &B64.decode(headers["runbook-assertion"].split('.').nth(1).unwrap()).unwrap(),
+                    ).unwrap();
+                    if claims.config_review.unwrap().target.contains("old-runner") {
+                        status = "404 Not Found";
+                        json!({"error":{"code":"route.not_found"}})
+                    } else {
+                        let original = shared.seen.lock().unwrap().iter().find(|seen| seen.target.ends_with("/apply")).map(|seen| {
+                            let prior: UserAssertionClaims=serde_json::from_slice(&B64.decode(seen.headers["runbook-assertion"].split('.').nth(1).unwrap()).unwrap()).unwrap();
+                            prior.config_review.unwrap().credential_id
+                        });
+                        json!({"protocol":"config_review_v1","challenge":claims.jti,"credential_id":original})
+                    }
+                } else if target == "/runner/v1/proposal-requests" {
                     let change: Value = serde_json::from_slice(&body).unwrap();
                     match change["path"].as_str() {
                         Some("/runner/v1/credentials/missing/revoke") => {
@@ -943,4 +957,175 @@ async fn agent_proposals_do_not_depend_on_mfa_blocking_the_write() {
             }
         },
     ).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn config_review_negotiates_before_dispatch_and_never_falls_back() {
+    use runbook_core::credentials::{ActorKind, Scope};
+    let files = auth_stub::Files::new("config-review");
+    files.put_session("fresh", "owner-auth", "owner@example.test");
+    files.put_session("exempt", "owner-auth", "owner@example.test");
+    files.update(|sessions| {
+        sessions.get_mut("exempt").unwrap()["mfa_enrolled"] = json!(false);
+        let fresh = sessions.get_mut("fresh").unwrap();
+        fresh["mfa_verified_at"] = json!(now_ms());
+        fresh["mfa_method"] = json!("totp");
+        fresh["mfa_enrolled"] = json!(true);
+    });
+    let mut auth = AuthConfig::new(auth_stub::command("auth_stub_child"));
+    auth.child_env = files.env();
+    auth.methods = vec!["email".into()];
+    with_fixture_config(
+        |config| {
+            config.auth = Some(auth);
+            config.runner.private_networks = true;
+        },
+        async |f| {
+            let runner = MockRunner::start();
+            let reg = f.register_runner(&runner.url()).await;
+            f.heartbeat(&reg).await;
+            let agent = f
+                .pat(&f.user, ActorKind::Agent, &[Scope::RunnerAdmin])
+                .await;
+            let headers = [CSRF, ("if-match", "\"tag\""), ("idempotency-key", "once")];
+            let legacy = proxy(
+                &reg,
+                &format!("runner/v1/projects/{}/agents/a/pause", f.project),
+            );
+            assert_eq!(
+                f.request("POST", &legacy, Some(&agent), &headers, json!({}))
+                    .await
+                    .status,
+                200
+            );
+            assert!(runner.last().target.ends_with("/a/pause"));
+            let advert = f
+                .call(
+                    "POST",
+                    &format!("/v1/runner-installs/{}/heartbeat", reg.install),
+                    &reg.directory,
+                    json!({"config_review_v1":true,"runners":[]}),
+                )
+                .await;
+            assert_eq!(advert.status, 204, "{}", advert.body);
+            // A heartbeat from an old peer must never re-enable direct writes.
+            f.heartbeat(&reg).await;
+            let before = runner.count();
+            let discovery = f
+                .request(
+                    "POST",
+                    &proxy(&reg, "runner/v1/mcp-servers/s/discover"),
+                    Some(&agent),
+                    &headers,
+                    json!({}),
+                )
+                .await;
+            assert_eq!(discovery.status, 403, "{}", discovery.body);
+            assert_eq!(discovery.body["code"], "auth.browser_session_required");
+            let url = discovery.body["review_url"].as_str().unwrap();
+            assert!(url.contains("://") && url.ends_with("/runner/connections"));
+            assert_eq!(runner.count(), before);
+            for (name, status) in [("old-runner", 409), ("a", 200)] {
+                let path = format!("runner/v1/projects/{}/agents/{name}/pause", f.project);
+                let result = f
+                    .request(
+                        "POST",
+                        &proxy(&reg, &path),
+                        Some(&agent),
+                        &headers,
+                        json!({}),
+                    )
+                    .await;
+                assert_eq!(result.status, status, "{}", result.body);
+                let last = runner.last();
+                let claims = assertion(f, &last).await;
+                let review = claims.config_review.unwrap();
+                assert_eq!(review.target, format!("/{path}"));
+                assert_eq!(review.if_match.as_deref(), Some("\"tag\""));
+                assert!(review.credential_id.starts_with("pat:"));
+                assert_eq!(review.idempotency_key, "once");
+                assert_eq!(review.policy_revision, 0);
+                assert_eq!(claims.bh, runbook_core::signing::body_hash(&last.body));
+                assert!(
+                    last.target
+                        .ends_with(if status == 409 { "/prepare" } else { "/apply" })
+                );
+            }
+            assert_eq!(runner.count(), before + 3);
+            let approve = proxy(&reg, "runner/v1/proposals/cfg_abc/approve");
+            let decision = json!({"review_digest":"reviewed"});
+            for pat in [&agent, &reg.admin] {
+                let denied = f
+                    .request("POST", &approve, Some(pat), &headers, decision.clone())
+                    .await;
+                assert_eq!(denied.status, 403, "{}", denied.body);
+            }
+            assert_eq!(runner.count(), before + 3);
+            assert!(
+                f.worker
+                    .client()
+                    .auth_child()
+                    .unwrap()
+                    .wait_ready(Duration::from_secs(20))
+            );
+            let directory = PostgresDirectory::new(f.config.database.clone());
+            directory
+                .commit(DirectoryCommit {
+                    org_id: f.org.clone(),
+                    expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                    mutations: vec![DirectoryMutation::BindVerifiedEmail {
+                        user_id: f.user.clone(),
+                        email: "owner@example.test".into(),
+                    }],
+                })
+                .await
+                .unwrap();
+            let browser = [
+                CSRF,
+                ("origin", "https://runbooks.example"),
+                ("cookie", "__Host-runbook.session_token=fresh"),
+                ("idempotency-key", "approve"),
+            ];
+            let response = f.request("POST", &approve, None, &browser, decision).await;
+            assert_eq!(response.status, 200, "{}", response.body);
+            let last = runner.last();
+            let signed = assertion(f, &last).await;
+            assert_eq!(signed.fresh_mfa, Some(true));
+            assert!(signed.session_hash.is_some());
+            assert_eq!(signed.principal, "human");
+            let mut exempt = browser;
+            exempt[2].1 = "__Host-runbook.session_token=exempt";
+            let result = f
+                .request(
+                    "POST",
+                    &approve,
+                    None,
+                    &exempt,
+                    json!({"review_digest":"reviewed"}),
+                )
+                .await;
+            assert_eq!(result.status, 200, "{}", result.body);
+            assert!(
+                assertion(f, &runner.last())
+                    .await
+                    .config_review
+                    .unwrap()
+                    .mfa_exempt
+            );
+            let body: Value = serde_json::from_slice(&last.body).unwrap();
+            assert_eq!(body["submitter"]["user_id"], json!(f.user));
+            assert_eq!(
+                body["submitter"]["project_roles"][f.project.to_string()],
+                "admin"
+            );
+            assert!(
+                body["submitter"]["credential_id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("pat:")
+            );
+        },
+    )
+    .await;
 }

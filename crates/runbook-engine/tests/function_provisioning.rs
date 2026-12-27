@@ -119,3 +119,23 @@ fn agent_and_human_steps_keep_a_deadline_of_exactly_the_timeout() {
         assert_eq!(trace.step("work").deadline_at_ms, Some(60_000), "{actor}");
     }
 }
+
+#[test]
+fn capacity_wait_preserves_the_attempt_timeout_on_replay() {
+    let mut trace = run_functions(FUNCTION, &["fetch"]);
+    let id = trace.step("fetch").id.clone().unwrap();
+    trace.append(
+        Event::StepWaiting {
+            step_run_id: id,
+            reason: "function.capacity".into(),
+            detail: None,
+        },
+        ActorRef::System,
+        1,
+    );
+    tick(&mut trace, 500_000);
+    assert_eq!(trace.step("fetch").status, StepStatus::Ready);
+    claim(&mut trace, "fetch", 500_000);
+    assert_eq!(signed(&trace, "fetch"), Some(560_000 + P));
+    assert_eq!(trace.state, trace.replay());
+}

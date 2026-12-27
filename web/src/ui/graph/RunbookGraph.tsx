@@ -403,15 +403,18 @@ function GraphCanvas(props: RunbookGraphProps) {
     [selected, select, toggle, callHref, overlay, onNavigate, builder],
   );
 
-  // The first view: fit from the top, once per runbook (not on every edit,
-  // which would yank the view while someone types in the editor).
+  // The settings panel can narrow the canvas after the first measurement, and
+  // the editor's extra lanes can shift the first step sideways. Follow both
+  // only while the initial automatic view is intact.
   const width = useStore((s) => s.width);
   const height = useStore((s) => s.height);
   const { setViewport, getViewport, setCenter } = useReactFlow();
   // A remembered viewport is the first view (no fit-to-top over it).
   const fittedFor = useRef<string | null>(saved?.viewport ? outline.id : null);
+  const automatic = useRef<{ width: number; firstX?: number; view: Viewport } | null>(null);
+  const firstX = nodes[0]?.position.x;
   const toTop = useCallback(
-    (focus?: string) => {
+    (focus?: string, initial = false) => {
       if (width <= 0 || height <= 0) return;
       const first = nodes[0];
       const target = focus ? nodes.find((n) => n.id === focus) : undefined;
@@ -428,16 +431,22 @@ function GraphCanvas(props: RunbookGraphProps) {
         const bottom = view.y + (target.position.y + NODE_HEIGHT) * view.zoom;
         if (bottom > height - 24) view.y = Math.round(height / 3 - target.position.y * view.zoom);
       }
+      automatic.current = initial ? { width, firstX: first?.position.x, view } : null;
       void setViewport(view);
     },
     [nodes, width, height, setViewport],
   );
   useEffect(() => {
-    if (width > 0 && height > 0 && fittedFor.current !== outline.id) {
+    if (width <= 0 || height <= 0) return;
+    if (
+      fittedFor.current !== outline.id ||
+      (automatic.current &&
+        (automatic.current.width !== width || automatic.current.firstX !== firstX))
+    ) {
       fittedFor.current = outline.id;
-      toTop(focusId);
+      toTop(focusId, true);
     }
-  }, [outline.id, width, height, toTop, focusId]);
+  }, [outline.id, width, height, firstX, toTop, focusId]);
 
   // UI-4: a step selected off screen (a new one, one picked from the
   // problems list) is brought into view, at the same zoom. The editor only
@@ -525,6 +534,15 @@ function GraphCanvas(props: RunbookGraphProps) {
               }}
               onPaneClick={() => selected && select(undefined)}
               {...(saved?.viewport ? { defaultViewport: saved.viewport } : {})}
+              onMove={(_, viewport) => {
+                const fit = automatic.current?.view;
+                if (
+                  fit &&
+                  (fit.x !== viewport.x || fit.y !== viewport.y || fit.zoom !== viewport.zoom)
+                ) {
+                  automatic.current = null;
+                }
+              }}
               onMoveEnd={(_, viewport) => {
                 if (viewKey) rememberGraphView(viewKey, { viewport });
               }}

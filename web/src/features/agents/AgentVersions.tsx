@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { Button } from '../../ui/primitives/button';
+import { runnerError } from '../runner/api';
 import type { Row } from '../runner/api';
 import { panel } from '../runner/presentation';
 
@@ -40,10 +43,53 @@ export function Diff({ before = {}, after }: { before?: Row; after: Row }) {
   );
 }
 
-export function Versions({ versions }: { versions: AgentVersion[] }) {
+export function Versions({
+  versions,
+  restore,
+}: {
+  versions: AgentVersion[];
+  restore?: (body: Row) => Promise<void>;
+}) {
+  const [confirm, setConfirm] = useState<string>();
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function apply(config: Row) {
+    setBusy(true);
+    try {
+      const {
+        profiles,
+        credentials,
+        limits,
+        egress,
+        mcp,
+        sandbox,
+        instructions,
+        skills,
+        environment_id,
+      } = config;
+      await restore?.({
+        profiles,
+        credentials,
+        limits,
+        egress,
+        mcp,
+        sandbox: sandbox ?? null,
+        instructions,
+        skills,
+        environment_id: environment_id ?? null,
+      });
+      setMessage('Restored as a new version.');
+      setConfirm(undefined);
+    } catch (error) {
+      setMessage(runnerError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
   if (!versions.length) return <p className="text-fg-muted">No versions yet.</p>;
   return (
     <div className="grid gap-3">
+      {message && <p role="status">{message}</p>}
       {versions.map((version, index) => (
         <section className={panel} key={version.id}>
           <h3 className="mb-2 font-semibold">Version {version.version}</h3>
@@ -52,6 +98,23 @@ export function Versions({ versions }: { versions: AgentVersion[] }) {
               {new Date(version.created_at).toLocaleString()}
             </p>
           )}
+          {restore &&
+            index > 0 &&
+            (confirm === version.id ? (
+              <div className="flex flex-wrap gap-2">
+                Restore this configuration with current skills and environment settings?
+                <Button disabled={busy} onClick={() => void apply(version.config)}>
+                  Confirm restore
+                </Button>
+                <Button disabled={busy} variant="secondary" onClick={() => setConfirm(undefined)}>
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button disabled={busy} variant="secondary" onClick={() => setConfirm(version.id)}>
+                Restore version {version.version}
+              </Button>
+            ))}
           <Diff before={versions[index + 1]?.config} after={version.config} />
           <h4 className="mt-3 text-sm font-medium">
             {version.run_count === undefined

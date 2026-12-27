@@ -2552,7 +2552,7 @@ The question the approvers answer.
 
 <p class="rb-keymeta"><span>Type</span> <code>list</code> <span class="rb-keymeta-required">Required</span></p>
 
-The choices: strings, or objects with `id`, `title` and `auto`. IDs are
+The choices: strings, or objects with `id`, `title`, `primary` and `auto`. IDs are
 unique and non-empty.
 
 ```yaml title="Example"
@@ -2591,6 +2591,22 @@ The option's label. Defaults to its ID.
     prompt: Continue?
     options: [{ id: continue, title: "Yes, continue" }, { id: stop, title: Stop here }]
     approvers: { users: [dana] }
+```
+
+### `spec.steps[].approval.options[].primary`
+
+<p class="rb-keymeta"><span>Type</span> <code>boolean</code> <span>Default</span> <code>false</code></p>
+
+Highlight one choice on the web and in Slack. Every choice still needs
+confirmation in the web UI. This setting grants no permissions and leaves
+automatic decisions unchanged. Publication requires `RUNBOOK_ENABLE_V06_FORMATS=1`.
+
+```yaml title="Example"
+- id: go_no_go
+  approval:
+    prompt: Continue deployment?
+    options: [{ id: go, primary: true }, stop]
+    approvers: { teams: [oncall] }
 ```
 
 ### `spec.steps[].approval.options[].auto`

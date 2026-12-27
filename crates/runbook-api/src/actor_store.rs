@@ -38,6 +38,8 @@ fn rejection(code: &'static str, fields: Vec<FieldError>) -> ApiError {
         code
     };
     let status = match code {
+        "test.expired" => 410,
+        "test.write_forbidden" => 403,
         "auth.required" | "auth.invalid_credential" => 401,
         "auth.forbidden"
         | "auth.scope_missing"
@@ -52,6 +54,11 @@ fn rejection(code: &'static str, fields: Vec<FieldError>) -> ApiError {
         "resource.not_found" | "execution.not_found" | "step.not_found" | "claim.not_found" => 404,
         "request.idempotency_key_reused"
         | "claim.stale_generation"
+        | "step.claim_active"
+        | "step.assignment_changed"
+        | "step.not_reassignable"
+        | "execution.unsupported_engine_version"
+        | "reassignment.disabled"
         | "claim.conflict"
         | "approval.review_missing_report"
         | "approval.conflict"
@@ -92,6 +99,7 @@ fn rejection(code: &'static str, fields: Vec<FieldError>) -> ApiError {
     ApiError {
         status,
         code,
+        recovery_target: None,
         diagnostics: fields
             .into_iter()
             .map(|f| Diagnostic {
@@ -139,6 +147,7 @@ pub fn operation(target: &ActorTarget, identity: &ActorReplay) -> Result<String,
         "release" => "release_claim",
         "admin_release" => "admin_release",
         "override" => "override",
+        "reassign" => "reassign",
         "decision" if identity.principal.starts_with("human:") => "vote",
         "decision" => "agent_decide",
         "signal" => return Ok("signal".into()),
@@ -411,6 +420,16 @@ impl<B: Backends> ActorBackend for StoreActorBackend<B> {
         if verified != principal {
             return Err(ApiError::new(403, "auth.forbidden"));
         }
+        if matches!(&request, ActorRequest::Reassign(_)) {
+            if !matches!(&verified, Principal::Human { .. })
+                || !current.scopes.contains(&Scope::ExecutionsRead)
+            {
+                return Err(ApiError::new(403, "auth.forbidden"));
+            }
+            if !self.backends.v06_formats_enabled() {
+                return Err(ApiError::new(409, "reassignment.disabled"));
+            }
+        }
         let replay = identity.as_ref().map(replay);
         if replay
             .as_ref()
@@ -566,11 +585,21 @@ pub async fn execute_ready<B: Backends>(
             .map_err(actor_error)?;
             Ok(Value::Null)
         }
-        ActorRequest::AdminRelease { reason } => {
+        ActorRequest::AdminRelease {
+            reason,
+            expected_claim,
+        } => {
             let actor = declared_principal(&identity, None, None)?;
-            claims::admin_release(work, &actor, step(&target)?, &reason, replay.as_ref())
-                .await
-                .map_err(actor_error)?;
+            claims::admin_release_checked(
+                work,
+                &actor,
+                step(&target)?,
+                &reason,
+                expected_claim.as_ref(),
+                replay.as_ref(),
+            )
+            .await
+            .map_err(actor_error)?;
             Ok(Value::Null)
         }
         ActorRequest::Decision(request) => {
@@ -608,6 +637,20 @@ pub async fn execute_ready<B: Backends>(
                 .await
                 .map_err(actor_error)?;
             Ok(Value::Null)
+        }
+        ActorRequest::Reassign(request) => {
+            let actor = control_principal(&identity);
+            json(
+                runbook_core::reassignment::reassign(
+                    work,
+                    &actor,
+                    step(&target)?,
+                    &request,
+                    replay.as_ref(),
+                )
+                .await
+                .map_err(actor_error)?,
+            )
         }
         ActorRequest::Override(request) => {
             // D35: only a human project admin amends; core rechecks the

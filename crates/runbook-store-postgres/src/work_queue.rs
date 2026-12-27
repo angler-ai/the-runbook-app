@@ -49,7 +49,7 @@ async fn due_items(
             // again; its row stays (the run's timer history) but is not read.
             "SELECT t.body FROM runbook.execution_timer t \
              JOIN runbook.execution_owner o USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2 \
+             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test dt WHERE dt.execution_id=o.execution_id AND dt.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000) \
              AND NOT (t.key LIKE 'call-%' AND EXISTS (\
                SELECT 1 FROM runbook.work_lease l \
                WHERE l.org_id = o.org_id AND l.project_id = o.project_id \
@@ -80,7 +80,7 @@ async fn due_items(
         .query(
             "SELECT b.body FROM runbook.execution_outbox b \
              JOIN runbook.execution_owner o USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2",
+             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test dt WHERE dt.execution_id=o.execution_id AND dt.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000)",
             &[&scope.org_id.as_str(), &scope.project_id.as_str()],
         )
         .await
@@ -107,7 +107,7 @@ async fn due_items(
              JOIN runbook.execution e USING (execution_id) \
              LEFT JOIN runbook.admission a USING (execution_id) \
              LEFT JOIN runbook.run_summary r USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2 AND e.revision = 0 \
+             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test dt WHERE dt.execution_id=o.execution_id AND dt.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000) AND e.revision = 0 \
              AND (a.execution_id IS NULL \
                   OR (a.state = 'admitted' AND a.admitted_at_ms IS NOT NULL)) \
              AND COALESCE(a.admitted_at_ms, r.created_at_ms) <= $3",
@@ -132,7 +132,7 @@ async fn due_items(
             "SELECT cl.execution_id, cl.step_run_id, cl.generation, cl.lease_deadline_at_ms \
              FROM runbook.execution_claim cl \
              JOIN runbook.execution_owner o USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT cl.released \
+             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test dt WHERE dt.execution_id=o.execution_id AND dt.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000) AND NOT cl.released \
              AND cl.lease_deadline_at_ms IS NOT NULL AND cl.lease_deadline_at_ms <= $3",
             &[&scope.org_id.as_str(), &scope.project_id.as_str(), &now],
         )

@@ -137,6 +137,8 @@ fn version_record_at(row: &tokio_postgres::Row) -> Result<VersionRecord, StoreEr
         snapshot_size: crate::rows::uint(row.get(7))?,
         source: row.get(8),
         pins: decode(row.get(9))?,
+        published_by: row.get(10),
+        published_at_ms: row.get(11),
     })
 }
 fn hash_at(row: &tokio_postgres::Row, index: usize) -> Result<[u8; 32], StoreError> {

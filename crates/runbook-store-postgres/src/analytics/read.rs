@@ -76,6 +76,14 @@ fn statement(q: &AnalyticsQuery) -> String {
         "model" => ("coalesce(m.k,'unknown')", "coalesce(c.model,'unknown')"),
         _ => ("''::text", "''::text"),
     };
+    let ckey = if matches!(
+        dim,
+        "runbook" | "step" | "start_kind" | "status" | "agent" | "model" | "runner_group"
+    ) {
+        format!("CASE WHEN c.source='test' THEN 'test_runs' ELSE {ckey} END")
+    } else {
+        ckey.to_owned()
+    };
     let join = if attr {
         "LEFT JOIN runbook.analytics_run a ON a.execution_id=c.execution_id AND a.org_id=c.org_id"
     } else {
@@ -166,6 +174,37 @@ fn statement(q: &AnalyticsQuery) -> String {
         );
     }
     let runkey = if split { FOLD } else { "k" };
+    if q.drill.is_some() {
+        let day = if series {
+            "to_char(d,'YYYY-MM-DD')=$13"
+        } else if summary {
+            "d=1 AND $13::text IS NULL"
+        } else {
+            "$13::text IS NULL"
+        };
+        return format!("{sql}, selected AS (
+          SELECT DISTINCT execution_id,project_id,status,runbook_id FROM members
+          WHERE status IS NOT NULL AND ({day}) AND ($12::text IS NULL OR {runkey}=$12)
+        ), matched AS (
+          SELECT s.*,o.execution_id IS NULL AS deleted FROM selected s
+          LEFT JOIN runbook.execution_owner o ON o.execution_id=s.execution_id COLLATE \"default\" AND o.org_id=$1 AND o.project_id=s.project_id
+        ), totals AS (
+          SELECT count(*) AS total,count(*) FILTER(WHERE deleted) AS removed,
+            (SELECT coalesce(sum(model::numeric+compute),0)::float8/1000000 FROM charges
+             WHERE execution_id IS NULL AND ({day}) AND ($12 IS NULL OR {costkey}=$12)) AS untied
+          FROM matched
+        ), page AS (
+          SELECT * FROM matched WHERE ($14::text IS NULL OR execution_id<$14)
+          ORDER BY execution_id DESC LIMIT 51)
+          SELECT p.execution_id,p.status,p.deleted,r.title,a.started_at_ms,p.runbook_id,
+          b.slug,CASE WHEN row_number() OVER(PARTITION BY p.runbook_id ORDER BY p.execution_id DESC)=1 THEN b.draft_source END,
+          t.total,t.removed,t.untied
+          FROM totals t LEFT JOIN page p ON true
+          LEFT JOIN runbook.run_summary r ON NOT p.deleted AND r.execution_id=p.execution_id COLLATE \"default\"
+          LEFT JOIN runbook.analytics_run a ON a.org_id=$1 AND a.execution_id=p.execution_id AND a.project_id=p.project_id
+          LEFT JOIN runbook.runbook b ON b.org_id=$1 AND b.project_id=p.project_id AND b.runbook_id=p.runbook_id
+          ORDER BY p.execution_id DESC");
+    }
     let percentiles = if series {
         ""
     } else {
@@ -345,6 +384,9 @@ fn statement(q: &AnalyticsQuery) -> String {
 }
 
 fn label(row: &tokio_postgres::Row, key: &str, dim: &str) -> String {
+    if key == "test_runs" {
+        return "Test runs".into();
+    }
     if let Some(name) = row.get::<_, Option<String>>(2) {
         return name;
     }
@@ -413,6 +455,53 @@ async fn read_report(
     for f in &q.filters {
         params.push(f)
     }
+    if let Some(drill) = &q.drill {
+        params.extend([
+            &drill.key as &(dyn ToSql + Sync),
+            &drill.date,
+            &drill.before,
+        ]);
+        let rows = client
+            .query(&statement(&q), &params)
+            .await
+            .map_err(query_error)?;
+        let mut labels = std::collections::HashMap::new();
+        let mut items = Vec::new();
+        for r in rows.iter().take(50) {
+            let Some(id) = r.get::<_, Option<String>>(0) else {
+                continue;
+            };
+            let rb: &str = r.get(5);
+            let runbook_title = labels
+                .entry(rb.to_owned())
+                .or_insert_with(|| {
+                    let slug = r.get::<_, Option<&str>>(6).unwrap_or(rb);
+                    DraftListing::of(
+                        slug,
+                        r.get::<_, Option<&[u8]>>(7)
+                            .and_then(|bytes| std::str::from_utf8(bytes).ok()),
+                    )
+                    .title
+                })
+                .clone();
+            items.push(AnalyticsRunEntry {
+                id,
+                status: r.get(1),
+                deleted: r.get(2),
+                title: r.get::<_, Option<String>>(3).unwrap_or_default(),
+                started_at_ms: r.get(4),
+                runbook_title,
+            });
+        }
+        let next_cursor = (rows.len() > 50).then(|| items[49].id.clone());
+        return Ok(json!(AnalyticsRuns {
+            items,
+            next_cursor,
+            total: rows[0].get(8),
+            deleted: rows[0].get(9),
+            untied_usd: rows[0].get(10)
+        }));
+    }
     params.push(&limit);
     let rows = client
         .query_raw(&statement(&q), params)
@@ -435,7 +524,9 @@ async fn read_report(
             let name = labels
                 .entry(id.to_owned())
                 .or_insert_with(|| label(&row, id, dim));
-            if matches!(q.by.as_deref(), Some("step" | "runbook")) && id != "untied" {
+            if matches!(q.by.as_deref(), Some("step" | "runbook"))
+                && !matches!(id, "untied" | "test_runs")
+            {
                 let runbook_id = json!(id);
                 let display = json!(step_id.unwrap_or(name));
                 item["runbook_id"] = runbook_id;

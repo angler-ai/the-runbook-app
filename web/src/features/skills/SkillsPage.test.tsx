@@ -413,3 +413,31 @@ description: Manage stacked branches and PRs v2
     });
   });
 });
+
+it('compares the same skill across pages, summarizing binary changes', async () => {
+  const older = {
+    ...sampleSkill1,
+    hash: 'prior',
+    latest: false,
+    files: [
+      { ...sampleSkill1.files[0]!, content: btoa('Old text') },
+      { path: 'old.bin', content: btoa('\0abc'), size: 4, sha256: 'old' },
+    ],
+  };
+  server.use(
+    http.get('*/v1/projects/:p/skills', ({ request }) =>
+      new URL(request.url).searchParams.get('cursor')
+        ? HttpResponse.json({ items: [older], next_cursor: null })
+        : HttpResponse.json({ items: [sampleSkill1], next_cursor: 'next' }),
+    ),
+    http.get('*/v1/projects/:p/skills/:hash', ({ params }) =>
+      HttpResponse.json(params.hash === 'prior' ? older : sampleSkill1),
+    ),
+    ...baseHandlers(),
+  );
+  renderSkillsPage();
+  await userEvent.click(await screen.findByText('Compare skill versions'));
+  expect(await screen.findByText(/Old text/)).toBeVisible();
+  expect(screen.getByText(/Removed · old.bin/)).toBeVisible();
+  expect(screen.getAllByText(/Binary file/).length).toBeGreaterThan(0);
+});

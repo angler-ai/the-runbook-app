@@ -36,6 +36,13 @@ export interface StartRunDialogProps {
   projectRef: string;
   runbooks: RunbookCatalogView[];
   initialRunbookId?: string;
+  test?: {
+    rb: string;
+    etag: string;
+    revision: number;
+    form: { inputs?: unknown; fields?: unknown };
+    refused: (error: ApiError) => void;
+  };
 }
 
 function schemaOf(value: unknown): JsonSchema {
@@ -98,14 +105,18 @@ function StartRunForm({
   onOpenChange,
   projectId,
   projectRef,
-  runbooks,
+  runbooks: catalog,
   initialRunbookId,
+  test,
 }: StartRunDialogProps) {
   const navigate = useNavigate();
   // Only the person's own choices are state; the selection itself is
   // derived, and the version, inputs and fields are keyed on it.
   const [pickedRunbookId, setPickedRunbookId] = useState<string | undefined>(undefined);
-  const runbookId = resolveRunbookId(pickedRunbookId ?? initialRunbookId, runbooks);
+  const runbooks = catalog.filter((row) => !row.archived);
+  const runbookId = runbooks.length
+    ? resolveRunbookId(pickedRunbookId ?? initialRunbookId, runbooks)
+    : '';
   const [versionChoice, setVersionChoice] = useState<{ runbookId: string; version: string }>({
     runbookId: '',
     version: 'latest',
@@ -126,10 +137,11 @@ function StartRunForm({
   const versionsQuery = useVersions(runbookId || undefined);
   const versions = (versionsQuery.data?.pages ?? []).flatMap((page) => page.items);
   const form = useVersionForm(runbookId || undefined, version);
-  const start = useStartRun(projectId);
+  const start = useStartRun(projectId, test);
+  const schemas = test?.form ?? form.data;
 
-  const inputsSchema = schemaOf(form.data?.inputs);
-  const fieldsSchema = schemaOf(form.data?.fields);
+  const inputsSchema = schemaOf(schemas?.inputs);
+  const fieldsSchema = schemaOf(schemas?.fields);
   // The drafts are what the forms show; a new runbook or version starts
   // from that version's defaults.
   const [stored, setStored] = useState<Drafts | null>(null);
@@ -156,7 +168,7 @@ function StartRunForm({
     (invalid ?? bodyRef.current?.querySelector<HTMLElement>('[role="alert"]'))?.focus();
   }, [focusRequest]);
 
-  const canStart = Boolean(runbook && form.data && !start.isPending);
+  const canStart = Boolean((test || runbook) && schemas && !start.isPending);
 
   function showFieldErrors(errors: ProblemError[], fallback: string) {
     const known = (root: Section, schema: JsonSchema) => (e: ProblemError) =>
@@ -177,7 +189,7 @@ function StartRunForm({
   }
 
   async function onStart() {
-    if (!runbook || !canStart) return;
+    if (!canStart) return;
     // Each attempt reports only its own problems.
     setFormError(null);
     setInputsErrors([]);
@@ -191,7 +203,7 @@ function StartRunForm({
     }
     try {
       const created = await start.mutateAsync({
-        runbook: runbook.slug,
+        runbook: runbook?.slug ?? '',
         ...(version === 'latest'
           ? {}
           : { version: /^\d+$/.test(version) ? Number(version) : version }),
@@ -212,6 +224,33 @@ function StartRunForm({
           error.errors.map((e) => ({ path: e.path, code: e.code, message: e.message })),
           'Some values do not match this version. Check the marked fields.',
         );
+      } else if (test && error instanceof ApiError) {
+        if (
+          error.status === 412 ||
+          error.code === 'test.invalid_draft' ||
+          (error.status === 422 && error.errors.length)
+        )
+          test.refused(error);
+        else if (error.code === 'auth.browser_session_required')
+          setFormError('Sign in through your browser to test a draft with functions.');
+        else if (error.code === 'spec.function_image_retired')
+          setFormError(
+            'This function image has retired. Choose an available image and save the draft again.',
+          );
+        else if (
+          error.code === 'spec.function_runner_unavailable' ||
+          error.code === 'function.admission_unavailable'
+        )
+          setFormError(
+            'No eligible runner or environment is available. Check the function settings with an administrator.',
+          );
+        else if (error.code.startsWith('function.'))
+          setFormError(
+            'Review the function settings and permissions, then test the saved draft again (' +
+              error.code +
+              ').',
+          );
+        else setFormError('The test could not start (' + error.code + ').');
       } else if (error instanceof ApiError && error.code === 'request.idempotency_key_reused') {
         // U21: an earlier Start from this dialog committed (its answer was
         // lost) and the values changed since; the run exists.
@@ -244,73 +283,87 @@ function StartRunForm({
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Start a run</DialogTitle>
+          <DialogTitle>{test ? 'Test draft' : 'Start a run'}</DialogTitle>
           <DialogDescription>
-            Inputs and fields come from the selected version. Retrying reuses the same idempotency
-            key, so a retry cannot start the run twice.
+            {test ? (
+              `Testing revision ${test.revision}. Steps that need write access are blocked. This test is deleted after 7 days.`
+            ) : (
+              <>
+                Inputs and fields come from the selected version. Retrying reuses the same
+                idempotency key, so a retry cannot start the run twice.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4" ref={bodyRef}>
-          <div className="grid gap-1">
-            <Label htmlFor="start-runbook">Runbook</Label>
-            <select
-              className={nativeSelectClasses}
-              id="start-runbook"
-              value={runbookId}
-              onChange={(event) => {
-                setPickedRunbookId(event.target.value);
-                setVersionChoice({ runbookId: event.target.value, version: 'latest' });
-              }}
-            >
-              {runbooks.map((rb) => (
-                <option key={rb.runbook_id} value={rb.runbook_id}>
-                  {rb.title ?? rb.slug}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="start-version">Version</Label>
-            <select
-              className={nativeSelectClasses}
-              id="start-version"
-              value={version}
-              onChange={(event) => setVersionChoice({ runbookId, version: event.target.value })}
-            >
-              <option value="latest">Latest published</option>
-              {versions.map((v) => (
-                <option key={v.runbook_version_id} value={versionRef(v)}>
-                  {v.runbook_version != null
-                    ? `v${v.runbook_version}`
-                    : `preview ${v.runbook_version_id}`}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="start-title">Run title (optional)</Label>
-            <Input id="start-title" value={title} onChange={(e) => setTitle(e.target.value)} />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="start-tags">Tags, comma separated (optional)</Label>
-            <Input id="start-tags" value={tagsText} onChange={(e) => setTagsText(e.target.value)} />
-          </div>
-          {form.isLoading ? <p role="status">Loading this version’s form…</p> : null}
-          {form.isError ? (
-            <div className="flex items-center gap-2">
-              <p role="alert">This version’s form could not be loaded.</p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={form.isFetching}
-                onClick={() => void form.refetch()}
-              >
-                Retry
-              </Button>
-            </div>
-          ) : null}
-          {form.data && hasProperties(inputsSchema) ? (
+          {!test && (
+            <>
+              <div className="grid gap-1">
+                <Label htmlFor="start-runbook">Runbook</Label>
+                <select
+                  className={nativeSelectClasses}
+                  id="start-runbook"
+                  value={runbookId}
+                  onChange={(event) => {
+                    setPickedRunbookId(event.target.value);
+                    setVersionChoice({ runbookId: event.target.value, version: 'latest' });
+                  }}
+                >
+                  {runbooks.map((rb) => (
+                    <option key={rb.runbook_id} value={rb.runbook_id}>
+                      {rb.title ?? rb.slug}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="start-version">Version</Label>
+                <select
+                  className={nativeSelectClasses}
+                  id="start-version"
+                  value={version}
+                  onChange={(event) => setVersionChoice({ runbookId, version: event.target.value })}
+                >
+                  <option value="latest">Latest published</option>
+                  {versions.map((v) => (
+                    <option key={v.runbook_version_id} value={versionRef(v)}>
+                      {v.runbook_version != null
+                        ? `v${v.runbook_version}`
+                        : `preview ${v.runbook_version_id}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="start-title">Run title (optional)</Label>
+                <Input id="start-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="start-tags">Tags, comma separated (optional)</Label>
+                <Input
+                  id="start-tags"
+                  value={tagsText}
+                  onChange={(e) => setTagsText(e.target.value)}
+                />
+              </div>
+              {form.isLoading ? <p role="status">Loading this version’s form…</p> : null}
+              {form.isError ? (
+                <div className="flex items-center gap-2">
+                  <p role="alert">This version’s form could not be loaded.</p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={form.isFetching}
+                    onClick={() => void form.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : null}
+            </>
+          )}
+          {schemas && hasProperties(inputsSchema) ? (
             <fieldset className="grid gap-2">
               <legend className="font-medium">Inputs</legend>
               <OutputsForm
@@ -320,6 +373,7 @@ function StartRunForm({
                 onValuesChange={(draft) => setDraft('inputs', draft)}
                 errors={inputsErrors}
                 submitLabel="Save inputs"
+                submitVariant="secondary"
                 onSubmit={() => save('inputs')}
               />
               <p role="status">
@@ -329,7 +383,7 @@ function StartRunForm({
               </p>
             </fieldset>
           ) : null}
-          {form.data && hasProperties(fieldsSchema) ? (
+          {schemas && hasProperties(fieldsSchema) ? (
             <fieldset className="grid gap-2">
               <legend className="font-medium">Fields</legend>
               <OutputsForm
@@ -339,6 +393,7 @@ function StartRunForm({
                 onValuesChange={(draft) => setDraft('fields', draft)}
                 errors={fieldsErrors}
                 submitLabel="Save fields"
+                submitVariant="secondary"
                 onSubmit={() => save('fields')}
               />
               <p role="status">
@@ -355,7 +410,7 @@ function StartRunForm({
           ) : null}
           <div className="flex gap-2">
             <Button disabled={!canStart} onClick={() => void onStart()}>
-              {start.isPending ? 'Starting…' : 'Start run'}
+              {start.isPending ? 'Starting…' : test ? 'Start test' : 'Start run'}
             </Button>
             <Button variant="secondary" onClick={() => onOpenChange(false)}>
               Cancel

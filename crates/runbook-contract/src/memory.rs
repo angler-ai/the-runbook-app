@@ -118,7 +118,7 @@ pub(crate) fn describe(path: &str, method: &str, operation: &mut Value) {
         );
     }
     if method == "get" {
-        let query = if entry {
+        let mut query = if entry {
             vec![
                 json!({"name":"revision","in":"query","description":"Read a prior revision; omitted selects current. Not available to execution credentials.","schema":{"type":"integer","minimum":1,"maximum":4294967295_u64}}),
             ]
@@ -133,6 +133,9 @@ pub(crate) fn describe(path: &str, method: &str, operation: &mut Value) {
                 json!({"name":"cursor","in":"query","schema":{"type":"string"}}),
             ]
         };
+        if path == "/v1/projects/{p}/memory" {
+            query.push(json!({"name":"scope","in":"query","description":"all (default), project, or a runbook ID for that runbook alone. For scoped principals.","schema":{"type":"string"}}));
+        }
         operation["parameters"]
             .as_array_mut()
             .unwrap()

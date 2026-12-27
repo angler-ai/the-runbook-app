@@ -203,6 +203,89 @@ impl AuthoringStore for PostgresAuthoringCatalog {
         }
         Ok(ListingPage::complete(out))
     }
+    async fn history(&self, id: &RunbookId) -> Result<Vec<runbook_model::VersionView>, StoreError> {
+        let s = &self.store;
+        let c = s.pool.get().await.map_err(connection)?;
+        c.client()
+            .query(
+                "SELECT version_id,number,branch,commit_sha,published_by,published_at_ms
+                 FROM runbook.runbook_version
+                 WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND number IS NOT NULL
+                 ORDER BY number DESC",
+                &[
+                    &s.scope.org_id.as_str(),
+                    &s.scope.project_id.as_str(),
+                    &id.as_str(),
+                ],
+            )
+            .await
+            .map_err(db)?
+            .into_iter()
+            .map(|row| {
+                Ok(runbook_model::VersionView {
+                    runbook_id: id.clone(),
+                    runbook_version_id: row
+                        .get::<_, &str>(0)
+                        .parse()
+                        .map_err(|_| StoreError::Backend("catalog.invalid_id"))?,
+                    runbook_version: std::num::NonZeroU32::new(row.get::<_, i32>(1) as u32),
+                    branch: row.get(2),
+                    commit_sha: row.get(3),
+                    published_by: row.get(4),
+                    published_at_ms: row.get(5),
+                })
+            })
+            .collect()
+    }
+    async fn latest_sources(
+        &self,
+        ids: &[RunbookId],
+    ) -> Result<std::collections::BTreeMap<RunbookId, String>, StoreError> {
+        let s = &self.store;
+        let ids: Vec<_> = ids.iter().map(|id| id.as_str()).collect();
+        let c = s.pool.get().await.map_err(connection)?;
+        c.client()
+            .query(
+                "SELECT DISTINCT ON (runbook_id) runbook_id,source
+                 FROM runbook.runbook_version
+                 WHERE org_id=$1 AND project_id=$2 AND runbook_id=ANY($3) AND number IS NOT NULL
+                 ORDER BY runbook_id,number DESC",
+                &[&s.scope.org_id.as_str(), &s.scope.project_id.as_str(), &ids],
+            )
+            .await
+            .map_err(db)?
+            .into_iter()
+            .map(|r| {
+                Ok((
+                    r.get::<_, &str>(0)
+                        .parse()
+                        .map_err(|_| StoreError::Backend("catalog.invalid_id"))?,
+                    r.get(1),
+                ))
+            })
+            .collect()
+    }
+    async fn archive_stamp(&self, id: &RunbookId) -> Result<Option<(String, i64)>, StoreError> {
+        let s = &self.store;
+        let c = s.pool.get().await.map_err(connection)?;
+        let row = c
+            .client()
+            .query_opt(
+                "SELECT actor_kind || ':' || actor_id, occurred_at_ms
+                 FROM runbook.git_audit
+                 WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3
+                   AND disposition='app_publish' AND action='policy_changed'
+                 ORDER BY id DESC LIMIT 1",
+                &[
+                    &s.scope.org_id.as_str(),
+                    &s.scope.project_id.as_str(),
+                    &id.as_str(),
+                ],
+            )
+            .await
+            .map_err(db)?;
+        Ok(row.map(|r| (r.get(0), r.get(1))))
+    }
     /// UI-1b: the page's latest published versions with their source's
     /// SHA-256 computed by Postgres, so no source text is sent.
     async fn latest_published_digests(
@@ -295,12 +378,23 @@ impl AuthoringStore for PostgresAuthoringCatalog {
    }}
    crate::publish::lock_project_catalog(c,&s.scope).await?;
    let response=match command {
+    AuthoringCommand::Archive{runbook_id,archived,actor}=>{
+        let current=crate::publish::lock_runbook(c,&s.scope,&runbook_id).await?;
+        if current.origin==RunbookOrigin::Git {return Err(StoreError::InvalidBatch("runbook.git_managed"));}
+        if current.archived != archived {
+            let (kind,id)=actor.split_once(':').unwrap_or(("principal",&actor));
+            crate::publish_proposals::audit(c,&s.scope,now,if archived {"runbook.archived"}else{"runbook.restored"},serde_json::json!({"actor":{"kind":kind,"id":id},"runbook_id":runbook_id,"old":{"archived":current.archived},"new":{"archived":archived}})).await?;
+            c.execute("UPDATE runbook.runbook SET archived=$4, restored_at_ms=CASE WHEN $4 THEN restored_at_ms ELSE floor(extract(epoch FROM clock_timestamp())*1000)::bigint END
+             WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3",&[&org,&s.scope.project_id.as_str(),&runbook_id.as_str(),&archived]).await.map_err(db)?;
+        }
+        StoredResponse{status:200,body:serde_json::json!({"archived":archived}),etag:None}
+    }
     AuthoringCommand::PublishReview(command)=>crate::publish_proposals::commit(c,s,now,*command).await?,
     AuthoringCommand::Create{record,source,diagnostics}=>draft_response(s.create_runbook_in(c,record,source).await?,diagnostics,201),
     AuthoringCommand::Save{runbook_id,revision,source,diagnostics}=>{
      match s.save_draft_in(c,&runbook_id,revision,source.clone()).await? {CommitResult::Conflict=>return Err(StoreError::InvalidBatch("catalog.draft_conflict")),CommitResult::Committed(next)=>draft_response(crate::publish::draft_view(&runbook_id,source,int(next)?)?,diagnostics,200)}
     },
-    AuthoringCommand::Publish{runbook_id,revision,prepared}=>{
+    AuthoringCommand::Publish{runbook_id,revision,mut prepared}=>{prepared.publication=replay.as_ref().map(|r|(r.principal.clone(),now));
      let fresh=prepared.version_id.clone();
      let published=s.publish_in(c,&runbook_id,revision,*prepared,None).await?;
      if published.runbook_version_id==fresh && let Some(r)=&replay {
@@ -313,7 +407,7 @@ impl AuthoringStore for PostgresAuthoringCatalog {
      let mut published=Vec::with_capacity(ops.len());
      for op in &ops {
       if let Some(record)=&op.create {s.create_runbook_in(c,record.clone(),op.prepared.source.clone()).await?;}
-      published.push(s.publish_git_in(c,&op.runbook_id,(*op.prepared).clone(),branch.clone(),commit_sha.clone()).await?);
+      let mut prepared=(*op.prepared).clone();prepared.publication=replay.as_ref().map(|r|(r.principal.clone(),now));published.push(s.publish_git_in(c,&op.runbook_id,prepared,branch.clone(),commit_sha.clone()).await?);
      }
      for (_,id) in &archive {s.archive_git_in(c,id).await?;}
      runbook_core::authoring::sync_response(&ops,&published,&archive,branch,commit_sha)

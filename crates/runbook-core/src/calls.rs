@@ -324,6 +324,7 @@ where
             };
         }
     };
+    commit.record.draft_test = parent.draft_test.as_deref().cloned();
     commit.record.context.parent = Some(link);
     match commit_start_with_policy(store, directory, scope, commit).await {
         Ok(_) => Ok(ChildStart::Started),

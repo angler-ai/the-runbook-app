@@ -119,6 +119,8 @@ fn prepare(
         warnings: vec![],
         function_policy_revision: Some(policy),
         function_review: None,
+        publication: None,
+        expected_base: None,
     }
 }
 

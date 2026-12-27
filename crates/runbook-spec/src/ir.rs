@@ -831,6 +831,8 @@ pub struct ApprovalOption {
     pub id: String,
     pub title: String,
     pub auto: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

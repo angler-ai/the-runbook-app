@@ -34,6 +34,10 @@ pub struct StartContext {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InitialData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_test: Option<crate::DraftTest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<crate::ContinuationPlan>,
     pub context: StartContext,
     #[serde(with = "runbook_spec::stored_data")]
     pub vars: Data,
@@ -578,6 +582,8 @@ pub fn prepare_start(
     bound(&working, state.compiled().environment())?;
     Ok(Event::ExecutionStarted {
         data: Box::new(InitialData {
+            draft_test: None,
+            continuation: None,
             context: StartContext {
                 limits: context.limits,
                 inputs: working.inputs,

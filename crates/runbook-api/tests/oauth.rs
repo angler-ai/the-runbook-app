@@ -102,6 +102,7 @@ fn token(user: u8, scope: &str) -> ResolvedSession {
         name: None,
         picture_url: None,
         session_id: format!("oauth:token-{scope}"),
+        issued_at_ms: None,
         publication_session_id: None,
         expires_at_ms: i64::MAX,
         mfa_verified_at: None,
@@ -547,9 +548,12 @@ fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
         }
     }
     for (method, path) in sensitive {
-        // Publication settings and decisions check mandatory MFA after
-        // resolving the project and authorizing the operator in the handler.
-        if path.contains("/publish-policy") || path.contains("/publish-proposals/") {
+        // Publication settings, their decisions and the runner configuration
+        // policy check mandatory MFA in the handler, after authorization.
+        if path.contains("/publish-policy")
+            || path.contains("/publish-proposals/")
+            || path.ends_with("/runner/config-policy")
+        {
             continue;
         }
         let path = path
@@ -588,7 +592,12 @@ fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
             }
             if oauth
                 && let Some((_, target)) = path.split_once("/proxy")
-                && runner_proxy::route_for(method, target).is_some_and(|route| route.mfa_proposal)
+                && runner_proxy::route_for(method, target).is_some_and(|route| {
+                    // Agents may file these for review, or are sent to the browser.
+                    route.mfa_proposal
+                        || route.config_review.is_some()
+                        || route.path.ends_with("/discover")
+                })
             {
                 assert_eq!(
                     (answer.status, answer.body["code"].as_str()),
@@ -600,7 +609,10 @@ fn mfa_blocks_sensitive_writes_and_checks_proposal_permissions_with_oauth() {
                 answer.status, 403,
                 "{method} {path} oauth={oauth}: {answer:?}"
             );
-            assert_eq!(answer.body["code"], "auth.mfa_step_up");
+            assert_eq!(
+                answer.body["code"], "auth.mfa_step_up",
+                "{method} {path} oauth={oauth}"
+            );
             assert_eq!(answer.body["fresh_minutes"], 10);
         }
     }
@@ -1064,4 +1076,64 @@ fn a_policy_dry_run_lists_members_it_would_lock_out_and_changes_nothing() {
     req.query.insert("dry_run".into(), "true".into());
     req.credential = Some(Credential::Session(viewer));
     assert_eq!(run(r.handle(req)).body["code"], "auth.forbidden");
+}
+
+#[test]
+fn project_function_limit_requires_an_admin_browser_session() {
+    let r = seeded();
+    let path = format!(
+        "/v1/orgs/{}/projects/{}/function-capacity",
+        id::<OrganizationId>("org", 1),
+        id::<ProjectId>("prj", 1)
+    );
+    let capacity = |user, body| {
+        let mut session = token(user, "");
+        session.scopes = None;
+        let mut req = request("PUT", &path, None, body);
+        req.credential = Some(Credential::Session(session));
+        run(r.handle(req))
+    };
+    assert_eq!(capacity(2, json!({"slots":3})).status, 403);
+    for body in [json!({}), json!({"slots":0})] {
+        let invalid = capacity(1, body);
+        assert_eq!(invalid.status, 422, "{}", invalid.body);
+    }
+    for slots in [json!(3), Value::Null] {
+        let saved = capacity(1, json!({"slots":slots}));
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        assert_eq!(saved.body["slots"], slots);
+    }
+}
+
+#[test]
+fn role_changes_enforce_rank_and_expected_role() {
+    let r = seeded();
+    let submit = |actor, target, expected: &str, role: Value| {
+        let mut s = token(actor, "");
+        s.scopes = None;
+        let mut req = request(
+            "PUT",
+            &format!(
+                "/v1/orgs/{}/users/{}/role",
+                id::<OrganizationId>("org", 1),
+                id::<UserId>("usr", target)
+            ),
+            None,
+            json!({"role":role,"expected_role":expected}),
+        );
+        req.credential = Some(Credential::Session(s));
+        run(r.handle(req))
+    };
+    let change = |actor, target, expected, role: &str| submit(actor, target, expected, json!(role));
+    assert_eq!(change(2, 2, "member", "admin").status, 403);
+    assert_eq!(change(1, 1, "owner", "admin").status, 409);
+    assert_eq!(change(1, 2, "member", "admin").status, 200);
+    assert_eq!(change(1, 2, "member", "admin").status, 409);
+    assert_eq!(change(2, 1, "owner", "member").status, 403);
+    assert_eq!(change(2, 2, "admin", "owner").status, 403);
+    assert!(matches!(
+        submit(2, 2, "admin", json!({"owner":null})).status,
+        403 | 422
+    ));
+    assert_eq!(change(2, 2, "admin", "member").status, 200);
 }

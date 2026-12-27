@@ -1,7 +1,9 @@
+import { usedBy } from './used-by.ts';
 import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import { oauthUrl } from '@runbook/runner-shared/oauth-binding';
 import { groupActivity } from './activity.ts';
 import { createHash, randomUUID } from 'node:crypto';
+import type { WriteReview } from './agent-routes.ts';
 import type pg from 'pg';
 import { canonicalJson } from '@runbook/runner-shared/binding';
 import type { Config } from '@runbook/runner-shared/config';
@@ -166,7 +168,7 @@ function anthropicWorkspace(row: Row): void {
  * `anthropic-google-cloud` (Claude on Google Cloud through the attached
  * identity: project, location `global`); both in a named `wrkspc_…` workspace.
  */
-async function validateAnthropicProvider(client: pg.PoolClient, change: Row, row: Row, orgId: string) {
+async function validateAnthropicProvider(client: pg.PoolClient, change: Row, row: Row, orgId: string, preview=false) {
   delete change.confirm_binding;
   anthropicWorkspace(row);
   // A Vertex destination binding doesn't carry over to another provider type.
@@ -196,7 +198,7 @@ async function validateAnthropicProvider(client: pg.PoolClient, change: Row, row
     }
     // The Claude API key is a model-delivery credential (design §5.3). The vault
     // releases it only as this provider's key, in an Anthropic group, to the coordinator.
-    await client.query(
+    if (!preview) await client.query(
       `UPDATE credentials SET delivery = delivery || '["model"]'::jsonb, updated_at = now()
        WHERE id = $1 AND NOT delivery ? 'model'`, [row.credential_id]);
     return;
@@ -248,7 +250,7 @@ async function assertProviderVaultsReleased(client: pg.PoolClient, current: Row,
   }
 }
 
-async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, current: Row, orgId: string, config: Config) {
+async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, current: Row, orgId: string, config: Config, review?:WriteReview, human = false) {
   const row = { ...current, ...change };
   if (catalog !== 'policy' && !name(row.name)) invalid();
   if ('sharing' in change) sharing(change.sharing);
@@ -284,7 +286,7 @@ async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, cu
     }
   } else if (catalog === 'providers') {
     if (row.type === 'anthropic-api' || row.type === 'anthropic-google-cloud') {
-      await validateAnthropicProvider(client, change, row, orgId);
+      await validateAnthropicProvider(client, change, row, orgId, !!review && review.stage!=='apply');
       return;
     }
     if (row.workspace_id != null) invalid();
@@ -304,7 +306,7 @@ async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, cu
         throw new HttpError(409, 'catalog.binding_confirmation_required', 'confirm the new Vertex endpoint before saving');
       }
       if (rebound) {
-        change.attached_binding_id = ATTACHED_VERTEX_PREFIX + randomUUID();
+        change.attached_binding_id = ATTACHED_VERTEX_PREFIX + (review?.id ?? randomUUID());
         change.endpoint = binding.endpoint;
       }
     } else {
@@ -324,7 +326,7 @@ async function validate(client: pg.PoolClient, catalog: Catalog, change: Row, cu
     if (binding) {
       const modelId = binding.provider === 'vertex' ? /^claude-[\w-]+(?:@\d{8})?$/ : /^gemini-[\w-]+$/;
       if (models.some(({ id }) => typeof id !== 'string' || !modelId.test(id))) invalid();
-      await validateVertexTarget(config, binding);
+      if (human && (!review || review.stage === 'resolve')) await validateVertexTarget(config, binding);
       return;
     }
     const endpoint = url(row.endpoint, row.type === 'openai-compatible' && process.env.RUNNER_ALLOW_HTTP_MODEL_ENDPOINTS === 'true');
@@ -493,7 +495,8 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
     }
     return validateToolList(payload, serverId);
   }
-  return async (request: PublicRequest, catalog: Catalog, id?: string, operation?: string, transaction?: pg.PoolClient) => {
+  return async (request: PublicRequest, catalog: Catalog, id?: string, operation?: string, transaction?: pg.PoolClient, review?: WriteReview) => {
+    const preview = review && review.stage !== 'apply';
     const { method, claims, body } = request;
     const authorization = authorize(claims, method === 'GET' ? 'read' : 'widen', { kind: 'org' });
     if (authorization === 'deny') denied();
@@ -508,7 +511,7 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
           findSecretShapedValues(checked).length) invalid();
       return input;
     }
-    if (authorization === 'proposal') {
+    if (authorization === 'proposal' && !preview) {
       if (operation || (method !== 'POST' && method !== 'PATCH' && !(catalog === 'policy' && method === 'PUT'))) denied();
       return { status: 202, body: await createProposal(pool, claims, {
         kind: 'catalog.change', targetType: catalog, targetId: id ?? null, diff: { resource: catalog, change: readChange() },
@@ -617,11 +620,14 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
       const tools = entered.map(({ name: tool, description }) => ({ name: tool, ...(description !== undefined && { description }),
         inputSchema: { type: 'object' } }));
       const { json } = validateToolList({ tools }, serverId);
-      const snapshotId = randomUUID();
+      const snapshotId = review?.id ?? randomUUID();
+      const labels = Object.fromEntries(entered.map(({ name: tool, label }) => [tool, label]));
+      const result={pinned_snapshot_id:snapshotId,tools,tool_labels:labels,never_allowed:input.never_allowed??[]};
+      if(preview) return {body:result};
+      review?.check?.(result);
       await client.query(
         `INSERT INTO mcp_tool_snapshots(id, server_id, hash, tools, pinned_by, source_hash, manual) VALUES ($1,$2,$3,$4,$5,$6,true)`,
         [snapshotId, serverId, hash(tools), json, claims.user_id, hash(mcpSource(current))]);
-      const labels = Object.fromEntries(entered.map(({ name: tool, label }) => [tool, label]));
       const { rows: [pinned] } = await client.query<Row>(
         `UPDATE mcp_servers SET pinned_snapshot_id = $2, tool_labels = $3::jsonb, never_allowed = $4::jsonb, updated_at = now()
          WHERE id = $1 RETURNING *`, [serverId, snapshotId, JSON.stringify(labels), JSON.stringify(input.never_allowed ?? [])]);
@@ -634,6 +640,7 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
         return enterTools(client, id, record(body));
       }
       if (id && operation === 'pin') {
+        if (review) invalid();
         const input = record(body);
         const snapshotId = input.snapshot_id;
         validateToolAccess(input);
@@ -661,6 +668,12 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
           const { rows: [current] } = await client.query<Row>(`${select} WHERE ${byId} FOR UPDATE`, [id]);
           if (current) await assertProviderVaultsReleased(client, current);
         }
+        if (catalog === 'providers' || catalog === 'profiles') {
+          if (catalog === 'profiles') await client.query('SELECT id FROM profiles WHERE id=$1 FOR UPDATE', [id]);
+          const refs = await usedBy(client, catalog, id, projects, orgAdmin);
+          if (refs.hidden || refs.names.length)
+            throw new HttpError(409, 'catalog.in_use', 'Remove current references before deleting this item.');
+        }
         const deletion = await client.query(catalog === 'mcp-servers'
           ? `UPDATE mcp_servers SET deleted_at = now(), pinned_snapshot_id = NULL WHERE ${byId}`
           : `DELETE FROM ${schema.table} WHERE ${byId}${catalog === 'providers' ? ' RETURNING *' : ''}`, [id]);
@@ -671,13 +684,13 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
       }
       const input = readChange();
       const policy = catalog === 'policy';
-      const resourceId = policy ? 1 : id ?? (catalog === 'groups' ? input.group_id : randomUUID());
+      const resourceId = policy ? 1 : id ?? (catalog === 'groups' ? input.group_id : review?.id ?? randomUUID());
       if ((!policy && !identifier(resourceId)) || operation) invalid();
       const change = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'group_id'));
       const { rows: [current] } = id || policy ? await client.query<Row>(`${select} WHERE ${byId} FOR UPDATE`, [resourceId]) : { rows: [] };
       if ((id || policy) && !current) absent();
       if (current && catalog === 'providers') await assertProviderVaultsReleased(client, current, change);
-      await validate(client, catalog, change, current ?? {}, claims.org_id, config);
+      await validate(client, catalog, change, current ?? {}, claims.org_id, config, review, claims.principal === 'human');
       // Older clients also send this field to the runner. Only the core's
       // registry snapshot can change the mirrored assignments.
       if (catalog === 'groups') delete change.projects;
@@ -689,6 +702,8 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
         change.pinned_snapshot_id = null;
       }
 
+      if(preview) return {body:change};
+      review?.check?.(change);
       const keys = Object.keys(change);
       if (current && !keys.length) return { body: current };
       const values = [resourceId, ...keys.map((key) => jsonColumns.has(key) ? JSON.stringify(change[key]) : change[key])];
@@ -713,3 +728,7 @@ export function catalogResources(pool: pg.Pool, config: Config, sync: () => Prom
     return result;
   };
 }
+
+// Shared validation for the local-only review planner. The caller restricts
+// the field set before validation, so it cannot reach attached identity I/O.
+export { catalogs, hash, mcpSource, validate as validateCatalog, validateToolAccess };

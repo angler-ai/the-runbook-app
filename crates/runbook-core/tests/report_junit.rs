@@ -153,6 +153,8 @@ fn state(store: &MemoryExecutionStore, directory: &MemoryDirectory) -> Execution
 
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
+        test_root_id: None,
+        expires_at_ms: None,
         overdue_steps: vec![],
         attention_steps: vec![],
         url: String::new(),
@@ -184,6 +186,7 @@ fn header(state: &ExecutionState) -> ExecutionView {
         amendments: vec![],
         stale_step_ids: vec![],
         rerun_of: None,
+        continued_from: None,
         resume_brief: None,
         notifications_not_delivered: vec![],
         superseded_by: None,
@@ -215,6 +218,9 @@ fn make_section(
     outputs: Data,
 ) -> StepSection {
     StepSection {
+        routing: None,
+        override_schema: None,
+        copied_from: None,
         step_run_id: "sr_00000000000000000000000001".parse().unwrap(),
         path: path.into(),
         title: title.into(),
@@ -320,7 +326,11 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
 
     let doc = ExecutionDocumentView {
         trace_project: None,
+        continuations: vec![],
+        continuation_enabled: None,
         header: ExecutionView {
+            test_root_id: None,
+            expires_at_ms: None,
             overdue_steps: vec![],
             attention_steps: vec![],
             url: String::new(),
@@ -352,6 +362,7 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
             amendments: vec![],
             stale_step_ids: vec![],
             rerun_of: None,
+            continued_from: None,
             resume_brief: None,
             notifications_not_delivered: vec![],
             superseded_by: None,
@@ -390,7 +401,11 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
 fn failures_and_skipped_counts_match() {
     let doc = ExecutionDocumentView {
         trace_project: None,
+        continuations: vec![],
+        continuation_enabled: None,
         header: ExecutionView {
+            test_root_id: None,
+            expires_at_ms: None,
             overdue_steps: vec![],
             attention_steps: vec![],
             url: String::new(),
@@ -422,6 +437,7 @@ fn failures_and_skipped_counts_match() {
             amendments: vec![],
             stale_step_ids: vec![],
             rerun_of: None,
+            continued_from: None,
             resume_brief: None,
             notifications_not_delivered: vec![],
             superseded_by: None,
@@ -520,7 +536,11 @@ fn output_order_is_deterministic() {
 
     let doc = ExecutionDocumentView {
         trace_project: None,
+        continuations: vec![],
+        continuation_enabled: None,
         header: ExecutionView {
+            test_root_id: None,
+            expires_at_ms: None,
             overdue_steps: vec![],
             attention_steps: vec![],
             url: String::new(),
@@ -552,6 +572,7 @@ fn output_order_is_deterministic() {
             amendments: vec![],
             stale_step_ids: vec![],
             rerun_of: None,
+            continued_from: None,
             resume_brief: None,
             notifications_not_delivered: vec![],
             superseded_by: None,

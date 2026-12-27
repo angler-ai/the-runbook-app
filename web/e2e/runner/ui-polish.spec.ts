@@ -220,6 +220,15 @@ async function fakeApp(page: Page, role = 'owner') {
         return json({ ...run, steps });
       case `/v1/executions/${run.id}/report`:
         return json({ header: { ...run, steps }, sections: steps });
+      case `/v1/executions/${run.id}/comments`:
+        return json({
+          can_moderate: false,
+          can_post: true,
+          recipients: [],
+          revision: 0,
+          total: 0,
+          untrusted_comments: [],
+        });
       case `/v1/runbooks/${runbook}/versions/1`:
         return json({ source: runSource });
       default:
@@ -427,6 +436,9 @@ test('table cursor and search, contract editor, and run graph', async ({ page },
   await expect(editor.locator('.view-lines')).toContainText('department');
 
   await page.goto(`/x/${run.id}?view=graph`);
+  const comments = page.getByRole('region', { name: 'Comments', exact: true });
+  await expect(comments.getByText('No comments yet.')).toBeVisible();
+  await expect(comments.getByPlaceholder('Add a comment')).toBeVisible();
   const budget = page.getByText('Step budget:', { exact: true });
   await expect(budget).toBeVisible();
   const node = page.getByRole('button', { name: /Verify service health/ });

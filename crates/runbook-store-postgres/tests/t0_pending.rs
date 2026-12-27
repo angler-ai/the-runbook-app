@@ -65,8 +65,11 @@ pending_case!(
 pending_case!(
     device_poll_consumes_an_approval_once,
     "device_codes::poll_consumes_an_approval_once",
-    |f| device_codes::poll_consumes_an_approval_once(&PostgresCredentials::new(f.config.clone()))
-        .await
+    |f| {
+        seed_approver(f).await;
+        device_codes::poll_consumes_an_approval_once(&PostgresCredentials::new(f.config.clone()))
+            .await
+    }
 );
 pending_case!(
     auth_links_refuse_uninvited_and_stale,
@@ -76,6 +79,35 @@ pending_case!(
 pending_case!(
     device_denial_expiry_and_collisions,
     "device_codes::denial_expiry_and_collisions",
-    |f| device_codes::denial_expiry_and_collisions(&PostgresCredentials::new(f.config.clone()))
-        .await
+    |f| {
+        seed_approver(f).await;
+        device_codes::denial_expiry_and_collisions(&PostgresCredentials::new(f.config.clone()))
+            .await
+    }
 );
+
+async fn seed_approver(f: &support::factory::PostgresFactory) {
+    // Approval now locks the active membership against suspension.
+    use runbook_core::directory::*;
+    use runbook_store_conformance::directory::{org, user};
+    f.create_directory()
+        .await
+        .unwrap()
+        .commit(DirectoryCommit {
+            org_id: org(1),
+            expected_revision: 0,
+            mutations: vec![
+                DirectoryMutation::CreateOrganization {
+                    title: "Org".into(),
+                },
+                DirectoryMutation::CreateUser(UserRecord {
+                    id: user(1),
+                    name: "Approver".into(),
+                    active: true,
+                    role: OrgRole::Owner,
+                }),
+            ],
+        })
+        .await
+        .unwrap();
+}

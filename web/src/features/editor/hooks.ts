@@ -132,14 +132,17 @@ export function usePublish(runbookId: string) {
   return useMutation({
     mutationFn: async ({
       etag,
+      expectedBase,
       actionId,
     }: {
       etag: string;
+      expectedBase: number;
       actionId: string;
     }): Promise<PublishedVersion> => {
       try {
         const { data } = await api.POST('/v1/runbooks/{rb}/versions', {
           params: {
+            query: { expected_base: expectedBase },
             path: { rb: runbookId },
             header: {
               'If-Match': etag,

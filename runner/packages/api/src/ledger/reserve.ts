@@ -48,7 +48,7 @@ export async function tryReserve(...args: Parameters<typeof reserveInTransaction
 }
 
 export async function reserveInTransaction(client: pg.PoolClient, context: BudgetContext, amount: number,
-  kind: 'model' | 'compute' | 'admission', now: Date, minimum?: number, headroom = 0): Promise<{ reservation_id: string; amount_usd?: number }> {
+  kind: 'model' | 'compute' | 'admission', now: Date, minimum?: number, headroom = 0, upper?: number): Promise<{ reservation_id: string; amount_usd?: number }> {
   let requested = micros(amount, 'ceil');
   const floor = minimum === undefined ? requested : micros(minimum, 'ceil');
   const protectedRoom = micros(headroom, 'ceil');
@@ -83,6 +83,20 @@ export async function reserveInTransaction(client: pg.PoolClient, context: Budge
       [row.id]);
   }
   const locked = new Map((await lockBuckets(client, ids)).map((row) => [row.id, row]));
+  // The bucket locks serialize admission with settlement. Protect every
+  // older in-flight or provisional response at its cold, full-output upper
+  // cost. Only the newest response may rely on an estimate at the boundary.
+  // Read reservations without taking their locks (settlement locks them first).
+  const exposure = new Map<string, number>();
+  if (kind === 'model') {
+    const { rows } = await client.query<{ bucket_id: string; extra: string }>(`
+      SELECT e.bucket_id, sum(greatest(0,e.upper_usd -
+        CASE WHEN r.status='reserved' THEN r.amount_usd ELSE r.actual_usd END)) AS extra
+      FROM model_exposure e JOIN ledger_reservations r ON r.id=e.reservation_id
+      WHERE e.bucket_id=ANY($1::text[]) AND (r.status='reserved' OR r.usage_pending)
+      GROUP BY e.bucket_id`, [ids]);
+    for (const row of rows) exposure.set(row.bucket_id, micros(row.extra, 'ceil'));
+  }
   for (const bucket of buckets) {
     const row = locked.get(bucket.id);
     if (!row) throw new Error('reservation bucket missing');
@@ -105,7 +119,7 @@ export async function reserveInTransaction(client: pg.PoolClient, context: Budge
     const cap = Number.isFinite(allowed) ? allowed : null;
     const ceiling = Math.min(allowed, pinned);
     if (Number.isFinite(ceiling)) {
-      const available = ceiling - micros(row.reserved_usd) - spent - protectedRoom;
+      const available = ceiling - micros(row.reserved_usd) - spent - protectedRoom - (exposure.get(bucket.id) ?? 0);
       const close = shared && cap !== null && final >= cap ? { id: row.id, capUsd: dollars(cap) } : undefined;
       if (available < floor || (closed < Infinity && requested > 0 && floor > 0))
         throw new CapExceeded(bucket.level, bucket.period, bucket.label, ceiling / 1_000_000, close);
@@ -126,5 +140,9 @@ export async function reserveInTransaction(client: pg.PoolClient, context: Budge
      VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [id, context.stepId, context.groupId, context.runnerId, JSON.stringify(ids), kind, dollars(requested)],
   );
+  if (upper !== undefined) {
+    await client.query(`INSERT INTO model_exposure(bucket_id,reservation_id,upper_usd)
+      SELECT unnest($1::text[]),$2,$3`, [ids,id,upper]);
+  }
   return { reservation_id: id, ...(minimum !== undefined && { amount_usd: requested / 1_000_000 }) };
 }

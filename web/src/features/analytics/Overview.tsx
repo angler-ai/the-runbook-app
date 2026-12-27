@@ -22,7 +22,20 @@ export function Overview({ org, filters, summary, search }: ReportProps & { summ
     return {
       title,
       value: current == null ? '–' : format(current),
-      detail: !hasPrior || previous == null ? 'No prior data' : 'Previous ' + format(previous),
+      detail:
+        !hasPrior || previous == null
+          ? 'No prior data'
+          : 'Previous ' +
+            format(previous) +
+            (previous === 0 || current == null
+              ? ''
+              : ' (' +
+                new Intl.NumberFormat(undefined, {
+                  style: 'percent',
+                  signDisplay: 'exceptZero',
+                  maximumFractionDigits: 1,
+                }).format((current - previous) / previous) +
+                ')'),
     };
   }
   return (

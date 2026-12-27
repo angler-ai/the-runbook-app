@@ -209,6 +209,18 @@ pub(crate) fn reminder_recipients(state: &ExecutionState, step: &StepState) -> V
             .iter()
             .for_each(&mut add);
     }
+    if step.routing().is_some() && step.status != StepStatus::Claimed {
+        if step.approval.is_none() {
+            out.clear();
+        }
+        step.route_recipients(&mut out);
+        for recipient in step.followup_escalation.iter().flat_map(|e| &e.recipients) {
+            if !out.contains(recipient) {
+                out.push(recipient.clone());
+            }
+        }
+        return out;
+    }
     if let Some(escalation) = &step.followup_escalation {
         escalation.recipients.iter().for_each(&mut add);
     }

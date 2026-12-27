@@ -134,6 +134,8 @@ impl Item {
         Ok(PreparedPublication {
             function_policy_revision: None,
             function_review: None,
+            publication: None,
+            expected_base: None,
             version_id: self.planned_version_id.clone().ok_or(corrupt)?,
             semantic_hash: self.semantic_hash.ok_or(corrupt)?,
             snapshot_digest: self.snapshot_digest.ok_or(corrupt)?,

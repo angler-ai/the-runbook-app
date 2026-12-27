@@ -5,6 +5,72 @@ fn db<T>(_: T) -> DirectoryError {
     DirectoryError::Backend("postgres.directory_operation")
 }
 impl DirectoryOperations for PostgresDirectory {
+    async fn audit_page(
+        &self,
+        org: &OrganizationId,
+        q: &runbook_model::AuditQuery,
+    ) -> Result<(runbook_model::AuditPage, i64), DirectoryError> {
+        let mut conn = self.pool.get().await.map_err(db)?;
+        conn.begin(crate::execution::SNAPSHOT_READ)
+            .await
+            .map_err(db)?;
+        let result = audit::page(conn.client(), org, q).await;
+        finish(&mut conn, result).await
+    }
+    async fn audit_import(
+        &self,
+        install: Option<&runbook_model::RunnerInstallId>,
+        batch: Option<serde_json::Value>,
+    ) -> Result<String, DirectoryError> {
+        let mut conn = self.pool.get().await.map_err(db)?;
+        conn.begin(crate::execution::READ_COMMITTED)
+            .await
+            .map_err(db)?;
+        let result = audit::import(conn.client(), install, batch).await;
+        finish(&mut conn, result).await
+    }
+    async fn session_cutoff(
+        &self,
+        org: &OrganizationId,
+        user: &UserId,
+    ) -> Result<Option<i64>, DirectoryError> {
+        let conn = self.pool.get().await.map_err(db)?;
+        Ok(conn
+            .client()
+            .query_opt(
+                "SELECT cutoff_ms FROM runbook.session_cutoff WHERE org_id=$1 AND user_id=$2",
+                &[&org.as_str(), &user.as_str()],
+            )
+            .await
+            .map_err(db)?
+            .map(|r| r.get(0)))
+    }
+    async fn owned_items(
+        &self,
+        org: &OrganizationId,
+        user: &UserId,
+    ) -> Result<Vec<runbook_model::OffboardingItem>, DirectoryError> {
+        let conn = self.pool.get().await.map_err(db)?;
+        let rows = conn
+            .client()
+            .query(include_str!("owned.sql"), &[&org.as_str(), &user.as_str()])
+            .await
+            .map_err(db)?;
+        let mut items = rows
+            .into_iter()
+            .map(|r| runbook_model::OffboardingItem {
+                kind: r.get(0),
+                id: r.get(1),
+                project: r.get(2),
+                label: r.get(3),
+                references: r.get(4),
+                revision: r.get(5),
+                expires_at_ms: r.get(6),
+            })
+            .collect();
+        drafts::add(conn.client(), org, user, &mut items).await?;
+        Ok(items)
+    }
     async fn lookup_replay(
         &self,
         org: &OrganizationId,
@@ -107,6 +173,14 @@ async fn apply(c: &Client, op: DirectoryOperation) -> Result<OperationResult, Di
         }
     }
 
+    if let Some((actor, kind, credential)) = &op.actor {
+        c.query_one(
+            "SELECT set_config('runbook.directory_actor',$1,true),set_config('runbook.actor_kind',$2,true),set_config('runbook.credential_kind',$3,true)",
+            &[&actor.as_ref().map_or("",|id| id.as_str()),kind,credential],
+        )
+        .await
+        .map_err(db)?;
+    }
     if op.commit.mutations.is_empty() {
         if op.variables.is_none() {
             return Err(DirectoryError::Invalid("empty operation"));

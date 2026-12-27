@@ -572,3 +572,23 @@ fn memory_proposal_is_a_catalog_notice_and_reads_are_silent() {
     );
     assert!(intent.recipients.is_empty());
 }
+
+#[test]
+fn failure_keeps_the_rendered_title_only_for_webhooks() {
+    let mut failed = succeeded("work");
+    if let Input::Report { status, .. } = &mut failed {
+        *status = runbook_model::ReportStatus::Failed;
+    }
+    let trace = document(
+        "spec: {inputs: {region: {type: string, default: east}}, steps: [{id: work, title: 'Deploy ${{ inputs.region }}'}]}",
+        &[failed],
+    );
+    let context = intents(&trace)
+        .into_iter()
+        .find(|i| i.kind == "execution.completed")
+        .unwrap()
+        .function_context
+        .unwrap();
+    assert_eq!(context.failed_step_title.as_deref(), Some("Deploy east"));
+    assert_eq!(context.static_step_title, None);
+}

@@ -129,6 +129,18 @@ pub async fn pat_and_service_authorization_is_current<F: CredentialFactory>(f: &
         authorize(&invalid, &a, 100, &project(1), Scope::ExecutionsAct),
         Err(AuthError::InvalidCredential)
     );
+    // Exercise explicit revocation before suspension, which also revokes a
+    // person's stored credentials when directory and token storage are shared.
+    // Tenant-scoped revocation cannot affect another org; repeat preserves first timestamp.
+    assert!(!s.revoke(&org(2), &r.id, 200).await.unwrap());
+    assert!(s.revoke(&org(1), &r.id, 200).await.unwrap());
+    assert!(!s.revoke(&org(1), &r.id, 300).await.unwrap());
+    let revoked = s.find_by_hash(&r.hash).await.unwrap().unwrap();
+    assert_eq!(revoked.revoked_at, Some(200));
+    assert_eq!(
+        authorize(&revoked, &a, 100, &project(1), Scope::ExecutionsAct),
+        Err(AuthError::Revoked)
+    );
     d.commit(DirectoryCommit {
         org_id: org(1),
         expected_revision: 1,
@@ -155,16 +167,6 @@ pub async fn pat_and_service_authorization_is_current<F: CredentialFactory>(f: &
         .is_ok()
     );
     assert!(authorize(&svc, &a, 100, &project(1), Scope::ExecutionsAct).is_ok()); // no human sponsor
-    // Tenant-scoped revocation cannot affect another org; repeat preserves first timestamp.
-    assert!(!s.revoke(&org(2), &r.id, 200).await.unwrap());
-    assert!(s.revoke(&org(1), &r.id, 200).await.unwrap());
-    assert!(!s.revoke(&org(1), &r.id, 300).await.unwrap());
-    let revoked = s.find_by_hash(&r.hash).await.unwrap().unwrap();
-    assert_eq!(revoked.revoked_at, Some(200));
-    assert_eq!(
-        authorize(&revoked, &a, 100, &project(1), Scope::ExecutionsAct),
-        Err(AuthError::Revoked)
-    );
     // Re-read roles on every authorization, rather than storing the PAT's role.
     d.commit(DirectoryCommit {
         org_id: org(2),

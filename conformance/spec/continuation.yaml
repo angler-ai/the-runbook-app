@@ -1,0 +1,5 @@
+spec:
+  steps:
+    - {id: inspect, title: Inspect}
+    - {id: repair, title: Repair}
+    - {id: verify, title: Verify}

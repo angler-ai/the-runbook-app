@@ -115,6 +115,7 @@ fn named_pilot_controls_and_schema_children_are_supported() {
             "spec.steps[0].switch.default.steps[0].end.message",
             json!("Done"),
         ),
+        ("spec.steps[0].approval.options[0].primary", json!(true)),
         ("spec.steps[0].approval.options[0].auto", json!(true)),
         ("spec.steps[0].approval.options[0].id", json!("keep")),
         ("spec.steps[0].approval.options[0].title", json!("Keep")),

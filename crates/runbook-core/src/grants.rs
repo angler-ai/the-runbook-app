@@ -297,6 +297,15 @@ pub async fn runner_claim<S: SessionStore>(
         }
         _ => return Err(ActorError::rejected("claim.wrong_runner")),
     };
+    if work
+        .runtime
+        .state
+        .draft_test
+        .as_ref()
+        .is_some_and(|test| !test.pinned(entry))
+    {
+        return Err(ActorError::rejected("test.connection_unverified"));
+    }
     if entry.status != AgentStatus::Active {
         record_waiting(work, step_run_id, "agent_paused", None).await?;
         return Err(ActorError::rejected("claim.agent_paused"));
@@ -415,6 +424,11 @@ pub async fn issue<S: SessionStore>(
         return Err(moved());
     }
     let deadline = claim.lease_deadline_at_ms.ok_or_else(moved)?;
+    let deadline = work
+        .record
+        .draft_test
+        .as_ref()
+        .map_or(deadline, |test| deadline.min(test.expires_at_ms));
     if deadline <= work.at_ms() {
         return Err(ActorError::rejected("grant.lease_expired"));
     }
@@ -428,7 +442,15 @@ pub async fn issue<S: SessionStore>(
         runner_kind,
         &work.runtime.scope.project_id,
     )
-    .filter(|e| fits_policy(&policy, e))
+    .filter(|e| {
+        fits_policy(&policy, e)
+            && work
+                .runtime
+                .state
+                .draft_test
+                .as_ref()
+                .is_none_or(|test| test.pinned(e))
+    })
     .ok_or_else(not_allowed)?;
     let agent_version = step
         .runner
@@ -524,7 +546,8 @@ pub async fn issue<S: SessionStore>(
             let in_ceiling = entry.ceiling.credentials.iter().any(|c| {
                 &c.id == credential
                     && c.delivery.contains(&delivery)
-                    && (!policy.decision || c.label == runbook_model::RunnerLabel::Read)
+                    && ((!policy.decision && work.record.draft_test.is_none())
+                        || c.label == runbook_model::RunnerLabel::Read)
             });
             let in_step = delivery == Delivery::Model
                 || claims
@@ -681,6 +704,9 @@ pub fn function_allowed<S: SessionStore>(
         || pin.group_id != group_id.as_str()
     {
         return Err(ActorError::rejected("function.policy_changed"));
+    }
+    if work.record.draft_test.is_some() && !read_only_task(task, None) {
+        return Err(ActorError::rejected("test.write_connection"));
     }
     if policy.writes_blocked
         && pin
@@ -865,6 +891,9 @@ pub fn function_reservation<S: SessionStore>(
     let step = &work.runtime.state.steps[work.step_index(sr)?];
     let (inputs, key) = runbook_engine::function_arguments(&work.runtime.state, step, node, task)?;
     let Some(key) = key else { return Ok(None) };
+    if work.record.draft_test.is_some() {
+        return Err(ActorError::rejected("test.write_forbidden"));
+    }
     let source_digest = match &target.source {
         runbook_spec::functions::FunctionSource::Inline { digest, .. } => digest,
         runbook_spec::functions::FunctionSource::Library {
@@ -1085,6 +1114,54 @@ pub async fn report_function<S: SessionStore>(
         crate::CommitResult::Committed(_) => Ok(()),
         crate::CommitResult::Conflict => Err(ActorError::rejected("claim.conflict")),
     }
+}
+
+/// Read access must be proven from the sealed function pins or the exact
+/// local runner directory version. Never infer safety from an absent label.
+pub fn read_only_task(task: &Task, entry: Option<&AgentDirectoryEntry>) -> bool {
+    use runbook_model::{RunnerLabel::Read, function::FunctionConnectionPrivilege};
+    if task.destructive {
+        return false;
+    }
+    if let Some(function) = &task.function {
+        return function.execution.as_ref().is_some_and(|pin| {
+            function
+                .connections
+                .iter()
+                .all(|name| pin.connections.contains_key(name))
+                && pin.connections.values().all(|binding| {
+                    !binding.permits_mutation
+                        && binding.privilege == FunctionConnectionPrivilege::Read
+                })
+        });
+    }
+    let Some(entry) = entry else { return false };
+    if !fits_ceiling(task, entry) {
+        return false;
+    }
+    let network = task
+        .agent_limits
+        .as_ref()
+        .and_then(|limits| limits.network.as_ref());
+    entry.ceiling.tools.iter().all(|tool| tool.label == Read)
+        && entry
+            .ceiling
+            .hosts
+            .iter()
+            .filter(|host| network.is_none_or(|allowed| allowed.contains(&host.host)))
+            .all(|host| host.label == Read)
+        && entry
+            .ceiling
+            .credentials
+            .iter()
+            .filter(|credential| {
+                credential.delivery.contains(&Delivery::Model)
+                    || task
+                        .connections
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(&credential.id))
+            })
+            .all(|credential| credential.label == Read)
 }
 
 #[cfg(test)]

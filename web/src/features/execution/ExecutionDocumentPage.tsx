@@ -1,13 +1,18 @@
+import { Comments } from './Comments';
+import { Reassign } from './Reassign';
+import { ContinueDialog, Continuations } from './ContinueDialog';
 // The run page at /x/$exe. UI-3: a header (what ran, how it is going,
 // who started it, its inputs, its actions) over three views in `?view=`:
 // Graph (default, the runbook's graph with the run's state over it),
 // Document (the run as a page) and Steps (M2's step rail and sections with
 // lazy logs and inline actions). One live stream refreshes all three.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { runbookQueryOptions } from '../editor/hooks';
 import { RerunDialog } from './RerunDialog';
 import { CircleX, Download, Radio } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
-import { useExecutionDocument, useMe } from '../../api/hooks';
+import { useExecutionDocument, useMe, useMeta } from '../../api/hooks';
 import { ConfirmDialog } from '../../ui/actions';
 import {
   DropdownMenu,
@@ -146,6 +151,11 @@ function SectionWithLogs({
   }, [documentAt]);
   return (
     <div>
+      {section.copied_from ? (
+        <a href={'/x/' + section.copied_from} className="text-accent">
+          Copied from another run
+        </a>
+      ) : null}
       <StepSection
         section={section}
         evidence={
@@ -166,6 +176,12 @@ function SectionWithLogs({
         onLoadMoreLogs={() => void logs.fetchNextPage()}
         nameOf={names.nameOf}
         teamNameOf={names.teamName}
+      />
+      <Reassign
+        key={section.step_run_id}
+        section={section}
+        executionId={executionId}
+        nameOf={names.nameOf}
       />
       <StepAssignment section={section} nameOf={names.nameOf} />
       <RunnerStep step={step} project={projectId ?? undefined} traceProject={traceProject} />
@@ -206,17 +222,20 @@ function RunPage({
   deepLinkedStep,
 }: ExecutionDocumentPageProps) {
   const [ownView, setOwnView] = useState<RunView>(viewProp ?? 'graph');
-  const view = viewProp ?? ownView;
+  const documentQuery = useExecutionDocument(executionId);
+  const doc = documentQuery.data;
+  // Sealed drafts have no published version to fetch a graph from.
+  const sealed = doc?.header.test_root_id && doc.header.runbook_version == null;
+  const requestedView = viewProp ?? ownView;
+  const view = sealed && requestedView === 'graph' ? 'steps' : requestedView;
   const setView = (next: RunView) => {
     setOwnView(next);
     onViewChange?.(next);
   };
-  const documentQuery = useExecutionDocument(executionId);
   const me = useMe();
   const names = useDirectoryNames();
   const { projects } = useOrgContext();
 
-  const doc = documentQuery.data;
   const terminal = doc
     ? TERMINAL.has(doc.header.status) || doc.header.phase === 'completed'
     : false;
@@ -284,7 +303,19 @@ function RunPage({
   }, [runTitle, runStatus]);
 
   // Hooks stay above the early returns below (rules of hooks).
-  const caps = capabilities(me.data, projectRole);
+  const meta = useMeta();
+  const test = Boolean(doc?.header.test_root_id);
+  const permissions = capabilities(me.data, projectRole);
+  const runbook = useQuery({
+    ...runbookQueryOptions(doc?.header.runbook_id ?? ''),
+    enabled: (test || (terminal && permissions.canRerun)) && Boolean(doc?.header.runbook_id),
+    staleTime: 60_000,
+    retry: false,
+  });
+  // Both rerun and continuation create new runs. Keep controls for the
+  // current run independent of the runbook's archive state.
+  const archived = Boolean(runbook.data?.archived);
+  const caps = archived || test ? { ...permissions, canRerun: false } : permissions;
   const claimStep = useClaimStep(executionId);
   // The first step that is the viewer's to act on now, if any.
   const yourTurn = (() => {
@@ -323,7 +354,7 @@ function RunPage({
     return null;
   })();
 
-  if (documentQuery.isLoading) {
+  if (documentQuery.isPending) {
     return (
       <div aria-busy="true" className="grid gap-3">
         <p role="status" className="sr-only">
@@ -339,11 +370,19 @@ function RunPage({
     const apiError = error instanceof ApiError ? error : null;
     return (
       <ErrorState
-        title={apiError?.status === 410 ? 'History expired' : 'Execution could not be loaded'}
+        title={
+          apiError?.code === 'test.expired'
+            ? 'Test expired'
+            : apiError?.status === 410
+              ? 'History expired'
+              : 'Execution could not be loaded'
+        }
         message={
-          apiError?.status === 410
-            ? 'This run’s history has expired and can no longer be shown.'
-            : 'The execution document could not be loaded.'
+          apiError?.code === 'test.expired'
+            ? 'Tests are deleted after 7 days. Open the editor to test the current draft.'
+            : apiError?.status === 410
+              ? 'This run’s history has expired and can no longer be shown.'
+              : 'The execution document could not be loaded.'
         }
         code={apiError?.code}
         requestId={apiError?.requestId ?? undefined}
@@ -353,6 +392,7 @@ function RunPage({
   }
 
   const header = doc.header;
+  const projectSlug = projects.find((p) => p.id === header.project_id)?.slug;
   const stepsById = new Map(header.steps.map((step) => [step.id, step]));
   const showControlError = (error: unknown) =>
     setControlError(error instanceof ApiError ? friendlyError(error.code) : 'That action failed.');
@@ -370,6 +410,7 @@ function RunPage({
     ),
   ];
 
+  const showContinue = header.status === 'failed' && doc.continuation_enabled === true;
   const controls = (
     <>
       {caps.canControl && (header.status === 'running' || header.status === 'waiting') ? (
@@ -418,49 +459,87 @@ function RunPage({
             </Button>
           ))
         : null}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="secondary">
-            <Download className="size-3.5" aria-hidden="true" />
-            Export
+      {test &&
+        meta.data?.capabilities.recovery &&
+        !archived &&
+        runbook.data?.origin === 'ui' &&
+        projectSlug &&
+        header.runbook_id &&
+        (projectRole === 'admin' || projectRole === 'editor') &&
+        me.data?.credential.scopes.includes('runbooks:write') && (
+          <Button asChild>
+            <a
+              href={`/p/${encodeURIComponent(projectSlug)}/runbooks/${encodeURIComponent(header.runbook_id)}/editor#test-draft`}
+            >
+              Test again
+            </a>
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            onSelect={() => {
-              setControlError(null);
-              downloadReport(executionId, header.title, 'markdown').catch(showControlError);
-            }}
-          >
-            Markdown (.md)
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              setControlError(null);
-              downloadReport(executionId, header.title, 'junit').catch(showControlError);
-            }}
-          >
-            JUnit XML (.xml)
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              setControlError(null);
-              downloadReport(executionId, header.title, 'pdf').catch(showControlError);
-            }}
-          >
-            PDF (.pdf)
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              setControlError(null);
-              downloadJson(executionId, header.title).catch(showControlError);
-            }}
-          >
-            JSON (.json)
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {caps.canRerun && terminal ? <RerunDialog key={executionId} header={header} /> : null}
+        )}
+      {!test && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="secondary">
+              <Download className="size-3.5" aria-hidden="true" />
+              Export
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onSelect={() => {
+                setControlError(null);
+                downloadReport(executionId, header.title, 'markdown').catch(showControlError);
+              }}
+            >
+              Markdown (.md)
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setControlError(null);
+                downloadReport(executionId, header.title, 'junit').catch(showControlError);
+              }}
+            >
+              JUnit XML (.xml)
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setControlError(null);
+                downloadReport(executionId, header.title, 'pdf').catch(showControlError);
+              }}
+            >
+              PDF (.pdf)
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setControlError(null);
+                downloadJson(executionId, header.title).catch(showControlError);
+              }}
+            >
+              JSON (.json)
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      {caps.canRerun && showContinue ? (
+        <ContinueDialog
+          terminalReason={header.terminal_reason}
+          sections={doc.sections}
+          key={'continue-' + executionId}
+          id={executionId}
+          project={projectSlug}
+        />
+      ) : null}
+      {caps.canRerun && terminal ? (
+        <RerunDialog secondary={showContinue} key={executionId} header={header} />
+      ) : null}
+      {!test && permissions.canRerun && terminal && archived ? (
+        <span className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
+          {showContinue ? <Button disabled>Continue</Button> : null}
+          <Button variant={showContinue ? 'secondary' : 'primary'} disabled>
+            Rerun
+          </Button>
+          This runbook is archived.
+        </span>
+      ) : null}
       {caps.controlNeedsScope && !terminal ? (
         <p className="basis-full text-xs text-fg-muted">{CONTROL_SCOPE_HINT}</p>
       ) : null}
@@ -494,7 +573,6 @@ function RunPage({
   );
 
   // A call step's child runbook: the runbook page resolves a slug (UI-2).
-  const projectSlug = projects.find((p) => p.id === header.project_id)?.slug;
   const callHref = projectSlug
     ? (slug: string) => `/p/${projectSlug}/runbooks/${encodeURIComponent(slug)}`
     : undefined;
@@ -628,9 +706,10 @@ function RunPage({
   return (
     <div data-slot="run-page" className="min-w-0">
       <RunHeader header={header} live={live} terminal={terminal} actions={controls} />
+      <Continuations runs={doc.continuations} />
       <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
         <TabsList aria-label="Run views" className="print:hidden">
-          {RUN_VIEWS.map((value) => (
+          {RUN_VIEWS.filter((value) => !sealed || value !== 'graph').map((value) => (
             <TabsTrigger key={value} value={value}>
               {RUN_VIEW_LABELS[value]}
             </TabsTrigger>
@@ -812,7 +891,10 @@ function RunPage({
               </StepOutputDisclosures>
             </StepDrafts>
           </div>
-          <RunDetails header={header} names={names} terminal={terminal} skipped={skipped} />
+          <div className="min-w-0 space-y-[18px] print:order-first">
+            <RunDetails header={header} names={names} terminal={terminal} skipped={skipped} />
+            <Comments key={executionId} exe={executionId} user={me.data?.user?.id} />
+          </div>
         </div>
       </Tabs>
     </div>

@@ -194,13 +194,20 @@ export function useExecution(executionId: string | undefined) {
 }
 
 export function useExecutionDocument(executionId: string | undefined) {
+  const meta = useMeta();
   return useQuery({
     queryKey: queryKeys.executionDocument(executionId ?? ''),
-    enabled: signedIn() && Boolean(executionId),
+    enabled: !meta.isPending && signedIn() && Boolean(executionId),
     queryFn: async () => {
-      const { data } = await api.GET('/v1/executions/{exe}/report', {
-        params: { path: { exe: executionId as string } },
-      });
+      // Older servers expose the live document only through the report route.
+      const { data } = await api.GET(
+        meta.data?.capabilities?.recovery == null
+          ? '/v1/executions/{exe}/report'
+          : '/v1/executions/{exe}/document',
+        {
+          params: { path: { exe: executionId as string } },
+        },
+      );
       return data as Schemas['ExecutionDocumentView'];
     },
   });

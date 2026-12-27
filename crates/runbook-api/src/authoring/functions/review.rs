@@ -34,7 +34,19 @@ struct StepReview {
     outputs: runbook_spec::DataSchema,
     execution: Option<FunctionExecutionPin>,
     environment: Option<FunctionEnvironmentRelease>,
+    #[serde(serialize_with = "review_connections")]
     connections: BTreeMap<String, ReviewedBinding>,
+}
+
+fn review_connections<S: serde::Serializer>(
+    connections: &BTreeMap<String, ReviewedBinding>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut display = connections.clone();
+    for binding in display.values_mut() {
+        binding.rules = function_admission::display_rules(&binding.rules);
+    }
+    display.serialize(serializer)
 }
 
 pub(super) struct ReviewedPublication {
@@ -119,6 +131,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 credential.clone(),
                 now,
                 seal.as_ref().map(|seal| seal.draft),
+                None,
             )
             .await?;
         let ReviewedPublication {
@@ -202,6 +215,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         credential: SubmitterCredential,
         now: i64,
         expected_revision: Option<u64>,
+        reviewed_snapshot: Option<[u8; 32]>,
     ) -> Result<Result<ReviewedPublication, StoredResponse>, Error> {
         let catalog = store.catalog();
         let record = catalog
@@ -223,6 +237,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         if expected_revision.is_some_and(|revision| revision != draft.revision.get()) {
             return Err(stale(r));
         }
+        self.publication_format(r, &draft.source)?;
         if !source_uses_functions(&draft.source) {
             return Err(if expected_revision.is_some() {
                 stale(r)
@@ -230,7 +245,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 error(r, 422, "function.review_not_required")
             });
         }
-        if !matches!(credential, SubmitterCredential::Browser { .. }) || expected_revision.is_some()
+        if !r.path.ends_with("/test-runs")
+            && (!matches!(credential, SubmitterCredential::Browser { .. })
+                || expected_revision.is_some())
         {
             proposals::require_publisher(r, submitting, directory, &scope.project_id, policy)?;
         }
@@ -317,7 +334,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .as_ref()
                 .is_some_and(|step| !step.connections.is_empty())
         });
-        let bindings = match policy.group_id.as_deref() {
+        let mut bindings = match policy.group_id.as_deref() {
             Some(group)
                 if has_bindings
                     && function_admission::group_allows(&registry, &scope.project_id, group) =>
@@ -329,6 +346,35 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             }
             _ => BTreeMap::new(),
         };
+        // A heartbeat may negotiate private comparison metadata between
+        // submission and approval. Preserve the reviewed bytes only for the
+        // same live pin and public rules. The full digest must still match.
+        if let Some(hash) = reviewed_snapshot.filter(|_| !bindings.is_empty()) {
+            let bytes = catalog
+                .get(&BlobKey::Shared { hash })
+                .await
+                .map_err(|e| store_error(r, e))?;
+            if <[u8; 32]>::from(Sha256::digest(&bytes)) != hash {
+                return Err(error(r, 503, "catalog.invalid_snapshot"));
+            }
+            let saved = runbook_spec::restore(&bytes)
+                .map_err(|_| error(r, 503, "catalog.invalid_snapshot"))?;
+            for (_, task) in saved.ir().function_feature_tasks() {
+                let Some(step) = &task.function else { continue };
+                for (name, rules) in &step.binding_rules {
+                    if let Some(live) = bindings.get_mut(name)
+                        && step
+                            .execution
+                            .as_ref()
+                            .and_then(|pin| pin.connections.get(name))
+                            == Some(&live.pin)
+                        && function_admission::same_rules(rules, &live.rules)
+                    {
+                        live.rules = rules.clone();
+                    }
+                }
+            }
+        }
         let mut blockers = Vec::new();
         if !policy.enabled {
             blockers.push(json!({"code":"function.beta_disabled","path":"/spec","next_action":"enable_function_beta"}));
@@ -619,6 +665,15 @@ pub(super) async fn catalog_snapshot(
 }
 
 pub(super) fn blocked_review(r: &Request, blocked: &StoredResponse) -> Error {
+    if r.path.ends_with("/test-runs")
+        && blocked.body["diagnostics"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+    {
+        let mut problem = error(r, 422, "test.invalid_draft");
+        problem.body["errors"] = blocked.body["diagnostics"].clone();
+        return problem;
+    }
     if let Some((blocker, code)) = blocked.body["blockers"]
         .as_array()
         .into_iter()

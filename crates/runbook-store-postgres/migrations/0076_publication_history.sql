@@ -1,0 +1,1 @@
+-- Publication history columns deferred to 0085, after indexes on existing tables.

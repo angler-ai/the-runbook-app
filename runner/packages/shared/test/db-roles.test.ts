@@ -265,3 +265,56 @@ describe.skipIf(!hasTestDatabase)('runner database roles', () => {
     }
   });
 });
+
+it.skipIf(!hasTestDatabase)('two migrating replicas recover an interrupted concurrent build once', async () => {
+  const { migrate } = await import('../src/db.ts');
+  const db = await createTestDatabase();
+  try {
+    const admin = db.admin();
+    await admin.query(`
+      DELETE FROM runner_schema_migrations WHERE version LIKE '%audit_concurrent_indexes';
+      DROP INDEX audit_actor_seq;
+      INSERT INTO audit_log(id,actor,action,resource_type)
+        VALUES ('one','{}','edit','example'),('two','{}','edit','example')`);
+    // A failed concurrent build leaves the same invalid stub as cancellation.
+    await expect(admin.query('CREATE UNIQUE INDEX CONCURRENTLY audit_actor_seq ON audit_log (action)'))
+      .rejects.toMatchObject({ code: '23505' });
+    const applied = await Promise.all([migrate(db.adminUrl), migrate(db.adminUrl)]);
+    expect(applied.flat()).toEqual([expect.stringMatching(/_audit_concurrent_indexes$/)]);
+    const { rows } = await admin.query("SELECT indisvalid FROM pg_index WHERE indexrelid='audit_actor_seq'::regclass");
+    expect(rows).toEqual([{ indisvalid: true }]);
+  } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('retries a busy outbox migration and starts an offline window only for missing heartbeats', async () => {
+  const { migrate } = await import('../src/db.ts');
+  const db = await createTestDatabase();
+  try {
+    const admin = db.admin();
+    await admin.query(`
+      DELETE FROM runner_schema_migrations WHERE version IN ('0052_security_windows','0053_runner_notices');
+      DROP TABLE security_windows, runner_notices;
+      INSERT INTO groups(group_id,name) VALUES ('g','Group');
+      INSERT INTO runners(runner_id,group_id,name,created_at,last_heartbeat_at) VALUES
+        ('unknown','g','Unknown',now()-interval '1 day',NULL),
+        ('known','g','Known',now()-interval '1 day',now()-interval '1 hour')`);
+    const writer = await admin.connect();
+    try {
+      await writer.query('BEGIN; LOCK TABLE budget_event_outbox IN ROW EXCLUSIVE MODE');
+      const migration = migrate(db.adminUrl);
+      // Hold past the 500 ms lock timeout. Other writers can still join during backoff.
+      await writer.query('SELECT pg_sleep(0.8)');
+      await admin.query('BEGIN; LOCK TABLE budget_event_outbox IN ROW EXCLUSIVE MODE NOWAIT; COMMIT');
+      await writer.query('COMMIT');
+      expect(await migration).toEqual(['0052_security_windows', '0053_runner_notices']);
+    } finally {
+      writer.release(true);
+    }
+    const result = await admin.query("SELECT last_heartbeat_at > now()-interval '10 minutes' AS fresh FROM runners ORDER BY runner_id");
+    expect(result.rows).toEqual([{ fresh: false }, { fresh: true }]);
+  } finally {
+    await db.drop();
+  }
+});

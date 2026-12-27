@@ -123,6 +123,12 @@ async fn link_in(
             accept,
         } => (mutations, link, accept),
     };
+    c.query_one(
+        "SELECT set_config('runbook.directory_actor',$1,true)",
+        &[&request.user_id.as_str()],
+    )
+    .await
+    .map_err(db)?;
     if apply(
         c,
         DirectoryCommit {
@@ -179,6 +185,9 @@ async fn create_in(
     .map_err(db)?
     .ok_or(DirectoryError::NotFound)?;
     let snapshot = snapshot_in(c, org).await?;
+    c.batch_execute("SET LOCAL runbook.strict_audit='on'")
+        .await
+        .map_err(db)?;
     let record = validate_invitation(org, record, &snapshot)?;
     let duplicate: bool = c
         .query_one(
@@ -332,6 +341,27 @@ impl AuthLinkStore for PostgresDirectory {
             .iter()
             .map(invitation)
             .collect()
+    }
+    async fn revoke_invitation_as(
+        &self,
+        org: &OrganizationId,
+        id: &InvitationId,
+        now_ms: i64,
+        actor: &UserId,
+    ) -> Result<bool, DirectoryError> {
+        let mut conn = self.pool.get().await.map_err(connection)?;
+        conn.begin(READ_COMMITTED).await.map_err(db)?;
+        let c = conn.client();
+        let result=async {
+            c.query_opt("SELECT revision FROM runbook.directory_revision WHERE org_id=$1 FOR UPDATE",&[&org.as_str()]).await.map_err(db)?.ok_or(DirectoryError::NotFound)?;
+            c.query_one("SELECT set_config('runbook.directory_actor',$1,true),set_config('runbook.strict_audit','on',true)",&[&actor.as_str()]).await.map_err(db)?;
+            Ok(c.execute("UPDATE runbook.invitation i SET state='revoked',closed_at=$3 FROM runbook.org_user u
+                WHERE i.org_id=$1 AND i.invitation_id=$2 AND i.state='pending'
+                AND u.org_id=i.org_id AND u.user_id=$4 AND u.active
+                AND (u.org_role='owner' OR (u.org_role='admin' AND i.role<>'owner'))",
+                &[&org.as_str(),&id.as_str(),&now_ms,&actor.as_str()]).await.map_err(db)?==1)
+        }.await;
+        finish(&mut conn, result).await
     }
     async fn revoke_invitation(
         &self,

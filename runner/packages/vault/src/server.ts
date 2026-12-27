@@ -1,6 +1,7 @@
 // The vault's internal HTTP API (plan "Runner internal routes"): reached
 // only from runner-api (seal, ingest key, test) and runner-worker
 // (capability, release) on the internal network, each with its own token.
+import {credentialReview} from './config-review.ts';
 import type http from 'node:http';
 import type { RunnerProcess } from '@runbook/runner-shared/contracts/internal';
 import { createJsonServer, HttpError, type Route, type RouteContext } from '@runbook/runner-shared/http';
@@ -203,6 +204,14 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
     : [];
   return [
     anthropicEnvironmentKey(vault),
+    ...['prepare','apply'].map((stage):Route=>({
+      method:'POST',path:'/internal/config-review/v1/'+stage,callers:['api'],
+      async handle(ctx){
+        const path='/runner/v1/config-review/v1/'+stage;
+        const claims=await asserted(ctx,path);
+        return {body:await credentialReview(vault.pool,claims,path,ctx.body)};
+      }
+    })),
     ...anthropicVaultRoutes(vault, adminClaims),
     ...releaseRoutes,
     ...oauthRoutes,
@@ -215,8 +224,14 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
         if (claims.principal !== 'human' || !claims.session_hash) return { status: 403 };
         const { rows: [proposal] } = await vault.pool.query<{ target_id: string }>(
           `SELECT target_id FROM proposals WHERE id = $1 AND kind = 'credential.change' AND diff->>'operation' = 'revoke'
-            AND status = 'open' AND expires_at > now()`, [id]);
+            AND status = 'open' AND (expires_at > now() OR EXISTS(SELECT 1 FROM pending_approvals WHERE proposal_id=$1))`, [id]);
         if (!proposal) return { status: 404 };
+        const pending=(await vault.pool.query('SELECT reviewer,review_digest FROM pending_approvals WHERE proposal_id=$1',[id])).rows[0];
+        if(pending && (pending.reviewer!==claims.user_id || pending.review_digest!==(ctx.body as {review_digest?:string}|undefined)?.review_digest))return {status:409};
+        const current = (await vault.pool.query("SELECT type,status,storage FROM credentials WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL",[proposal.target_id,claims.org_id])).rows[0];
+        if(!current) return { status:404 };
+        if(current.status==='revoked') return { status:204 };
+        if(current.type==='mcp-oauth' && current.storage!=='anthropic_vault') return { status:403 };
         await releases.revoke(proposal.target_id, false, claims);
         return { status: 204 };
       },

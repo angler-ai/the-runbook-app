@@ -96,6 +96,7 @@ impl From<TooLarge> for crate::executions::ExecutionApiError {
             status: 422,
             code: CODE,
             diagnostics: vec![e.diagnostic()],
+            recovery_target: None,
         }
     }
 }

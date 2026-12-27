@@ -254,7 +254,9 @@ export function stepActor(record: RunRecord | undefined): Section['actor'] {
   // The runner target also appears on the view before a runner works the step.
   if (actor?.kind !== 'agent' || !actor.principal_id.startsWith('runner:') || !runner) return actor;
   const model =
-    record?.section.kind === 'approval' ? (actor.model ?? runner.model) : (runner.model ?? actor.model);
+    record?.section.kind === 'approval'
+      ? (actor.model ?? runner.model)
+      : (runner.model ?? actor.model);
   return { ...actor, name: runner.agent_name, model: model ?? null };
 }
 
@@ -442,6 +444,7 @@ function nodeOverlay(
       ...(escalatedTo ? { escalatedTo } : {}),
     };
   }
+  if (record?.section.copied_from) overlay.note = 'Copied from an earlier run';
   if (record?.step && record.step.attempt > 1) overlay.attempt = record.step.attempt;
   if (record?.step?.call?.child_execution_id && record.step.call.started) {
     overlay.child = {

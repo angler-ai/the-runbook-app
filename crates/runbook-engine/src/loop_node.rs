@@ -199,7 +199,11 @@ pub(crate) fn apply_check(
         return Err(EngineError::new("loop.invalid_check"));
     }
     let exhausted = !check.satisfied && check.iteration == l.max_iterations;
-    let timer = if !check.satisfied && !exhausted {
+    let copied = state
+        .continuation
+        .as_ref()
+        .is_some_and(|p| p.loop_result(&parent.step_id, check.iteration).is_some());
+    let timer = if !copied && !check.satisfied && !exhausted {
         l.delay
             .as_ref()
             .map(|delay| {

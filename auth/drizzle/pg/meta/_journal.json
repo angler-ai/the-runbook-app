@@ -57,6 +57,13 @@
       "when": 1796901447235,
       "tag": "0007_publication_session",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798344216478,
+      "tag": "0008_session_audit",
+      "breakpoints": true
     }
   ]
 }

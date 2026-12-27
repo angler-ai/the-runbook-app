@@ -87,7 +87,54 @@ runbook run get "$EXE" --wait     # block until the run ends; exit 3 if it faile
 The web app's run page updates live the same way, over a server-sent event
 stream.
 
+## Edit inputs and rerun
+
+Choose **Rerun**, select the original or latest version and edit its inputs.
+Changing the version resets the form. Re-enter any credential-named inputs,
+including nested keys in JSON. Blank optional inputs use the selected version’s
+defaults. The new run starts with the original initial fields.
+
+API clients can read the sanitized form at `GET /v1/executions/{exe}/rerun-form`
+with an optional version. Send the complete replacement `inputs` object to
+the rerun endpoint. Omitting it reuses all original inputs, including credentials.
+
+## Continue a failed run
+
+When enabled, **Continue** previews a new run on the same version with the
+original inputs. You need permission to read and start runs. Check which
+results carry over, which steps may write again and which approvals need
+a fresh decision. Completed independent branches can carry over even when
+they finished after the failure. Reopened work runs its cleanup again.
+
+Check the provider before repeating a write. If a write is unconfirmed,
+ask an admin to review its receipt. If someone changed the title, tags
+or fields during parallel work, review the inputs and choose **Rerun**.
+
+API clients read `GET /v1/executions/{exe}/continuation` and submit its
+`source_sequence` to `POST /v1/executions/{exe}/continue` with an
+`Idempotency-Key`. Retry the same request with the same key. If the run
+changed, read a fresh preview. Copied steps show their source and zero
+attempts. They add no step charges or durations. This preview accepts up
+to 64 MiB of copied evidence including thumbnails.
+
+## Resolve an uncertain write
+
+Under **Needs attention**, open the step and check the provider’s history.
+With a browser session and publishing permission, choose **Resolve receipt**.
+For a write that already happened, choose **Operation applied** and enter
+the provider reference. Only choose **No effect verified** if you verified
+nothing changed. The function may run again. Add the reason, confirm and
+complete any MFA challenge. If the receipt changed, reopen it and review its
+current state before retrying. A receipt records the write outcome. Function
+outputs still come from the runner.
+
 ## Correcting the record
+
+For a timed-out task, a project admin with `executions:admin` can choose
+**Supply result** on the step. Enter verified outputs and a reason, then
+choose **Record result**. The timeout stays in the history. This action
+does not retry the task or change the run outcome. Runs using engine versions
+before 8 do not support timeout amendments.
 
 The record is never rewritten, but it can be amended:
 

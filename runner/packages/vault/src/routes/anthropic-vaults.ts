@@ -32,7 +32,7 @@ export function anthropicVaultRoutes(vault: Vault,
         const { rows: [proposal] } = await vault.pool.query<{
           target_id: string | null; diff: { resource: string; method: string; operation?: string; change: unknown };
         }>(`SELECT target_id, diff FROM proposals WHERE id = $1 AND kind = 'catalog.change'
-             AND status = 'open' AND expires_at > now() AND diff->>'resource' = 'anthropic-vaults'`, [id]);
+             AND status = 'open' AND (expires_at > now() OR EXISTS (SELECT 1 FROM pending_approvals WHERE proposal_id=$1)) AND diff->>'resource' = 'anthropic-vaults'`, [id]);
         if (!proposal) return { status: 404 };
         const { method, operation, change } = proposal.diff;
         const vaults = vault.anthropicVaults;

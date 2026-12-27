@@ -148,3 +148,25 @@ fn rerun_does_not_copy_the_absolute_hard_deadline() {
     assert_eq!(context.limits.default_timeout_ms, None);
     assert_eq!(context.limits.unclaimed_after_ms, Some(1_800_000));
 }
+
+#[test]
+fn form_removes_credentials_from_values_and_defaults() {
+    let inputs = serde_json::from_value(
+        json!({"password":"never","config":[{"api_key":"never","active":false}],"old":1}),
+    )
+    .unwrap();
+    let form = runbook_core::rerun::form(
+        inputs,
+        json!({"properties":{"password":{"type":"string","default":"never","examples":["never"]},"config":{"type":"array","default":[{"private-key":"never"}]}}}),
+    );
+    assert_eq!(form.inputs["config"], json!([{"active":false}]));
+    assert_eq!(form.removed, ["old"]);
+    assert!(!serde_json::to_string(&form).unwrap().contains("never"));
+    assert!(serde_json::from_value::<runbook_model::RerunRequest>(json!({"inputs":null})).is_err());
+    assert_eq!(
+        serde_json::from_value::<runbook_model::RerunRequest>(json!({"inputs":{}}))
+            .unwrap()
+            .inputs,
+        Some(Default::default())
+    );
+}

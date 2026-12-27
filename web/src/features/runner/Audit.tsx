@@ -4,12 +4,20 @@ import { DataTable } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { resourceName } from './presentation';
 import { Button } from '../../ui/primitives/button';
-import { runnerError, useRunnerQuery, type RunnerStatus } from './api';
+import {
+  supportsRunner06,
+  runnerError,
+  runnerRequest,
+  useRunnerQuery,
+  type RunnerStatus,
+} from './api';
 import { useDirectoryNames } from '../context/names';
 import { useRunnerRoot } from './roots';
 
 interface AuditEntry {
   seq: string;
+  detail?: unknown;
+  db_role?: string;
   at: string;
   actor: { kind?: string; id?: string };
   action: string;
@@ -23,11 +31,36 @@ export function Audit({ status }: { status: RunnerStatus }) {
   // People show by name; other actors (agents, the runner) by kind or id.
   const actorName = (actor: AuditEntry['actor']) =>
     actor?.id?.startsWith('usr_') ? nameOf(actor.id) : (actor?.id ?? actor?.kind ?? '—');
-  const [after, setAfter] = useState('0');
-  const query = useRunnerQuery<{ chain?: { ok?: boolean }; items: AuditEntry[] }>(
+  const [params, setParams] = useState(new URLSearchParams());
+  const [check, setCheck] = useState<string>();
+  const query = useRunnerQuery<{ chain?: { ok?: boolean }; items: AuditEntry[]; next?: string }>(
     status,
-    `/audit?after=${after}`,
+    `/audit?mode=browse&${params}`,
   );
+  async function verify() {
+    if (!status.install_id) return;
+    setCheck('Verifying…');
+    try {
+      let next: Record<string, string> | undefined = {};
+      while (next) {
+        const result: { ok?: boolean; broken_at?: string; next?: Record<string, string> } =
+          await runnerRequest(status.install_id, '/audit?mode=verify&' + new URLSearchParams(next));
+        if (typeof result.ok !== 'boolean' && !result.next) {
+          setCheck('Upgrade the runner to 0.6.0 or later to verify the audit chain.');
+          return;
+        }
+        next = result.next;
+        if (!next)
+          setCheck(
+            result.ok
+              ? 'Audit chain verified'
+              : `Verification failed at ${result.broken_at ?? 'an unknown entry'}`,
+          );
+      }
+    } catch (error) {
+      setCheck(runnerError(error));
+    }
+  }
   const { root, roots, scoped } = useRunnerRoot();
   // Several runners: this runner's events and org-wide ones (no group or runner).
   const otherRunner = (entry: AuditEntry) => {
@@ -52,6 +85,48 @@ export function Audit({ status }: { status: RunnerStatus }) {
           />
         </RunnerSlot>
       )}
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const filters = new URLSearchParams();
+          for (const [key, value] of new FormData(event.currentTarget)) {
+            if (value)
+              filters.set(
+                key,
+                key === 'from' || key === 'until'
+                  ? new Date(String(value)).toISOString()
+                  : String(value).trim(),
+              );
+          }
+          setParams(filters);
+        }}
+      >
+        {['actor', 'resource', 'from', 'until'].map((key, i) => (
+          <label key={key} className="grid gap-1 text-sm">
+            {['Actor ID', 'Resource type or ID', 'From', 'Before'][i]}
+            <input
+              className="rounded border border-border bg-surface p-2"
+              name={key}
+              type={i < 2 ? 'text' : 'datetime-local'}
+            />
+          </label>
+        ))}
+        <Button type="submit">Apply filters</Button>
+        {supportsRunner06(status.version) ? (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={check === 'Verifying…'}
+            onClick={() => void verify()}
+          >
+            Verify chain
+          </Button>
+        ) : (
+          <p>Upgrade the runner to 0.6.0 or later to verify the audit chain.</p>
+        )}
+        <span role="status">{check}</span>
+      </form>
       <DataTable
         label="Runner audit"
         filterColumns={['Resource']}
@@ -60,11 +135,14 @@ export function Audit({ status }: { status: RunnerStatus }) {
         error={query.error ? runnerError(query.error) : undefined}
         onRetry={() => void query.refetch()}
         cursor={{
-          hasMore: page.length === 1000,
-          loadMore: () => setAfter(page.at(-1)!.seq),
+          hasMore: !!query.data?.next,
+          loadMore: () =>
+            setParams(
+              new URLSearchParams({ ...Object.fromEntries(params), before: query.data!.next! }),
+            ),
           label: 'Next page',
         }}
-        columns={['Time', 'Actor', 'Action', 'Resource']}
+        columns={['Time', 'Actor', 'Action', 'Resource', 'Details']}
         rows={entries.map((entry) => ({
           id: entry.seq,
           values: [Date.parse(entry.at)],
@@ -73,12 +151,31 @@ export function Audit({ status }: { status: RunnerStatus }) {
             actorName(entry.actor),
             eventName(entry.action),
             resourceName(entry.resource_type),
+            <details key="detail">
+              <summary>Details</summary>
+              <pre className="max-w-xs whitespace-pre-wrap break-all">
+                {JSON.stringify(
+                  { resource: entry.resource_id, writer: entry.db_role, detail: entry.detail },
+                  null,
+                  2,
+                )}
+              </pre>
+            </details>,
           ],
         }))}
       />
       <div className="flex gap-2">
-        {after !== '0' && (
-          <Button variant="secondary" onClick={() => setAfter('0')}>
+        {params.has('before') && (
+          <Button
+            variant="secondary"
+            onClick={() =>
+              setParams((previous) => {
+                const copy = new URLSearchParams(previous);
+                copy.delete('before');
+                return copy;
+              })
+            }
+          >
             First page
           </Button>
         )}

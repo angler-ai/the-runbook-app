@@ -27,7 +27,7 @@ import { Exchanges, type ReceiptFence } from './receipts.ts';
 export type ListenerVariable = SandboxCredentialVariable;
 
 /** Writes an audit entry through runner-api. Never given a value. */
-export type EgressAudit = (action: 'credential.env_injected' | 'credential.placeholder_blocked' | 'credential.request_admitted', credentialId: string,
+export type EgressAudit = (action: 'access.blocked' | 'runner.secret_in_response' | 'credential.env_injected' | 'credential.placeholder_blocked' | 'credential.request_admitted', credentialId: string,
   detail: Record<string, string>) => Promise<void>;
 
 const isSecret = (release: MaterialPush) => typeof release.material.fields.value === 'string' && !release.material.mcp_oauth;
@@ -145,10 +145,22 @@ export async function sandboxListener(options: {
     return new Map<string, SecretRelease>(allowed.filter(isSecret).map((release) => [release.credential_id,
       { value: release.material.fields.value!, hosts: release.binding.hosts as string[] }]));
   }
+  const reportedDenials = new Set<string>();
   async function proxyPolicy(host: string, selector?: string) {
     const current = await policy();
+    function blockedBy(layer: string): never {
+      const key = layer + host;
+      if (!context.function && !reportedDenials.has(key) && reportedDenials.size < 20) {
+        reportedDenials.add(key);
+        const safe = store.redactionValues(claims).some(value => value && host.includes(value)) ? '' : host;
+        void options.audit?.('access.blocked', 'policy', { host:safe, layer }).catch(() => undefined);
+      }
+      return deny();
+    }
+    const missing = current.layers.findIndex(layer => !Object.hasOwn(layer,host));
+    if (missing >= 0) blockedBy(['organization','agent','step'][missing] ?? 'connection');
     if (claims.reach === 'read' && (!claims.network?.includes(host) ||
-        !current.layers.every((rules) => Object.hasOwn(rules, host) && rules[host] === 'read'))) deny();
+        !current.layers.every((rules) => Object.hasOwn(rules, host) && rules[host] === 'read'))) blockedBy('step');
     const releases = store.forStep(claims);
     const allowed = allowedReleases(current);
     const pins = context.function?.execution.connections;
@@ -166,10 +178,10 @@ export async function sandboxListener(options: {
     // At most one credential sets a header on a host. Any number of secrets
     // may be substituted there, each only where its placeholder appears.
     const headers = candidates.filter((release) => !isSecret(release));
-    if (!candidates.length || headers.length > 1) deny();
+    if (!candidates.length || headers.length > 1) blockedBy('connection');
     const baseAccess = policyForHost(host, current.layers, candidates[0]!.binding.hosts as string[]);
     const env = options.environmentRules;
-    if (env && !Object.hasOwn(env, host)) deny();
+    if (env && !Object.hasOwn(env, host)) blockedBy('environment');
     const access = env?.[host] === 'read' ? 'read' : baseAccess;
     const release = managed[0] ?? headers[0];
     const label = release && current.credentialLabels[release.credential_id];
@@ -365,7 +377,17 @@ export async function sandboxListener(options: {
     signal.throwIfAborted();
     const values = [...[...releases, ...store.forStep(claims)].flatMap(({ material }) => Object.values(material.fields)),
       ...store.retiredValues(claims)];
-    const guard = responseGuard([...values, ...issued.keys(), ...(googleToken ? [googleToken] : [])]);
+    const redact = responseGuard([...values, ...issued.keys(), ...(googleToken ? [googleToken] : [])]);
+    let reported = false;
+    const guard = (raw: Buffer) => {
+      const safe = redact(raw);
+      if (!reported && safe !== raw) {
+        reported = true;
+        const connection = release?.credential_id ?? secrets.keys().next().value ?? 'unknown';
+        void options.audit?.('runner.secret_in_response', connection, {}).catch(() => undefined);
+      }
+      return safe;
+    };
     if (placement) {
       const safe = bodyAuthResponse(bytes, placement, guard);
       if (exchange) exchanges.observe(exchange);

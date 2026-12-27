@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 /// R0-1: the published Ed25519 keys.
 pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 
+pub(crate) const CONFIG_POLICY: &str = "/v1/orgs/{org}/runner/config-policy";
 pub(crate) const GROUP_PROJECTS: &str = "/v1/orgs/{org}/runner/groups/{g}/projects";
 pub type Error = (u16, &'static str);
 
@@ -92,6 +93,11 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
     if crate::runner_proxy::recognizes(&r.path) {
         return crate::runner_proxy::handle(backends, r).await;
     }
+    if let Some(params) = crate::directory::match_path(CONFIG_POLICY, &r.path) {
+        return config_policy(backends, &r, &params["org"])
+            .await
+            .unwrap_or_else(|(status, code)| Response::error(status, code, &r.request_id));
+    }
     let result = if org_runner_path(&r.path) {
         person(backends, &r).await
     } else if r.credential.is_none() {
@@ -105,6 +111,83 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
         Ok((status, body)) => ok(status, body, &r),
         Err((status, code)) => Response::error(status, code, &r.request_id),
     }
+}
+
+fn config_etag(org: &OrganizationId, revision: i64) -> String {
+    format!("\"runner-config-{org}-{revision}\"")
+}
+
+async fn config_policy<B: Backends>(
+    backends: &B,
+    r: &Request,
+    org: &str,
+) -> Result<Response, Error> {
+    let scope = match r.method.as_str() {
+        "GET" => Scope::RunnerRead,
+        "PUT" => Scope::RunnerAdmin,
+        _ => return Err((405, "request.method_not_allowed")),
+    };
+    let org: OrganizationId = org.parse().map_err(|_| (404, "resource.not_found"))?;
+    let caller = r
+        .credential_record(&backends.credentials())
+        .await
+        .map_err(|e| e.status())?;
+    if caller.org_id != org {
+        return Err((404, "resource.not_found"));
+    }
+    if !caller.scopes.contains(&scope) {
+        return Err((403, "auth.scope_missing"));
+    }
+    if scope == Scope::RunnerAdmin
+        && !matches!(&r.credential, Some(crate::Credential::Session(s)) if s.scopes.is_none())
+    {
+        let mut response = Response::error(403, "auth.browser_session_required", &r.request_id);
+        response.body["review_url"] = json!(format!(
+            "{}/runner/policy",
+            backends.origin().trim_end_matches('/')
+        ));
+        return Ok(response);
+    }
+    let directory = backends.directory();
+    let now = directory.current_time_ms().await.map_err(storage)?;
+    let snapshot = directory.snapshot(&org).await.map_err(storage)?;
+    let actor = authorize_person(&caller, &snapshot, now, scope).map_err(|e| match e {
+        AuthError::Forbidden => (403, "auth.forbidden"),
+        _ => (401, "auth.invalid_credential"),
+    })?;
+    if !matches!(actor.org_role, OrgRole::Admin | OrgRole::Owner) || caller.projects.is_some() {
+        return Err((403, "auth.forbidden"));
+    }
+    let store = backends.runners();
+    let mut policy = store.config_policy(&org).await.map_err(runner_error)?;
+    if scope == Scope::RunnerAdmin {
+        if !crate::mfa::fresh_at_issue(r, snapshot.security, now) {
+            return Ok(crate::mfa::step_up(&r.request_id, snapshot.security));
+        }
+        let update: SetRunnerConfigPolicy = decode(r)?;
+        let tag = r
+            .if_match
+            .as_ref()
+            .ok_or((428, "runner.precondition_required"))?;
+        let stale = (412, "runner.config_policy_changed");
+        if tag != &config_etag(&org, policy.revision) {
+            return Err(stale);
+        }
+        policy = store
+            .set_config_policy(
+                &org,
+                policy.revision,
+                update.agent_config,
+                &actor.user_id,
+                now,
+            )
+            .await
+            .map_err(runner_error)?
+            .ok_or(stale)?;
+    }
+    let mut response = ok(200, json!(policy), r);
+    response.etag = Some(config_etag(&org, policy.revision));
+    Ok(response)
 }
 
 fn vault_identity_key(value: String) -> Result<String, Error> {
@@ -395,6 +478,13 @@ pub(crate) async fn apply_group_projects<B: Backends>(
         .map_err(runner_error)?
         .filter(|approval| *approval == signed)
         .ok_or(denied)?;
+    if store
+        .group_projects_applied(&principal.org_id, proposal)
+        .await
+        .map_err(runner_error)?
+    {
+        return Ok((204, Value::Null));
+    }
     let projects = group_projects(approval.change, &snapshot)?;
     store
         .set_group_projects(

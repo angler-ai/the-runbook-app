@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 /// Bumped when a reason or classification changes meaning, so proposals
 /// prepared under the old rules are rebuilt before approval.
-pub const CLASSIFIER_VERSION: u32 = 2;
+pub const CLASSIFIER_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,13 +164,23 @@ pub fn classify(
                     Some("pinned"),
                     Some("different"),
                 ),
-                Some(old) if old != binding => record(
-                    Widening,
-                    "function.binding_changed",
-                    binding_path,
-                    Some("pinned"),
-                    Some("different"),
-                ),
+                Some(prior)
+                    if prior != binding
+                        && !crate::binding_subset::subset(
+                            prior,
+                            binding,
+                            old.binding_rules.get(name),
+                            step.binding_rules.get(name),
+                        ) =>
+                {
+                    record(
+                        Widening,
+                        "function.binding_changed",
+                        binding_path,
+                        Some("pinned"),
+                        Some("different"),
+                    )
+                }
                 _ => (),
             }
         }

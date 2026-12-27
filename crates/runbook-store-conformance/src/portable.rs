@@ -179,6 +179,7 @@ pub async fn directory<D: DirectoryStore + DirectoryOperations>(directory: &D) {
     .unwrap();
     directory
         .apply_operation(DirectoryOperation {
+            actor: None,
             commit: DirectoryCommit {
                 org_id: org,
                 expected_revision: 1,

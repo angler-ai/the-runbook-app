@@ -458,14 +458,14 @@ fn runner_definitions() -> Vec<Value> {
         ),
         tool(
             "create_runner_agent",
-            "Create a runner agent. Requires runner:admin. Widening access returns proposal_id for human review.",
+            "Create a runner agent. Requires runner:admin. On review-enabled runners agent credentials always receive a proposal_id for human review.",
             false,
             json!({"install_id": install(), "project_id": project(), "change": change()}),
             &["install_id", "project_id", "change"],
         ),
         tool(
             "update_runner_agent",
-            "Update a runner agent. Requires runner:admin. Widening access returns proposal_id for human review.",
+            "Update a runner agent. Requires runner:admin. On review-enabled runners agent credentials always receive a proposal_id for human review.",
             false,
             json!({"install_id": install(), "project_id": project(), "agent_id": agent(), "change": change()}),
             &["install_id", "project_id", "agent_id", "change"],
@@ -525,7 +525,7 @@ fn runner_definitions() -> Vec<Value> {
         ),
         tool(
             "revoke_runner_credential",
-            "Revoke a runner credential. Requires runner:admin.",
+            "Request credential revocation. On review-enabled runners a person must approve in the browser. Disconnect managed OAuth first. Requires runner:admin.",
             false,
             json!({"install_id": install(), "credential_id": s("Credential ID")}),
             &["install_id", "credential_id"],
@@ -1922,7 +1922,20 @@ async fn runner_proxy<B: AsyncBackend + ?Sized>(
     } else {
         HttpCall::write(method, path, body, b.random_token()?)
     };
-    let reply = b.call(call).await?.body;
+    // A negotiated runner requests a baseline before it accepts a write.
+    // Only retry this explicit precondition response, never a stale match.
+    let reply = match b.call(call.clone()).await {
+        Err(e) if method != "GET" && e.status() == Some(428) => {
+            let target = call
+                .path
+                .strip_suffix("/pause")
+                .or_else(|| call.path.strip_suffix("/pin"))
+                .unwrap_or(&call.path);
+            let tag = b.call(HttpCall::get(target)).await?.etag.ok_or(e)?;
+            b.call(call.if_match(tag)).await?.body
+        }
+        result => result?.body,
+    };
     let proposal = method != "GET" && reply["expires_at"].is_string() && reply["id"].is_string();
     if name == "create_runner_credential" {
         return credential_handoff(b, install, a.str("type"), proposal, reply);

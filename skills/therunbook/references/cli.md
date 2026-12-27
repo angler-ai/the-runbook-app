@@ -287,6 +287,7 @@ once, so they are for people and have no MCP tool:
 | `connect_runner_credential` | `runbook runner credential connect <credential> --binding-pin <hash>` | Opens a browser handoff for a human organization admin. The MCP tool refuses to initiate consent. |
 | `label_runner_credential` | `runbook runner credential label <credential> <label> --json` | Changes the access label through the vault. |
 | `share_runner_credential` | `runbook runner credential share <credential> --file <json> --json` | Pass sharing.projects as all, none, or project IDs. |
+| `set_runner_credential_policy` | `runbook runner credential policy set <credential> --file <json> --json` | Replaces only the request policy. Changed bindings need the secret entered again. |
 | `set_runner_agent_profiles` | `runbook runner agent-profiles <agent> --project <p> --file <json> --json` | Pass the full profiles array. Widening changes may create proposals. |
 | `delete_runner_agent` | `runbook agents delete <agent> --project <p> --json` | Requires `runner:admin` and project admin. |
 | `list_runner_agent_versions` | `runbook agents versions <agent> --project <p> --json` | Configuration versions with the runs that used each. |
@@ -299,6 +300,7 @@ once, so they are for people and have no MCP tool:
 | `get_runner_mcp_server_drift` | `runbook runner mcp-server drift <server> --json` | Live tools compared with the pinned snapshot. |
 | `list_runner_proposals` | `runbook runner proposal list --json` | Agent proposals of your projects; credential and catalog proposals for org admins. |
 | `get_runner_proposal` | `runbook runner proposal get <proposal> --json` | The proposal's diff and status. |
+| `withdraw_runner_proposal` | `runbook runner proposal withdraw <proposal> --json` | Only the credential that filed the proposal can withdraw it. |
 | `list_runner_environments` | `runbook runner environment list --json` | Sandbox environments with their image and whether it is approved. |
 | `get_runner_environment` | `runbook runner environment get <environment> --json` | |
 | `list_runner_environment_registries` | `runbook runner environment registries --json` | The image registries sandbox environments may use. |

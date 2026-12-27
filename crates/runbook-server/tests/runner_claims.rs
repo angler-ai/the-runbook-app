@@ -574,12 +574,24 @@ async fn admin_release_of_a_decision_lease_records_who_and_why() {
         advertise_decisions(f, &run.reg, &run.reg.runner).await;
         let claimed = claim(f, &run.reg.claim, &run.check).await;
         assert_eq!(claimed.status, 200, "{}", claimed.code());
+        let path = format!("/v1/step-runs/{}/release", run.check);
+        let mut stale = claimed.body.clone();
+        stale["generation"] = json!(99);
+        let conflict = f
+            .call(
+                "POST",
+                &path,
+                &f.token,
+                json!({"reason":"Stale preview","expected_claim":stale}),
+            )
+            .await;
+        assert_eq!(conflict.status, 409, "{}", conflict.body);
         let released = f
             .call(
                 "POST",
-                &format!("/v1/step-runs/{}/release", run.check),
+                &path,
                 &f.token,
-                json!({"reason":"The agent is stuck"}),
+                json!({"reason":"The agent is stuck","expected_claim":claimed.body}),
             )
             .await;
         assert_eq!(released.status, 200, "{}", released.body);
@@ -1166,14 +1178,14 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             verified_email: other_email.into(), name: "Second administrator".into(),
             invitation: None, now_ms: now_ms(),
         }).await.unwrap();
-        let browser = async |method: &str, path: &str, body: Value, fresh: bool, n:i64| {
+        let browser_at = async |method: &str, path: &str, body: Value, fresh: bool, n:i64,etag:&String| {
             router.handle(Request {
                 method:method.into(), path:path.into(), query:Default::default(),
                 credential:Some(Credential::Session(ResolvedSession {
                     auth_user_id:if n == 929 { "other-reviewer" } else { "author" }.into(),
                     email:if n == 929 { other_email } else { email }.into(), email_verified:true, name:None,
                     picture_url:None, session_id:if fresh { "function-review-rotated" } else { "function-review-session" }.into(),
-                    publication_session_id: fresh.then(|| "function-review-session".into()), expires_at_ms:now_ms()+60_000,
+                    issued_at_ms: None, publication_session_id: fresh.then(|| "function-review-session".into()), expires_at_ms:now_ms()+60_000,
                     mfa_verified_at:fresh.then(now_ms),
                     mfa_method:fresh.then_some(runbook_api::session::MfaMethod::Passkey),
                     mfa_enrolled:Some(fresh || n == 928), principal:None, scopes:None,
@@ -1184,6 +1196,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 client_ip:None,
             }).await
         };
+        let browser=async |method:&str,path:&str,body:Value,fresh:bool,n:i64| browser_at(method,path,body,fresh,n,&etag).await;
         let browser_review = async || browser("POST", &prepare, json!({}), false, 919).await;
         let confirm_with = async |token: &Value, n:i64| {
             browser("POST", &confirm, json!({"review_token":token}), false, n).await
@@ -1243,6 +1256,15 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         assert_eq!(headless_confirm(&agent_pat, seal, "proposal-key-2").await.body, proposed.body);
         use runbook_store_postgres::publish_proposals::{claim_slack, finish_slack, prune_reviews};
         let path = format!("{inbox}/{proposal_id}");
+        let waiting=browser("GET","/v1/me/publication-reviews",Value::Null,false,3015).await;
+        assert_eq!(waiting.status,200,"{}",waiting.body);
+        let listed=waiting.body["items"].as_array().unwrap();
+        assert_eq!(listed.len(),1,"{}",waiting.body);
+        assert_eq!(listed[0]["proposal_id"],proposal_id);
+        assert!(listed[0].get("review").is_none());
+        assert!(listed[0].get("source").is_none());
+        let denied=f.call("GET","/v1/me/publication-reviews",&agent_pat,Value::Null).await;
+        assert_eq!(denied.status,403,"{}",denied.body);
         for attempt in 1..=3 {
             let mut intents = claim_slack(&store, 10).await.unwrap();
             assert_eq!(intents.len(), 1);
@@ -1350,7 +1372,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 credential:Some(Credential::Session(ResolvedSession {
                     auth_user_id:"author".into(), email:email.into(), email_verified:true,
                     name:None, picture_url:None, session_id:format!("oauth:fixture-access-{n}"),
-                    publication_session_id:Some("fixture-consent".into()), expires_at_ms:now_ms()+60_000,
+                    issued_at_ms: None, publication_session_id:Some("fixture-consent".into()), expires_at_ms:now_ms()+60_000,
                     mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false),
                     principal:None, scopes:Some(scopes.into()),
                 })),
@@ -1411,6 +1433,12 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         assert_eq!(unavailable.body["code"], "spec.function_runner_unavailable", "{}", unavailable.body);
         assert_eq!(oauth(&retry_path, "runbooks:publish", Value::Null, 958).await.body["status"], "open");
         beat(2, "b", "deprecated").await;
+        // The core upgraded between review and approval. Only the private commitment changed.
+        assert_eq!(f.sql().await.client().execute(
+            "UPDATE runbook.runner_runners SET function_capability=jsonb_set(function_capability::jsonb,
+                ARRAY['bindings',$1,'inspect','rules','_comparison'], '{\"version\":1}'::jsonb)::text WHERE id=$2",
+            &[&f.project.as_str(), &reg.runner],
+        ).await.unwrap(), 1);
         let (first, second) = tokio::join!(
             Box::pin(browser("POST", &approve, approval.clone(), true, 934)),
             Box::pin(browser("POST", &approve, approval.clone(), true, 935)),
@@ -1458,6 +1486,34 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         let comparison = &renewed.body["functions"][1];
         assert_eq!(comparison["before"]["connections"]["inspect"]["rules"]["request_policy"]["routes"][0]["id"], "read");
         assert_eq!(comparison["before"]["connections"], comparison["after"]["connections"]);
+
+        // Repeat a real file push after the built-in image rotates. Only the
+        // environment update should appear in the second reach review.
+        let script = "/* runbook-function:v1\ninputs: {}\noutputs: {}\nconnections: []\n*/\nconsole.log(JSON.stringify({outputs:{}}));";
+        let push=async || f.call("POST",&format!("/v1/projects/{}/functions",f.project),&f.token,
+            json!({"path":"functions/measure.ts","source":script})).await;
+        assert_eq!(push().await.status,201);
+        let source=json!({"apiVersion":"therunbook.app/v1","kind":"Runbook",
+            "metadata":{"id":"push-check","title":"Push check"},
+            "spec":{"functions":{"measure":"./functions/measure.ts"},
+                "steps":[{"id":"measure","environment":"tools","run":{"function":"measure","runtime":"node@26"}}]}});
+        let file=f.call("POST",&format!("/v1/projects/{}/runbooks",f.project),&f.token,json!({"source":source.to_string()})).await;
+        assert_eq!(file.status,201,"{}",file.body);
+        let path=format!("/v1/runbooks/{}/publish-review",file.body["runbook_id"].as_str().unwrap());
+        let review=async |n|browser_at("POST",&path,json!({}),false,n,&file.headers["etag"]).await;
+        let first=review(3011).await;
+        assert!(first.body["review_token"].is_string(),"{}",first.body);
+        let result=browser_at("POST",&format!("{path}/confirm"),json!({"review_token":first.body["review_token"]}),true,3012,&file.headers["etag"]).await;
+        assert_eq!(result.status,201,"{}",result.body);
+        assert_eq!(review(3013).await.body["reasons"],json!([]));
+        beat(3,"c","available").await;
+        let repeated=push().await;
+        assert!((200..300).contains(&repeated.status),"{}",repeated.body);
+        let update=review(3014).await;
+        assert_eq!(update.body["reasons"][0]["code"],"function.environment_updated","{}",update.body);
+        assert_eq!(update.body["reasons"].as_array().unwrap().len(),1);
+        assert_eq!(update.body["disposition"],"direct");
+        beat(2,"b","available").await;
 
         let find_step = |view: Value, node: &str| {
             view["steps"].as_array().unwrap().iter().find(|step| step["path"] == node)
@@ -1507,6 +1563,26 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             }).await.expect("inbound webhook source stays queued");
             execution_id.to_owned()
         };
+        // Capacity waits have no lease to expire, and the next claim can
+        // run as soon as the previous one commits its report.
+        f.sql().await.client().batch_execute("INSERT INTO runbook.function_capacity VALUES ('','',1)").await.unwrap();
+        let left=webhook("capacity-a").await;
+        let right=webhook("capacity-b").await;
+        let holder=find_step(execution(f,&left).await,"measure");
+        let waiter=find_step(execution(f,&right).await,"measure");
+        let claim_holder=async || f.request("POST",&format!("/v1/step-runs/{holder}/claim"),Some(&reg.claim),
+            &[("idempotency-key","capacity-holder")],json!({"session_id":"capacity-holder","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
+        let held=claim_holder().await;
+        assert_eq!(claim_holder().await.body,held.body);
+        assert_eq!(held.status,200,"{}",held.body);
+        assert_eq!(native_claim(&waiter,"capacity-wait").await.code(),"function.capacity");
+        assert_eq!(event_count(f,&right,"StepClaimed").await,0);
+        assert_eq!(event_count(f,&right,"StepWaiting").await,1);
+        assert_eq!(report_success(&holder,&held.body,true,json!({})).await.status,200);
+        let resumed=native_claim(&waiter,"capacity-resume").await;
+        assert_eq!(resumed.status,200,"{}",resumed.body);
+        assert_eq!(report_success(&waiter,&resumed.body,true,json!({})).await.status,200);
+        f.sql().await.client().batch_execute("DELETE FROM runbook.function_capacity").await.unwrap();
         // The environment can vanish between admission and sandbox creation.
         // The same claim may still report failure, but never success.
         let retired_run = webhook("retired").await;
@@ -1813,6 +1889,47 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 json!({"claim":claim,"connection":"mutate","route":"destructive",
                     "request_fingerprint":"a".repeat(64)})).await
         };
+        // A reserved operation that never sent, and one the operator cleared,
+        // must both transfer to a fresh run under the same authored key.
+        let continue_write = async |exe: &str, step: &str, claim: &Value| {
+            let failed = f.call("POST", &format!("/v1/step-runs/{step}/report"), &reg.claim,
+                json!({"step_run_id":step,"claim":claim,"status":"failed","outputs":{},
+                    "logs":[],"evidence":[],"function":{"protocol_version":1,"failure":"process_exit"}})).await;
+            assert_eq!(failed.status,200,"{}",failed.body);
+            let preview = f.call("GET",&format!("/v1/executions/{exe}/continuation"), &f.token, Value::Null).await;
+            assert_eq!(preview.status,200,"{}",preview.body);
+            assert_eq!(preview.body["repeat_writes"],json!(["check"]));
+            let continued = f.call("POST",&format!("/v1/executions/{exe}/continue"), &f.token,
+                json!({"source_sequence":preview.body["source_sequence"]})).await;
+            assert_eq!(continued.status,201,"{}",continued.body);
+            let next = continued.body["id"].as_str().unwrap();
+            f.drain().await;
+            let gate = find_step(execution(f,next).await,"gate");
+            let decision = f.call("POST",&format!("/v1/step-runs/{gate}/decisions"),&f.token,
+                json!({"option":"ship"})).await;
+            assert_eq!(decision.status,200,"{}",decision.body);
+            let retry = find_step(execution(f,next).await,"check");
+            let writer = native_claim(&retry,"continued-write").await;
+            assert_eq!(writer.status,200,"{}",writer.body);
+            let exchange = send(&retry,&writer.body).await;
+            assert_eq!(exchange.status,200,"{}",exchange.body);
+            assert_eq!(send(&retry,&writer.body).await.status,409);
+            assert_eq!(event_count(f,next,"FunctionSendStarted").await,1);
+            let confirmed = f.call("POST",&format!("/v1/step-runs/{retry}/function-receipt/confirm"),&reg.release,
+                json!({"claim":writer.body,"exchange_id":exchange.body["exchange_id"],"provider_ref":"incident-channel:1234.6"})).await;
+            assert_eq!(confirmed.status,200,"{}",confirmed.body);
+            let done = report_success(&retry,&writer.body,true,json!({"message_ref":"incident-channel:1234.6"})).await;
+            assert_eq!(done.status,200,"{}",done.body);
+            assert_eq!(execution(f,next).await["status"],"succeeded");
+        };
+        if runbook_server::v06_formats_enabled() {
+            let exe = webhook("never-sent").await;
+            let step = choose(&exe,"ship").await;
+            let writer = native_claim(&step,"reserved").await;
+            assert_eq!(writer.status,200,"{}",writer.body);
+            continue_write(&exe,&step,&writer.body).await;
+            assert_eq!(event_count(f,&exe,"FunctionSendStarted").await,0);
+        }
         for (index, applied) in [true, false].into_iter().enumerate() {
             let crash_exe = webhook(if applied { "ambiguous" } else { "verified-absent" }).await;
             let crash_step = choose(&crash_exe,"ship").await;
@@ -1846,7 +1963,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 method:"POST".into(),path:format!("{listing}/{}/resolve", unknown["id"].as_str().unwrap()),
                 query:Default::default(),credential:Some(Credential::Session(ResolvedSession {
                     auth_user_id:"author".into(),email:email.into(),email_verified:true,name:None,picture_url:None,
-                    session_id:"function-review-session".into(), publication_session_id: None,expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
+                    session_id:"function-review-session".into(), issued_at_ms: None, publication_session_id: None,expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
                     mfa_enrolled:Some(false),principal:None,scopes:None,
                 })),idempotency_key:Some(format!("operator-confirmation-{index}")),
                 body:if applied {
@@ -1869,6 +1986,10 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
                 runbook_engine::Event::FunctionRecoveryClaimed { claim_id, .. }
                     if recovered.body["id"] == claim_id.as_str()
             )));
+            if !applied && runbook_server::v06_formats_enabled() {
+                continue_write(&crash_exe,&crash_step,&recovered.body).await;
+                continue;
+            }
             let resend = send(&crash_step, &recovered.body).await;
             if applied {
                 assert_eq!(resend.status, 409, "{}", resend.body);
@@ -1906,7 +2027,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         f.sql().await.client().execute("DELETE FROM auth.oauth_consent WHERE id='fixture-consent'", &[]).await.unwrap();
         let stale = browser("POST", &format!("{revoked_grant}/approve"),
             json!({"review_digest":detail.body["review_digest"]}), true, 964).await;
-        assert_eq!(stale.body["reason_code"], "auth.invalid_credential");
+        assert_eq!(stale.body["reason_code"], "auth.invalid_credential","status {} code {}",stale.status,stale.body["code"]);
         assert_eq!(browser("GET", &revoked_grant, Value::Null, false, 965).await.body["status"], "stale");
         let next = headless_review(&agent_pat).await;
         let cap_db = f.sql().await;
@@ -1965,7 +2086,7 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             method:"POST".into(), path:format!("/v1/projects/{}/function-tests", f.project), query:Default::default(),
             credential:Some(Credential::Session(ResolvedSession {
                 auth_user_id:"author".into(), email:email.into(), email_verified:true, name:None,
-                picture_url:None, session_id:"function-review-session".into(), publication_session_id: None, expires_at_ms:now_ms()+60_000,
+                picture_url:None, session_id:"function-review-session".into(), issued_at_ms: None, publication_session_id: None, expires_at_ms:now_ms()+60_000,
                 mfa_verified_at:None, mfa_method:None, mfa_enrolled:Some(false), principal:None, scopes:None,
             })),
             idempotency_key:Some(format!("test-{n}")), body, request_id:format!("req_{n:026}"),
@@ -2120,7 +2241,7 @@ async fn function_authoring_without_a_runner_and_keyed_agent_review() {
             method:"POST".into(),path:format!("/v1/projects/{}/function-tests",f.project),query:Default::default(),
             credential:Some(Credential::Session(ResolvedSession {
                 auth_user_id:"author".into(),email:email.into(),email_verified:true,name:None,picture_url:None,
-                session_id:"no-runner-authoring".into(), publication_session_id: None,expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
+                session_id:"no-runner-authoring".into(), issued_at_ms: None, publication_session_id: None,expires_at_ms:now_ms()+60_000,mfa_verified_at:None,mfa_method:None,
                 mfa_enrolled:Some(false),principal:None,scopes:None,
             })),
             idempotency_key:Some("test-without-runner".into()),if_match:None,client_ip:None,
@@ -2179,6 +2300,10 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
         let heartbeat = f.call("POST", &format!("/v1/runner-installs/{}/heartbeat", reg.install), &reg.directory,
             json!({"groups":[],"runners":[{"id":reg.runner,"status":"ready","capacity":1,"running":0,
                 "functions":{"protocol_version":1,"invocation_protocol_version":1,
+                    "bindings":{(f.project.as_str()):{"pagerduty-events":{
+                        "pin":{"connection_id":"pager","fingerprint":"a".repeat(64),"privilege":"read","permits_mutation":false},
+                        "rules":{"request_policy":{"routes":[{"id":"lookup","effect":"read"}]}}
+                    }}},
                     "environments":[pin],"catalog":[{"pin":pin,"name":"node@26","status":"available"}]}}]})).await;
         assert_eq!(heartbeat.status, 204, "{}", heartbeat.body);
 
@@ -2199,8 +2324,7 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
 
         let docs = include_str!("../../../site/src/content/docs/webhooks/page-on-call.mdx");
         let python = docs.split_once("```python\n").unwrap().1;
-        let contract = python.strip_prefix("\"\"\"").unwrap().split_once("\"\"\"").unwrap().0
-            .replace("connections: [pagerduty-events]", "connections: []");
+        let contract = python.strip_prefix("\"\"\"").unwrap().split_once("\"\"\"").unwrap().0;
         let upload = async |ordinal: u32, expected_head: Option<FunctionVersionPin>| {
             let source = format!("/* {contract}*/\nconsole.log(JSON.stringify({{outputs:{{action:'v{ordinal}'}}}}));");
             let entry = FunctionLibraryEntry {
@@ -2232,7 +2356,7 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
                 query: Default::default(),
                 credential: Some(Credential::Session(ResolvedSession {
                     auth_user_id: who.into(), email: format!("{who}@example.test"), email_verified: true,
-                    name: None, picture_url: None, session_id: format!("review-{who}"), publication_session_id: None,
+                    name: None, picture_url: None, session_id: format!("review-{who}"), issued_at_ms: None, publication_session_id: None,
                     expires_at_ms: now_ms() + 60_000, mfa_enrolled: Some(true),
                     mfa_verified_at: fresh.then(now_ms), mfa_method: fresh.then_some(MfaMethod::Totp),
                     principal: None, scopes: None,
@@ -2366,7 +2490,16 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
         let delivery = finished.body["delivery"]["id"].as_str().unwrap();
         let original = &finished.body["delivery"]["event_id"];
         let target_id = applied.body["id"].as_str().unwrap();
+        // Simulate a target persisted by a legacy replica during a rolling upgrade.
+        assert_eq!(f.sql().await.client().execute(
+            r#"UPDATE runbook.webhook_subscription SET body=jsonb_set(body::jsonb,
+                '{target,binding_rules,pagerduty-events,_comparison}', '{"version":1}'::jsonb)::text
+                WHERE subscription_id=$1 AND body::jsonb #> '{target,binding_rules,pagerduty-events}' IS NOT NULL"#,
+            &[&target_id],
+        ).await.unwrap(), 1);
         let reviewed_target = f.call("GET", &format!("{root}/{target_id}"), &f.token, Value::Null).await;
+        assert!(reviewed_target.body["binding_rules"]["pagerduty-events"]["request_policy"].is_object());
+        assert!(!reviewed_target.body.to_string().contains("_comparison"));
         let revision = reviewed_target.headers["etag"].clone();
         let pending = f.request("POST", &format!("{root}/{target_id}/deliveries/{delivery}/redeliver"),
             Some(&f.token), &[("if-match",&revision)], json!({})).await;

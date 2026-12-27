@@ -329,7 +329,10 @@ async fn check_reviewed_runner(
         bindings.get(name).is_some_and(|live| {
             &live.pin == reviewed
                 && admission::webhook_binding_allowed(live)
-                && target.binding_rules.get(name) == Some(&live.rules)
+                && target
+                    .binding_rules
+                    .get(name)
+                    .is_some_and(|saved| admission::same_rules(saved, &live.rules))
         })
     }) {
         return Err(stale);

@@ -118,6 +118,11 @@ async fn seeded() -> MemoryDirectory {
             user_id: user(1),
             role: ProjectRole::Admin,
         },
+        DirectoryMutation::GrantProjectRole {
+            project_id: project(),
+            user_id: user(2),
+            role: ProjectRole::Viewer,
+        },
         DirectoryMutation::BindVerifiedEmail {
             user_id: user(1),
             email: "olivia@example.test".into(),
@@ -241,5 +246,74 @@ fn emails_link_to_the_run_page_not_the_api() {
         assert!(record.text.contains(page), "{}", record.text);
         assert!(record.html.contains(page), "{}", record.html);
         assert!(!record.text.contains("/v1/") && !record.html.contains("/v1/"));
+    });
+}
+
+#[test]
+fn failed_runs_deduplicate_team_and_starter_and_drop_revoked_readers() {
+    ready(async {
+        let directory = seeded().await;
+        let notify = MemoryNotify::new(10);
+        let mut failed = intent(
+            "execution.completed",
+            vec![
+                RecipientRef::Team("oncall".into()),
+                RecipientRef::User(user(2)),
+            ],
+        );
+        failed.detail = Some(serde_json::json!({"status":"failed"}));
+        failed.reason = Some("human".into());
+        let send = async |i: &NotificationIntent| {
+            fan_out_email(
+                &notify,
+                &directory,
+                &scope(),
+                i,
+                "Check",
+                "https://runs.example.test",
+                || "salt".into(),
+            )
+            .await
+            .unwrap()
+            .recorded
+        };
+        assert_eq!(send(&failed).await, 2);
+        assert_eq!(send(&failed).await, 0);
+        for lease in notify.claim_emails(10, 60000).await.unwrap() {
+            assert!(
+                lease
+                    .record
+                    .text
+                    .contains("?step=sr_00000000000000000000000001")
+            );
+        }
+        failed.event_id = "automated".into();
+        failed.reason = None;
+        assert_eq!(send(&failed).await, 1);
+        assert_eq!(
+            notify.claim_emails(10, 60000).await.unwrap()[0]
+                .record
+                .user_id,
+            Some(user(2))
+        );
+        directory
+            .commit(DirectoryCommit {
+                org_id: org(),
+                expected_revision: directory.snapshot(&org()).await.unwrap().revision,
+                mutations: vec![DirectoryMutation::RevokeProjectRole {
+                    project_id: project(),
+                    user_id: user(2),
+                }],
+            })
+            .await
+            .unwrap();
+        failed.event_id = "revoked".into();
+        assert_eq!(send(&failed).await, 1);
+        assert_eq!(
+            notify.claim_emails(10, 60000).await.unwrap()[0]
+                .record
+                .user_id,
+            Some(user(1))
+        );
     });
 }

@@ -6,7 +6,7 @@
 use crate::{SessionFactory, catalog, execution, scope};
 use runbook_core::{
     ExecutionStore, StoreError,
-    catalog::{AdmissionState, AdmitRequest, CatalogStore},
+    catalog::{AdmissionState, AdmitRequest, CatalogStore, RunbookOrigin, RunbookRecord},
     quotas::{MONTHLY_CODE, QuotaLimits, QuotaStore, month_of},
     start::{StartCommit, StartOutcome, StartRecord, StartReplay, StartStore},
 };
@@ -38,6 +38,7 @@ pub fn start(n: u8, key: Option<&str>, pool: Option<&str>) -> StartCommit {
     let mut projection = execution::projection();
     projection.execution_id = catalog::id(n);
     let record = StartRecord {
+        draft_test: None,
         runbook_id: projection.runbook_id.clone(),
         version_id: projection.version_id.clone(),
         version: std::num::NonZeroU32::new(1),
@@ -46,6 +47,7 @@ pub fn start(n: u8, key: Option<&str>, pool: Option<&str>) -> StartCommit {
         context: Default::default(),
         concurrency_key: pool.map(str::to_owned),
         rerun_of: None,
+        continuation: None,
         request_tags: vec![],
     };
     let replay = key.map(|key| StartReplay {
@@ -60,6 +62,7 @@ pub fn start(n: u8, key: Option<&str>, pool: Option<&str>) -> StartCommit {
         },
     });
     StartCommit {
+        recovery: None,
         admission: pool.map(|key| AdmitRequest {
             execution_id: catalog::id(n),
             key: key.into(),
@@ -90,6 +93,18 @@ pub async fn monthly_starts_are_counted_capped_and_roll_over<F: QuotaFactory>(
     f: &F,
 ) -> Result<(), StoreError> {
     let base = f.create(execution::projection()).await?;
+    // Synthetic commits still pass through the same lifecycle guard as
+    // published starts. Give the projection a real, scoped catalog owner.
+    base.create_runbook(
+        RunbookRecord {
+            runbook_id: execution::projection().runbook_id,
+            slug: "quota".into(),
+            origin: RunbookOrigin::Ui,
+            archived: false,
+        },
+        "metadata: {id: quota}".into(),
+    )
+    .await?;
     let limits = QuotaLimits {
         executions_monthly: Some(3),
     };

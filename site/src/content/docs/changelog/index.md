@@ -8,6 +8,185 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.6.0
+
+Released 2026-12-27.
+
+Recover failed runs without starting over, test drafts before publishing,
+review agent changes to runner settings, and see who changed what across the
+organization. It has core, sign-in and runner migrations. Read
+[Before you upgrade](#before-you-upgrade) first.
+
+Five features stay off until you set `RUNBOOK_ENABLE_V06_FORMATS=1`:
+continuing a failed run, reassigning steps, changing comments, testing drafts
+and highlighting an approval option. Version 0.5.2 cannot read what they
+write, so leave the setting off while you might still roll back.
+
+### Runs
+
+- **Continue a failed run.** Start a new run that keeps the completed results
+  of a failed one. Review copied results, approvals, earlier continuations and
+  writes that could repeat before you continue. Needs the new setting.
+- **Edit inputs and rerun.** Review inputs before starting a new run. Enter
+  credentials again. The original run and its initial fields stay unchanged.
+- **Comments.** Discuss a run or a step, and mention people who can read the
+  project. Needs the new setting.
+- **Reassign steps.** Project editors, and people who can act on an open step,
+  can reassign it from the run. Admins can also reassign a member's open steps
+  together in **Organization → Members**. Release active claims first. Needs
+  the new setting.
+- **Supply a timed-out result.** Project admins can record verified outputs
+  with a reason. The timeout stays in the record and the run stays closed.
+- **Resolve uncertain writes from a run.** Open the step under **Needs
+  attention** and record the provider's verified outcome on its receipt.
+- **Find runs.** Runs adds URL filters for person, trigger, UTC dates and text.
+
+### Authoring
+
+- **Test draft.** Editors can test a draft before publishing. Tests block
+  steps requiring write access, have no report downloads and expire after 7
+  days. **Test again** uses the current draft. Needs the new setting.
+- **Review and restore.** Review draft changes before publishing. Versions
+  records publisher and time for new publications. Restore an older version as
+  a draft without changing running executions.
+- **Publication reviews.** Home and My tasks list the reviews you can decide.
+  Withdraw open proposals from the browser session that submitted them.
+- **Archive and duplicate.** Archive stops new starts, schedules and incoming
+  webhooks while existing runs continue. Restore skips missed ticks and keeps
+  manual pauses. Duplicate creates a draft without schedules or webhooks.
+- **Schedules.** Open Schedules in the project sidebar to see next runs and
+  the last 20 scheduled times. Retries update the same entry. Editors can
+  pause and resume a schedule across publications. Missed runs stay skipped.
+- **Approvals.** Highlight one approval option with `primary: true` on the web
+  and Slack. Needs the new setting. After use, 0.5.2 cannot read affected
+  versions, even if you remove the key in a later version.
+- **Editor and project tools.** Save in Graph with Cmd+S or Ctrl+S. Step
+  renames update expression references. Manage typed project variables in
+  settings, compare skill files and filter memory by scope across pages.
+  Search and the command palette include project pages.
+
+### Notifications
+
+- Failed-run email now includes the starter, runbook owners and organization
+  owners. Automated starts use the human sponsor when recorded and the runbook
+  owners, with organization owners as fallback. Failure messages link to the
+  failed step when identifiable and explain the error code.
+- A failed webhook or schedule start appears in trigger history. Each failure
+  code alerts once until the next successful start.
+- In Project settings, choose Slack events and send a test message to the
+  saved destination.
+
+### Organization and reporting
+
+- **Members.** In **Organization → Members**, choose **Manage** to change a
+  role, review remaining work, remove team and project memberships or prepare
+  a successor draft. Only owners can change owners. Keep at least one active
+  owner. Deactivation revokes personal credentials, sessions and outstanding
+  invitations. Already signed work can continue until lease expiry.
+- **Audit log.** Organization admins can filter by person, action, project and
+  UTC day, inspect details and export up to 10,000 rows or 5 MiB of CSV.
+  Existing audit records are imported in batches after the upgrade. Check the
+  last import time for auth and runner sources. Entries older than 400 days
+  are removed.
+- **Analytics.** Rows and chart bars open the matching runs. A totals row and
+  previous-period changes show how activity and spend changed.
+- **Cost reports.** Organization admins can schedule Slack cost reports and
+  set daily spend alerts. Configure the server Slack app and select a channel
+  to enable them.
+- **Function limits.** Set project limits in Project settings and the
+  installation ceiling with `runbook-server function-limit`. Existing
+  untracked claims finish without counting toward a new limit. See the
+  function storage guide.
+- **Metrics.** Core can expose Prometheus metrics on a separate private
+  socket. Leave `RUNBOOK_METRICS_LISTEN` unset to disable it. Helm requires
+  both collector selectors when enabling `core.metrics`.
+- **Project restore.** Restoring a project now rebuilds analytics for the
+  imported live runs even when retained history had a higher or equal
+  sequence. Allow time for replay before checking reports.
+- **Guarded claim release.** In the CLI, pass
+  `--expected-claim <claim_id>:<generation>` with `--reason`. The web app sends
+  the observed reference. After a conflict, inspect the current holder again.
+  Older API clients can omit the reference, and 0.5.2 servers ignore it. MCP
+  only releases its own claims.
+
+### Runners
+
+- **Reviewed changes.** Agents can propose runner configuration changes, and
+  administrators approve or reject them in **Proposals**. See
+  [Changes to agent permissions](#changes-to-agent-permissions).
+- **Transcripts.** Turns are grouped and tool results folded, with a raw view
+  and a return link. New native tool results include elapsed time.
+- **Agent versions.** Restore agent configurations from Versions. Reload after
+  a conflicting save.
+- **Blocked access.** Check it in agent Activity, where repeats count toward
+  one entry per 15 minutes. Runner diagnostics shows doctor findings. Removal
+  confirmations show current dependencies.
+- **Runner audit.** It opens newest first with filters, details and separate
+  chain verification.
+- **Notices.** Subscribe to release denials, binding mismatches and secrets in
+  responses in each affected project. Repeats share a 15-minute window. Review
+  email preferences and Slack destinations for budget, OAuth expiry and
+  offline runner notices. Active notices appear in My tasks. Organization
+  budgets skip Slack.
+- **Environments.** Restarting a Docker runner with a digest-pinned sandbox
+  image no longer adds Environment versions.
+
+### Before you upgrade
+
+Upgrade every server and worker before relying on the new features. During a
+rolling upgrade, older workers can still start archived runbooks and ignore
+schedule pauses, function limits, session cutoffs, Slack deduplication and
+delivery-time access checks. Older gateways do not supply the concurrent model
+cost bound.
+
+1. Schedule a maintenance window outside backups and long transactions. Writes pause while indexes build, and large databases take longer. Allow 30 minutes for the runner migration Job, including concurrent audit indexes. Use `--timeout 35m` or longer with Helm and extend any shorter deployment or CI deadline. If migration 0052 exhausts its lock retries, let the blocking transaction finish and rerun the migration.
+2. Apply the auth migrations and upgrade sign-in. Keep `RUNBOOK_ENABLE_V06_FORMATS` unset. Run `runbook-server migrate` and upgrade every core replica and worker. Pause agent clients and runner configuration writes, then wait at least 90 seconds after the last assertion was issued (60 seconds of validity plus 30 seconds of clock tolerance).
+3. Apply runner migrations 0052 through 0060. Upgrade all runner API replicas, then the vault, gateways and remaining workers. Keep writes and proposal decisions paused throughout. Credential review needs the new vault endpoints. Check that Runner settings shows an online installation at 0.6.0 or later before resuming. Set `RUNBOOK_ENABLE_V06_FORMATS=1` only after every reader is upgraded and older workers have drained.
+
+Organization owners and admins can read the saved preference at `GET /v1/orgs/{org}/runner/config-policy`. It defaults to `propose`. PUT requires an unscoped browser session, fresh MFA, CSRF proof and the current ETag in `If-Match`. Saving a preference records an audit revision. In Runner settings → Policy, choose whether agents always ask, apply only changes that cannot widen access, or apply eligible changes automatically. Creates and full agent edits always need review. In Proposals, a target administrator can read the full change in the browser and approve or reject it. The proposing credential or its sponsor can withdraw it. Existing human CLI access is unchanged.
+
+#### Before rolling back
+
+Ordinary starts and edited reruns keep engine version 9, which 0.5.2 can
+resume. A continuation, a draft test or its descendants, and a run after its
+first reassignment use version 10, which it cannot. This applies even when a
+continuation copies no results. A comment change, reassignment or continuation
+also needs portable v3 and daily v2 archive readers. Other exports keep their
+previous formats, and draft tests stay out of archives.
+
+Turning the setting off prevents new use only. Keep compatible workers until
+version 10 runs finish and tests expire, and keep a compatible archive reader
+and writer while affected records remain.
+
+Remove function limits first, because 0.5.2 keeps the deadline running while a
+function step waits. Keep suspended users inactive, because it does not check
+session cutoffs. Saved pauses and Slack settings stay stored but stop being
+enforced.
+
+1. Unset `RUNBOOK_ENABLE_V06_FORMATS` and restart core with that setting. In Runner settings, open Policy and choose **Review every change**. Verify `propose` with `runbook runner config-policy get`. This still allows submissions. Stop agent clients and block their access to core during maintenance.
+2. Run `runbook runner proposal list` as an organization admin and as an admin of each affected project. In Proposals, reject open changes or have the submitter withdraw them. For pending confirmations, check the provider before choosing Retry or Close without retrying. Closing cannot undo an external change.
+3. Stop incoming core traffic, including MCP, and drain in-flight requests. Wait at least 90 seconds after the last assertion. With the runner API still running, check the runner database directly because the proposal list is scoped and limited to 1,000 rows. All three counts must be zero. If any remain, restore access for administrators only, resolve the outstanding work or restore directory sync, then drain and check again.
+
+```sql
+SELECT (SELECT count(*) FROM proposals WHERE status='open' AND expires_at > now()) AS open_proposals,
+       (SELECT count(*) FROM pending_approvals) AS unconfirmed,
+       (SELECT count(*) FROM config_sync WHERE delivered_at IS NULL) AS unsent;
+```
+
+4. Keep traffic blocked while restoring the previous runner processes, then core and sign-in. Retain migrations, receipts and audit rows. Use `RUNBOOK_ALLOW_NEWER_SCHEMA=true` for the older core against the newer schema. After a core rollback, function webhooks with connections may report stale bindings until a heartbeat omits comparison data. Confirm the installation is online before reopening access. Keep agents paused if you depend on 0.6.0 review controls.
+
+#### Changes to agent permissions
+
+Agent credentials can no longer archive agents or delete runner resources on upgraded installations. Ask a person to check dependencies in Runner settings. Secret entry, credential tests and OAuth consent require a person. Live environment digest resolution needs a person because a network fetch can activate another image version. Supply a digest-pinned image in a proposal. Removing vault links, credentials and environments requires a person because live references and remote cleanup cannot be checked atomically.
+
+Agent revocations always need browser approval, including local credentials. Disconnect active managed OAuth first. After a failed or uncertain call, check the provider and choose **Retry** or **Close without retrying** in Proposals. Closing does not undo a change the provider may have made. The runner never automatically repeats the external call. Finish pending approvals before rollback. Credential creation, remote metadata, group assignment, registry changes and Anthropic vault creation, linking and sharing require review.
+
+Check delegation with `runbook runner config-policy get`. An agent can withdraw its own reviewed change. The CLI and MCP can update credential request policy without replacing sibling settings. Changing the binding requires a new seal. Function publication recognizes proven subsets of reviewed bindings. Old or incomparable descriptors retain the exact pin check.
+
+Agent credentials still cannot discover live MCP tools. A refusal now returns `403 auth.browser_session_required` and an absolute link to Connections. Discover tools there before asking for a pin.
+
+Core and runner maintenance clear configuration response payloads after 30 days. Replay identifiers and request hashes remain so a late retry cannot repeat a change. The runner deletes delivered sync entries after one day. It retains undelivered entries until successful delivery. Private proposal details, decisions and group review records follow the existing proposal history, which has no automatic deletion.
+
 ## 0.5.2
 
 Released 2026-12-26.

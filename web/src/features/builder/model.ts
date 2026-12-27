@@ -192,7 +192,14 @@ function approvalOf(value: unknown): OutlineApproval | undefined {
       const o = obj(option);
       const id = str(o?.id);
       if (!o || !id) return [];
-      return [{ id, title: str(o.title) ?? id, ...(o.auto === true ? { auto: true } : {}) }];
+      return [
+        {
+          id,
+          title: str(o.title) ?? id,
+          ...(o.primary === true ? { primary: true } : {}),
+          ...(o.auto === true ? { auto: true } : {}),
+        },
+      ];
     }),
     approvers: [
       ...strings(approvers?.users).map((u) => `user:${u}`),

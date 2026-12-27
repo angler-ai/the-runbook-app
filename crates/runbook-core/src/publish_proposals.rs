@@ -117,6 +117,22 @@ pub struct PublishIntent {
 }
 
 impl PublishIntent {
+    pub fn publisher(&self) -> String {
+        match &self.proposer {
+            CredentialPrincipal::User { user_id, actor } => format!(
+                "{}:{user_id}",
+                if *actor == crate::credentials::ActorKind::Agent {
+                    "agent"
+                } else {
+                    "human"
+                }
+            ),
+            _ => match &self.credential {
+                SubmitterCredential::Token { id } => format!("service:{id}"),
+                _ => "service".into(),
+            },
+        }
+    }
     pub fn audit(&self, proposal: Option<&str>, review: &Value) -> Value {
         json!({
             "proposal_id": proposal, "runbook_id": self.runbook_id,

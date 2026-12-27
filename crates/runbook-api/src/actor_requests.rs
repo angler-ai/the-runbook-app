@@ -14,11 +14,15 @@ pub enum ActorRequest {
     Report(ReportRequest),
     Checklist(ChecklistRequest),
     Release(HeartbeatRequest),
-    AdminRelease { reason: String },
+    AdminRelease {
+        reason: String,
+        expected_claim: Option<ClaimRef>,
+    },
     Decision(DecisionRequest),
     Patch(ExecutionPatchRequest),
     Signal(SignalRequest),
     Override(OverrideRequest),
+    Reassign(ReassignRequest),
 }
 fn typed<T: DeserializeOwned>(body: Value) -> Result<T, Error> {
     serde_json::from_value(body).map_err(|_| Error::new(422, "request.invalid"))
@@ -63,11 +67,15 @@ fn capped(request: &ActorRequest) -> Result<(), crate::field_caps::TooLarge> {
             optional("/comment", r.comment.as_deref(), TEXT_BYTES)?;
             actor(r.session_id.as_deref(), r.actor.as_ref())
         }
-        ActorRequest::AdminRelease { reason } => text("/reason", reason, TEXT_BYTES),
+        ActorRequest::AdminRelease { reason, .. } => text("/reason", reason, TEXT_BYTES),
         ActorRequest::Signal(r) => json("/payload", &r.payload, DATA_BYTES),
         ActorRequest::Patch(r) => {
             optional("/title", r.title.as_deref(), TEXT_BYTES)?;
             json("", r, DATA_BYTES)
+        }
+        ActorRequest::Reassign(r) => {
+            text("/to", &r.to, 256)?;
+            optional("/reason", r.reason.as_deref(), 4000)
         }
         ActorRequest::Override(r) => {
             text("/reason", &r.reason, TEXT_BYTES)?;
@@ -120,6 +128,7 @@ fn decode_typed(
         "patch" => ActorRequest::Patch(typed(body)?),
         "signal" => ActorRequest::Signal(typed(body)?),
         "override" => ActorRequest::Override(typed(body)?),
+        "reassign" => ActorRequest::Reassign(typed(body)?),
         _ => return Err(Error::new(404, "resource.not_found")),
     })
 }
@@ -202,6 +211,7 @@ pub fn validate_declaration(
         Err(Error {
             status: 422,
             code: "request.invalid_actor",
+            recovery_target: None,
             diagnostics,
         })
     }

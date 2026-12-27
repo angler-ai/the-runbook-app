@@ -52,6 +52,24 @@ trigger:
 runbook run start post-deploy-checks --project prod --input service=api
 ```
 
+## Test a draft
+
+When your administrator enables recovery, open an app-managed runbook you
+can edit and choose **Test draft** beside Publish. The editor saves your
+changes first. Check the revision, enter inputs and fields, then choose
+**Start test**. If someone saved a newer revision, reload and review it
+before trying again. Sign in through the browser to test functions.
+
+The run uses a private copy of that saved revision. Steps that need write
+access or whose connection access cannot be verified are blocked. Check the
+step message and choose a read-only connection before testing again. Other
+steps can run and incur costs.
+
+The **Test** badge and expiry time appear at the top of the run. Tests have
+no report downloads and are deleted after 7 days, even if still open.
+**Test again** opens the current draft for a new test. It may have changed
+since the first test.
+
 ## A run's life
 
 <Flow
@@ -119,3 +137,61 @@ runbook run report "$EXE" --format pdf --out report.pdf
 ```
 
 See [The run record](/concepts/run-record/).
+
+## Archive, restore or duplicate a runbook
+
+Open a runbook and choose **Archive** to stop new runs. The dialog lists
+the schedules, incoming webhooks, active runs and published callers you can
+see. You need permission to read and publish the runbook. For Git-managed
+runbooks, remove the file and sync with pruning, or restore it in Git.
+
+Runs already admitted or queued continue. A later call to an archived
+runbook fails at the call step, even when the parent pinned a version.
+History stays readable. To edit, publish, start or rerun again, choose
+**Show archived** in Runbooks, open the runbook and choose **Restore**.
+Schedules skip missed ticks. Manually paused schedules stay paused.
+
+Choose **Duplicate** to create a draft with a new slug in the same project.
+You need read and write access. Pick the latest publication or current draft
+and review the omitted triggers. The new draft keeps written references to
+functions, skills, teams, variables and other runbooks. It has no schedules,
+webhooks, run history or Git ownership. Review those references before
+publishing and add any triggers you want explicitly.
+
+## Review and restore versions
+
+In **Versions**, compare any two publications. The list shows who published
+each version and when, if recorded. Publishing identical content reuses the
+version and keeps the original publisher. Older versions can have blank
+publisher and date fields.
+
+To bring back an earlier version, select **Restore as draft**. Review the
+changes to the current saved draft and confirm replacement. Save local work
+first. A concurrent edit requires another review. The published version and
+existing runs stay unchanged. For Git-managed runbooks, revert the source
+in the repository or detach first.
+
+In the editor, press **Cmd+S** or **Ctrl+S** in Graph or YAML to save.
+Renaming a step in Graph updates expression references, including those in
+nested steps. Use YAML for dynamic references. Choose **Publish** to compare
+the saved draft with the latest publication. Check triggers and references
+to skills, functions and other runbooks. The server resolves dependencies
+again. A function review also shows changes in access and execution.
+
+Eligible administrators see open publication reviews on Home and in
+**My tasks**. Open a review to check what changed before approving or
+rejecting it. **My open submissions** lists proposals owned by the current
+browser session. Confirm **Withdraw** to close one.
+
+## Project resources
+
+Project settings shows variable declarations and values to runbook readers.
+Administrators can add, edit and delete them. Enter valid JSON for the
+declaration and value. If someone else saved first, compare their update
+before using the refreshed revision. Keep secrets in connections.
+
+In Skills, open **Compare skill versions** and choose two hashes. The
+comparison lists text changes and binary file sizes. In Memory, use
+**Project memory only** or select a runbook to search that scope across all
+pages. Open the command palette with **Cmd+K** or **Ctrl+K** to find project
+pages and authoring actions.

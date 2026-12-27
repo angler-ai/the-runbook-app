@@ -135,6 +135,20 @@ pub struct PublicRoute {
 pub const DIRECTORY_ROUTES: &[PublicRoute] = &[
     PublicRoute {
         method: "GET",
+        path: "/v1/orgs/{org}/audit.csv",
+        request: None,
+        response: Some("AuditPage"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/audit",
+        request: None,
+        response: Some("AuditPage"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
         path: "/.well-known/runbook",
         request: None,
         response: Some("DiscoveryView"),
@@ -181,6 +195,20 @@ pub const DIRECTORY_ROUTES: &[PublicRoute] = &[
         request: Some("CreateUserRequest"),
         response: Some("DirectoryUserView"),
         status: 201,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/orgs/{org}/users/{user}/offboarding",
+        request: None,
+        response: Some("DirectoryPage_OffboardingItem"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "PUT",
+        path: "/v1/orgs/{org}/users/{user}/role",
+        request: Some("ChangeRoleRequest"),
+        response: Some("DirectoryUserView"),
+        status: 200,
     },
     PublicRoute {
         method: "PATCH",
@@ -288,3 +316,61 @@ pub const DIRECTORY_ROUTES: &[PublicRoute] = &[
         status: 204,
     },
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeRoleRequest {
+    pub role: OrganizationRole,
+    pub expected_role: OrganizationRole,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OffboardingItem {
+    pub kind: String,
+    pub id: String,
+    pub project: Option<String>,
+    pub label: String,
+    pub references: Vec<String>,
+    pub revision: Option<i64>,
+    pub expires_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AuditEntry {
+    pub id: String,
+    pub at: String,
+    pub project_id: Option<String>,
+    pub actor_kind: String,
+    pub actor_id: Option<String>,
+    pub credential_kind: Option<String>,
+    pub action: String,
+    pub target_kind: String,
+    pub target_id: Option<String>,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+}
+#[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AuditPage {
+    pub items: Vec<AuditEntry>,
+    pub next_cursor: Option<String>,
+    pub imports: std::collections::BTreeMap<String, Option<String>>,
+}
+#[derive(Default, Debug)]
+pub struct AuditQuery {
+    pub actor: Option<String>,
+    pub project: Option<String>,
+    pub action: Option<String>,
+    pub from: Option<String>,
+    pub until: Option<String>,
+    pub before: Option<(String, i64)>,
+    pub limit: usize,
+    pub export: bool,
+}
+impl AuditQuery {
+    pub fn valid_dates(&self) -> bool {
+        [&self.from, &self.until].into_iter().flatten().all(|s| {
+            s.len() == 10
+                && !s.starts_with("0000")
+                && s.parse::<chrono::NaiveDate>()
+                    .is_ok_and(|d| d.to_string() == *s)
+        }) && !matches!((&self.from,&self.until),(Some(a),Some(b)) if a>b)
+    }
+}

@@ -486,6 +486,7 @@ async fn revoke_family_now<S>(
     store: &S,
     family: &CredentialFamily,
     event: Event,
+    actor: ActorRef,
 ) -> Result<(), ExecutionCredentialError>
 where
     S: CatalogStore + SessionStore + ExecutionStore,
@@ -498,7 +499,7 @@ where
         .await?
         .ok_or(StoreError::NotFound)?;
     let assignments = current_assignments(store, &family.execution_id).await?;
-    let batch = audit_batch(
+    let mut batch = audit_batch(
         &snapshot,
         summary,
         assignments,
@@ -510,6 +511,7 @@ where
             revoked_at_ms: now,
         }],
     );
+    batch.events[0].actor = actor;
     match session.commit(batch).await? {
         crate::CommitResult::Committed(_) => Ok(()),
         crate::CommitResult::Conflict => {
@@ -561,6 +563,7 @@ where
             Event::ExecutionTokenReuseDetected {
                 family_id: family.family_id.clone(),
             },
+            ActorRef::System,
         )
         .await?;
         return Err(ExecutionCredentialError::Rejected(
@@ -619,6 +622,7 @@ where
                 Event::ExecutionTokenReuseDetected {
                     family_id: family.family_id.clone(),
                 },
+                ActorRef::System,
             )
             .await?;
             Err(ExecutionCredentialError::Rejected(
@@ -686,6 +690,7 @@ where
 /// admin (the route authorizes; here the issuer is given already checked).
 pub async fn revoke_execution_family<S>(
     store: &S,
+    actor: ActorRef,
     family: &CredentialFamily,
 ) -> Result<(), ExecutionCredentialError>
 where
@@ -697,6 +702,7 @@ where
         Event::ExecutionCredentialsRevoked {
             family_id: family.family_id.clone(),
         },
+        actor,
     )
     .await
 }

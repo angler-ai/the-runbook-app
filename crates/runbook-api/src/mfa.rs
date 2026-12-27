@@ -38,7 +38,9 @@ pub fn sensitive(method: &str, path: &str) -> bool {
 
 // These handlers require actual browser proof independent of org sign-in policy.
 fn publish_browser_proof(r: &Request) -> bool {
-    (r.method == "PUT" && match_path("/v1/projects/{p}/publish-policy", &r.path).is_some())
+    (r.method == "PUT"
+        && (match_path("/v1/projects/{p}/publish-policy", &r.path).is_some()
+            || match_path(crate::runners::CONFIG_POLICY, &r.path).is_some()))
         || (r.method == "POST"
             && [
                 "/v1/projects/{p}/publish-proposals/{proposal}/approve",
@@ -297,9 +299,20 @@ pub(crate) async fn runner_proposal<B: Backends>(
     ) {
         return None;
     }
+    if let Some(path) = crate::runner_proxy::proxied_path(&r.path)
+        && let Some(route) = crate::runner_proxy::route_for(&r.method, &path)
+        && route.path.ends_with("/discover")
+    {
+        return Some(
+            crate::runner_proxy::proxy(backends, r, false)
+                .await
+                .unwrap_or_else(|(status, code)| Response::error(status, code, &r.request_id)),
+        );
+    }
     let result = if denied.is_some()
         && let Some(path) = crate::runner_proxy::proxied_path(&r.path)
-        && crate::runner_proxy::route_for(&r.method, &path).is_some_and(|route| route.mfa_proposal)
+        && crate::runner_proxy::route_for(&r.method, &path)
+            .is_some_and(|route| route.mfa_proposal || route.config_review.is_some())
     {
         crate::runner_proxy::propose(backends, r, crate::runner_proxy::ProposalTarget::Proxied)
             .await

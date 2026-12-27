@@ -28,6 +28,9 @@ pub(crate) async fn receipt<B: Backends>(
     }
     let (sr, scope, execution) = grants::step_scope(backends, runner, sr).await?;
     let (_, work) = grants::work(backends, &scope, &execution).await?;
+    if work.record.draft_test.is_some() {
+        return Err((403, "test.write_forbidden"));
+    }
     let send = r.path.ends_with("/send");
     let claim: ClaimRef =
         serde_json::from_value(r.body["claim"].clone()).map_err(|_| (422, "request.invalid"))?;

@@ -9,6 +9,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         ("post", "/v1/step-runs/{sr}/release"),
         ("post", "/v1/step-runs/{sr}/decisions"),
         ("post", "/v1/step-runs/{sr}/overrides"),
+        ("post", "/v1/step-runs/{sr}/reassign"),
         ("patch", "/v1/executions/{exe}"),
         ("post", "/v1/executions/{exe}/signals/{name}"),
     ] {
@@ -104,6 +105,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             json!({"$ref":"#/components/schemas/ClaimRef"})
         } else if path.ends_with("/decisions") {
             json!({"$ref":"#/components/schemas/DecisionRecord"})
+        } else if path.ends_with("/reassign") {
+            op["x-required-scopes"] = json!(["executions:read", "executions:act"]);
+            json!({"$ref":"#/components/schemas/Reassignment"})
         } else if path.ends_with("/overrides") {
             json!({"$ref":"#/components/schemas/Amendment"})
         } else if path.ends_with("/heartbeat") {
@@ -136,7 +140,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         }
         if path.ends_with("/release") {
             op["x-release-policy"] = json!(
-                "Owner supplies the current claim reference. Admin supplies a nonblank reason and must be a human project admin; audit uses the actual admin and advances the generation. No owner impersonation."
+                "Owner supplies the current claim reference. Admin supplies expected_claim to reject a changed or expired claim with 409 (optional for legacy clients), a nonblank reason and must be a human project admin; audit uses the actual admin and advances the generation. No owner impersonation."
             );
         }
         if path.ends_with("/logs") || path.ends_with("/report") {

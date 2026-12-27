@@ -54,7 +54,7 @@ fn run_starter(intent: &NotificationIntent) -> String {
     }
 }
 
-fn escape_mrkdwn(value: &str) -> String {
+pub fn escape_mrkdwn(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -100,7 +100,10 @@ pub fn slack_text(
             format!("Step needs attention: no agent or runner has claimed {step} in {run}")
         }
         "execution.started" => format!("Run started: {run} (by {})", run_starter(intent)),
-        "execution.completed" => format!("Run failed: {run}"),
+        "execution.completed" => format!(
+            "Run failed: {run}. {}",
+            crate::notify::failure_detail(intent)
+        ),
         other => format!("{other}: {run}"),
     };
     format!("<{link}|{}>", escape_mrkdwn(&lead))
@@ -225,9 +228,8 @@ pub fn slack_blocks(
                 "elements": [{"type": "mrkdwn", "text": escape_mrkdwn(prompt)}],
             }));
         }
-        let buttons: Vec<serde_json::Value> = options
-            .iter()
-            .take(5)
+        let later = options.iter().skip(5).find(|o| o["primary"] == true);
+        let buttons: Vec<serde_json::Value> = options.iter().take(if later.is_some(){4}else{5}).chain(later)
             .filter_map(|o| {
                 let id = o.get("id")?.as_str()?;
                 let title = o.get("title").and_then(|t| t.as_str()).unwrap_or(id);
@@ -237,12 +239,12 @@ pub fn slack_blocks(
                     option: id.to_owned(),
                 })
                 .ok()?;
-                Some(serde_json::json!({
+                let mut button=serde_json::json!({
                     "type": "button",
                     "action_id": format!("{DECIDE_ACTION}.{id}"),
                     "text": {"type": "plain_text", "text": title.chars().take(70).collect::<String>()},
                     "value": value,
-                }))
+                });if o["primary"]==true {button["style"]="primary".into();}Some(button)
             })
             .collect();
         if !buttons.is_empty() {
@@ -310,6 +312,13 @@ pub async fn publish_approval_slack<N: NotifyStore, D: DirectoryStore, T: SlackT
     let Some(settings) = notify.slack_settings(scope).await? else {
         return Err(StoreError::Backend("slack.settings_unavailable"));
     };
+    if settings
+        .muted_events
+        .iter()
+        .any(|k| k == "publish.requested")
+    {
+        return Ok(());
+    }
     let name = if let Some(id) = &intent.sponsor {
         directory
             .snapshot(&scope.org_id)
@@ -381,6 +390,12 @@ pub async fn fan_out_slack<N: NotifyStore, D: DirectoryStore, T: SlackTransport>
     {
         return Ok(false);
     }
+    if settings
+        .as_ref()
+        .is_some_and(|s| s.muted_events.contains(&intent.kind))
+    {
+        return Ok(false);
+    }
     let target = match settings {
         Some(settings) => SlackTarget::parse(&settings.target),
         None => match app.and_then(|a| a.default_channel.clone()) {
@@ -388,6 +403,9 @@ pub async fn fan_out_slack<N: NotifyStore, D: DirectoryStore, T: SlackTransport>
             None => return Ok(false),
         },
     };
+    if !notify.claim_slack(scope, &intent.event_id).await? {
+        return Ok(false);
+    }
     let mut named_intent = None;
     if run_started
         && let Some(detail) = intent
@@ -523,6 +541,15 @@ mod tests {
         let value: DecisionButton =
             serde_json::from_str(buttons[0]["value"].as_str().unwrap()).unwrap();
         assert_eq!(value.option, "yes");
+        assert!(buttons[0].get("style").is_none());
+        i.detail = Some(
+            serde_json::json!({"options":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"},{"id":"f","primary":true}]}),
+        );
+        let marked = slack_blocks(&i, "org_1", "Release", None, "https://r.test");
+        let actions = marked["blocks"][1]["elements"].as_array().unwrap();
+        assert_eq!(actions.len(), 5);
+        assert_eq!(actions[4]["style"], "primary");
+        assert_eq!(actions[4]["action_id"], "runbook.decide.f");
         assert_eq!(value.org, "org_1");
         // Other kinds: the line only.
         let m = slack_blocks(
@@ -593,14 +620,14 @@ mod tests {
             };
             let mut started = intent("execution.started");
             started.detail = Some(serde_json::json!({"created_by": "schedule:daily"}));
-            let post = async || {
+            let post = async |started: &NotificationIntent| {
                 fan_out_slack(
                     &notify,
                     &directory,
                     &transport,
                     Some(&app),
                     &scope,
-                    &started,
+                    started,
                     "Customer onboarding",
                     None,
                     "https://runs.example.test",
@@ -614,12 +641,13 @@ mod tests {
                 .save_slack_settings(&scope, Some(webhook.into()), None)
                 .await
                 .unwrap();
-            assert!(!post().await);
+            assert!(!post(&started).await);
             notify
                 .save_slack_settings(&scope, None, Some(true))
                 .await
                 .unwrap();
-            assert!(post().await);
+            assert!(post(&started).await);
+            assert!(!post(&started).await, "redelivery must not post twice");
             notify
                 .save_slack_settings(
                     &scope,
@@ -628,7 +656,8 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert!(post().await);
+            started.event_id.push_str("-next");
+            assert!(post(&started).await);
             let messages = transport.0.borrow();
             assert_eq!(messages.len(), 2);
             assert_eq!(messages[0].0, webhook);

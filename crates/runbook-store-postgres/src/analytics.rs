@@ -185,7 +185,15 @@ impl PostgresExecutionStore {
         let rows = self
             .event_rows(self.pool.get().await.map_err(connection)?.client(), id, seq)
             .await?;
+        let test = seed.record.draft_test.is_some();
         let facts = self.replay_facts(id, seq, created_at_ms, seed, rows)?;
+        if test {
+            return self
+                .transaction(READ_COMMITTED, async |c| {
+                    self.save_test_costs(c, facts).await
+                })
+                .await;
+        }
         self.transaction(READ_COMMITTED, async |c| self.save_facts(c, facts).await)
             .await
     }
@@ -293,6 +301,47 @@ impl PostgresExecutionStore {
         run_facts(scope, &state, &events)
     }
 
+    // Test spend survives expiry. A stale refresh can neither resurrect an
+    // expired run nor overwrite a more recent cost correction.
+    async fn save_test_costs(
+        &self,
+        c: &tokio_postgres::Client,
+        facts: RunFacts,
+    ) -> Result<bool, StoreError> {
+        let id = facts.run.execution_id.as_str();
+        let org = self.scope.org_id.as_str();
+        let project = self.scope.project_id.as_str();
+        let seq = int(facts.run.sequence)?;
+        let changed=c.execute("UPDATE runbook.draft_test SET cost_sequence=$4 WHERE execution_id=$1 AND org_id=$2 AND project_id=$3 AND cost_sequence<$4",&[&id,&org,&project,&seq]).await.map_err(db)?;
+        if changed > 0 {
+            c.execute("INSERT INTO runbook.analytics_cost(org_id,project_id,source_key,at_ms,model_micro_usd,compute_micro_usd,input_tokens,output_tokens,cached_tokens,source)
+             SELECT $1,$2,'test:'||encode(sha256(convert_to(x.source_key,'UTF8')),'hex'),x.at_ms,x.model_micro_usd,x.compute_micro_usd,x.input_tokens,x.output_tokens,x.cached_tokens,'test'
+             FROM jsonb_populate_recordset(NULL::runbook.analytics_cost,$3::text::jsonb) x
+             ON CONFLICT(org_id,source_key) DO UPDATE SET at_ms=excluded.at_ms,model_micro_usd=excluded.model_micro_usd,compute_micro_usd=excluded.compute_micro_usd,input_tokens=excluded.input_tokens,output_tokens=excluded.output_tokens,cached_tokens=excluded.cached_tokens",&[&org,&project,&encode(&facts.costs)?]).await.map_err(db)?;
+        }
+        c.execute("DELETE FROM runbook.analytics_due WHERE execution_id=$1 AND org_id=$2 AND project_id=$3 AND sequence<=$4",&[&id,&org,&project,&seq]).await.map_err(db)?;
+        Ok(changed > 0)
+    }
+    pub(crate) async fn settle_test_costs(
+        &self,
+        c: &tokio_postgres::Client,
+        id: &ExecutionId,
+        seq: u64,
+        seed: Seed,
+    ) -> Result<(), StoreError> {
+        let created = c
+            .query_one(
+                "SELECT created_at_ms FROM runbook.run_summary WHERE execution_id=$1",
+                &[&id.as_str()],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
+        let rows = self.event_rows(c, id, int(seq)?).await?;
+        let facts = self.replay_facts(id, int(seq)?, created, seed, rows)?;
+        self.save_test_costs(c, facts).await?;
+        Ok(())
+    }
     async fn save_facts(
         &self,
         c: &tokio_postgres::Client,

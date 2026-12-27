@@ -35,7 +35,7 @@ pub(crate) async fn admission<B: Backends>(
     work: &ActorWork<B::Execution>,
     sr: &StepRunId,
 ) -> Result<std::collections::BTreeMap<String, function_admission::ReviewedBinding>, Error> {
-    if work.record.version.is_none() {
+    if work.record.version.is_none() && work.record.draft_test.is_none() {
         return Err(FORBIDDEN);
     }
     let scope = &work.runtime.scope;
@@ -226,6 +226,11 @@ pub(crate) async fn grant<B: Backends>(
     let pin = target.execution.as_ref().ok_or(FORBIDDEN)?;
     let step = &work.runtime.state.steps[work.step_index(sr).map_err(|_| FORBIDDEN)?];
     let deadline = runbook_engine::function_deadline(&work.runtime.state, step).ok_or(FORBIDDEN)?;
+    let deadline = work
+        .record
+        .draft_test
+        .as_ref()
+        .map_or(deadline, |t| deadline.min(t.expires_at_ms));
     let expires_at = deadline.min(live.lease_deadline_at_ms.ok_or(FORBIDDEN)?);
     if expires_at <= work.at_ms() {
         return Err(FORBIDDEN);
@@ -245,9 +250,10 @@ pub(crate) async fn grant<B: Backends>(
     credential_grant(
         request,
         pin,
-        operation
-            .as_ref()
-            .is_some_and(|op| op.provider_ref.is_some()),
+        work.record.draft_test.is_some()
+            || operation
+                .as_ref()
+                .is_some_and(|op| op.provider_ref.is_some()),
     )?;
     let grant = GrantClaims {
         iss: backends.origin(),

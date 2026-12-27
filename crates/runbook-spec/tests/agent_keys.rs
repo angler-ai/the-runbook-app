@@ -612,3 +612,34 @@ fn model_guards_narrow_only_the_compared_enum_in_the_proven_branch() {
         );
     }
 }
+
+#[test]
+fn primary_option_is_presentation_only_and_preserves_legacy_hashes() {
+    let make = |options: Value| {
+        let mut g = gate("review");
+        g["approval"]["options"] = options;
+        steps(json!([g]))
+    };
+    let legacy = make(json!(["go", "stop"]));
+    let off = make(json!([{"id":"go","primary":false},"stop"]));
+    let on = make(json!([{"id":"go","primary":true},"stop"]));
+    assert!(!runbook_spec::capabilities::uses_primary(&legacy));
+    assert!(runbook_spec::capabilities::uses_primary(&off));
+    let old = compile(&legacy, &readonly()).unwrap();
+    let same = compile(&off, &readonly()).unwrap();
+    let marked = compile(&on, &readonly()).unwrap();
+    assert_eq!(old.hash(), same.hash());
+    assert_ne!(old.hash(), marked.hash());
+    assert_eq!(old.ir().steps, same.ir().steps);
+    let encoded = serde_json::to_string(marked.ir()).unwrap();
+    assert!(encoded.contains("\"primary\":true"));
+    let decoded: runbook_spec::ir::NormalizedRunbook = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(&decoded, marked.ir());
+    for bad in [json!("yes"), json!(true)] {
+        let invalid = make(json!([{"id":"go","primary":true},{"id":"stop","primary":bad}]));
+        assert_eq!(
+            errors(&invalid, &readonly())[0].path,
+            "/spec/steps/0/approval/options/1/primary"
+        );
+    }
+}

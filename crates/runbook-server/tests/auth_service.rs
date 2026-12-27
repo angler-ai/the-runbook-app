@@ -1085,7 +1085,7 @@ fn an_mcp_client_connects_with_oauth() {
             .as_str()
             .unwrap()
             .to_owned();
-        let (e, _) = refresh(&r5);
+        let (e, r6) = refresh(&r5);
         let off = call(
             "PATCH",
             &format!("{origin}/v1/orgs/{org}/users/{operator}"),
@@ -1095,6 +1095,21 @@ fn an_mcp_client_connects_with_oauth() {
         assert_eq!(off.status, 200, "{}", off.body);
         let r = mcp(&serve, Some(&e), &[], init.clone());
         assert_eq!(r.status, 403, "{}", r.text);
+
+        // Reactivation cannot revive an old grant, even via refresh.
+        let on = call(
+            "PATCH",
+            &format!("{origin}/v1/orgs/{org}/users/{operator}"),
+            &[
+                ("authorization", &bearer),
+                ("idempotency-key", "restore-op"),
+            ],
+            Some(json!({"active": true})),
+        );
+        assert_eq!(on.status, 200, "{}", on.body);
+        assert_eq!(mcp(&serve, Some(&e), &[], init.clone()).status, 401);
+        let (rotated, _) = refresh(&r6);
+        assert_eq!(mcp(&serve, Some(&rotated), &[], init.clone()).status, 401);
 
         // The editor leaves runbooks:publish unticked: drafts work, publishing
         // is handed to a person.

@@ -290,6 +290,7 @@ pub async fn assert_approval_revalidates_dependencies(
         let snapshot = directory.snapshot(&scope.org_id).await.unwrap();
         directory
             .apply_operation(DirectoryOperation {
+                actor: None,
                 commit: DirectoryCommit {
                     org_id: scope.org_id.clone(),
                     expected_revision: snapshot.revision,

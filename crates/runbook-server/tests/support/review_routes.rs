@@ -465,3 +465,58 @@ async fn foreign_organizations_get_404_on_every_execution_route() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; owned databases only"]
+async fn suspension_closes_an_idle_event_stream() {
+    with_fixture(async |f, db| {
+        use futures_util::StreamExt;
+        let rb = f.create("suspend").await;
+        f.publish(&rb, spec("suspend", "Suspend", false), "v1")
+            .await;
+        let run = f.start(json!({"runbook":"suspend"}), Some("suspend")).await;
+        let id = run.body["id"].as_str().unwrap();
+        let mut config = f.config.clone();
+        config.transport.stream_recheck = Duration::from_millis(200);
+        let worker = Worker::start(config).unwrap();
+        let response = router(worker.client())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/executions/{id}/events"))
+                    .header("authorization", format!("Bearer {}", f.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut frames = response.into_body().into_data_stream();
+        assert!(frames.next().await.unwrap().is_ok());
+        let directory = PostgresDirectory::new(db.config().clone());
+        directory
+            .commit(DirectoryCommit {
+                org_id: f.org.clone(),
+                expected_revision: directory.snapshot(&f.org).await.unwrap().revision,
+                mutations: vec![
+                    DirectoryMutation::CreateUser(UserRecord {
+                        id: format!("usr_{:026}", 99).parse().unwrap(),
+                        name: "Backup".into(),
+                        role: OrgRole::Owner,
+                        active: true,
+                    }),
+                    DirectoryMutation::SetUserActive {
+                        user_id: f.user.clone(),
+                        active: false,
+                    },
+                ],
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while frames.next().await.is_some() {}
+        })
+        .await
+        .expect("stream ended before its normal lifetime");
+    })
+    .await;
+}

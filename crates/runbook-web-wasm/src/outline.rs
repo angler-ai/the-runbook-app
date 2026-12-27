@@ -147,6 +147,8 @@ pub struct OutlineOption {
     pub title: String,
     #[serde(skip_serializing_if = "is_false")]
     pub auto: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
 }
 
 /// `kind` is `signal`, `for` or `until`; exactly the matching field is set.
@@ -471,6 +473,7 @@ fn node(n: &Node) -> OutlineNode {
                         id: o.id.clone(),
                         title: o.title.clone(),
                         auto: o.auto,
+                        primary: o.primary,
                     })
                     .collect(),
                 approvers: a.approvers.iter().map(recipient).collect(),

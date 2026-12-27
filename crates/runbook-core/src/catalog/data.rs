@@ -115,6 +115,20 @@ impl CatalogData {
             crate::publish::draft_view(id.clone(), r.draft_source.clone(), r.draft_revision)
         })
     }
+    pub(crate) fn set_archived(
+        &mut self,
+        scope: &TenantScope,
+        id: &runbook_model::RunbookId,
+        archived: bool,
+    ) -> Result<bool, StoreError> {
+        let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
+        if runbook.record.origin == RunbookOrigin::Git {
+            return Err(StoreError::InvalidBatch("runbook.git_managed"));
+        }
+        let changed = runbook.record.archived != archived;
+        runbook.record.archived = archived;
+        Ok(changed)
+    }
     pub(crate) fn save_draft(
         &mut self,
         scope: &TenantScope,
@@ -125,6 +139,9 @@ impl CatalogData {
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
         if runbook.record.origin == RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
+        }
+        if runbook.record.archived {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
         }
         if runbook.draft_revision != expected {
             return Ok(CommitResult::Conflict);
@@ -143,6 +160,8 @@ impl CatalogData {
         commit_sha: Option<String>,
     ) -> VersionRecord {
         VersionRecord {
+            published_by: prepared.publication.as_ref().map(|v| v.0.clone()),
+            published_at_ms: prepared.publication.map(|v| v.1),
             version_id: prepared.version_id,
             number,
             branch,
@@ -173,6 +192,9 @@ impl CatalogData {
         if runbook.record.origin == RunbookOrigin::Git {
             return Err(StoreError::InvalidBatch("runbook.git_managed"));
         }
+        if runbook.record.archived {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
+        }
         if runbook.draft_revision != expected || runbook.draft_source != prepared.source {
             return Err(StoreError::InvalidBatch("catalog.draft_conflict"));
         }
@@ -181,6 +203,12 @@ impl CatalogData {
             .iter()
             .filter(|v| v.number.is_some())
             .max_by_key(|v| v.number);
+        if prepared
+            .expected_base
+            .is_some_and(|n| n != latest.and_then(|v| v.number).map_or(0, |n| n.get()))
+        {
+            return Err(StoreError::InvalidBatch("catalog.draft_conflict"));
+        }
         if let Some(latest) = latest
             && latest.semantic_hash == prepared.semantic_hash
         {
@@ -251,6 +279,9 @@ impl CatalogData {
                 .check_publication(prepared.function_policy_revision, pins)?;
         }
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
+        if runbook.record.archived && runbook.record.origin != RunbookOrigin::Git {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
+        }
         runbook.record.origin = RunbookOrigin::Git;
         runbook.record.archived = false;
         if refresh && runbook.draft_source != prepared.source {
@@ -341,6 +372,9 @@ impl CatalogData {
                 .check_publication(prepared.function_policy_revision, pins)?;
         }
         let runbook = self.runbook_mut(scope, id).ok_or(StoreError::NotFound)?;
+        if runbook.record.archived {
+            return Err(StoreError::InvalidBatch("runbook.archived"));
+        }
         if let Some(existing) = runbook
             .versions
             .iter()
@@ -1143,6 +1177,7 @@ mod tests {
         let mut data = CatalogData::default();
         let mut first = update(1, 1, false);
         first.assignments.push(Assignment {
+            routing_revision: None,
             execution_id: request(1).execution_id,
             step_run_id: "sr_00000000000000000000000000".parse().unwrap(),
             recipients: vec![],
@@ -1226,6 +1261,7 @@ mod tests {
         );
         let mut finished = update(1, 1, true);
         finished.assignments.push(Assignment {
+            routing_revision: None,
             execution_id: id.clone(),
             step_run_id: "sr_00000000000000000000000000".parse().unwrap(),
             recipients: vec![],
@@ -1286,6 +1322,8 @@ mod tests {
             crate::publish::PreparedPublication {
                 function_policy_revision: None,
                 function_review: None,
+                publication: None,
+                expected_base: None,
                 version_id: format!("rbv_{n:026}").parse().unwrap(),
                 semantic_hash: [hash; 32],
                 snapshot_digest: [hash.wrapping_add(100); 32],
@@ -1319,6 +1357,28 @@ mod tests {
             .publish_revision(&scope(1), &id, 1, prepared(1, 7, "one"))
             .unwrap();
         assert_eq!(one.runbook_version.get(), 1);
+        // A different tenant cannot archive this runbook. Existing history
+        // remains readable while new writes (including previews) are refused.
+        assert_eq!(
+            data.set_archived(&scope(2), &id, true),
+            Err(StoreError::NotFound)
+        );
+        data.set_archived(&scope(1), &id, true).unwrap();
+        assert!(data.read_runbook(&scope(1), &id).unwrap().archived);
+        assert_eq!(data.list_versions(&scope(1), &id).unwrap().len(), 1);
+        assert_eq!(
+            data.save_draft(&scope(1), &id, 1, "two".into()),
+            Err(StoreError::InvalidBatch("runbook.archived"))
+        );
+        assert_eq!(
+            data.publish_revision(&scope(1), &id, 1, prepared(2, 7, "one")),
+            Err(StoreError::InvalidBatch("runbook.archived"))
+        );
+        assert_eq!(
+            data.create_preview(&scope(1), &id, prepared(2, 7, "one"), None, None),
+            Err(StoreError::InvalidBatch("runbook.archived"))
+        );
+        data.set_archived(&scope(1), &id, false).unwrap();
         // Semantic duplicate of the latest returns it, candidate discarded.
         assert_eq!(
             data.publish_revision(&scope(1), &id, 1, prepared(2, 7, "one"))

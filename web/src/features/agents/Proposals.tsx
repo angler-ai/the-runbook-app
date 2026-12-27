@@ -1,3 +1,4 @@
+import { ConfigReview } from './ConfigReview';
 import { useMe } from '../../api/hooks';
 import { useMyProjectRole } from '../execution/hooks';
 import { projectAllowed } from '../runner/presentation';
@@ -40,6 +41,8 @@ export interface Proposal {
   project_id?: string | null;
   proposed_by?: { kind?: string; id?: string } | string;
   reason?: string;
+  review_digest?: string;
+  retry_attempt?: string;
   sponsor_id?: string;
   expires_at?: string;
 }
@@ -69,6 +72,7 @@ function proposalResource(item: Proposal) {
 }
 
 export function ProposalList({
+  status,
   items,
   canDecide,
   canReviewProjectCredentials = false,
@@ -80,6 +84,7 @@ export function ProposalList({
   loading,
 }: {
   items: Proposal[];
+  status?: RunnerStatus;
   canDecide: boolean;
   canReviewProjectCredentials?: boolean;
   decide: (id: string, action: 'approve' | 'reject', unrestrictedAck?: true) => Promise<void>;
@@ -93,8 +98,12 @@ export function ProposalList({
   const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<string>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
-  // People show by name; an agent or other proposer by its id.
-  const who = (id?: string) => (id?.startsWith('usr_') && nameOf ? nameOf(id) : id);
+  const who = (id?: string) => {
+    if (!id) return undefined;
+    if (!id.startsWith('usr_')) return 'An agent';
+    const name = nameOf?.(id);
+    return name && name !== id ? name : 'Former member';
+  };
   const [proposalStatus, setProposalStatus] = useTablePreference<string>(
     'proposals.status',
     pendingOnly ? 'open' : '',
@@ -115,7 +124,7 @@ export function ProposalList({
                 onChange={(event) => setProposalStatus(event.target.value)}
               >
                 <option value="">All statuses</option>
-                {['open', 'approved', 'rejected', 'expired'].map((value) => (
+                {['open', 'approved', 'rejected', 'expired', 'withdrawn', 'stale'].map((value) => (
                   <option key={value} value={value}>
                     {sentenceCase(value)}
                   </option>
@@ -139,23 +148,27 @@ export function ProposalList({
             const unrestricted = projectCredential && item.diff.operation !== 'revoke';
             const canReview = projectCredential ? canReviewProjectCredentials : canDecide;
             const title =
-              item.kind === 'group.projects'
-                ? 'Change group project access'
-                : item.kind === 'agent.change'
-                  ? item.diff.method === 'DELETE'
-                    ? 'Archive agent'
-                    : item.diff.method === 'POST'
-                      ? 'Pause agent'
-                      : item.target_id
-                        ? 'Change agent'
-                        : 'Create agent'
-                  : item.kind === 'credential.change'
-                    ? item.diff.operation === 'revoke'
-                      ? 'Revoke credential'
-                      : 'Change credential'
-                    : item.diff.method === 'DELETE'
-                      ? 'Delete runner catalog entry'
-                      : 'Change runner catalog';
+              item.kind === 'config.v1'
+                ? sentenceCase(String(item.diff.operation)) +
+                  ' ' +
+                  String(item.diff.resource).replaceAll('-', ' ')
+                : item.kind === 'group.projects'
+                  ? 'Change group project access'
+                  : item.kind === 'agent.change'
+                    ? item.diff.method === 'DELETE'
+                      ? 'Archive agent'
+                      : item.diff.method === 'POST'
+                        ? 'Pause agent'
+                        : item.target_id
+                          ? 'Change agent'
+                          : 'Create agent'
+                    : item.kind === 'credential.change'
+                      ? item.diff.operation === 'revoke'
+                        ? 'Revoke credential'
+                        : 'Change credential'
+                      : item.diff.method === 'DELETE'
+                        ? 'Delete runner catalog entry'
+                        : 'Change runner catalog';
             const proposer =
               who(typeof item.proposed_by === 'string' ? item.proposed_by : item.proposed_by?.id) ??
               'unknown';
@@ -172,90 +185,116 @@ export function ProposalList({
                         ? 'succeeded'
                         : 'cancelled'
                   }
-                  label={sentenceCase(item.status)}
+                  label={item.retry_attempt ? 'Pending confirmation' : sentenceCase(item.status)}
                 />,
                 proposer,
-                <details className="min-w-40">
-                  <summary className="cursor-pointer text-accent">
-                    Review {title.toLowerCase()}
-                  </summary>
-                  <div className="mt-2 grid gap-2">
-                    {(item.kind === 'group.projects' ||
-                      item.diff.method === 'DELETE' ||
-                      item.diff.method === 'POST' ||
-                      item.diff.operation === 'revoke') &&
-                      item.target_id && (
-                        <p className="mt-1 text-xs text-fg-muted">{item.target_id}</p>
+                item.kind === 'config.v1' ? (
+                  status && (
+                    <ConfigReview
+                      status={status}
+                      item={item}
+                      proposer={proposer}
+                      sponsor={who(item.sponsor_id)}
+                    />
+                  )
+                ) : (
+                  <details className="min-w-40">
+                    <summary className="cursor-pointer text-accent">
+                      Review {title.toLowerCase()}
+                    </summary>
+                    <div className="mt-2 grid gap-2">
+                      {(item.kind === 'group.projects' ||
+                        item.diff.method === 'DELETE' ||
+                        item.diff.method === 'POST' ||
+                        item.diff.operation === 'revoke') &&
+                        item.target_id && (
+                          <p className="mt-1 text-xs text-fg-muted">{item.target_id}</p>
+                        )}
+                      {item.kind === 'catalog.change' && typeof item.diff.resource === 'string' && (
+                        <p className="mt-1 text-xs text-fg-muted">
+                          {resourceName(item.diff.resource)}
+                        </p>
                       )}
-                    {item.kind === 'catalog.change' && typeof item.diff.resource === 'string' && (
-                      <p className="mt-1 text-xs text-fg-muted">
-                        {resourceName(item.diff.resource)}
+                      <p className="my-2 text-sm text-fg-muted">
+                        Proposed by {proposer}
+                        {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
+                        {item.expires_at &&
+                          ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
                       </p>
-                    )}
-                    <p className="my-2 text-sm text-fg-muted">
-                      Proposed by {proposer}
-                      {item.sponsor_id && ` · Sponsored by ${who(item.sponsor_id)}`}
-                      {item.expires_at &&
-                        ` · Expires ${new Date(item.expires_at).toLocaleString()}`}
-                    </p>
-                    {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
-                    <Diff before={before?.(item)} after={proposalChange(item)} />
-                    {unrestricted && (
-                      <p className="mt-2 text-sm text-warn">
-                        This exposes the real secret value to the agent. It can send the value
-                        anywhere the sandbox can reach.
-                      </p>
-                    )}
-                    {unrestricted && canReview && item.status === 'open' && (
-                      <label className="mt-2 flex items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(acks[item.id])}
-                          onChange={(event) =>
-                            setAcks({ ...acks, [item.id]: event.target.checked })
-                          }
-                        />
-                        I acknowledge unrestricted networking for this credential.
-                      </label>
-                    )}
-                    {canReview && item.status === 'open' && (
-                      <div className="mt-3 flex gap-2">
-                        {(['approve', 'reject'] as const).map((action) => (
-                          <Button
-                            key={action}
-                            variant={action === 'approve' ? 'primary' : 'secondary'}
-                            disabled={
-                              Boolean(pending) ||
-                              (action === 'approve' && unrestricted && !acks[item.id])
+                      {item.reason && <p className="mb-2 text-sm">{item.reason}</p>}
+                      <Diff before={before?.(item)} after={proposalChange(item)} />
+                      {unrestricted && (
+                        <p className="mt-2 text-sm text-warn">
+                          This exposes the real secret value to the agent. It can send the value
+                          anywhere the sandbox can reach.
+                        </p>
+                      )}
+                      {unrestricted && canReview && item.status === 'open' && (
+                        <label className="mt-2 flex items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(acks[item.id])}
+                            onChange={(event) =>
+                              setAcks({ ...acks, [item.id]: event.target.checked })
                             }
-                            onClick={async () => {
-                              setPending(item.id);
-                              setFeedback(undefined);
-                              try {
-                                if (action === 'approve' && unrestricted)
-                                  await decide(item.id, action, true);
-                                else await decide(item.id, action);
-                                setFeedback({
-                                  error: false,
-                                  text:
-                                    action === 'approve'
-                                      ? 'Proposal approved.'
-                                      : 'Proposal rejected.',
-                                });
-                              } catch (error) {
-                                setFeedback({ error: true, text: runnerError(error) });
-                              } finally {
-                                setPending(undefined);
+                          />
+                          I acknowledge unrestricted networking for this credential.
+                        </label>
+                      )}
+                      {item.retry_attempt && (
+                        <p role="status">
+                          The outcome is unconfirmed. Check the current state before retrying. A
+                          retry can contact the provider again. You can close without retrying. This
+                          does not undo a change that the provider may already have made.
+                        </p>
+                      )}
+                      {canReview && item.status === 'open' && (
+                        <div className="mt-3 flex gap-2">
+                          {(['approve', 'reject'] as const).map((action) => (
+                            <Button
+                              key={action}
+                              variant={action === 'approve' ? 'primary' : 'secondary'}
+                              disabled={
+                                Boolean(pending) ||
+                                (action === 'approve' && unrestricted && !acks[item.id])
                               }
-                            }}
-                          >
-                            {action === 'approve' ? 'Approve' : 'Reject'}
-                          </Button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </details>,
+                              onClick={async () => {
+                                setPending(item.id);
+                                setFeedback(undefined);
+                                try {
+                                  if (action === 'approve' && unrestricted)
+                                    await decide(item.id, action, true);
+                                  else await decide(item.id, action);
+                                  setFeedback({
+                                    error: false,
+                                    text:
+                                      action === 'approve'
+                                        ? 'Proposal approved.'
+                                        : item.retry_attempt
+                                          ? 'Closed without confirming the outcome.'
+                                          : 'Proposal rejected.',
+                                  });
+                                } catch (error) {
+                                  setFeedback({ error: true, text: runnerError(error) });
+                                } finally {
+                                  setPending(undefined);
+                                }
+                              }}
+                            >
+                              {item.retry_attempt
+                                ? action === 'approve'
+                                  ? 'Retry'
+                                  : 'Close without retrying'
+                                : action === 'approve'
+                                  ? 'Approve'
+                                  : 'Reject'}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                ),
               ],
             };
           })}
@@ -312,7 +351,7 @@ export function Proposals({
   pendingOnly?: boolean;
 }) {
   const query = useRunnerQuery<Items<Proposal>>(status, '/proposals');
-  const { nameOf } = useDirectoryNames();
+  const { nameOf } = useDirectoryNames(true);
   const mutation = useRunnerMutation(status);
   const { root, roots, admin } = useRunnerRoot();
   const scope = useProjectTableScope(allProjects);
@@ -367,6 +406,7 @@ export function Proposals({
       {/* A saved search or status must not hide work counted by the runner links. */}
       <TablePreferenceScope.Provider value={undefined}>
         <ProposalList
+          status={status}
           items={items}
           filters={scope.filter}
           pendingOnly={pendingOnly}
@@ -391,11 +431,23 @@ export function Proposals({
           canDecide={Boolean(canDecide || projectAdmin) && status.status === 'online'}
           canReviewProjectCredentials={canReviewProjectCredentials && status.status === 'online'}
           decide={async (id, action, unrestrictedAck) => {
-            await mutation.mutateAsync({
-              path: `/proposals/${id}/${action}`,
-              method: 'POST',
-              ...(unrestrictedAck && { body: { unrestricted_ack: true } }),
-            });
+            const item = items.find((p) => p.id === id);
+            try {
+              await mutation.mutateAsync({
+                path: `/proposals/${id}/${action}`,
+                method: 'POST',
+                ...(unrestrictedAck && { body: { unrestricted_ack: true } }),
+                ...(item?.review_digest && {
+                  body: {
+                    review_digest: item.review_digest,
+                    retry_attempt: item.retry_attempt ?? undefined,
+                    ...(unrestrictedAck && { unrestricted_ack: true }),
+                  },
+                }),
+              });
+            } finally {
+              await query.refetch();
+            }
           }}
         />
       </TablePreferenceScope.Provider>

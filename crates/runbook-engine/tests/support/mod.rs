@@ -361,6 +361,18 @@ impl Trace {
                 step_run_id: step_run_id.clone(),
                 target: target.clone(),
             },
+            Command::CopyStepResult {
+                step_id,
+                index,
+                reads,
+            } => Event::StepResultCopied {
+                step_id: step_id.clone(),
+                index: *index,
+                reads: reads.clone(),
+                step_run_id: format!("sr_{:026}", 10000 + self.events.len())
+                    .parse()
+                    .unwrap(),
+            },
             Command::MakeStepReady { step_id, reads } => Event::StepReady {
                 reads: reads.clone(),
                 step_id: step_id.clone(),

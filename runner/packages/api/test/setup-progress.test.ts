@@ -61,6 +61,8 @@ it.skipIf(!hasTestDatabase)('setup progress checks pinned tools and all-time suc
     expect(await read()).toMatchObject(first(false));
     await admin.query(`UPDATE mcp_servers SET never_allowed = '[]', sharing = '{"projects":["q"]}'`);
     expect(await read()).toMatchObject(first(false));
+    await admin.query("INSERT INTO groups(group_id,name,kind) VALUES ('g','group','anthropic')");
+    expect(await read('?agent=a')).toMatchObject({ items:[{agent_id:'a', agent_name:'active', missing_cost_limit:true}] });
     claims.project_roles = {};
     expect(await read()).toEqual({ items: [] });
     claims.scopes = [];

@@ -21,6 +21,7 @@ import {
   type FunctionSource,
   type FunctionVersion,
   type Issue,
+  type Usage,
 } from './api';
 import { functionAvailability } from './availability';
 import { ContractPanel } from './ContractPanel';
@@ -197,6 +198,20 @@ export function FunctionsList({ project, projectRef }: { project: string; projec
       )}
     </>
   );
+}
+
+/** One row per runbook step. Version ids sort by creation, so the link opens the newest. */
+function groupUsage(items: Usage[]) {
+  const groups = new Map<string, { item: Usage; versions: number }>();
+  for (const item of items) {
+    const key = `${item.runbook_id}:${item.node_id}`;
+    const group = groups.get(key);
+    groups.set(key, {
+      item: group && group.item.version_id > item.version_id ? group.item : item,
+      versions: (group?.versions ?? 0) + 1,
+    });
+  }
+  return [...groups.values()];
 }
 
 function FunctionDetail({
@@ -489,22 +504,29 @@ function FunctionDraft({
           Start draft from this version
         </Button>
       )}
-      <div className="mb-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(14rem,19rem)]">
-        <FramedCard title="Code" bodyClassName="overflow-hidden">
+      <div className="mb-5 grid items-start gap-5 lg:items-stretch lg:grid-cols-[minmax(0,1fr)_minmax(14rem,19rem)]">
+        <FramedCard
+          title="Code"
+          className="flex flex-col"
+          bodyClassName="flex flex-1 flex-col overflow-hidden"
+        >
           {historical.isError && selected !== undefined ? (
             <ErrorState title="Could not load version" onRetry={() => void historical.refetch()} />
           ) : shown === undefined ? (
             <p role="status">Loading version…</p>
           ) : (
-            <FunctionCode
-              source={shown}
-              original={comparison.data?.version.source}
-              language={language}
-              diagnostics={selected === undefined ? issues : []}
-              readOnly={readOnly}
-              onChange={change}
-              onSave={() => void saveVersion()}
-            />
+            <div className="relative min-h-[max(16rem,56vh)] flex-1">
+              <FunctionCode
+                fill
+                source={shown}
+                original={comparison.data?.version.source}
+                language={language}
+                diagnostics={selected === undefined ? issues : []}
+                readOnly={readOnly}
+                onChange={change}
+                onSave={() => void saveVersion()}
+              />
+            </div>
           )}
           {comparison.isError && compare && <p role="alert">Could not load the comparison.</p>}
         </FramedCard>
@@ -610,8 +632,9 @@ function FunctionDraft({
               rows={versions.data.pages.flatMap((page) =>
                 page.items.map((version) => {
                   const number = version.entry.version.version;
-                  const used =
-                    usage.data?.items.filter((item) => item.pin.version === number) ?? [];
+                  const used = groupUsage(
+                    usage.data?.items.filter((item) => item.pin.version === number) ?? [],
+                  );
                   return {
                     id: String(number),
                     cells: [
@@ -630,8 +653,8 @@ function FunctionDraft({
                       </span>,
                       used.length > 0 ? (
                         <ul aria-label={`Used by version ${number}`} className="grid gap-1">
-                          {used.map((item) => (
-                            <li key={`${item.version_id}:${item.node_id}`}>
+                          {used.map(({ item, versions: count }) => (
+                            <li key={`${item.runbook_id}:${item.node_id}`}>
                               <Link
                                 className={textLink}
                                 to="/p/$project/runbooks/$rb"
@@ -640,6 +663,9 @@ function FunctionDraft({
                               >
                                 {names.get(item.runbook_id) ?? item.runbook_id} · {item.node_id}
                               </Link>
+                              {count > 1 && (
+                                <span className="text-fg-muted"> · {count} runbook versions</span>
+                              )}
                             </li>
                           ))}
                         </ul>

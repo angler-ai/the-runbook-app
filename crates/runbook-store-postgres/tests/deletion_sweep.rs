@@ -245,12 +245,18 @@ async fn deleted_run_leaves_only_its_tombstone() {
             .await?;
 
         let after = mentions(f, &target).await;
+        let actions: Vec<String> = f.admin.client().query(
+            "SELECT action FROM runbook.org_audit WHERE target_kind='execution' AND target_id=$1 ORDER BY action",
+            &[&target],
+        ).await.unwrap().into_iter().map(|row| row.get(0)).collect();
+        assert_eq!(actions, ["execution.deleted"]);
         assert_eq!(
             after,
             // The run's tombstone, plus the step-run tombstone that keeps its
             // log link answering 410 instead of 404 (F46, migration 0024).
             BTreeMap::from([
                 // Content-free organization facts outlive even manual deletion.
+                ("org_audit".to_owned(), 1),
                 ("analytics_run".to_owned(), 1),
                 ("analytics_step".to_owned(), 1),
                 ("step_run_tombstone".to_string(), 1),

@@ -24,6 +24,7 @@ export function admissionLoop(capacity: number, admit: (free: number) => Promise
   let pending: Promise<void> | undefined;
   let requested = false;
   let failures = 0;
+  let capacityPoll: NodeJS.Timeout | undefined;
   let retry: NodeJS.Timeout | undefined;
   // Admission stops first; running work is stopped separately, after any drain.
   const admission = new AbortController();
@@ -71,6 +72,13 @@ export function admissionLoop(capacity: number, admit: (free: number) => Promise
   wake();
   return {
     wake,
+    capacityWait() {
+      if (admission.signal.aborted || capacityPoll) return;
+      capacityPoll = setTimeout(() => {
+        capacityPoll = undefined;
+        wake();
+      }, 2_000).unref();
+    },
     /** Running work items, including ones still finishing during a drain. */
     running: () => tasks.size,
     /**
@@ -79,6 +87,7 @@ export function admissionLoop(capacity: number, admit: (free: number) => Promise
      */
     async close(drain?: DrainOptions) {
       clearInterval(fallback);
+      clearTimeout(capacityPoll);
       clearTimeout(retry);
       const reason = new RunnerShutdown();
       admission.abort(reason);

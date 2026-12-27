@@ -180,7 +180,12 @@ impl ArchiveIndex for MemoryExecutionStore {
                 if let Some(head) = head {
                     let mut listed = run.evidence.clone();
                     listed.sort();
-                    stale |= head.revision != run.revision
+                    stale |= db
+                        .discussions
+                        .get(&run.execution_id)
+                        .map_or(0, |d| d.revision)
+                        != run.discussion_revision
+                        || head.revision != run.revision
                         || listed != finalized(db, scope, &run.execution_id);
                     keep.push(run);
                     continue;

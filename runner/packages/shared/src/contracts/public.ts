@@ -19,6 +19,8 @@ export interface PublicRoute {
   /** The response may be `text/event-stream` (only the transcript route). */
   sse?: true;
   mfa_proposal?: true;
+  /** Inert until protocol negotiation. Never use to bypass legacy MFA. */
+  config_review?: 'conditional';
   core_only?: true;
 }
 
@@ -184,6 +186,20 @@ export function canProposeMfa(route: PublicRoute): boolean {
   }
 }
 
+// Exact template matches only. A new route needs an explicit review.
+const conditional = new Set([
+  'POST /groups', 'PATCH /groups/{group_id}',
+  'POST /providers', 'PATCH /providers/{provider_id}',
+  'POST /profiles', 'PATCH /profiles/{profile_id}',
+  'POST /credentials', 'PATCH /credentials/{credential_id}',
+  'POST /mcp-servers', 'PATCH /mcp-servers/{server_id}',
+  'POST /mcp-servers/{server_id}/pin',
+  'POST /projects/{project_id}/agents', 'PATCH /projects/{project_id}/agents/{agent_id}',
+  'POST /projects/{project_id}/agents/{agent_id}/pause',
+  'POST /environments', 'PATCH /environments/{environment_id}',
+  'PUT /policy', 'PUT /environment-registries',
+]);
+
 /** The JSON document the core embeds (`crates/runbook-api/src/runner_routes.json`). */
 export interface PublicRoutesDocument {
   version: 1;
@@ -196,7 +212,8 @@ export function publicRoutesDocument(): PublicRoutesDocument {
     version: 1,
     prefix: PUBLIC_PREFIX,
     routes: PUBLIC_ROUTES.map((r) => {
-      const full = { ...r, path: PUBLIC_PREFIX + r.path };
+      const full: PublicRoute = { ...r, path: PUBLIC_PREFIX + r.path };
+      if (conditional.has(r.method + ' ' + r.path)) full.config_review = 'conditional';
       return canProposeMfa(full) ? { ...full, mfa_proposal: true } : full;
     }),
   };
@@ -223,4 +240,18 @@ export function matchPublicRoute(method: string, path: string): PublicRoute | un
       return w === got;
     });
   });
+}
+
+/** Negotiated response and decision shapes. Legacy proposals retain their original wire format. */
+export interface ConfigProposalAccepted {
+  status: 'open';
+  id: string;
+  expires_at: string;
+  classification: 'narrowing' | 'widening' | 'proposal_only';
+  reasons: string[];
+  review_url: string;
+}
+
+export interface ConfigProposalDecision {
+  review_digest: string;
 }

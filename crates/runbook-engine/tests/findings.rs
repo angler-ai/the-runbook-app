@@ -45,7 +45,7 @@ fn view(verdict: Option<Verdict>) -> runbook_model::StepView {
         kind: None,
         completed_at_ms: None,
         claim: None,
-        attempt: 1.try_into().unwrap(),
+        attempt: 1,
         satisfied: false,
         exhausted: false,
         checklist: vec![],

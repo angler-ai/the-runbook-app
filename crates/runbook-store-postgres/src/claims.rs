@@ -66,6 +66,8 @@ impl ClaimStore for PostgresExecutionStore {
     ) -> Result<Option<i64>, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
             self.lock_head(c, id).await?.ok_or(StoreError::NotFound)?;
+            crate::draft_test::check(c, id).await?;
+            crate::function_capacity::lock(c).await?;
             let now = now_ms(c).await?;
             let operation = format!("heartbeat:{}", step_run_id);
             if let Some(value) = replay_lookup(c, id, replay, &operation, now).await? {
@@ -73,7 +75,16 @@ impl ClaimStore for PostgresExecutionStore {
             }
             let mut current = fence(self, c, id, step_run_id, claim, owner, now).await?;
             if current.lease_deadline_at_ms.is_some() {
-                current.lease_deadline_at_ms = Some(now + runbook_core::claims::AGENT_LEASE_MS);
+                let end = now + runbook_core::claims::AGENT_LEASE_MS;
+                current.lease_deadline_at_ms = Some(
+                    c.query_opt(
+                        "SELECT expires_at_ms FROM runbook.draft_test WHERE execution_id=$1",
+                        &[&id.as_str()],
+                    )
+                    .await
+                    .map_err(db)?
+                    .map_or(end, |r| end.min(r.get(0))),
+                );
             }
             c.execute(
                 "UPDATE runbook.execution_claim SET body = $3, lease_deadline_at_ms = $4 \
@@ -105,6 +116,7 @@ impl ClaimStore for PostgresExecutionStore {
     ) -> Result<u64, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
             self.lock_head(c, id).await?.ok_or(StoreError::NotFound)?;
+            crate::draft_test::check(c, id).await?;
             let now = now_ms(c).await?;
             let operation = format!("append_logs:{}", step_run_id);
             if let Some(value) = replay_lookup(c, id, replay, &operation, now).await? {
@@ -169,6 +181,7 @@ impl ClaimStore for PostgresExecutionStore {
         if catalog::owner(conn.client(), id).await?.as_ref() != Some(&self.scope) {
             return Ok(None);
         }
+        crate::draft_test::check(conn.client(), id).await?;
         conn.client()
             .query_opt(
                 "SELECT body FROM runbook.execution_claim \
@@ -193,6 +206,7 @@ impl ClaimStore for PostgresExecutionStore {
         }
         let after = i64::try_from(after).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        crate::draft_test::check(conn.client(), id).await?;
         conn.client()
             .query(
                 "SELECT seq, line FROM runbook.claim_log \

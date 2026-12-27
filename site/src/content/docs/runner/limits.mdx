@@ -27,6 +27,19 @@ Sandboxes are created for individual steps and reclaimed when they finish, are c
 
 ## Function limits
 
+Upgrade every server before enabling concurrency limits. Function steps
+and webhook calls share the available slots. When a limit is reached,
+new work waits in order. Waiting does not use a step’s timeout or an
+attempt. Existing untracked claims finish without counting toward a new
+limit. The overall run deadline and webhook delivery lifetime still apply.
+
+Organization owners and admins can set **Concurrent functions** in
+**Project settings**. Leave it blank to clear the project limit. Operators
+can run `runbook-server function-limit` to show the installation ceiling,
+`runbook-server function-limit 20` to allow up to 20 concurrent functions,
+or `runbook-server function-limit clear` to remove the ceiling. Both limits
+start unset and apply across server replicas.
+
 Function steps have their own daily quotas and egress limits. Set `function_limits` in the runner policy (`PUT /runner/v1/policy`) to change them for the organization, or on a runner group to change them for that group's steps. A group value overrides the policy, and keys you leave out keep their defaults. Raising one requires a signed-in session in the app, as budget changes do.
 
 | Key | Default | Ceiling | Applies to |

@@ -23,6 +23,7 @@ import { CreateProjectDialog } from '../admin/CreateProjectDialog';
 import { StartRunDialog } from '../start/StartRunDialog';
 import {
   Activity,
+  CalendarClock,
   BookOpen,
   Braces,
   CircleHelp,
@@ -70,6 +71,16 @@ function lastWorkspacePage(key: string): string | null {
   }
 }
 
+function RouteTitle({ label }: { label: string }) {
+  useEffect(() => {
+    const prior = document.title;
+    document.title = label ? label + ' · The Runbook' : 'The Runbook';
+    return () => {
+      document.title = prior;
+    };
+  }, [label]);
+  return null;
+}
 function ShellChrome({ children }: { children?: ReactNode }) {
   const functions = useFunctionsAvailable();
   const me = useMe();
@@ -290,6 +301,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
     items.push(
       projectItem('Run', 'executions', 'Runs', Activity),
       projectItem('Run', 'runbooks', 'Runbooks', BookOpen),
+      projectItem('Run', 'schedules', 'Schedules', CalendarClock),
     );
     if (functions) items.push(projectItem('Build', 'functions', 'Functions', Braces));
     items.push(
@@ -445,8 +457,26 @@ function ShellChrome({ children }: { children?: ReactNode }) {
       }
     : undefined;
 
+  const crumbs = shellBreadcrumbs(
+    pathname,
+    current,
+    paletteRunbooks.data,
+    crumbRun,
+    runnerCrumbs,
+    params.function,
+    runnerDetail,
+    location.search.connection,
+  );
   return (
     <>
+      {!params.exe && (
+        <RouteTitle
+          label={crumbs
+            .map((c) => c.label)
+            .reverse()
+            .join(' · ')}
+        />
+      )}
       <WelcomeDialog />
       <AppShell
         sidebar={sidebar}
@@ -454,16 +484,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
         breadcrumbs={
           <Breadcrumbs
             showAncestorsOnMobile={Boolean(root || fallback)}
-            items={shellBreadcrumbs(
-              pathname,
-              current,
-              paletteRunbooks.data,
-              crumbRun,
-              runnerCrumbs,
-              params.function,
-              runnerDetail,
-              location.search.connection,
-            )}
+            items={crumbs}
             renderLink={({ href, className, children }) => (
               <Link to={href} className={className}>
                 {children}
@@ -486,6 +507,8 @@ function ShellChrome({ children }: { children?: ReactNode }) {
         searchTrigger={
           <PaletteHost
             projectRef={current?.slug}
+            scopes={me.data?.credential.scopes ?? []}
+            permittedProjects={projects.map((p) => p.slug)}
             runbooks={paletteRunbooks.data ?? []}
             executions={(paletteExecutions.data?.pages[0]?.items ?? []).map((e) => ({
               id: e.id,
@@ -531,6 +554,7 @@ export function switchTarget(
 ): string | null {
   if (pathname === '/tasks') return null;
   const base = from ? `/p/${from}` : null;
+  if (base && pathname.startsWith(`${base}/schedules`)) return `/p/${to}/schedules`;
   if (base && pathname.startsWith(`${base}/runbooks`)) return `/p/${to}/runbooks`;
   if (base && pathname.startsWith(`${base}/executions`)) return `/p/${to}/executions`;
   if (from && pathname.startsWith(`/runner/agents/${from}`)) return `/runner/agents/${to}`;
@@ -676,6 +700,8 @@ export function shellBreadcrumbs(
     crumbs.push({ label: 'Runbooks' });
   } else if (pathname.startsWith(`${base}/executions`)) {
     crumbs.push({ label: 'Runs' });
+  } else if (pathname.startsWith(`${base}/schedules`)) {
+    crumbs.push({ label: 'Schedules' });
   } else if (pathname.startsWith(`${base}/settings`)) {
     crumbs.push({ label: 'Settings' });
   } else if (pathname.startsWith(`${base}/functions`)) {
@@ -712,6 +738,7 @@ const PROJECT_ROUTES = {
   runbooks: '/p/$project/runbooks',
   executions: '/p/$project/executions',
   skills: '/p/$project/skills',
+  schedules: '/p/$project/schedules',
   functions: '/p/$project/functions',
   webhooks: '/p/$project/webhooks',
   memory: '/p/$project/memory',

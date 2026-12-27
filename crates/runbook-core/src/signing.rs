@@ -401,10 +401,47 @@ pub struct GrantClaims {
     pub jti: String,
 }
 
+/// Optional signed extension. Absent until the install negotiates review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigReviewAssertion {
+    #[serde(default)]
+    pub mfa_exempt: bool,
+    pub protocol: ConfigReviewProtocol,
+    pub interaction: ConfigInteraction,
+    pub credential_id: String,
+    pub agent_config: runbook_model::AgentConfig,
+    pub policy_revision: i64,
+    pub method: String,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_match: Option<String>,
+    pub idempotency_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_digest: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfigReviewProtocol {
+    #[serde(rename = "config_review_v1")]
+    V1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigInteraction {
+    Browser,
+    Device,
+    Pat,
+    Oauth,
+}
+
 /// A person's (or their agent's) request through the runner proxy
 /// (`typ: rb-user+jwt`, 60 s, single use, bound to method, path and body).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserAssertionClaims {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_review: Option<ConfigReviewAssertion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

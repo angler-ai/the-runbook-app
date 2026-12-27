@@ -130,6 +130,12 @@ function openPage(
     http.get('*/v1/projects/:project/members', () => HttpResponse.json({ items: [] })),
     http.get('*/v1/projects/:project/runbooks', () => HttpResponse.json({ items: [] })),
     http.get('*/v1/projects/:project/executions', () => HttpResponse.json({ items: [] })),
+    http.get('*/v1/orgs/:org/runner/config-policy', () =>
+      HttpResponse.json(
+        { agent_config: 'propose', revision: 0 },
+        { headers: { etag: '"policy-0"' } },
+      ),
+    ),
     http.get('*/v1/orgs/:org/runner', () => HttpResponse.json(status)),
     http.get('*/v1/runners/:install/proxy/runner/v1/*', ({ request }) => {
       const path = new URL(request.url).pathname.split('/proxy/runner/v1')[1]!;
@@ -2784,3 +2790,162 @@ test('uses singular tool count and a titled destination', async () => {
   expect(await screen.findByText('1 tool')).toBeVisible();
   expect(screen.getByTitle(row.url)).toHaveClass('wrap-anywhere', 'md:truncate');
 });
+
+test('uses the policy ETag and requires confirmation before allowing automatic expansion', async () => {
+  const user = userEvent.setup();
+  openPage('/runner/policy');
+  const changes: unknown[] = [];
+  server.use(
+    http.put('*/v1/orgs/:org/runner/config-policy', async ({ request }) => {
+      changes.push([request.headers.get('if-match'), await request.json()]);
+      return HttpResponse.json(
+        { agent_config: 'auto', revision: 1 },
+        { headers: { etag: '"policy-1"' } },
+      );
+    }),
+  );
+  await user.click(
+    await screen.findByRole('radio', { name: /Allow changes that can expand access/ }),
+  );
+  const save = screen.getByRole('button', { name: 'Save agent permissions' });
+  expect(save).toBeDisabled();
+  await user.click(screen.getByRole('checkbox', { name: /grant access without approval/ }));
+  await user.click(save);
+  await waitFor(() => expect(changes).toEqual([['"policy-0"', { agent_config: 'auto' }]]));
+});
+
+test.each(['approve', 'reject', 'withdraw'] as const)(
+  'shows a frozen review and sends the signed digest to %s',
+  async (action) => {
+    const item = {
+      id: 'cfg_aa',
+      kind: 'config.v1',
+      status: 'open',
+      diff: { resource: 'agents', operation: 'edit', fields: ['instructions'] },
+      proposed_by: 'sponsor',
+      review_digest: 'frozen',
+      can_withdraw: true,
+    };
+    const read = {
+      ...item,
+      review: {
+        before: { config: { instructions: 'Original instruction', skills: ['keep'] } },
+        after: { config: { instructions: 'New instruction', skills: ['keep'] } },
+      },
+    };
+    const received: unknown[] = [];
+    openPage('/runner/proposals', undefined, {
+      ...proxyReads,
+      '/proposals': { items: [item] },
+      '/proposals/cfg_aa': read,
+    });
+    const withdraw = action === 'withdraw';
+    server.use(
+      (withdraw ? http.patch : http.post)(
+        '*/v1/runners/:install/proxy/runner/v1/proposals/cfg_aa' + (withdraw ? '' : '/' + action),
+        async ({ request }) => {
+          received.push([!!request.headers.get('idempotency-key'), await request.json()]);
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Review changes'));
+    expect(
+      await screen.findByText(/Original instruction/, { selector: '[data-slot=diff-view] *' }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/New instruction/, { selector: '[data-slot=diff-view] *' }),
+    ).toBeVisible();
+    expect(screen.queryByText('Skills')).toBeNull();
+    await user.click(screen.getByRole('button', { name: new RegExp('^' + action + '$', 'i') }));
+    await waitFor(() =>
+      expect(received).toEqual([
+        [true, { review_digest: 'frozen', ...(withdraw ? { action } : {}) }],
+      ]),
+    );
+  },
+);
+
+test('closes an unconfirmed revocation with the displayed attempt and digest', async () => {
+  const item = {
+    ...fixture.proposals[0],
+    id: 'pending',
+    kind: 'credential.change',
+    diff: { operation: 'revoke' },
+    review_digest: 'review',
+    retry_attempt: 'attempt',
+    status: 'open',
+  };
+  const received: unknown[] = [];
+  openPage('/runner/proposals', undefined, { ...proxyReads, '/proposals': { items: [item] } });
+  server.use(
+    http.post(
+      '*/v1/runners/:install/proxy/runner/v1/proposals/pending/reject',
+      async ({ request }) => {
+        received.push(await request.json());
+        return new HttpResponse(null, { status: 204 });
+      },
+    ),
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByText('Review revoke credential'));
+  expect(
+    screen.getByText(/This does not undo a change that the provider may already have made/),
+  ).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  await user.click(screen.getByRole('button', { name: 'Close without retrying' }));
+  await waitFor(() =>
+    expect(received).toEqual([{ review_digest: 'review', retry_attempt: 'attempt' }]),
+  );
+});
+
+test.each(['0.5.2', undefined, 'unknown', '0.6.0', '1.0.0'])(
+  'audit verification follows the runner API release %s',
+  async (version) => {
+    openPage('/runner/audit', undefined, proxyReads, { ...fixture.fixtureStatus, version });
+    await screen.findByRole('table', { name: 'Runner audit' });
+    if (version === '0.6.0' || version === '1.0.0')
+      expect(screen.getByRole('button', { name: 'Verify chain' })).toBeVisible();
+    else {
+      expect(screen.queryByRole('button', { name: 'Verify chain' })).toBeNull();
+      expect(screen.getByText(/Upgrade the runner to 0.6.0/)).toBeVisible();
+    }
+  },
+);
+
+test.each(['0.5.2', '0.6.0', undefined])(
+  'restore sends only supported agent fields on %s',
+  async (version) => {
+    const path = `/projects/${fixture.project.id}/agents/${fixture.agent.id}`;
+    const current = { ...fixture.agent, current_version_id: 'new' };
+    const bodies: Record<string, unknown>[] = [];
+    openPage(
+      '/p/operations/agents/agent_sample?tab=versions',
+      undefined,
+      {
+        ...proxyReads,
+        [path]: current,
+        [path + '/versions']: {
+          items: [
+            { id: 'new', version: 2, config: current.config },
+            { id: 'old', version: 1, config: { ...current.config, instructions: 'Earlier' } },
+          ],
+        },
+      },
+      { ...fixture.fixtureStatus, version },
+    );
+    server.use(
+      http.patch('*/v1/runners/:install/proxy/runner/v1' + path, async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ version_id: 'restored' });
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore version 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]?.instructions).toBe('Earlier');
+    if (version === '0.6.0') expect(bodies[0]?.expected_version_id).toBe('new');
+    else expect(bodies[0]).not.toHaveProperty('expected_version_id');
+  },
+);

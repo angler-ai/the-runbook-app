@@ -189,6 +189,18 @@ describe('server.ts on Node/Postgres', { skip: adminUrl ? false : 'set DATABASE_
       VALUES ('legacy-pg-passkey', 'pk', 'legacy-pg-account', 'legacy-pg-credential', 0, 'singleDevice', false)
       RETURNING mfa_generation`;
     assert.equal(session.mfa_generation, 1);
+    const audit = async (after) => {
+      const response = await h.request('/internal/audit', {
+        method: 'POST', headers: { 'x-runbook-internal-secret': INTERNAL_SECRET, 'content-type': 'application/json' },
+        body: JSON.stringify({ after }),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const page = await audit('');
+    assert.ok(page.items.some(item => item.person === 'legacy-pg-account' && item.action === 'session.started'));
+    assert.ok(!JSON.stringify(page).includes('legacy-pg-session'));
+    assert.equal((await audit(page.next)).after, page.next);
     assert.equal(passkey.mfa_generation, 1);
     await assert.rejects(sql`INSERT INTO auth.session (id, token, user_id, expires_at, updated_at, mfa_generation)
       VALUES ('stale-pg-session', 'stale-pg-session', 'legacy-pg-account', now() + interval '1 minute', now(), 0)`, /MFA generation changed/);
@@ -205,6 +217,19 @@ describe('server.ts on Node/Postgres', { skip: adminUrl ? false : 'set DATABASE_
   behaviourSuite(h);
   mfaSuite(h);
   oauthSuite(h);
+
+  test('concurrent invalid codes record at most ten failures per account per hour', async () => {
+    const email = 'audit-failures@example.test';
+    await h.resetLimits();
+    h.canRegister.state.allowed.add(email);
+    assert.equal((await signInByEmail(h, email)).response.status, 200);
+    const attempts = await Promise.all(Array.from({ length: 15 }, () =>
+      post(h, '/sign-in/email-otp', { email, otp: '111111' })));
+    assert.equal(attempts.filter(r => r.status === 400).length, 15);
+    const rows = await sql`SELECT a.id FROM auth.mfa_audit a JOIN auth."user" u ON a.user_id=u.id
+      WHERE u.email=${email} AND a.action='sign_in.failed'`;
+    assert.equal(rows.length, 10);
+  });
 
   test('operator reset runs without a listener and records the actor', async () => {
     const email = 'mfa-operator-reset@example.test';

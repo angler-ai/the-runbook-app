@@ -1,3 +1,6 @@
+import { sweepConfig } from './resources/config-retention.ts';
+import { syncAudit } from './ledger/audit-sync.ts';
+import { noticeRouting, refreshNotices } from './ledger/notices.ts';
 import { functionEnvironmentRoutes } from './resources/function-environments.ts';
 import http from 'node:http';
 import { CapabilityVerifier } from '@runbook/runner-shared/capability';
@@ -51,7 +54,7 @@ export async function main(): Promise<void> {
   const verifier = new CapabilityVerifier({ coreUrl, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: runners.map(({ id }) => id) });
   let alertDelivery: Promise<void> | undefined;
   const flushAlerts = () => {
-    alertDelivery ??= deliverBudgetAlerts(ledger, { coreUrl, installId, token, log })
+    alertDelivery ??= deliverBudgetAlerts(ledger, { coreUrl, installId, token, log, noticeRouting: id => noticeRouting(db,id) })
       .catch(() => log.error('budget event delivery failed'))
       .finally(() => { alertDelivery = undefined; });
   };
@@ -75,11 +78,18 @@ export async function main(): Promise<void> {
   const assertion = new AssertionVerifier({ db, coreUrl, installId, orgId });
   let previousSync = Promise.resolve();
   const sync = () => {
-    previousSync = previousSync.then(() => syncDirectory(db, directory))
+    previousSync = previousSync.then(async () => {
+      const pending = await db.query('SELECT org_id,install_id,project_id,resource_type,resource_id,generation FROM config_sync WHERE delivered_at IS NULL ORDER BY queued_at LIMIT 100');
+      await syncDirectory(db, directory);
+      if (pending.rows.length) await db.query(`UPDATE config_sync s SET delivered_at=now()
+        FROM jsonb_populate_recordset(NULL::config_sync,$1) p WHERE s.delivered_at IS NULL AND
+        (s.org_id,s.install_id,s.project_id,s.resource_type,s.resource_id,s.generation)=
+        (p.org_id,p.install_id,p.project_id,p.resource_type,p.resource_id,p.generation)`, [JSON.stringify(pending.rows)]);
+    })
       .catch(() => log.error('directory sync failed'));
     return previousSync;
   };
-  const server = createApiServer(assertion, publicResources(db, config, sync, directory, { store, orgId, archiveDays: retention.archiveDays }),
+  const server = createApiServer(assertion, publicResources(db, config, sync, directory, { store, orgId, archiveDays: retention.archiveDays }, true),
     config.coreWebhookSecret ? webhook : undefined, async () =>
       (await schedule.metrics()) + (await loadUsageMetrics(db)), config.metricsToken);
   const internalServer = http.createServer((req, res) => {
@@ -116,11 +126,18 @@ export async function main(): Promise<void> {
       .catch((error) => log.error('provisional charge finalization failed', errorFields(error)))
       .finally(() => { finalizing = undefined; });
   };
+  let auditSync:Promise<void>|undefined;
   const timer = setInterval(() => {
+    auditSync ??= syncAudit(db,coreUrl,installId,token)
+      .catch(()=>log.error('audit synchronization failed'))
+      .finally(()=>{auditSync=undefined;});
     archive();
     sweep();
     finalize();
+    void refreshNotices(db, heartbeatRunners(runners).map(r => r.id))
+      .then(flushAlerts).catch(() => log.error('runner notice check failed'));
     flushAlerts();
+    void sweepConfig(db).catch(() => log.error('configuration cleanup failed'));
     void db.query("DELETE FROM assertion_replays WHERE expires_at < now() - interval '1 minute'")
       .catch(() => log.error('assertion replay cleanup failed'));
     void sync();

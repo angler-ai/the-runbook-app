@@ -228,6 +228,9 @@ pub fn run_facts(
     }
     let mut costs = vec![];
     for step in &s.steps {
+        if step.copied_from.is_some() {
+            continue;
+        }
         let Some(sr) = &step.id else { continue };
         if finished {
             let kind =

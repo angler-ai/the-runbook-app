@@ -87,7 +87,17 @@ fn analytics_checks_role_org_and_repeated_query() {
         user_id: member,
         actor: ActorKind::Human,
     };
+    let project_limit =
+        format!("/v1/orgs/{org}/projects/prj_00000000000000000000000001/function-capacity");
+    let denied = run(r.handle(fake_backends::request(
+        "PUT",
+        &project_limit,
+        Some(&secret),
+        serde_json::json!({"slots":3}),
+    )));
+    assert_eq!(denied.status, 403);
     for c in [viewer, limited] {
+        assert_eq!(call(org, "runs", valid, c.clone()).status, 403);
         assert_eq!(call(org, "summary", valid, c).status, 403)
     }
     for params in [

@@ -91,7 +91,7 @@ export function mfaPlugins(deps: AppDeps) {
           const now = Date.now();
           const policy = await policyForFacts(deps, {
             auth_user_id: user.id, email: user.email, email_verified: true,
-            session_id: previous?.session.id ?? `passkey:${credential.id}`, expires_at: now + 60_000,
+            session_id: previous?.session.id ?? `passkey:${credential.id}`, issued_at: previous ? new Date(previous.session.createdAt).getTime() : now, expires_at: now + 60_000,
             mfa_enrolled: true, mfa_method: 'passkey', mfa_verified_at: now,
           });
           if (!policy) throw new APIError('SERVICE_UNAVAILABLE', { code: 'auth.unavailable', message: 'The organization security policy could not be checked.' });
@@ -197,6 +197,7 @@ export async function sessionFacts(auth: Auth, { session, user }: LiveSession) {
     ...(typeof user.name === 'string' && user.name.trim() !== '' ? { name: user.name.trim() } : {}),
     ...(typeof user.image === 'string' && user.image.startsWith('https://') ? { image: user.image } : {}),
     session_id: session.id,
+    issued_at: new Date(session.createdAt).getTime(),
     ...(session.publicationSessionId ? { publication_session_id: session.publicationSessionId } : {}),
     expires_at: new Date(session.expiresAt).getTime(),
     mfa_verified_at: session.mfaVerifiedAt ? new Date(session.mfaVerifiedAt).getTime() : null,

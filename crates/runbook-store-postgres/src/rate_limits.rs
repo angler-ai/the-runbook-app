@@ -124,6 +124,18 @@ pub async fn purge_rate_windows(
         .get()
         .await
         .map_err(crate::rows::connection)?;
+    // Same bounded maintenance pass as rate windows. Keep the request
+    // hash and proposal ID as replay fences after the response expires.
+    conn.client()
+        .execute(
+            "UPDATE runbook.runner_config_receipts SET response_body=NULL WHERE ctid IN (
+            SELECT ctid FROM runbook.runner_config_receipts WHERE response_body IS NOT NULL
+              AND completed_at_ms < (extract(epoch FROM now()) * 1000)::bigint - 2592000000
+            ORDER BY completed_at_ms LIMIT $1 FOR UPDATE SKIP LOCKED)",
+            &[&int(batch as u64)?],
+        )
+        .await
+        .map_err(crate::rows::db)?;
     let deleted = conn
         .client()
         .execute(

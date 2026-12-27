@@ -451,3 +451,25 @@ test('operator-managed sandbox priority works with control priority disabled or 
   values.global.sandboxPriorityClass = "x' || true || 'x";
   assert.throws(() => helm(values));
 });
+
+test('core metrics require both collector selectors and a separate port', { skip }, () => {
+  const values = structuredClone(core);
+  assert.doesNotMatch(helm(values), /RUNBOOK_METRICS_LISTEN/);
+  values.network.edge = [];
+  const metrics = values.core.metrics = { enabled: true };
+  assert.throws(() => helm(values));
+  metrics.namespaceSelector = { matchLabels: { name: 'monitoring' } };
+  assert.throws(() => helm(values));
+  metrics.podSelector = { matchLabels: { app: 'collector' } };
+  const docs = render(values);
+  const name = 'pilot-runbook-core';
+  assert.deepEqual(resource(docs, 'NetworkPolicy', name).spec.ingress, [{
+    from: [{ namespaceSelector: metrics.namespaceSelector, podSelector: metrics.podSelector }],
+    ports: [{ port: 9090, protocol: 'TCP' }],
+  }]);
+  const pod = resource(docs, 'Deployment', name).spec.template.spec;
+  assert.equal(pod.containers[0].env.find(e => e.name === 'RUNBOOK_METRICS_LISTEN').value, '0.0.0.0:9090');
+  assert.ok(resource(docs, 'Service', name).spec.ports.some(p => p.name === 'metrics' && p.port === 9090));
+  metrics.port = 8080;
+  assert.throws(() => helm(values));
+});

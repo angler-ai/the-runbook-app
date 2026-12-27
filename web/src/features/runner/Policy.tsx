@@ -1,3 +1,5 @@
+import { AgentConfigPolicy } from './AgentConfigPolicy';
+import { useMe } from '../../api/hooks';
 import { useUnsavedForms, useFormDraft } from './useUnsavedForms';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useRunnerRoot } from './roots';
@@ -163,6 +165,7 @@ export function PolicyPage({
   projects: Project[];
 }) {
   const checks = useUnsavedForms();
+  const me = useMe();
   const [savingPolicy, setSavingPolicy] = useState(false);
   const policy = useRunnerQuery<Policy>(status, '/policy');
   const groups = useRunnerQuery<Items<Group>>(status, '/groups');
@@ -186,6 +189,12 @@ export function PolicyPage({
         <h2 id="all-runners" className="text-lg font-semibold">
           All runners
         </h2>
+        {me.data?.org.id && (
+          <AgentConfigPolicy
+            org={me.data.org.id}
+            editable={editable && me.data.credential.actor_kind === 'human'}
+          />
+        )}
         <PolicyForm
           checks={checks}
           status={status}

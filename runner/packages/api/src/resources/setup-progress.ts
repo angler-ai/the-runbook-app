@@ -11,7 +11,11 @@ export async function setupProgress(pool: pg.Pool, claims: UserAssertionClaims, 
   const projects = Object.keys(claims.project_roles).filter((projectId) =>
     authorize(claims, 'read', { kind: 'agent', projectId }) === 'allow');
   const { rows } = await pool.query(
-    `SELECT a.project_id, a.group_id, a.id AS agent_id, a.status = 'archived' AS archived,
+    `SELECT a.project_id, a.group_id, a.id AS agent_id, a.name AS agent_name, a.status = 'archived' AS archived,
+       CASE WHEN EXISTS (SELECT FROM groups g WHERE g.group_id=a.group_id AND g.kind='anthropic')
+         AND NOT coalesce(jsonb_typeof(v.config#>'{limits,max_cost_usd}')='number' AND
+           (v.config#>'{limits,max_cost_usd}') >= '0'::jsonb,false)
+         THEN true END AS missing_cost_limit,
        EXISTS (
          SELECT FROM jsonb_array_elements(v.config->'mcp') binding
          JOIN mcp_servers m ON m.id = binding->>'server_id'
@@ -39,5 +43,5 @@ export async function setupProgress(pool: pg.Pool, claims: UserAssertionClaims, 
      WHERE a.project_id = ANY($1::text[]) AND ($4::text IS NULL OR a.id = $4)
      ORDER BY a.project_id, a.name`, [projects, query.get('connection'), claims.org_id, query.get('agent')],
   );
-  return { items: rows };
+  return { items: rows.map(({ missing_cost_limit, agent_name, ...row }) => missing_cost_limit ? { ...row, agent_name, missing_cost_limit:true } : row) };
 }

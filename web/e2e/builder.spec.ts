@@ -106,6 +106,10 @@ test('create from the post-deploy template, add a parallel group and an approval
     'Created as a draft (revision 1). The server found no problems.',
   );
   await page.getByRole('button', { name: 'Publish' }).click();
+  await page
+    .getByRole('alertdialog', { name: 'Review publication' })
+    .getByRole('button', { name: 'Confirm publication' })
+    .click();
   await expect(page.getByTestId('editor-notice')).toHaveText('Published v1.');
 
   // Start a run of it from its page.

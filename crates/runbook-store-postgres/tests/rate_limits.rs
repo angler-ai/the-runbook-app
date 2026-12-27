@@ -184,6 +184,15 @@ async fn instances_share_one_window_and_expired_windows_are_purged() {
             .unwrap()
             .get(0);
         assert_eq!(left, 3);
+        admin.client().batch_execute("INSERT INTO runbook.runner_config_receipts
+            (org_id,install_id,credential_id,operation_key,request_hash,proposal_id,response_body,completed_at_ms)
+            SELECT 'o','i','c',n::text,'hash','proposal','{}',n FROM generate_series(1,2) n").await.unwrap();
+        for count in [1_i64,0] {
+            purge_rate_windows(&a,1).await.unwrap();
+            let row=admin.client().query_one("SELECT count(*),count(response_body) FROM runbook.runner_config_receipts WHERE request_hash='hash' AND proposal_id='proposal'",&[]).await.unwrap();
+            assert_eq!(row.get::<_,i64>(0),2);
+            assert_eq!(row.get::<_,i64>(1),count);
+        }
     })
     .catch_unwind()
     .await;

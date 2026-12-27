@@ -3,6 +3,7 @@
 // the step read (D32/F60); checklist toggles are local first, saved one
 // request at a time, and roll back on refusal (R53); F100 surfaces
 // claims this user holds in another tab.
+import { SupplyResult } from './SupplyResult';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, type FieldError, type Schemas } from '../../api/client';
@@ -391,6 +392,14 @@ export function StepActions({
   const adminRelease =
     capabilities.canAdminRelease && heldId && holder && !myClaim && !claimedByMeElsewhere;
   if (
+    !!section.override_schema &&
+    capabilities.canOverride &&
+    section.status === 'timed_out' &&
+    !approval
+  ) {
+    return <SupplyResult key={stepRunId} executionId={executionId} section={section} />;
+  }
+  if (
     !adminRelease &&
     !canClaim &&
     !offerTakeOver &&
@@ -426,15 +435,16 @@ export function StepActions({
         </div>
       ) : null}
 
-      {adminRelease && holder && heldId ? (
+      {adminRelease && holder && heldId && step?.claim?.id === heldId ? (
         <AdminRelease
-          key={heldId}
+          key={heldId + ':' + step.claim.generation}
+          claimId={heldId}
           holder={holder}
           automated={!!lease || actor?.kind !== 'human'}
           decision={!!lease}
           disabled={busy}
           release={async (reason) => {
-            await releaseStep.mutateAsync({ stepRunId, heldId, reason });
+            await releaseStep.mutateAsync({ stepRunId, expected_claim: step.claim!, reason });
             focusSectionHeading();
           }}
         />
@@ -647,12 +657,14 @@ export function StepActions({
 }
 
 function AdminRelease({
+  claimId,
   holder,
   automated,
   decision,
   disabled,
   release,
 }: {
+  claimId: string;
   holder: string;
   automated: boolean;
   decision: boolean;
@@ -692,10 +704,16 @@ function AdminRelease({
       onConfirm={() => {
         void release(reason.trim()).then(
           () => setOpen(false),
-          (err) => setError(errorText(err)),
+          (err) => {
+            if (err instanceof ApiError && err.status === 409) {
+              setReason('');
+              setError('The claim changed. Check the current holder and confirm again.');
+            } else setError(errorText(err));
+          },
         );
       }}
     >
+      <p className="break-all text-xs">Claim {claimId}</p>
       <Label>
         Reason (required)
         <Textarea

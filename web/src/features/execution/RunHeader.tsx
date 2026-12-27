@@ -156,6 +156,18 @@ export function RunHeader({
         title={header.title}
         status={
           <>
+            {header.test_root_id && (
+              <>
+                <span className="rounded bg-surface-muted px-2 py-1 text-sm font-semibold">
+                  Test
+                </span>
+                {header.expires_at_ms != null && (
+                  <span className="text-sm">
+                    Expires {new Date(header.expires_at_ms).toLocaleString()}
+                  </span>
+                )}
+              </>
+            )}
             <StatusPill status={header.status} />
             <LiveIndicator status={live} terminal={terminal} />
           </>
@@ -186,8 +198,13 @@ export function RunNotices({ header }: { header: ExecutionView }) {
           <ul className="mt-1 grid gap-1 text-fg-muted">
             {header.attention_steps.map((step) => (
               <li key={step.step_run_id}>
-                {step.title} · {needsAttentionBecause(step.reason)} · since{' '}
-                {clock(step.since_at_ms)}
+                <a
+                  className="underline"
+                  href={'?view=graph&step=' + encodeURIComponent(step.step_run_id)}
+                >
+                  {step.title}
+                </a>{' '}
+                · {needsAttentionBecause(step.reason)} · since {clock(step.since_at_ms)}
               </li>
             ))}
           </ul>
@@ -250,7 +267,12 @@ export function RunDetails({
   const fields = Object.entries(header.fields);
   const runbookLabel =
     runbook.data?.title || (header.runbook_slug ?? header.runbook_id ?? 'runbook');
-  const version = header.runbook_version != null ? `v${header.runbook_version}` : 'preview version';
+  const version =
+    header.runbook_version != null
+      ? `v${header.runbook_version}`
+      : header.test_root_id
+        ? 'saved draft'
+        : 'preview version';
   const older = header.runbook_version != null && latest != null && latest > header.runbook_version;
 
   return (
@@ -302,6 +324,11 @@ export function RunDetails({
                 Parent run (step {header.parent.step})
               </a>
             </Detail>
+          ) : null}
+          {header.continued_from ? (
+            <a href={'/x/' + header.continued_from} className="text-accent">
+              Continued from an earlier run
+            </a>
           ) : null}
           {header.rerun_of ? (
             <Detail label="Source">

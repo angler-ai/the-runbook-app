@@ -296,6 +296,14 @@ impl ExecutionBackend for FakeExecutions {
                 .then(|| (published.clone(), triggers.clone()))),
         }
     }
+    async fn rerun_form(
+        &self,
+        _: &TenantScope,
+        _: &ExecutionId,
+        _: Option<runbook_model::VersionSelector>,
+    ) -> Result<runbook_model::RerunForm, ExecutionApiError> {
+        Err(fake("fake.executions"))
+    }
     async fn rerun(
         &self,
         _: &TenantScope,
@@ -432,6 +440,14 @@ impl WebhookHost for FakeHost {
 }
 
 impl Backends for Fake {
+    async fn function_limit(
+        &self,
+        _scope: &runbook_core::catalog::TenantScope,
+        _user: &runbook_model::UserId,
+        change: Option<Option<i32>>,
+    ) -> Result<Option<i32>, runbook_core::StoreError> {
+        Ok(change.flatten())
+    }
     async fn analytics(
         &self,
         _org: &runbook_model::OrganizationId,

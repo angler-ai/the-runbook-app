@@ -16,6 +16,7 @@ impl PartialEq for Definition {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepState {
+    pub copied_from: Option<crate::CopySource>,
     pub step_id: String,
     pub node_id: String,
     pub scope: Vec<crate::IterationRef>,
@@ -55,6 +56,7 @@ pub struct StepState {
     pub human_continuation: bool,
     pub handoff: Option<crate::ResolvedHandoff>,
     /// LANG7: a strict task's assignee as resolved for its latest attempt.
+    pub reassignments: Vec<Rc<runbook_model::Reassignment>>,
     pub strict_assignee: Option<crate::ResolvedAssignee>,
     /// LANG7: the person who took over this agent task's current claim.
     pub taken_over: Option<crate::TakenOver>,
@@ -93,7 +95,10 @@ pub struct StepState {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecutionState {
+    pub draft_test: Option<Rc<crate::DraftTest>>,
     definition: Definition,
+    pub continuation: Option<Rc<crate::ContinuationPlan>>,
+    pub(crate) copy_index: Rc<crate::continuation::Index>,
     pub id: ExecutionId,
     /// Engine semantics recorded by `ExecutionStarted` (F95).
     pub engine_version: u32,
@@ -145,6 +150,9 @@ impl ExecutionState {
         Self {
             definition: Definition(definition),
             id,
+            draft_test: None,
+            continuation: None,
+            copy_index: Default::default(),
             engine_version: crate::ENGINE_VERSION,
             sequence: 0,
             at_ms: 0,
@@ -208,6 +216,27 @@ impl ExecutionState {
 }
 
 impl StepState {
+    pub fn routing(&self) -> Option<&runbook_model::Reassignment> {
+        self.reassignments
+            .last()
+            .filter(|r| r.attempt == self.attempt)
+            .map(|r| r.as_ref())
+    }
+    pub fn route_recipients(&self, recipients: &mut Vec<runbook_model::RecipientRef>) {
+        if let Some(change) = self.routing() {
+            for r in self
+                .reassignments
+                .iter()
+                .filter(|r| r.attempt == self.attempt)
+            {
+                recipients.retain(|old| !r.from.contains(old));
+            }
+            if !recipients.contains(&change.to) {
+                recipients.push(change.to.clone());
+            }
+        }
+    }
+
     pub(crate) fn pending(
         node: &runbook_spec::ir::Node,
         step_id: String,
@@ -217,6 +246,7 @@ impl StepState {
             step_id,
             node_id: node.id.clone(),
             scope,
+            copied_from: None,
             foreach: None,
             loop_state: None,
             approval: None,
@@ -258,6 +288,7 @@ impl StepState {
             retry_timer: None,
             human_continuation: false,
             handoff: None,
+            reassignments: vec![],
             strict_assignee: None,
             taken_over: None,
             routing_error: None,

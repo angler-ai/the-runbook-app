@@ -121,6 +121,9 @@ async fn seed_user(
 #[ignore = "requires DATABASE_URL; owned databases only"]
 async fn tokens_create_list_revoke_and_show_secrets_once() {
     with_fixture(async |f, _| {
+        let bad = create(f, &f.token, json!({"name":"bad\0name"}), "invalid").await;
+        assert_eq!(bad.status, 422);
+        assert_eq!(bad.body["code"], "tokens.invalid_name");
         let body = json!({"name":"ci","scopes":["executions:read"],"projects":["default"]});
         assert_eq!(
             tokens(f, &f.token, "POST", "/v1/tokens", body.clone(), None)

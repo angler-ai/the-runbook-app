@@ -22,7 +22,7 @@ export interface EvidenceListProps {
 
 // Older reports stored the API proxy URL. Browser navigation must go through
 // the transcript page, which makes the authenticated request itself.
-export function transcriptLink(value: string, projectId?: string | null) {
+export function transcriptLink(value: string, projectId?: string | null, execution?: string) {
   if (!projectId) return null;
   try {
     const url = new URL(value);
@@ -35,7 +35,7 @@ export function transcriptLink(value: string, projectId?: string | null) {
       <Link
         to="/runner/agents/$project/transcripts/$step"
         params={{ project: projectId, step: decodeURIComponent(step) }}
-        search={{ claim_id: url.searchParams.get('claim_id') ?? undefined }}
+        search={{ execution, claim_id: url.searchParams.get('claim_id') ?? undefined }}
         className="text-accent underline-offset-2 hover:underline"
       >
         View transcript
@@ -74,7 +74,7 @@ export function EvidenceList({ evidence, executionId, projectId, items }: Eviden
     <>
       <ul data-slot="evidence-list" className="grid gap-2 text-xs">
         {evidence.map((item) => {
-          const transcript = transcriptLink(item, projectId);
+          const transcript = transcriptLink(item, projectId, executionId);
           if (transcript) return <li key={item}>{transcript}</li>;
           if (URL.canParse(item) && new URL(item).protocol === 'https:') {
             return (

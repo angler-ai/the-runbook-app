@@ -214,7 +214,7 @@ test.describe('run controls and step actions', () => {
       await publish(stack, SOURCE.replace('Web controls', 'Web controls updated'));
       await page.getByRole('button', { name: 'Rerun' }).click();
       const dialog = page.getByRole('alertdialog', { name: /Rerun/ });
-      await expect(dialog.getByText('tag=controls')).toBeVisible();
+      await expect(dialog.getByRole('textbox', { name: 'tag' })).toHaveValue('controls');
       await expect(dialog.getByRole('radio', { name: 'Latest (v2)' })).toBeChecked();
       await dialog.getByRole('radio', { name: 'Same as this run (v1)' }).check();
       await dialog.getByRole('button', { name: 'Start rerun' }).click();

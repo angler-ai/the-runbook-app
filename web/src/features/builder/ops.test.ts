@@ -24,6 +24,7 @@ import {
   moveStep,
   moveTargets,
   setStepField,
+  renameStep,
 } from './ops';
 
 type FsPromises = {
@@ -382,4 +383,24 @@ describe('duplicating and editing', () => {
     expect(idProblem(m, '/spec/steps/0', 'loop')).toMatch(/reserved/);
     expect(idFromTitle('Loop')).toBe('loop_step');
   });
+});
+
+it('renames nested reads while leaving comments, quoted CEL and unrelated prose unchanged', () => {
+  const text =
+    BASE +
+    `          if: "\${{ steps.first.verdict == 'steps.first' && steps['first'].outputs.ready }}" # steps.first
+          instructions: Keep steps.first here
+`;
+  const changed = renameStep(text, '/spec/steps/0', 'first', 'probe').text;
+  expect(changed).toContain("steps.probe.verdict == 'steps.first' && steps['probe'].outputs.ready");
+  expect(changed).toContain('# steps.first');
+  expect(changed).toContain('Keep steps.first here');
+  expect(() =>
+    renameStep(
+      text.replace("steps['first']", 'steps[inputs.target]'),
+      '/spec/steps/0',
+      'first',
+      'probe',
+    ),
+  ).toThrow(/safely/);
 });

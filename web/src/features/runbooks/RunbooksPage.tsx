@@ -4,7 +4,7 @@
 // last-run filter and sorting run over the loaded rows, and the page says so
 // while more rows exist. Cursor paging loads 25 at a time. A caller without
 // executions:read gets no run data, so the run-based filter and sorts hide.
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useRouterState, useNavigate } from '@tanstack/react-router';
 import { ChevronDown, Search, Tag, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
@@ -97,7 +97,7 @@ function ListSkeleton() {
 
 export function RunbooksPage({ projectRef }: { projectRef: string }) {
   const navigate = useNavigate();
-  const { resolveProject } = useOrgContext();
+  const { resolveProject, isLoading: projectsLoading, retryProjects } = useOrgContext();
   const project = resolveProject(projectRef);
   const { canWrite } = editorPermissions(useMe().data?.credential.scopes);
 
@@ -110,9 +110,16 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
   const countsNoteId = useId();
 
   const catalog = useRunbookCatalog(project?.id, { q, tags });
-  const loaded = useMemo(
+  const archived = useRouterState({
+    select: (s) => new URLSearchParams(s.location.searchStr).get('archived') === 'true',
+  });
+  const allLoaded = useMemo(
     () => (catalog.data?.pages ?? []).flatMap((page) => page.items),
     [catalog.data],
+  );
+  const loaded = useMemo(
+    () => allLoaded.filter((book) => Boolean(book.archived) === archived),
+    [allLoaded, archived],
   );
   // Run data (last run, active runs) is withheld from a caller without
   // executions:read; the last-run filter and the run-based sorts need it.
@@ -154,7 +161,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
   // one loads (keepPreviousData): those may be none, yet say nothing of the
   // project.
   const answered = Boolean(catalog.data) && !catalog.isPlaceholderData;
-  const emptyProject = answered && loaded.length === 0 && !filtered;
+  const emptyProject = answered && allLoaded.length === 0 && !filtered;
   const countLabel = catalog.data ? `${loaded.length}${hasMore ? '+' : ''}` : undefined;
 
   // The toolbar appears with the first answer (rows or an error) and then
@@ -207,7 +214,26 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
         description="Checks and procedures your agents and people run, with how each last went."
         actions={
           <>
+            {(archived ||
+              q ||
+              tags.length > 0 ||
+              catalog.hasNextPage ||
+              allLoaded.some((r) => r.archived)) && (
+              <Button
+                variant="secondary"
+                aria-pressed={archived}
+                onClick={() =>
+                  void navigate({
+                    to: '.',
+                    search: (prev) => ({ ...prev, archived: archived ? undefined : true }),
+                  })
+                }
+              >
+                {archived ? 'Show active' : 'Show archived'}
+              </Button>
+            )}
             <Button
+              disabled={archived}
               variant="secondary"
               onClick={() => {
                 setStartRunbookId(loaded.find((r) => r.latest_version != null)?.runbook_id);
@@ -221,7 +247,15 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
         }
       />
 
-      {!project || !settled ? (
+      {!project && !projectsLoading ? (
+        retryProjects ? (
+          <ErrorState message="Could not load projects" onRetry={() => void retryProjects()} />
+        ) : (
+          <p role="status">Project not found.</p>
+        )
+      ) : !project ? (
+        <p role="status">Loading project…</p>
+      ) : !settled ? (
         <ListSkeleton />
       ) : emptyProject ? (
         <RunbooksEmpty
@@ -233,6 +267,7 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-3">
           {/* Toolbar: search (server), tags (server), sort (loaded rows) */}
+          {archived && <h2>Archived runbooks</h2>}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <div className="relative min-w-0 flex-1">
               <Search

@@ -403,7 +403,9 @@ fn unsigned_wire_fields_reject_overflow_in_schema_and_rust() {
         let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
         for (value, accepted) in [
-            (json!(0), false),
+            // Copied StepView records did no work. All other counters start at one.
+            (json!(0), field == "attempt"),
+            (json!(-1), false),
             (json!(1), true),
             (max, true),
             (overflow, false),

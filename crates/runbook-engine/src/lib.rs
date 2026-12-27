@@ -2,6 +2,13 @@
 //! This incremental kernel admits tasks, assignments, guards, switches and join-all
 //! parallel branches and bounded foreach instances. Later Gate A tasks add controls and recovery
 //! policies. Core must authenticate actor facts beforehand.
+mod continuation;
+pub use continuation::{
+    ContinuationFacts, ContinuationPlan, CopySource, WriteOutcome, prepare_continuation,
+};
+pub use version::RECOVERY_VERSION;
+mod draft_test;
+pub use draft_test::DraftTest;
 mod decider;
 mod event;
 mod reducer;
@@ -70,7 +77,7 @@ impl std::error::Error for EngineError {}
 
 mod amendments;
 mod report;
-pub use amendments::{OriginalStepRecord, current_record, validate_override};
+pub use amendments::{OriginalStepRecord, can_supply_timeout, current_record, validate_override};
 pub use report::{
     ValidatedReport, WorkReport, rollup_verdict, validate_report, validate_report_with_files,
     validate_report_with_logs,
@@ -111,7 +118,8 @@ mod handoff;
 pub use handoff::{BlockedNotification, HandoffRequest, HandoffSource, ResolvedHandoff};
 
 mod assignment;
-pub use assignment::{AssigneeRequest, ResolvedAssignee, TakenOver, agents_may_claim};
+pub use approval::check_independent_vote;
+pub use assignment::{AssigneeRequest, ResolvedAssignee, TakenOver, agents_may_claim, can_route};
 
 mod approval;
 pub use approval::{
@@ -164,6 +172,7 @@ pub use checklist::update_checklist;
 mod notification;
 pub use notification::{
     FunctionEventContext, NotificationIntent, notification_for, notifications_for,
+    terminal_error_message,
 };
 mod work_notifications;
 pub use work_notifications::{

@@ -1,3 +1,5 @@
+import { destinations } from '../palette/destinations';
+import { useMe, useProjects } from '../../api/hooks';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
@@ -31,7 +33,22 @@ export function SearchPage({
   }, [text, onQueryChange]);
   const search = useUniversalSearch(q);
   const data = search.data;
+  const me = useMe();
+  const projects = useProjects(me.data?.org.id);
+  const term = q.trim().toLowerCase();
+  const pages = term
+    ? (projects.data ?? [])
+        .filter((p) => !p.archived)
+        .flatMap((p) =>
+          destinations(me.data?.credential.scopes ?? [])
+            .filter(
+              (d) => d.allowed && [d.label, p.title, p.slug].join(' ').toLowerCase().includes(term),
+            )
+            .map((d) => ({ ...d, project: p })),
+        )
+    : [];
   const empty =
+    pages.length === 0 &&
     data &&
     data.runbooks.length === 0 &&
     data.runs.length === 0 &&
@@ -84,6 +101,19 @@ export function SearchPage({
             onRetry={() => void search.refetch()}
           />
         ) : null}
+        {pages.length > 0 && (
+          <FramedCard title="Project pages" bodyClassName="p-3">
+            <ul>
+              {pages.map((d) => (
+                <li key={d.project.id + d.page} className="py-2">
+                  <Link to={`/p/$project/${d.page}`} params={{ project: d.project.slug }}>
+                    {d.project.title} · {d.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </FramedCard>
+        )}
         {data && empty ? (
           <EmptyState
             title="Nothing matched"

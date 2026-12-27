@@ -72,7 +72,9 @@ async fn claim_job(
 ) -> Result<InvocationClaim, StoreError> {
     let worker = "rn_00000000000000000000000001".parse().unwrap();
     let claim = format!("clm_{n:026}").parse().unwrap();
-    store.claim_invocation(invocation, &worker, &claim).await
+    store
+        .claim_invocation(invocation, &worker, &claim, None)
+        .await
 }
 
 async fn queue_job(
@@ -468,11 +470,18 @@ async fn invocation_fanout_is_durable_and_cannot_be_claimed_by_url_delivery() {
         let worker = "rn_00000000000000000000000001".parse().unwrap();
         let claim_id = "clm_00000000000000000000000001".parse().unwrap();
         let claim = fresh
-            .claim_invocation(invocation, &worker, &claim_id)
+            .claim_invocation(invocation, &worker, &claim_id,Some("same-request"))
             .await?;
+        let different="clm_00000000000000000000000002".parse().unwrap();
+        let replay=store.claim_invocation(invocation,&worker,&different,Some("same-request")).await?;
+        assert_eq!(replay.claim_id,claim.claim_id);
+        assert_eq!(replay.generation,claim.generation);
+        assert_eq!(replay.lease_until_ms,claim.lease_until_ms);
+        let other="rn_00000000000000000000000002".parse().unwrap();
+        assert!(store.claim_invocation(invocation,&other,&different,Some("same-request")).await.is_err());
         assert!(
             store
-                .claim_invocation(invocation, &worker, &claim_id)
+                .claim_invocation(invocation, &worker, &claim_id,None)
                 .await
                 .is_err()
         );
@@ -689,7 +698,7 @@ async fn invocation_fanout_is_durable_and_cannot_be_claimed_by_url_delivery() {
             assert!(!fresh.deny_invocation_admission(&pending, reason).await?);
             assert!(
                 fresh
-                    .claim_invocation(&pending, &worker, &claim_id)
+                    .claim_invocation(&pending, &worker, &claim_id,None)
                     .await
                     .is_err()
             );
@@ -803,4 +812,105 @@ async fn ready_invocations_order_across_projects_and_cap_each_project() {
         Ok(())
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only a test-owned database"]
+async fn shared_capacity_fences_replicas_and_expires_with_lease() {
+    with_factory(async |factory| {
+        let store = PostgresWebhooks::new(factory.config.clone());
+        let first = scope(1);
+        let mut second = scope(2);
+        second.org_id = first.org_id.clone();
+        let now = store.webhook_time_ms().await?;
+        let mut targets = [function_target(&first, now), function_target(&second, now)];
+        targets[1].id = "whk_00000000000000000000000002".parse().unwrap();
+        for target in &targets {
+            store
+                .create_subscription(&target.scope, target.clone(), 20, None)
+                .await?;
+        }
+        for index in 1..=13 {
+            let target = &targets[usize::from(index == 13)];
+            let due = if index == 13 { now - 50 } else { now };
+            let mut event = fixture_event(&format!("evt_ready_{index}"), due);
+            event.function_event = Some(json!({"type":"execution.completed","status":"failed"}));
+            let delivery = new_delivery(
+                format!("whd_{index:026}").parse().unwrap(),
+                target,
+                &event,
+                None,
+                due,
+            );
+            store
+                .record_event(&target.scope, event, vec![delivery], None)
+                .await?;
+        }
+        let projects = [first.project_id.to_string(), second.project_id.to_string()];
+        let jobs = store
+            .ready_invocations(&first.org_id, &projects, "group")
+            .await?;
+        factory
+            .admin
+            .client()
+            .batch_execute("INSERT INTO runbook.function_capacity VALUES ('','',1)")
+            .await
+            .unwrap();
+        let other = PostgresWebhooks::new(factory.config.clone());
+        let (left, right) = tokio::join!(
+            claim_job(&store, &jobs[0].0, 1),
+            claim_job(&other, &jobs[1].0, 2)
+        );
+        let (active, waiting, err) = if left.is_ok() {
+            (0, 1, right)
+        } else {
+            (1, 0, left)
+        };
+        assert!(
+            matches!(err, Err(StoreError::InvalidBatch("function.capacity"))),
+            "{err:?}"
+        );
+        expire_job(factory, &store, &jobs[active].0).await?;
+        let c = factory.admin.client();
+        // A cancelled head (no ready projection) cannot hold the only slot.
+        c.batch_execute("INSERT INTO runbook.function_queue(org_id,project_id,work_id,execution_id,ticket,seen_ms)
+            VALUES ('o','p','gone','cancelled',-1,9223372036854775807)").await.unwrap();
+        claim_job(&store, &jobs[waiting].0, 3).await?;
+        expire_job(factory,&store,&jobs[waiting].0).await?;
+        // One full project and four live waiters in another, with three free slots.
+        c.batch_execute(&format!("UPDATE runbook.function_capacity SET slots=3;
+          INSERT INTO runbook.function_capacity VALUES ('o','p',1);
+          INSERT INTO runbook.runner_ready_steps(step_run_id,execution_id,org_id,project_id,agent_id,ready_at_ms)
+            SELECT 'step'||n,'run','o',CASE WHEN n<=2 THEN 'p' ELSE 'q' END,'agent',0 FROM generate_series(1,4)n;
+          INSERT INTO runbook.function_queue(org_id,project_id,work_id,execution_id,seen_ms)
+            SELECT org_id,project_id,step_run_id,execution_id,{now} FROM runbook.runner_ready_steps ORDER BY step_run_id;
+          INSERT INTO runbook.function_queue(org_id,project_id,work_id,seen_ms)
+            VALUES ('{}','{}','{}',{now})",first.org_id,first.project_id,jobs[2].0.id)).await.unwrap();
+        assert!(matches!(claim_job(&store,&jobs[2].0,4).await,Err(StoreError::InvalidBatch("function.capacity"))));
+        c.batch_execute("DELETE FROM runbook.runner_ready_steps WHERE step_run_id = 'step3'").await.unwrap();
+        claim_job(&store,&jobs[2].0,5).await?;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn limits_clear_independently_and_project_changes_are_recorded() {
+    use runbook_store_conformance::portable::{directory, p, user};
+    use runbook_store_postgres::function_capacity::limit;
+    with_factory(async |f| {
+        directory(&f.fresh_directory()).await;
+        let project=p();
+        let actor=user(1);
+        let target=Some((&project,&actor));
+        assert_eq!(limit(&f.config,None,None).await?,None);
+        assert_eq!(limit(&f.config,None,Some(Some(8))).await?,Some(8));
+        assert_eq!(limit(&f.config,target,Some(Some(2))).await?,Some(2));
+        assert_eq!(limit(&f.config,target,Some(None)).await?,None);
+        assert_eq!(limit(&f.config,None,None).await?,Some(8));
+        assert_eq!(limit(&f.config,None,Some(None)).await?,None);
+        assert_eq!(f.admin.client().query_one("SELECT count(*) FROM runbook.git_audit WHERE details::jsonb->>'event'='project.function_capacity_changed'",&[]).await.unwrap().get::<_,i64>(0),2);
+        Ok(())
+    }).await;
 }

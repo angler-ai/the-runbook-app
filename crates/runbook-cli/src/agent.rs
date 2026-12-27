@@ -229,11 +229,18 @@ pub struct DecideArgs {
 
 #[derive(Args, Debug)]
 pub struct ReleaseArgs {
+    #[arg(
+        long,
+        requires = "reason",
+        help = "Observed admin claim <claim_id>:<generation>. After a conflict, inspect the run and confirm the new claim."
+    )]
+    pub expected_claim: Option<String>,
     #[arg(help = "Step run ID")]
     pub step_run_id: String,
     #[arg(
         long,
         conflicts_with = "claim",
+        requires = "expected_claim",
         help = "Admin release reason (project admin; no claim)"
     )]
     pub reason: Option<String>,
@@ -1244,7 +1251,9 @@ fn step_decide(env: &Env, a: DecideArgs) -> Result<i32, i32> {
 fn step_release(env: &Env, a: ReleaseArgs) -> Result<i32, i32> {
     let sr = parse_step(&a.step_run_id)?;
     let body = match &a.reason {
-        Some(reason) => json!({"reason": reason}),
+        Some(reason) => {
+            json!({"reason": reason,"expected_claim":parse_claim(a.expected_claim.as_deref().unwrap_or_default()).map_err(usage)?})
+        }
         None => json!({"claim": resolve_claim(env, &sr, &a.claim)?}),
     };
     simple_post(env, &sr, "release", body, &a.post, true)

@@ -231,6 +231,9 @@ it('blocks streamed model output that contains a credential value whose release 
     } })).body as ReadableStream).text();
     expect(output).toContain('secret_in_model_output');
     expect(output).not.toContain(retired);
+    const sent = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/egress/audit'));
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({capability:'cap',action:'runner.secret_in_response',
+      credential_id:profile.credentialId,detail:{}});
   } finally {
     upstream.mockRestore();
     vi.unstubAllGlobals();
@@ -300,6 +303,7 @@ it('reserves the maximum input rate and settles Anthropic cache writes', async (
   const invoke = async () => ({ text: 'answer', inputTokens: 100, outputTokens: 2, cacheWriteTokens: 60, cacheReadTokens: 20 });
   await generateModel({ ...deps, invoke }, input);
   expect(deps.reserve.mock.calls[0]).toEqual([{
+    concurrent_upper_usd: ((1024 + Buffer.byteLength(JSON.stringify(input.request))) * 25 + 5 * 20) / 1_000_000,
     // 'test prompt' is 11 ASCII characters: 4 tokens at 3 characters a token.
     capability: 'capability', kind: 'model', amount_usd: ((1024 + 4) * 25 + 5 * 20) / 1_000_000,
   }]);

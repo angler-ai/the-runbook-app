@@ -284,7 +284,7 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<(u16, Value)
         ("DELETE", Some(inv)) => {
             let id: InvitationId = inv.parse().map_err(|_| NOT_FOUND)?;
             if directory_store
-                .revoke_invitation(&org, &id, now)
+                .revoke_invitation_as(&org, &id, now, &caller)
                 .await
                 .map_err(directory)?
             {
@@ -321,6 +321,8 @@ async fn record_invitation_mail<B: Backends>(
     backends
         .notify()
         .record_emails(vec![EmailRecord {
+            digest: None,
+            read_projects: vec![],
             id: runbook_core::webhooks::derived_id(
                 "eml_",
                 record.created_at_ms,

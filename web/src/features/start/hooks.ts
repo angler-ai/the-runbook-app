@@ -29,9 +29,24 @@ export interface StartInput {
 }
 
 /** One idempotency key per dialog submission; retries reuse it. */
-export function useStartRun(projectId: string) {
+export function useStartRun(projectId: string, test?: { rb: string; etag: string }) {
   return useMutation({
     mutationFn: async (input: StartInput) => {
+      if (test) {
+        const { data } = await api.POST('/v1/runbooks/{rb}/test-runs', {
+          params: {
+            path: { rb: test.rb },
+            header: {
+              'If-Match': test.etag,
+              'Idempotency-Key': apiRuntime.idempotencyKeyFor(input.actionId),
+              [ACTION_HEADER]: input.actionId,
+            },
+          },
+          body: { inputs: input.inputs, fields: input.fields },
+        });
+        apiRuntime.forgetAction(input.actionId);
+        return data!;
+      }
       const { data } = await api.POST('/v1/projects/{p}/executions', {
         params: {
           path: { p: projectId },

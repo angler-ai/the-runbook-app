@@ -66,6 +66,7 @@ async fn seed(f: &PostgresFactory, s: Seed) {
         .steps
         .into_iter()
         .map(|(k, kind, recipients, voted, updated)| Assignment {
+            routing_revision: None,
             execution_id: catalog::id(s.exe),
             step_run_id: sr(s.exe, k),
             recipients,

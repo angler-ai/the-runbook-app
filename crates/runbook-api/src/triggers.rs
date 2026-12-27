@@ -8,6 +8,7 @@
 //! with [`start_due`].
 use crate::backends::Backends;
 use crate::executions::{ExecutionBackend, StartIdentity, StartInvocation};
+use runbook_core::notify::NotifyStore;
 use runbook_core::{StoreError, catalog::TenantScope, directory_operations::DirectoryOperations};
 use runbook_model::{Data, ExecutionId, RunbookId, StartRequest, VersionSelector};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ impl DueStart {
         project_vars: Data,
     ) -> StartInvocation {
         StartInvocation {
+            schedule_tick_ms: Some(self.tick_ms),
+            webhook_sponsor: None,
             url: format!(
                 "{}/v1/executions/{execution_id}",
                 origin.trim_end_matches('/')
@@ -145,6 +148,22 @@ pub async fn due_schedules<B: Backends>(
             let Some(tick_ms) = cron.last_tick(tz, now_ms, window) else {
                 continue;
             };
+            let key = format!("schedule:{}", schedule.id);
+            match backends
+                .notify()
+                .pause_state(&version.scope, version.runbook_id.as_str(), &key)
+                .await
+            {
+                Ok(state) if state.allows(tick_ms) => {}
+                Ok(_) => continue,
+                Err(_) => {
+                    pass.failed.push((
+                        format!("{}/{key}", version.runbook_id),
+                        "schedule.pause_state_unavailable",
+                    ));
+                    continue;
+                }
+            }
             let start = DueStart {
                 org_id: version.scope.org_id.clone(),
                 project_id: version.scope.project_id.clone(),
@@ -199,21 +218,185 @@ pub async fn schedule_pass<B: Backends>(
         let Some(execution_id) = mint().and_then(|id| format!("exe_{id}").parse().ok()) else {
             return Err(StoreError::Backend("server.entropy"));
         };
-        let vars = match project_vars(backends, &start).await {
-            Ok(vars) => vars,
-            Err(_) => {
-                pass.failed
-                    .push((start.runbook_id.to_string(), "storage.unavailable"));
-                continue;
-            }
+        let key = format!("schedule:{}", start.schedule);
+        let result = match project_vars(backends, &start).await {
+            Ok(vars) => executions
+                .start(&start.scope(), start.invocation(execution_id, origin, vars))
+                .await
+                .map(|v| v.id)
+                .map_err(|e| e.code),
+            Err(_) => Err("storage.unavailable"),
         };
-        match executions
-            .start(&start.scope(), start.invocation(execution_id, origin, vars))
-            .await
-        {
+        match &result {
             Ok(_) => pass.started += 1,
-            Err(error) => pass.failed.push((start.runbook_id.to_string(), error.code)),
+            Err(code) if matches!(*code, "schedule.paused" | "runbook.archived") => continue,
+            Err(code) => pass.failed.push((start.runbook_id.to_string(), code)),
+        }
+        if attempt(
+            backends,
+            &start.scope(),
+            &start.runbook_id,
+            &key,
+            result.as_ref().map_err(|&code| code),
+            None,
+            Some(start.tick_ms),
+        )
+        .await
+        .is_err()
+        {
+            pass.failed.push((
+                format!("{}/{key}", start.runbook_id),
+                "trigger.result_unavailable",
+            ));
         }
     }
     Ok(pass)
+}
+
+pub(crate) fn failure_sentence(code: &str) -> &'static str {
+    match code {
+        "data.required" => "A required input is missing.",
+        "execution.inputs_invalid" => "The inputs do not match the runbook.",
+        "trigger.invalid_payload" => "The webhook payload does not match the trigger.",
+        "trigger.evaluation_failed" => "The webhook could not evaluate its conditions or inputs.",
+        "limit.executions_monthly" => "The organization reached its monthly run limit.",
+        "execution.concurrency_conflict" => "Another run is already using this concurrency key.",
+        "execution.concurrency_contended" | "start.preemption_stale" => {
+            "Another start changed which run can proceed."
+        }
+        "execution.concurrency_holder_unavailable" => "An earlier run could not be cancelled.",
+        "execution.concurrency_too_many_holders" => "Too many earlier runs need to be cancelled.",
+        "runbook.version_not_found" => "The published version is no longer available.",
+        "start.invalid" => "The runbook could not be prepared for execution.",
+        "storage.unavailable" => "Storage was unavailable.",
+        _ => "The start request could not be completed.",
+    }
+}
+pub(crate) fn failure_message(key: &str, title: &str, code: &str) -> String {
+    let (kind, id) = key.split_once(':').unwrap_or(("trigger", key));
+    format!(
+        "The {kind} “{id}” of “{title}” could not start a run. {} ({code})",
+        failure_sentence(code)
+    )
+}
+
+/// Only the transaction that adds a new failure code sends a notice.
+pub(crate) async fn attempt<B: Backends>(
+    b: &B,
+    scope: &TenantScope,
+    rb: &RunbookId,
+    key: &str,
+    outcome: Result<&ExecutionId, &'static str>,
+    sponsor: Option<runbook_model::UserId>,
+    tick_ms: Option<i64>,
+) -> Result<(), StoreError> {
+    use runbook_core::{
+        blob::{BlobKey, BlobStore},
+        notify::fanout::{TriggerFailure, trigger_email},
+        triggers::{TriggerChange, published_triggers},
+    };
+    use runbook_model::RecipientRef;
+    use runbook_spec::ir::Recipient;
+    let notify = b.notify();
+    let at_ms = notify.notify_time_ms().await?;
+    let change = TriggerChange::Attempt(runbook_model::TriggerAttempt {
+        at_ms,
+        tick_ms,
+        retry_count: 0,
+        explanation: None,
+        code: outcome.err().map(str::to_owned),
+        execution_id: outcome.ok().map(ToString::to_string),
+    });
+    if !notify
+        .change_trigger(scope, rb.as_str(), key, change)
+        .await?
+    {
+        return Ok(());
+    }
+    let Err(code) = outcome else {
+        return Ok(());
+    };
+    let store = b.execution(scope.clone());
+    let mut title = rb.to_string();
+    let mut owners: Vec<_> = sponsor.into_iter().map(RecipientRef::User).collect();
+    if let Some((version, _)) = published_triggers(&store, scope, rb).await? {
+        let bytes = store
+            .get(&BlobKey::Shared {
+                hash: version.snapshot_digest,
+            })
+            .await?;
+        let compiled = runbook_spec::restore(&bytes)
+            .map_err(|_| StoreError::Backend("trigger.snapshot_invalid"))?;
+        title.clone_from(&compiled.ir().metadata.title);
+        owners.extend(compiled.ir().metadata.owners.iter().filter_map(|owner| {
+            match owner {
+                Recipient::User(name) => {
+                    compiled.users().get(name).cloned().map(RecipientRef::User)
+                }
+                Recipient::Team(name) => compiled
+                    .teams()
+                    .get(name)
+                    .map(|id| RecipientRef::Team(id.to_string())),
+            }
+        }));
+    }
+    let origin = b.origin();
+    let link = format!(
+        "{}/p/{}/runbooks/{rb}#triggers",
+        origin.trim_end_matches('/'),
+        scope.project_id
+    );
+    let message = failure_message(key, &title, code);
+    let random = || {
+        let mut bytes = [0; 16];
+        if b.fill_random(&mut bytes).is_ok() {
+            runbook_core::authoring::hex(&bytes)
+        } else {
+            String::new()
+        }
+    };
+    let failure = TriggerFailure {
+        owners,
+        message,
+        link,
+        event_id: format!("trigger:{rb}:{key}:{}", random()),
+    };
+    trigger_email(&notify, &b.directory(), scope, &failure, &origin, random).await?;
+    if let Some(settings) = notify.slack_settings(scope).await?
+        && !settings.muted_events.iter().any(|k| k == "trigger.failed")
+    {
+        let _ = crate::slack::post(
+            b,
+            &settings.target,
+            &format!(
+                "<{}|{}>",
+                failure.link,
+                runbook_core::slack::escape_mrkdwn(&failure.message).replace('|', "&#124;")
+            ),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn trigger_failure_uses_only_fixed_explanations() {
+        assert_eq!(
+            failure_sentence("data.required"),
+            "A required input is missing."
+        );
+        assert_eq!(
+            failure_sentence("unrecognized"),
+            "The start request could not be completed."
+        );
+        let message = failure_message("schedule:daily", "Nightly <import> & sync", "data.required");
+        assert_eq!(
+            message,
+            "The schedule “daily” of “Nightly <import> & sync” could not start a run. A required input is missing. (data.required)"
+        );
+        assert!(runbook_core::slack::escape_mrkdwn(&message).contains("&lt;import&gt; &amp; sync"));
+    }
 }

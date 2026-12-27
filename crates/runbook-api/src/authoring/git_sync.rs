@@ -252,6 +252,29 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                 decision.reason = validate_review_decision(&decision)
                     .map_err(|e| git_error_response(r, e))?
                     .map(str::to_owned);
+                // A review staged while the flag was on can outlive a restart.
+                // An approved batch is immutable, so its reviewed sources are
+                // the same sources the revision-fenced decision will promote.
+                if !self.limits.v06_formats && decision.decision == GitReviewDecision::Approve {
+                    let review = store
+                        .git_review(&batch_id)
+                        .await
+                        .map_err(|e| git_error_response(r, e))?;
+                    if review.review.state == GitSyncState::Pending && !review.bodies_expired {
+                        for item in review.items {
+                            if item.action == GitSyncAction::Archive {
+                                continue;
+                            }
+                            let body = store
+                                .git_review_item(&batch_id, &item.slug)
+                                .await
+                                .map_err(|e| git_error_response(r, e))?;
+                            if let Some(source) = body.proposed_source {
+                                self.publication_format(r, &source)?;
+                            }
+                        }
+                    }
+                }
                 if decision.decision == GitReviewDecision::Approve
                     && store
                         .git_review_dependencies(&batch_id)
@@ -438,6 +461,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             None
         };
         self.source_limit(r, &source)?;
+        self.publication_format(r, &source)?;
         creation_slug(
             r,
             &CreateRunbookRequest {

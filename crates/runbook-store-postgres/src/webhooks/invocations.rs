@@ -156,6 +156,7 @@ impl PostgresWebhooks {
         invocation: &FunctionInvocation,
         worker: &RunnerId,
         claim_id: &ClaimId,
+        request_digest: Option<&str>,
     ) -> Result<InvocationClaim, StoreError> {
         let scope = &invocation.scope;
         self.transaction(async |c| {
@@ -166,12 +167,22 @@ impl PostgresWebhooks {
             if !valid_target(&subscription, invocation) || now >= invocation.deadline_at_ms {
                 return Err(STALE);
             }
+            if let Some(digest)=request_digest
+                && let Some(row)=c.query_opt("SELECT claim_id,claim_generation,lease_until_ms,attempt_deadline_ms
+                    FROM runbook.function_invocation WHERE org_id=$1 AND project_id=$2 AND invocation_id=$3
+                    AND runner_id=$4 AND claim_request_digest=$5 AND lease_until_ms>$6 AND claim_id IS NOT NULL",
+                    &[&org,&project,&invocation.id,&worker.as_str(),&digest,&now]).await.map_err(db)? {
+                return Ok(Some(InvocationClaim { invocation:invocation.clone(),worker:worker.clone(),
+                    claim_id:row.get::<_,&str>(0).parse().map_err(|_|STALE)?,generation:uint(row.get(1))?,
+                    lease_until_ms:row.get(2),attempt_deadline_ms:row.get(3)}))
+            }
             let active = c.query_one("SELECT count(*), count(*) FILTER (WHERE subscription_id=$3)
                 FROM runbook.function_invocation WHERE org_id=$1 AND project_id=$2 AND lease_until_ms>$4",
                 &[&org,&project,&invocation.subscription_id.as_str(),&now]).await.map_err(db)?;
             if active.get::<_, i64>(0) >= 2 || active.get::<_, i64>(1) >= 1 {
                 return Err(StoreError::InvalidBatch("function.invocation_capacity"));
             }
+            if !crate::function_capacity::admit(c,scope,&invocation.id,None).await? {return Ok(None)}
             // The attempt's run time is ATTEMPT_MS; its deadline also allows
             // for the runner waiting on a cold node to start the sandbox.
             let deadline = now
@@ -180,19 +191,19 @@ impl PostgresWebhooks {
                 .min(invocation.deadline_at_ms);
             let lease = now.saturating_add(INVOCATION_LEASE_MS).min(deadline);
             let row = c.query_opt("UPDATE runbook.function_invocation i SET claim_generation=claim_generation+1,
-                runner_id=$4,claim_id=$5,started_at_ms=$6,lease_until_ms=$7,attempt_deadline_ms=$8
+                runner_id=$4,claim_id=$5,started_at_ms=$6,lease_until_ms=$7,attempt_deadline_ms=$8,claim_request_digest=$10
                 FROM runbook.webhook_delivery d WHERE i.invocation_id=$1 AND i.org_id=$2 AND i.project_id=$3
                   AND i.body=$9 AND i.claim_id IS NULL AND i.delivery_id=d.delivery_id AND d.state='pending'
                   AND d.next_attempt_at_ms<=$6 RETURNING i.claim_generation",
-                &[&invocation.id,&org,&project,&worker.as_str(),&claim_id.as_str(),&now,&lease,&deadline,&encode(invocation)?],
+                &[&invocation.id,&org,&project,&worker.as_str(),&claim_id.as_str(),&now,&lease,&deadline,&encode(invocation)?,&request_digest],
             ).await.map_err(db)?.ok_or(STALE)?;
             let generation = uint(row.get(0))?;
             c.execute("INSERT INTO runbook.function_invocation_attempt(invocation_id,generation,claim_id,runner_id,body,org_id,project_id)
                 VALUES ($1,$2,$3,$4,'null',$5,$6)", &[&invocation.id,&int(generation)?,&claim_id.as_str(),&worker.as_str(),&org,&project])
                 .await.map_err(db)?;
-            Ok(InvocationClaim { invocation: invocation.clone(), worker: worker.clone(), claim_id: claim_id.clone(),
-                generation, lease_until_ms: lease, attempt_deadline_ms: deadline })
-        }).await
+            Ok(Some(InvocationClaim { invocation: invocation.clone(), worker: worker.clone(), claim_id: claim_id.clone(),
+                generation, lease_until_ms: lease, attempt_deadline_ms: deadline }))
+        }).await?.ok_or(crate::function_capacity::WAIT)
     }
 
     /// Record an admission denial only while the reviewed target and due, unclaimed job match.
@@ -264,6 +275,7 @@ impl PostgresWebhooks {
             let scope=&claim.invocation.scope;
             let subscription=lock_subscription(c,scope,&claim.invocation.subscription_id).await?.ok_or(STALE)?;
             if !valid_target(&subscription,&claim.invocation) { return Err(STALE); }
+            crate::function_capacity::lock(c).await?;
             let now=now_ms(c).await?;
             let (org,project)=tenant(scope);
             let row=c.query_opt("UPDATE runbook.function_invocation SET lease_until_ms=least(attempt_deadline_ms,$7)

@@ -163,7 +163,7 @@ fn execution_started_records_the_engine_version() {
 
     // A log from a newer engine is refused rather than misread.
     let mut newer = started;
-    newer["engine_version"] = (ENGINE_VERSION + 1).into();
+    newer["engine_version"] = (RECOVERY_VERSION + 1).into();
     envelope.event = serde_json::from_value(newer).unwrap();
     assert_eq!(
         apply(&trace.initial, &envelope).unwrap_err().code(),

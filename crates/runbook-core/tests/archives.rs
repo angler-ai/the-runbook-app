@@ -1761,3 +1761,31 @@ fn a_parent_is_kept_until_its_child_is_cancelled() {
         .unwrap()
     );
 }
+
+#[test]
+fn ordinary_052_exports_are_byte_identical() {
+    let w = world();
+    let id = w.finish(1);
+    let unit = ready(job::gather_live(&w.store, &Reports, &scope(), &id))
+        .unwrap()
+        .unit;
+    let mut project = ready(job::context(
+        &w.store,
+        &w.directory,
+        &scope(),
+        &rb(),
+        std::slice::from_ref(&unit),
+    ))
+    .unwrap();
+    project.rows.runs.push(unit);
+    let export = portable::encode(&project, DAY_MS + 1).unwrap();
+    assert_eq!(w.pass(DAY_MS + 1, &RetentionPolicy::default()).written, 1);
+    // Compare every named byte file, including the manifest and event log.
+    let mut files = export.files;
+    files.insert("daily.zip".into(), w.file(0));
+    let bytes = zip::write(&files.into_iter().collect::<Vec<_>>(), 20404).unwrap();
+    assert_eq!(
+        bytes.as_slice(),
+        include_bytes!("fixtures/ordinary-0.5.2.zip")
+    );
+}

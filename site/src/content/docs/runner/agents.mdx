@@ -138,9 +138,15 @@ On a run, the step card shows the target agent, wait reason, and reported cost w
 
 Project admins can select **Pause agent** beside the agent name or choose **More → Archive agent** and confirm. To resume a paused agent, select **Resume agent**, set **Status** to **Active** and save the configuration.
 
-A widening request from an agent credential becomes a proposal. A project admin can follow the review link above the agents list or open **This runner → Proposals** to review the changes and approve or reject them. An eligible write blocked by fresh MFA also becomes a proposal, including agent edits, pause, or archive. Group project access, catalog and credential metadata, environment and registry configuration, and Anthropic vault proposals are reviewed on the runner's **Proposals** page. The browser prompts the reviewer for a fresh factor when required. Each saved change creates an immutable version, and each runner claim records the version it used.
+In **Runner settings → Policy**, an organization owner or administrator can choose how agent credentials change configuration. The default sends every eligible request for review. The middle choice allows verified reductions, such as pausing an agent or lowering a positive concurrency limit. Automatic mode can also grant access, for example by changing a tool label. Saving the setting requires fresh MFA. Check the current choice with `runbook runner config-policy get`.
 
-From the CLI, `runbook runner proposal list` and `runbook runner proposal get <id>` show proposals, and `runbook runner proposal reject <id>` rejects one; approving one needs the browser. `runbook agents versions <agent>`, `runbook agents activity <agent>`, `runbook agents tool-calls <agent>` and `runbook agents audit <agent>` read the same history as the agent's tabs.
+Agent creation, instruction edits, provider changes, manual tools and credential revocation always need approval. An agent cannot archive an agent, delete resources, consent to OAuth or perform live discovery, credential tests or image resolution. Use a digest-pinned image in a proposal. Live resolution can fetch a different image and immediately activate it.
+
+Open **This runner → Proposals** in a browser as an administrator of the target. Review the instructions, credentials, tools and limits. **Show raw** reveals the full before and after values. Submit stale changes again. Check the provider after an uncertain result before choosing **Retry**.
+
+Use `runbook runner proposal list` and `runbook runner proposal get <id>` to read changes. A human administrator can reject one with `runbook runner proposal reject <id>`. The proposing credential can use `runbook runner proposal withdraw <id>` for a reviewed configuration proposal. Its sponsor can withdraw it in the browser. Each saved version remains immutable.
+
+`runbook agents versions <agent>`, `runbook agents activity <agent>`, `runbook agents tool-calls <agent>` and `runbook agents audit <agent>` read the same history as the agent's tabs.
 
 ## How the agent works a step
 
@@ -157,3 +163,12 @@ Watch the step log for tool starts and short progress notes on supported models.
 | `deep` | High | Adaptive where supported |
 
 A profile can override the effort with `options.effort`. The selected model determines which settings apply. On supported Claude versions, a task budget helps the model pace its work. The runner enforces its configured limits independently and reserves room for a final response. A provider that cannot clear context ends the step with `context_full` if the conversation reaches its limit.
+
+## Restore a configuration
+
+A project admin can open **Versions**, compare changes and choose **Restore
+version**. Confirm to save the configuration as a new version. The runner
+checks current permissions, skills and environment settings again. The
+agent keeps its current name, group and status. If someone saved first,
+copy your edits, reload the agent and review the newer version before
+trying again.

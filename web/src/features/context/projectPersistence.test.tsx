@@ -132,6 +132,48 @@ describe('the current project', () => {
 });
 
 describe('console navigation', () => {
+  it('opens the current project schedules by keyboard and respects read-only access', async () => {
+    server.use(
+      ...handlers(),
+      http.get('*/v1/projects/sandbox/schedules', () =>
+        HttpResponse.json({
+          can_edit: false,
+          items: [
+            {
+              runbook_id: 'rb_1',
+              runbook_title: 'Nightly import',
+              slug: 'import',
+              schedule: true,
+              trigger_id: 'daily',
+              timezone: 'Asia/Kolkata',
+              cron: '0 9 * * *',
+              paused: false,
+              next_at_ms: 12345,
+              history: [
+                {
+                  at_ms: 123,
+                  code: 'data.required',
+                  explanation:
+                    'The schedule “daily” of “Nightly import” could not start a run. A required input is missing. (data.required)',
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    renderAt('/p/sandbox/runbooks');
+    const nav = await screen.findByRole('navigation', { name: 'Primary' });
+    const link = await within(nav).findByRole('link', { name: 'Schedules' });
+    expect(link).toHaveAttribute('href', '/p/sandbox/schedules');
+    link.focus();
+    await userEvent.setup().keyboard('{Enter}');
+    expect(await screen.findByRole('link', { name: 'Nightly import' })).toBeVisible();
+    expect(screen.getByText(/Schedule zone Asia\/Kolkata/)).toBeVisible();
+    expect(screen.getAllByText(/A required input is missing/)[0]).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+  });
+
   it('orders the groups, marks only the current destination, and keeps every link in the rail', async () => {
     server.use(
       ...handlers(),
@@ -155,6 +197,7 @@ describe('console navigation', () => {
       'Run',
       'Runs',
       'Runbooks',
+      'Schedules',
       'Build',
       'Functions',
       'Skills',

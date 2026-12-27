@@ -686,3 +686,70 @@ test.each(['overview', 'costs'])('changes %s to monthly buckets', async (view) =
     expect(requests.some((u) => u.searchParams.get('bucket') === 'month')).toBe(true),
   );
 });
+
+test('opens the filtered report membership only on demand and marks deleted runs', async () => {
+  const user = userEvent.setup();
+  const { router } = openPage(path + '&view=runbooks');
+  const seen: URL[] = [];
+  server.use(
+    http.get('*/v1/orgs/:org/analytics/runs', ({ request }) => {
+      seen.push(new URL(request.url));
+      return HttpResponse.json({
+        total: 2,
+        deleted: 1,
+        untied_usd: 1.5,
+        items: [
+          {
+            id: 'exe_one',
+            title: 'Deploy east',
+            runbook_title: 'Operations',
+            started_at_ms: 1600000000000,
+            status: 'failed',
+            deleted: false,
+          },
+          { id: 'exe_two', status: 'succeeded', deleted: true },
+        ],
+      });
+    }),
+  );
+  const table = await screen.findByRole('table', { name: 'Runs by runbook' });
+  expect(seen).toHaveLength(0);
+  await user.click(within(table).getByRole('button', { name: 'Operations' }));
+  expect(await screen.findByText('Deleted run')).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Deploy east' })).toHaveAttribute('href', '/x/exe_one');
+  expect(seen[0]?.searchParams.get('by')).toBe('runbook');
+  expect(seen[0]?.searchParams.get('key')).toBe(PROJECT);
+  expect(screen.getByText(/2 matching runs/)).toHaveTextContent(/1 of these was deleted/);
+  expect(screen.getByText(/2 matching runs/)).toHaveTextContent('$1.50');
+  expect(router.state.location.search).toHaveProperty('matching');
+  router.history.back();
+  await waitFor(() => expect(screen.queryByText('Matching runs')).not.toBeInTheDocument());
+});
+
+test('explains Slack refusals and selects a time zone from search results', async () => {
+  const user = userEvent.setup();
+  openPage();
+  server.use(
+    http.get('*/v1/orgs/:org/analytics/delivery', () =>
+      HttpResponse.json({
+        channel: 'C12345678',
+        cadence: 'weekly',
+        tz: 'UTC',
+        alert: true,
+        multiplier: 2,
+        minimum_usd: 10,
+        last_error: 'not_in_channel',
+        failed_at_ms: 2000,
+        sent_at_ms: 1000,
+      }),
+    ),
+  );
+  await user.click(await screen.findByRole('button', { name: 'Slack cost reports' }));
+  expect(await screen.findByText(/Last message failed/)).toHaveTextContent('invite the app');
+  await user.click(screen.getByRole('button', { name: 'Report time zone' }));
+  await user.type(screen.getByRole('searchbox', { name: 'Search time zones' }), 'Los_Angeles');
+  await user.click(screen.getByRole('button', { name: 'America/Los_Angeles' }));
+  expect(screen.getByRole('button', { name: 'Report time zone' })).toHaveTextContent(
+    'America/Los_Angeles',
+  );
+});

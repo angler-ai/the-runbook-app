@@ -99,3 +99,31 @@ two groups can count in each. The step breakdown groups iterations by source
 ID within the runbook. Display names come from the current directory and
 catalog when available. Facts exclude titles, tags, fields, inputs, outputs,
 logs, summaries, error text and starter identities.
+
+## Report links and delivery
+
+The runs endpoint uses the report's membership CTE, including cost filters,
+local date boundaries and step deduplication. Only a drill-down looks up
+owners to count deletions. It loads titles and start times only for the
+requested page. The dialog shows the total, the number deleted and any
+spend without a run. Shared links include dates and the report time zone. A browser session with the same organization admin checks manages
+delivery through GET and PUT on the analytics delivery endpoint.
+
+With a Slack app installed, the analytics worker checks due organizations
+using SKIP LOCKED. It advances the next check by five minutes and records
+each delivery key before calling Slack. An explicit refusal reopens the
+same local date and message kind after 10, 20, 40 and then 80 minutes.
+A crash or an uncertain response leaves the reservation closed to avoid
+duplicates. The settings dialog shows the last success and any subsequent
+failure. Slack receives dates, aggregate comparisons and an Analytics link
+for the period. Opening it requires the usual organization permissions.
+
+### Offline restore
+
+Importing an older project archive can replace history even at the same
+sequence. In the import transaction, each restored live run clears its retained
+fact and dependent steps and costs before the new summary queues replay.
+Reports may omit that run until the worker catches up. An execution ID retained
+for another project in the organization aborts the import. Other historical
+runs and independent invocation costs survive. Normal worker writes still
+require monotonic sequences.

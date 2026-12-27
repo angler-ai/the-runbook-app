@@ -163,9 +163,11 @@ describe('ProjectMemoryPage', () => {
 
   it('searches memory with q parameter and filters by runbook', async () => {
     let capturedQ: string | null = null;
+    let scope: string | null = null;
     server.use(
       ...baseHandlers(),
       http.get('*/v1/projects/:p/memory', ({ request }) => {
+        scope = new URL(request.url).searchParams.get('scope');
         capturedQ = new URL(request.url).searchParams.get('q');
         return HttpResponse.json({ items: [projectEntry, runbookEntry], next_cursor: null });
       }),
@@ -184,6 +186,9 @@ describe('ProjectMemoryPage', () => {
     await user.type(searchInput, 'escalation');
 
     await waitFor(() => expect(capturedQ).toBe('escalation'));
+    await user.click(screen.getByLabelText('Filter by runbook'));
+    await user.click(await screen.findByRole('option', { name: 'Project memory only' }));
+    await waitFor(() => expect(scope).toBe('project'));
   });
 
   it('filters by status via select', async () => {

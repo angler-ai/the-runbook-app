@@ -432,10 +432,12 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
       }
       async function run(call: ToolCall) {
         const reference = `call ${++nextReference}`;
+        const started = performance.now();
         const value = await execute(call, reference) ?? null;
+        const duration_ms = Math.round(performance.now() - started);
         const result = options.sanitizeTool ? await options.sanitizeTool(value) : value;
         if (!finishValidators.has(call.toolName)) {
-          await options.record?.('tool', { tool: call.toolName, tool_call_id: call.toolCallId, reference, result });
+          await options.record?.('tool', { tool: call.toolName, tool_call_id: call.toolCallId, reference, result, duration_ms });
         }
         return { call, result, reference, source: work.get(call.toolName)?.tool.source };
       }

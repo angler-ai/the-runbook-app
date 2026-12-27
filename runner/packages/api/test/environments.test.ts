@@ -1,8 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { Environment } from '@runbook/runner-shared/contracts/environments';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { createTestDatabase, hasTestDatabase } from '@runbook/runner-shared/test-utils/pg';
-import { environmentConfig, seedEnvironment } from '../src/resources/environments.ts';
+import { environmentConfig, installationImage, seedEnvironment } from '../src/resources/environments.ts';
 import { publicResources } from '../src/resources/public.ts';
 import { gatewayResources } from '../src/resources/gateway.ts';
 import { reserve } from '../src/ledger/reserve.ts';
@@ -385,6 +385,30 @@ it.skipIf(!hasTestDatabase)('advances live installation images once and repairs 
     expect((await admin.query(`SELECT * FROM audit_log WHERE action='environment.digest_resolved'
       AND actor->>'kind'='system'`)).rows).toHaveLength(4);
   } finally {
+    await db.drop();
+  }
+});
+
+it.skipIf(!hasTestDatabase)('does not alternate registry and local Docker digests on a pinned restart', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    const image = 'registry.example/sandbox@sha256:' + '1'.repeat(64);
+    const local = 'sha256:' + '2'.repeat(64);
+    vi.stubEnv('RUNNER_SANDBOX_IMAGE', image);
+    const route = gatewayResources(pool, {} as Parameters<typeof gatewayResources>[1], 'org')
+      .find(r => r.path === '/internal/environment/default')!;
+    for (const backend of [undefined, 'docker', 'docker']) {
+      vi.stubEnv('RUNNER_SANDBOX_BACKEND', backend);
+      const initial = installationImage();
+      if (initial) await seedEnvironment(pool, 'org', initial);
+      await route.handle({ params:{}, caller:'sandbox-ctl', body:{ image:local } });
+    }
+    expect((await pool.query('SELECT image_digest FROM environment_versions')).rows).toEqual([{image_digest:local}]);
+    vi.stubEnv('RUNNER_SANDBOX_BACKEND','kubernetes');
+    expect(installationImage()).toBe(image);
+  } finally {
+    vi.unstubAllEnvs();
     await db.drop();
   }
 });

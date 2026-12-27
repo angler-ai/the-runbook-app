@@ -99,10 +99,10 @@ async fn actor_post_replay_precedes_stale_state_checks() {
         assert_eq!(store.step_run_execution(&f.org,&first).await.unwrap(),Some((id.clone(),f.project.clone())));
         // D16: keep a second owner, then deactivate the caller in this org.
         mutate_directory(f,vec![DirectoryMutation::CreateUser(UserRecord{id:"usr_00000000000000000000000078".parse().unwrap(),name:"Backup owner".into(),active:true,role:OrgRole::Owner}),DirectoryMutation::SetUserActive{user_id:f.user.clone(),active:false}]).await;
-        assert_eq!(act(f,&first,"report",report.clone(),Some("report")).await.status,403);
+        assert_eq!(act(f,&first,"report",report.clone(),Some("report")).await.status,401);
         let credentials=PostgresCredentials::new(f.config.database.clone());
         let record=credentials.find_by_hash(&secret_hash(&f.token)).await.unwrap().unwrap();
-        credentials.revoke(&f.org,&record.id,1).await.unwrap();
+        assert!(record.revoked_at.is_some());
         assert_eq!(act(f,&first,"report",report,Some("report")).await.status,401);
     }).await;
 }
@@ -582,6 +582,9 @@ async fn execution_credentials_cannot_escape() {
         assert_eq!(decision.status,200,"{}",decision.body);assert_eq!(decision.body,json!({"by":"agent","agent_name":"runner","model":null,"session_id":"agent-session","option":"keep","comment":null}));
         let count:i64=connection.client().query_one("SELECT count(*) FROM runbook.runbook",&[]).await.unwrap().get(0);assert_eq!(count,before);
         let revoked=call(&f.app,&f.token,"DELETE",&format!("/v1/executions/{id}/credentials/{}",minted.body["family_id"].as_str().unwrap()),Value::Null,None,None).await;assert_eq!(revoked.status,200,"{}",revoked.body);
+        let row=connection.client().query_one("SELECT action,actor_id FROM runbook.org_audit WHERE target_id=$1",&[&id.as_str()]).await.unwrap();
+        assert_eq!(row.get::<_,&str>(0),"credential.revoked");
+        assert_eq!(row.get::<_,&str>(1),f.user.as_str());
         assert_eq!(call(&f.app,token,"GET",&format!("/v1/executions/{id}"),Value::Null,None,None).await.status,401);
     }).await;
 }

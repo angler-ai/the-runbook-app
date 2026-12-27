@@ -719,6 +719,7 @@ async fn write_day(
 ) -> Result<runbook_core::archives::job::DayOutcome, runbook_core::StoreError> {
     let reports = runbook_server::drain::ArchiveReports(
         runbook_server::executions::PostgresExecutionBackend {
+            upload_quota: Default::default(),
             config: f.config.database.clone(),
             objects: None,
         },
@@ -822,6 +823,7 @@ async fn the_archive_swap_holds_under_races_on_postgres() {
             Box::pin(async move {
                 let reports = runbook_server::drain::ArchiveReports(
                     runbook_server::executions::PostgresExecutionBackend {
+                        upload_quota: Default::default(),
                         config: config.database.clone(),
                         objects: None,
                     },

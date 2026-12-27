@@ -79,6 +79,25 @@ impl Limited {
 
 /// Everything the router needs from its host.
 pub trait Backends: Clone {
+    fn v06_formats_enabled(&self) -> bool {
+        false
+    }
+    fn function_limit(
+        &self,
+        _scope: &runbook_core::catalog::TenantScope,
+        _user: &runbook_model::UserId,
+        _change: Option<Option<i32>>,
+    ) -> impl Future<Output = Result<Option<i32>, StoreError>> {
+        std::future::ready(Err(StoreError::Backend("capacity.unavailable")))
+    }
+    fn report_settings(
+        &self,
+        _org: &OrganizationId,
+        _settings: Option<runbook_model::analytics_api::CostReportSettings>,
+    ) -> impl Future<Output = Result<runbook_model::analytics_api::CostReportSettings, StoreError>>
+    {
+        std::future::ready(Err(StoreError::Backend("analytics.unavailable")))
+    }
     fn analytics(
         &self,
         org: &OrganizationId,
@@ -170,6 +189,7 @@ pub trait Backends: Clone {
         _invocation: &runbook_core::webhooks::FunctionInvocation,
         _worker: &runbook_model::RunnerId,
         _claim_id: &runbook_model::ClaimId,
+        _request_digest: Option<&str>,
     ) -> impl Future<Output = Result<runbook_core::webhooks::InvocationClaim, StoreError>> {
         std::future::ready(Err(StoreError::NotFound))
     }

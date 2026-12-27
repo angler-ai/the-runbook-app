@@ -103,3 +103,61 @@ describe('versions and diff', () => {
     expect(screen.getByText(/notify/)).toBeInTheDocument();
   });
 });
+
+it('reviews a replacement and saves only against the draft revision shown', async () => {
+  const writes: string[] = [];
+  server.use(
+    http.get('*/v1/me', () =>
+      HttpResponse.json({
+        user: { id: 'usr_1', name: 'Alice' },
+        org: { id: 'org_1', title: 'Acme', role: 'owner' },
+        teams: [],
+        credential: {
+          kind: 'personal',
+          actor_kind: 'human',
+          scopes: ['runbooks:read', 'runbooks:write'],
+          projects: null,
+        },
+      }),
+    ),
+    http.get('*/v1/runbooks/:rb', () =>
+      HttpResponse.json({
+        runbook_id: 'rb_1',
+        origin: 'ui',
+        slug: 'example',
+        latest_version: 2,
+        archived: false,
+      }),
+    ),
+    http.get('*/v1/runbooks/:rb/draft', () =>
+      HttpResponse.json(
+        { runbook_id: 'rb_1', source: 'title: Working', revision: 9 },
+        { headers: { ETag: '"d9"' } },
+      ),
+    ),
+    http.patch('*/v1/runbooks/:rb/draft', async ({ request }) => {
+      const { source } = (await request.json()) as { source: string };
+      writes.push(request.headers.get('if-match') + ' ' + source);
+      return HttpResponse.json(
+        { runbook_id: 'rb_1', source, revision: 10, diagnostics: [] },
+        { headers: { ETag: '"d10"' } },
+      );
+    }),
+    ...handlers(),
+  );
+  tokenStore.set('trb_pat_good');
+  render(
+    <App
+      router={createAppRouter(
+        createMemoryHistory({ initialEntries: ['/p/prod/runbooks/rb_1/versions'] }),
+      )}
+    />,
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Restore as draft' }));
+  expect(await screen.findByText(/title: Working/)).toBeVisible();
+  expect(writes).toEqual([]);
+  await user.click(screen.getByRole('button', { name: 'Replace draft' }));
+  expect(await screen.findByText(/Restored v1 as a draft/)).toBeVisible();
+  expect(writes).toEqual(['"d9" title: Old']);
+});

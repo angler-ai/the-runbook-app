@@ -439,3 +439,62 @@ it.skipIf(!hasTestDatabase)('explicit_anthropic_group_credential_released', asyn
     await db.drop();
   }
 });
+
+it.skipIf(!hasTestDatabase)('passes the signed review to the live vault and refuses a replayed assertion',async()=>{
+ const h=await startHarness();
+ try{
+  const {id}=await insertCredential(h);
+  const handle=publicResources(h.db.pool('api'),{role:'api',listen:{host:'',port:0},urls:{vault:h.url},inboundTokens:{},outboundTokens:{vault:TOKENS.api}},async()=>{},undefined,undefined,true);
+  const path='/runner/v1/credentials/'+id;
+  const claims:UserAssertionClaims={iss:'https://core.example',aud:'runner:install_test',iat:0,exp:60,jti:'t',user_id:'us_admin',org_id:ORG,principal:'agent',org_role:'admin',project_roles:{},scopes:['runner:admin','runner:read'],htm:'POST',htu:'',bh:''};
+  const current=await handle({method:'GET',target:path,claims,body:null});
+  if(!('etag' in current))throw Error('missing baseline');
+  const config_review={protocol:'config_review_v1',interaction:'pat',credential_id:'pat:test',agent_config:'auto',policy_revision:1,target:path,method:'PATCH',if_match:current.etag,idempotency_key:'relay'} as const;
+  const send=(stage:string,body:unknown)=>{
+    const target='/runner/v1/config-review/v1/'+stage;
+    const rawBody=Buffer.from(JSON.stringify(body));
+    const token=h.signAssertion(target,rawBody.toString(),{principal:'agent',config_review});
+    return ()=>handle({method:'POST',target,claims:{...claims,config_review},body,assertion:{token,rawBody}});
+  };
+  expect((await send('prepare',null)()).body).toMatchObject({protocol:'config_review_v1'});
+  const apply=send('apply',{change:{label:'read'},submitter:null});
+  expect((await apply()).body).toMatchObject({id,label:'read'});
+  await expect(apply()).rejects.toMatchObject({status:401});
+  expect((await send('apply',{change:{label:'read'},submitter:null})()).status).toBe(200);
+ }finally{await h.close()}
+});
+
+it.skipIf(!hasTestDatabase)('keeps revocation pending on vault failure and skips the provider after a lost acknowledgement',async()=>{
+ const h=await startHarness({core:{baseUrl:'https://core.example',releaseToken:TOKENS.release},gateway:{baseUrl:'https://gateway.example',token:TOKENS.gateway}});
+ try{
+  const {id}=await insertCredential(h);
+  const pool=h.db.pool('api');
+  const handle=publicResources(pool,{role:'api',listen:{host:'',port:0},urls:{vault:h.url},inboundTokens:{},outboundTokens:{vault:TOKENS.api}},async()=>{},undefined,undefined,true);
+  const claims:UserAssertionClaims={iss:'https://core.example',aud:'runner:install_test',iat:0,exp:60,jti:'t',user_id:'us_admin',org_id:ORG,principal:'agent',org_role:'admin',project_roles:{},scopes:['runner:admin','runner:read'],htm:'POST',htu:'',bh:''};
+  const person={...claims,principal:'human' as const,session_hash:'browser'};
+  const revoke=vi.spyOn(h.vault.releases!,'revoke').mockRejectedValueOnce(Error('remote error')).mockImplementationOnce(async()=>{
+    await h.db.pool('vault').query("UPDATE credentials SET status='revoked',revoked_at=now() WHERE id=$1",[id]);
+    throw Error('lost acknowledgement');
+  });
+  const submit=()=>handle({claims,method:'POST',target:'/runner/v1/credentials/'+id+'/revoke',body:{}});
+  const submitted=await submit();
+  expect(submitted.status).toBe(202);
+  expect(revoke).not.toHaveBeenCalled();
+  const path='/runner/v1/proposals/'+(submitted.body as {id:string}).id;
+  const read=async()=> (await handle({claims:person,method:'GET',target:path,body:null})).body as {review_digest:string;retry_attempt?:string;status:string};
+  const approve=async()=>{
+    const p=await read();
+    const body={review_digest:p.review_digest,retry_attempt:p.retry_attempt??undefined};
+    const target=path+'/approve';
+    const rawBody=Buffer.from(JSON.stringify(body));
+    const token=h.signAssertion(target,rawBody.toString(),{session_hash:'browser'});
+    return handle({claims:person,method:'POST',target,body,assertion:{token,rawBody}});
+  };
+  await expect(approve()).rejects.toMatchObject({code:'credential.vault_unavailable'});
+  expect(await read()).toMatchObject({status:'open',retry_attempt:expect.any(String)});
+  await expect(approve()).rejects.toMatchObject({code:'credential.vault_unavailable'});
+  expect((await approve()).status).toBe(204);
+  expect((await read()).status).toBe('approved');
+  expect(revoke).toHaveBeenCalledTimes(2);
+ }finally{await h.close()}
+});

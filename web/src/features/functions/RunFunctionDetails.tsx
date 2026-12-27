@@ -1,6 +1,10 @@
+import { useState } from 'react';
+import { ResolveReceipt } from './ResolveReceipt';
+import { Button } from '../../ui/primitives';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
+  type Receipt,
   functionApi,
   receiptLabel,
   useFunctionAccess,
@@ -13,12 +17,14 @@ import type { Schemas } from '../../api/client';
 import type { OutlineNode } from '../../ui/types';
 
 export function RunFunctionDetails({
+  executionId,
   target,
   projectId,
   projectSlug,
   section,
   step,
 }: {
+  executionId: string;
   target: NonNullable<OutlineNode['function']>;
   projectId?: string;
   projectSlug?: string;
@@ -26,7 +32,11 @@ export function RunFunctionDetails({
   step?: Schemas['StepView'];
 }) {
   const enabled = useFunctionsAvailable();
-  const receipts = useReceipts(projectId, enabled, { step_run_id: section.step_run_id });
+  const [selected, setSelected] = useState<Receipt>();
+  const receipts = useReceipts(projectId, enabled, {
+    execution_id: executionId,
+    step_run_id: section.step_run_id,
+  });
   const access = useFunctionAccess(projectId ?? '', Boolean(projectId));
   const pin = step?.function;
   const pinVersion = pin?.version;
@@ -100,7 +110,30 @@ export function RunFunctionDetails({
           </div>
         )}
       </dl>
-      {projectSlug && !receipts.isError && (
+      {projectId &&
+        access.browser &&
+        access.canPublish &&
+        access.canReadReceipts &&
+        matching
+          .filter(
+            (r) =>
+              r.state === 'outcome_unknown' &&
+              r.execution_id === executionId &&
+              r.step_run_id === section.step_run_id,
+          )
+          .map((r) => (
+            <Button key={r.id} onClick={() => setSelected(r)}>
+              Resolve receipt{matching.length > 1 ? ' ' + r.id : ''}
+            </Button>
+          ))}
+      {selected && projectId && (
+        <ResolveReceipt
+          project={projectId}
+          receipt={selected}
+          onClose={() => setSelected(undefined)}
+        />
+      )}
+      {projectSlug && (
         <>
           <h4 className="font-medium">Receipts</h4>
           <Link

@@ -59,10 +59,17 @@ Version 2 (D42) adds the two memory tables after `blobs.ndjson`: every
 memory entry of the project (proposed, active and archived) with every
 revision, and, for an agent proposal, the execution sequence that recorded
 it, so a redelivered D40 derived row stays a no-op after import. Version 1
-archives (the first 17 tables, no memory) still decode and import; any
-other version is `archive.unsupported_schema_version`. Exports always
-write the current version, so a version 1 archive re-exports as version 2
-with empty memory tables and otherwise identical table files.
+archives (the first 17 tables, no memory) still decode and import. A
+version 1 archive re-exports as version 2 with empty memory tables.
+
+Portable version 3 uses the same tables and carries continuation plans on
+start records. The engine v10 start event embeds the plan, and each
+`StepResultCopied` identifies its entry by index. Validation folds the log
+against the pinned snapshot without opening the source run. Daily archives
+use version 2 for a continuation, reassignment or discussion revision. This includes queued
+continuations, whose start plan precedes their first event. Ordinary projects
+and days retain portable v2 and daily v1. Unknown formats or versions are
+refused.
 `crates/runbook-store-conformance/tests/fixtures/archive-v1` is an archive
 the version 1 encoder wrote; both adapters must keep importing it.
 
@@ -281,3 +288,14 @@ are listed, not included; range downloads (`format=zip&from&to`) and
 manifest, rebuilds each run unit from its folder and imports the result as
 this format's `ProjectData`, with the same validation and target rules
 (an empty project, a new organization unless `--into-existing-org`).
+
+### Run discussion
+
+A run with a discussion revision uses portable v3 and daily v2. Its execution
+slice contains the revision and current sanitized comments in creation time
+and ID order, including step instance IDs. Import validates authors, mentions,
+ordering and step membership. It restores no notification jobs, replay keys,
+raw drafts or prior edits. Edits and deletion mark an existing day stale and
+installation compares both revisions. Retention keeps the archived discussion
+read-only. Explicit deletion removes the run from the archive. Files already
+downloaded cannot be recalled.

@@ -110,6 +110,37 @@ impl Cron {
             && has(self.months, at.month())
     }
 
+    /// Search calendar dates, then selected hours and minutes. An eight-year
+    /// horizon includes leap days even across a non-leap century.
+    pub fn next_tick(&self, tz: chrono_tz::Tz, now_ms: i64) -> Option<i64> {
+        let mut day = tz.timestamp_millis_opt(now_ms).single()?.date_naive();
+        for _ in 0..=8 * 366 {
+            if self.months & (1 << day.month()) != 0 {
+                for hour in 0..24 {
+                    if self.hours & (1 << hour) == 0 {
+                        continue;
+                    }
+                    for minute in 0..60 {
+                        if self.minutes & (1 << minute) == 0 {
+                            continue;
+                        }
+                        let Some(at) = tz
+                            .from_local_datetime(&day.and_hms_opt(hour, minute, 0)?)
+                            .earliest()
+                        else {
+                            continue;
+                        };
+                        if at.timestamp_millis() > now_ms && self.matches(&at) {
+                            return Some(at.timestamp_millis());
+                        }
+                    }
+                }
+            }
+            day = day.succ_opt()?;
+        }
+        None
+    }
+
     /// The latest tick at or before `now_ms` and after `now_ms - window_ms`
     /// (whole minutes, UTC milliseconds), in time zone `tz`. A local time
     /// skipped by a daylight-saving change never ticks; one repeated ticks
@@ -153,6 +184,16 @@ mod tests {
             .timestamp_millis()
     }
 
+    #[test]
+    fn next_is_strict_and_skips_nonexistent_local_time() {
+        let tz = time_zone("America/Los_Angeles").unwrap();
+        assert_eq!(
+            Cron::parse("30 2 * * *")
+                .unwrap()
+                .next_tick(tz, ms(2026, 3, 7, 2, 30, tz)),
+            Some(ms(2026, 3, 9, 2, 30, tz))
+        );
+    }
     #[test]
     fn parses_the_standard_forms() {
         for ok in [

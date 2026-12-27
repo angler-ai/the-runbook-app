@@ -196,7 +196,7 @@ fn supported(kind: Kind) -> &'static [&'static str] {
             "on_timeout",
         ],
         ApprovalAgent => &["name", "model", "max_cost_usd", "max_tokens", "after"],
-        Option => &["id", "title", "auto"],
+        Option => &["id", "title", "auto", "primary"],
         Approvers => &["users", "teams"],
         TimeoutPolicy => &["decide"],
         Set => &["vars", "fields"],

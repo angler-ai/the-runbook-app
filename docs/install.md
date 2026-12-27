@@ -1071,3 +1071,12 @@ Found while writing this guide; each step above works around them.
 | `runbook spec validate` | Offline it cannot resolve teams or skills, so the flagship stops at `spec.unresolved_team`; it exits 1 for an invalid spec, where PRD section 10 says 2. |
 | `runbook login` | One stored login per host: several people on one machine need separate `XDG_CONFIG_HOME` directories. |
 | Webhook relay | The flagship's `spec.agents.params.repo` is fixed to `acme/api`; dispatching elsewhere needs an edited copy of the runbook. |
+
+## Approval option compatibility
+
+Keep `RUNBOOK_ENABLE_V06_FORMATS` unset while rollback to 0.5.2 is required.
+After upgrading all servers, set it to `1` on each server and restart them
+to allow publication with `primary` on approval options. Even explicit
+`false` is an unknown key to older compilers. Older servers cannot read
+stored versions with a marked option. Removing the key later leaves those
+pinned versions and executions incompatible.

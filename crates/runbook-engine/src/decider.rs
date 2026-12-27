@@ -188,6 +188,16 @@ fn advance_node_unfaulted(
     match step.status {
         StepStatus::Pending => {
             let guard = crate::branch::guard(state, step)?;
+            if let Some(index) = crate::continuation::copy_index(state, step)? {
+                if !guard.passes {
+                    return Err(EngineError::new("continuation.prefix_changed"));
+                }
+                return Ok(vec![Command::CopyStepResult {
+                    step_id: step.step_id.clone(),
+                    index,
+                    reads: guard.reads,
+                }]);
+            }
             if guard.passes && matches!(node.kind, NodeKind::Foreach(_)) {
                 return Ok(vec![Command::StartForeach {
                     step_id: step.step_id.clone(),

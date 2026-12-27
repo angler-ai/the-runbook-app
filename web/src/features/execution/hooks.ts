@@ -296,13 +296,18 @@ export function useReleaseStep(executionId: string) {
   const invalidate = useInvalidateExecution(executionId);
   return useMutation({
     mutationFn: async (
-      request: { stepRunId: string } & ({ claim: ClaimRef } | { reason: string; heldId: string }),
+      request: { stepRunId: string } & (
+        { claim: ClaimRef } | { reason: string; expected_claim: ClaimRef }
+      ),
     ) => {
       const { stepRunId } = request;
       await runAction(actionId('release', request), (key) =>
         api.POST('/v1/step-runs/{sr}/release', {
           params: { path: { sr: stepRunId }, header: keyHeader(key) },
-          body: 'claim' in request ? { claim: request.claim } : { reason: request.reason },
+          body:
+            'claim' in request
+              ? { claim: request.claim }
+              : { reason: request.reason, expected_claim: request.expected_claim },
         }),
       );
       tabClaims.clear(stepRunId);

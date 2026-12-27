@@ -226,6 +226,7 @@ fn function_routes_are_part_of_the_public_contract() {
         ("PUT", "/v1/projects/{p}/function-policy"),
         ("GET", "/v1/projects/{p}/publish-policy"),
         ("PUT", "/v1/projects/{p}/publish-policy"),
+        ("GET", "/v1/me/publication-reviews"),
         ("GET", "/v1/projects/{p}/publish-proposals"),
         ("GET", "/v1/projects/{p}/publish-proposals/{proposal}"),
         (

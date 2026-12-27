@@ -1,3 +1,4 @@
+import { securityEvent } from '@runbook/runner-shared/security-event';
 import { isDeepStrictEqual } from 'node:util';
 import { CoreError } from '@runbook/runner-shared/core-client';
 import { SOURCE_READ_CURSOR_BYTES } from '@runbook/runner-shared/contracts/function';
@@ -451,6 +452,7 @@ export class ReleaseService {
       const reason = e instanceof ReleaseDenied ? e.reason : code;
       if (e instanceof ReleaseDenied) e.logged = true;
       this.d.log.warn('release denied', { step_run_id: cap.sub, credential_id: credentialId, code, reason, ...googleRequest });
+      await securityEvent(this.d.pool, cap, 'runner.release_denied', credentialId);
       await this.audit('credential.release_denied', credentialId, cap, { step_run_id: cap.sub, delivery, code, reason });
       throw e;
     }
@@ -603,6 +605,7 @@ export class ReleaseService {
       await this.d.core.revoked(claims.sub, credentialId, reason).catch((err: unknown) =>
         this.d.log.error('could not record the revocation in the core', { step_run_id: claims.sub, ...errorFields(err) }),
       );
+      if (reason === 'vault.binding_mismatch') await securityEvent(this.d.pool, cap, 'runner.binding_mismatch', credentialId);
       if (reason !== AUDIT_UNAVAILABLE) {
         await this.audit('credential.release_failed', credentialId, cap, { step_run_id: claims.sub, version, delivery, reason,
           ...(denial !== reason && { denial_reason: denial }) });

@@ -4,7 +4,7 @@ import { budgetScope, type ReserveRefused, type ReserveRequest, type ReserveResp
 import { isVisibleAsciiToken } from '@runbook/runner-shared/credential-source';
 import type { VertexBinding } from '@runbook/runner-shared/vertex-binding';
 import { HttpError } from '@runbook/runner-shared/http';
-import { estimateWorstCase, modelCost, type ModelPricing, type ModelRequest } from './pricing.ts';
+import { concurrentUpper, estimateWorstCase, modelCost, type ModelPricing, type ModelRequest } from './pricing.ts';
 
 export interface ModelProfile extends ModelPricing {
   credentialId: string;
@@ -82,7 +82,7 @@ export async function generateModel(deps: ModelDependencies, input: {
     throw new HttpError(403, 'model.material_denied', 'model credential unavailable');
   }
 
-  const reservation = await deps.reserve({ capability, amount_usd: amount, kind: 'model' });
+  const reservation = await deps.reserve({ capability, amount_usd: amount, concurrent_upper_usd: Math.max(amount, concurrentUpper(profile, request, request.max_tokens)), kind: 'model' });
   if ('level' in reservation) {
     throw new HttpError(402, 'model.budget_reached', `budget reached: ${budgetScope(reservation) ?? 'unknown'}`);
   }

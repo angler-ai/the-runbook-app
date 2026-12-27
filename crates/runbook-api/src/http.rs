@@ -260,6 +260,14 @@ pub fn decode(
             query,
             body,
         );
+        for (header, field) in [
+            ("if-match", "if_match"),
+            ("idempotency-key", "idempotency_key"),
+        ] {
+            if let Some(value) = headers.one(header) {
+                body[field] = value.trim().into();
+            }
+        }
     }
     // A webhook trigger may be signed over its exact body bytes,
     // so the trigger route always gets them beside the parsed payload.
@@ -281,7 +289,11 @@ pub fn decode(
         body,
         credential,
         idempotency_key: headers.get("idempotency-key").map(str::to_owned),
-        if_match: headers.get("if-match").map(if_match_tag),
+        if_match: if crate::directory::match_path(crate::runners::CONFIG_POLICY, path).is_some() {
+            headers.one("if-match").map(|v| v.trim().to_owned())
+        } else {
+            headers.get("if-match").map(if_match_tag)
+        },
         client_ip: None,
         request_id: request_id.into(),
         new_id: nonce,
@@ -340,6 +352,9 @@ pub fn encode(response: crate::problem::Response) -> HttpResponse {
     // A busy server asks for a retry rather than queueing the request.
     if response.status == 503 && response.body["code"] == "server.busy" {
         out = out.header("retry-after", "1");
+    }
+    if response.binding_comparison {
+        out = out.header("runbook-binding-comparison", "1");
     }
     if let Some(etag) = response.etag {
         out = out.header("etag", etag);

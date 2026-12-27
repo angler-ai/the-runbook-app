@@ -19,6 +19,7 @@ pub(super) fn slice(
     }
     let run = db.runs.get(id).ok_or(StoreError::NotFound)?;
     Ok(ExecutionSlice {
+        discussion: db.discussions.get(id).cloned().unwrap_or_default(),
         scope: scope.clone(),
         run: run.clone(),
         actor_replays: db
@@ -104,6 +105,7 @@ impl RunStore for MemoryExecutionStore {
             };
             db.catalog.delete_run(&self.scope, id)?;
             db.runs.remove(id);
+            db.discussions.remove(id);
             db.actor_replays
                 .retain(|(execution, _, _), _| execution != id);
             db.owners.remove(id);

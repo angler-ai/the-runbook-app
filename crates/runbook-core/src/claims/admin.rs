@@ -3,10 +3,21 @@ use super::*;
 /// Release a claim without impersonating its owner. Route scope checks remain
 /// mandatory; the current in-session directory also proves human project admin.
 pub async fn admin_release<S: SessionStore>(
+    work: ActorWork<S>,
+    admin: &ActorPrincipal,
+    step_run_id: &StepRunId,
+    reason: &str,
+    replay: Option<&crate::actor::Replay>,
+) -> Result<(), ActorError> {
+    admin_release_checked(work, admin, step_run_id, reason, None, replay).await
+}
+
+pub async fn admin_release_checked<S: SessionStore>(
     mut work: ActorWork<S>,
     admin: &ActorPrincipal,
     step_run_id: &StepRunId,
     reason: &str,
+    expected: Option<&ClaimRef>,
     replay: Option<&crate::actor::Replay>,
 ) -> Result<(), ActorError> {
     let user = admin
@@ -32,7 +43,15 @@ pub async fn admin_release<S: SessionStore>(
         .get(step_run_id)
         .cloned()
         .ok_or(ActorError::rejected("claim.not_found"))?;
-    if current.released {
+    if current.released
+        || expected.is_some_and(|expected| {
+            current.claim_id != expected.id
+                || current.generation != expected.generation.get()
+                || current
+                    .lease_deadline_at_ms
+                    .is_some_and(|d| d <= work.at_ms())
+        })
+    {
         return Err(ActorError::rejected("claim.stale_generation"));
     }
     let generation = current

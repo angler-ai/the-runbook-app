@@ -123,3 +123,78 @@ fn join(root: &str, path: &str) -> String {
         format!("{root}.{path}")
     }
 }
+
+fn credential(name: &str) -> bool {
+    let key = name.to_ascii_lowercase().replace(['_', '-'], "");
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "privatekey",
+        "authorization",
+        "credential",
+    ]
+    .iter()
+    .any(|part| key.contains(part))
+}
+
+fn sanitize(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(sanitize),
+        Value::Object(map) => map.retain(|name, item| {
+            if credential(name) {
+                return false;
+            }
+            sanitize(item);
+            true
+        }),
+        _ => {}
+    }
+}
+
+fn clean_schema(value: &mut Value, secret: bool) {
+    if let Some(map) = value.as_object_mut() {
+        map.remove("examples");
+        map.remove("example");
+        if secret {
+            map.remove("default");
+            map.remove("enum");
+            map.remove("const");
+        } else if let Some(default) = map.get_mut("default") {
+            sanitize(default);
+        }
+        if let Some(Value::Object(props)) = map.get_mut("properties") {
+            for (key, prop) in props {
+                clean_schema(prop, secret || credential(key));
+            }
+        }
+        if let Some(items) = map.get_mut("items") {
+            clean_schema(items, secret);
+        }
+    }
+}
+
+/// Only seed fields the selected version still declares. Never send secret
+/// defaults or original credential values back as editable placeholders.
+pub fn form(mut inputs: Data, mut schema: Value) -> runbook_model::RerunForm {
+    clean_schema(&mut schema, false);
+    let mut removed = vec![];
+    inputs.retain(|key, value| {
+        if credential(key) {
+            return false;
+        }
+        if schema["properties"].get(key).is_none() {
+            removed.push(key.clone());
+            return false;
+        }
+        sanitize(value);
+        true
+    });
+    runbook_model::RerunForm {
+        schema,
+        inputs,
+        removed,
+    }
+}

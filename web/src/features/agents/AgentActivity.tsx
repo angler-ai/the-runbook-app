@@ -10,6 +10,7 @@ import { sentenceCase, Rows } from '../runner/presentation';
 type RunReport = Schemas['ExecutionDocumentView'];
 
 export interface ActivityData {
+  blocked?: { target: string; layer?: string; execution_id?: string }[];
   busy_ms: number;
   idle_ms: number;
   completed?: number;
@@ -188,7 +189,7 @@ export function AgentDecisions({ rows, project }: { rows: AgentDecisionRow[]; pr
                 <a
                   key="transcript"
                   className="font-medium text-accent underline-offset-4 hover:underline"
-                  href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(row.stepRunId)}`}
+                  href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(row.stepRunId)}?execution=${encodeURIComponent(row.executionId)}`}
                 >
                   Transcript
                 </a>
@@ -277,7 +278,7 @@ export function Activity({
             project ? (
               <a
                 className="font-medium text-accent underline-offset-4 hover:underline"
-                href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(step.step_run_id)}`}
+                href={`/runner/agents/${encodeURIComponent(project)}/transcripts/${encodeURIComponent(step.step_run_id)}${step.execution_id ? '?execution=' + encodeURIComponent(step.execution_id) : ''}`}
               >
                 Transcript
               </a>

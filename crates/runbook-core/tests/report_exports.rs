@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
+        test_root_id: None,
+        expires_at_ms: None,
         overdue_steps: vec![],
         attention_steps: vec![],
         url: String::new(),
@@ -46,6 +48,7 @@ fn header(state: &ExecutionState) -> ExecutionView {
         amendments: vec![],
         stale_step_ids: vec![],
         rerun_of: None,
+        continued_from: None,
         resume_brief: None,
         notifications_not_delivered: vec![],
         superseded_by: None,

@@ -129,6 +129,14 @@ pub trait AuthLinkStore {
         &self,
         org: &OrganizationId,
     ) -> impl Future<Output = Result<Vec<InvitationRecord>, DirectoryError>>;
+    /// Browser/API revocation. Persistent stores fence the actor and audit in the write transaction.
+    fn revoke_invitation_as(
+        &self,
+        org: &OrganizationId,
+        id: &InvitationId,
+        now_ms: i64,
+        actor: &UserId,
+    ) -> impl Future<Output = Result<bool, DirectoryError>>;
     /// Pending to revoked. True only for the first revocation.
     fn revoke_invitation(
         &self,
@@ -226,6 +234,7 @@ pub fn plan_link(
                         && i.email == email
                 })
                 .ok_or(DirectoryError::Invalid("invitation"))?;
+            check_inviter(invitation, state.snapshot)?;
             match member {
                 None => {
                     // An existing identity keeps its name; else the name the
@@ -302,7 +311,19 @@ pub fn plan_link(
     })
 }
 
-/// Checks an invitation before `create_invitation` stores it; adapters share it.
+/// Check the current inviter both when creating and accepting a grant.
+fn check_inviter(
+    invitation: &InvitationRecord,
+    snapshot: &crate::directory::DirectorySnapshot,
+) -> Result<(), DirectoryError> {
+    if !snapshot.users.get(&invitation.invited_by).is_some_and(|u| {
+        u.active && u.role != OrgRole::Member && org_rank(u.role) >= org_rank(invitation.role)
+    }) {
+        return Err(DirectoryError::Invalid("inviter"));
+    }
+    Ok(())
+}
+
 pub fn validate_invitation(
     org: &OrganizationId,
     invitation: &InvitationRecord,
@@ -321,6 +342,7 @@ pub fn validate_invitation(
     {
         return Err(DirectoryError::NotFound);
     }
+    check_inviter(invitation, snapshot)?;
     let mut out = invitation.clone();
     out.email = crate::directory::email_key(&invitation.email)?;
     out.accepted_by = None;

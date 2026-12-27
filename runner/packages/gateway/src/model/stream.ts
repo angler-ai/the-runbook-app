@@ -7,7 +7,7 @@ import { createLogger } from '@runbook/runner-shared/log';
 import { HttpError } from '@runbook/runner-shared/http';
 import { budgetScope, type ReserveRefused, type ReserveRequest, type ReserveResponse, type SettleRequest } from '@runbook/runner-shared/contracts/internal';
 import type { ModelProfile } from './endpoint.ts';
-import { ASCII_CHARS_PER_TOKEN, estimateTokens, priceMultiplier, type ModelPricing } from './pricing.ts';
+import { concurrentUpper, ASCII_CHARS_PER_TOKEN, estimateTokens, priceMultiplier, type ModelPricing } from './pricing.ts';
 import { TURN_BYTES } from '@runbook/runner-shared/agent/native-results';
 
 export type StreamInput = {
@@ -312,6 +312,7 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
     PromiseLike<{ stream: ReadableStream<LanguageModelV4StreamPart> }>;
   finished(): void | Promise<void>;
   secrets: string[];
+  onSecret?: () => void;
 }) {
   const call = input.request;
   validateCall(profile, call);
@@ -336,6 +337,7 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
   // (warm-cache prices unless the cache is cold) plus a little output; output
   // is then limited to what the hold affords after that input.
   const reservation = await deps.reserve({ capability: input.capability, kind: 'model',
+    concurrent_upper_usd: Math.max(worstInput + maxOutput * rate, ...candidates.map(price => concurrentUpper(price, call, maxOutput))),
     amount_usd: worstInput + maxOutput * rate, minimum_usd: inputUsd + Math.min(32, maxOutput) * rate,
     ...(headroom !== undefined && { headroom_usd: headroom }),
   });
@@ -394,6 +396,7 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
         const json = JSON.stringify(part);
         if (patterns.some((secret) => text.includes(secret) || json.includes(JSON.stringify(secret).slice(1, -1)) ||
             (part.type === 'tool-call' && part.input.includes(secret)))) {
+          deps.onSecret?.();
           throw new Error('secret_in_model_output');
         }
         if (part.type === 'finish') { finish = part; return; }

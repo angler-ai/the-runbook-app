@@ -48,6 +48,9 @@ pub enum AssignmentKind {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
+    /// Current routing precondition. Inbox sequence can predate a reassignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_revision: Option<u64>,
     pub execution_id: ExecutionId,
     pub step_run_id: StepRunId,
     pub recipients: Vec<RecipientRef>,
@@ -125,6 +128,10 @@ pub struct RunbookRecord {
 /// source and the semantic hash and snapshot byte digest it recorded (D21).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VersionRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at_ms: Option<i64>,
     pub version_id: runbook_model::VersionId,
     pub number: Option<std::num::NonZeroU32>,
     pub branch: Option<String>,
@@ -138,6 +145,8 @@ pub struct VersionRecord {
 impl VersionRecord {
     pub fn view(&self, runbook_id: &runbook_model::RunbookId) -> runbook_model::VersionView {
         runbook_model::VersionView {
+            published_by: self.published_by.clone(),
+            published_at_ms: self.published_at_ms,
             runbook_id: runbook_id.clone(),
             runbook_version_id: self.version_id.clone(),
             runbook_version: self.number,

@@ -16,6 +16,15 @@ pub struct EventEnvelope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
+    StepReassigned {
+        change: Box<runbook_model::Reassignment>,
+    },
+    StepResultCopied {
+        step_id: String,
+        step_run_id: StepRunId,
+        index: u32,
+        reads: Vec<runbook_expr::ReadRef>,
+    },
     ApprovalRequested {
         snapshot: crate::ApprovalRequestSnapshot,
     },
@@ -394,6 +403,12 @@ pub enum Event {
         step_run_id: StepRunId,
         report: crate::WorkReport,
     },
+    TestStepBlocked {
+        step_id: String,
+        step_run_id: StepRunId,
+        reads: Vec<runbook_expr::ReadRef>,
+        code: String,
+    },
     StepReady {
         step_id: String,
         step_run_id: StepRunId,
@@ -411,6 +426,7 @@ impl Event {
     pub fn name(&self) -> &'static str {
         match self {
             Self::GroupFinallyStarted { .. } => "GroupFinallyStarted",
+            Self::StepReassigned { .. } => "StepReassigned",
             Self::ApprovalRequested { .. } => "ApprovalRequested",
             Self::AgentWorkAvailable { .. } => "AgentWorkAvailable",
             Self::EndSelected { .. } => "EndSelected",
@@ -481,6 +497,8 @@ impl Event {
             Self::StepOverridden { .. } => "StepOverridden",
             Self::StepReported { .. } => "StepReported",
             Self::FunctionTransientReported { .. } => "FunctionTransientReported",
+            Self::StepResultCopied { .. } => "StepResultCopied",
+            Self::TestStepBlocked { .. } => "TestStepBlocked",
             Self::StepReady { .. } => "StepReady",
             Self::StepSkipped { .. } => "StepSkipped",
             Self::AgentTargetResolved { .. } => "AgentTargetResolved",
@@ -497,6 +515,11 @@ impl Event {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Command {
+    CopyStepResult {
+        step_id: String,
+        index: u32,
+        reads: Vec<runbook_expr::ReadRef>,
+    },
     ResolveApprovalRequest {
         request: crate::ApprovalRequest,
     },

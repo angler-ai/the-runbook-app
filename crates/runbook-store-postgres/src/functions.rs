@@ -591,10 +591,11 @@ pub(crate) async fn check_runtime_snapshot(
         );
         if resolved.pin != pin.environment
             || !runbook_core::function_admission::check_bindings(pin, &bindings)
-            || step
-                .binding_rules
-                .iter()
-                .any(|(name, rules)| bindings.get(name).is_none_or(|live| live.rules != *rules))
+            || step.binding_rules.iter().any(|(name, rules)| {
+                bindings.get(name).is_none_or(|live| {
+                    !runbook_core::function_admission::same_rules(rules, &live.rules)
+                })
+            })
         {
             return Err(StoreError::InvalidBatch("function.review_stale"));
         }

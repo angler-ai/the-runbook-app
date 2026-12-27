@@ -11,6 +11,7 @@ pub struct ExecutionApiError {
     pub status: u16,
     pub code: &'static str,
     pub diagnostics: Vec<Diagnostic>,
+    pub recovery_target: Option<Value>,
 }
 impl ExecutionApiError {
     pub fn new(status: u16, code: &'static str) -> Self {
@@ -18,6 +19,7 @@ impl ExecutionApiError {
             status,
             code,
             diagnostics: vec![],
+            recovery_target: None,
         }
     }
 }
@@ -28,10 +30,10 @@ pub struct StartIdentity {
     pub principal: String,
     pub request_hash: [u8; 32],
 }
-/// A rerun of `original` (B9). The new run's data comes from the original's
-/// start facts, never from the request body.
+/// Reruns preserve initial fields and may replace the input map.
 pub struct RerunInvocation {
     pub original: ExecutionId,
+    pub inputs: Option<Data>,
     pub execution_id: ExecutionId,
     pub version: Option<VersionSelector>,
     pub identity: StartIdentity,
@@ -39,6 +41,8 @@ pub struct RerunInvocation {
     pub url: String,
 }
 pub struct StartInvocation {
+    pub schedule_tick_ms: Option<i64>,
+    pub webhook_sponsor: Option<runbook_model::UserId>,
     pub execution_id: ExecutionId,
     pub request: StartRequest,
     pub identity: StartIdentity,
@@ -47,7 +51,42 @@ pub struct StartInvocation {
 }
 /// Non-Send backend boundary. No HTTP-specific replay table: implementations use
 /// the StartStore's atomic start/replay and its immutable initial outcome.
+pub struct CommentQuery<'a> {
+    pub actor: Option<&'a UserId>,
+    pub step: Option<&'a StepRunId>,
+    pub cursor: Option<&'a str>,
+    pub runner: bool,
+    pub mutation: Option<runbook_core::comments::Mutation>,
+}
+pub struct DraftInvocation {
+    pub id: ExecutionId,
+    pub runbook: RunbookId,
+    pub revision: u64,
+    pub publication: runbook_core::publish::PreparedPublication,
+    pub inputs: Data,
+    pub fields: Data,
+    pub project_vars: Data,
+    pub identity: StartIdentity,
+    pub url: String,
+}
 pub trait ExecutionBackend {
+    fn start_test(
+        &self,
+        _scope: &TenantScope,
+        _draft: DraftInvocation,
+    ) -> impl Future<Output = Result<ExecutionView, ExecutionApiError>> {
+        async { Err(ExecutionApiError::new(409, "test.disabled")) }
+    }
+
+    fn comments(
+        &self,
+        _scope: &TenantScope,
+        _id: &ExecutionId,
+        _q: CommentQuery<'_>,
+    ) -> impl Future<Output = Result<Value, ExecutionApiError>> {
+        async { Ok(json!({"untrusted_comments":[]})) }
+    }
+
     fn search(
         &self,
         scope: &TenantScope,
@@ -67,6 +106,14 @@ pub trait ExecutionBackend {
         scope: &TenantScope,
         execution: &ExecutionId,
     ) -> impl Future<Output = Result<bool, ExecutionApiError>>;
+    /// Only checked after read authorization against the tombstone.
+    fn expired_test(
+        &self,
+        _scope: &TenantScope,
+        _execution: &ExecutionId,
+    ) -> impl Future<Output = Result<bool, ExecutionApiError>> {
+        async { Ok(false) }
+    }
     /// Org-scoped lookup retained after execution_owner is removed.
     fn tombstone_project(
         &self,
@@ -103,6 +150,35 @@ pub trait ExecutionBackend {
         scope: &TenantScope,
         execution: &ExecutionId,
     ) -> impl Future<Output = Result<ExecutionView, ExecutionApiError>>;
+    fn continuation_enabled(&self) -> bool {
+        false
+    }
+    fn preview_continuation(
+        &self,
+        _scope: &TenantScope,
+        _source: &ExecutionId,
+        _dest: ExecutionId,
+        _url: String,
+    ) -> impl Future<Output = Result<ContinuationView, ExecutionApiError>> {
+        std::future::ready(Err(ExecutionApiError::new(404, "resource.not_found")))
+    }
+    fn continue_run(
+        &self,
+        _scope: &TenantScope,
+        _source: &ExecutionId,
+        _dest: ExecutionId,
+        _url: String,
+        _identity: StartIdentity,
+        _sequence: u64,
+    ) -> impl Future<Output = Result<ExecutionView, ExecutionApiError>> {
+        std::future::ready(Err(ExecutionApiError::new(404, "resource.not_found")))
+    }
+    fn rerun_form(
+        &self,
+        scope: &TenantScope,
+        original: &ExecutionId,
+        version: Option<VersionSelector>,
+    ) -> impl Future<Output = Result<RerunForm, ExecutionApiError>>;
     fn rerun(
         &self,
         scope: &TenantScope,
@@ -198,6 +274,18 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             Err(e) => {
                 let mut out = Response::error(e.status, e.code, &r.request_id);
                 out.body["errors"] = json!(e.diagnostics);
+                if let Some(target) = e.recovery_target {
+                    out.body["detail"] = json!(format!(
+                        "Review step {} before continuing.",
+                        target["path"].as_str().unwrap_or_default()
+                    ));
+                    out.body["recovery_target"] = target;
+                }
+                if e.code == "continuation.disabled" {
+                    out.body["detail"] = json!(
+                        "Continue is disabled. Set RUNBOOK_ENABLE_V06_FORMATS=1 on the server to enable it."
+                    );
+                }
                 out
             }
         }
@@ -349,6 +437,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             url: execution_api_url(&self.origin, &execution_id),
             execution_id,
             version: request.version,
+            inputs: request.inputs,
             identity,
             project_vars: variables.variables.values,
         };
@@ -370,17 +459,26 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
                     error(404, "resource.not_found")
                 }
             })?;
-        let scope = if route.method == "POST" {
+        let recovery = matches!(
+            route.path,
+            "/v1/executions/{exe}/continuation" | "/v1/executions/{exe}/continue"
+        );
+        let comments = route.path.contains("/comments");
+        let scope = if !comments && route.method == "POST" {
             Scope::ExecutionsStart
         } else {
             Scope::ExecutionsRead
         };
         // D33: report and rerun of a run past retention authorize against its
         // tombstone and answer 410; unauthorized callers still see 404.
-        let tombstones = matches!(
-            (route.method, route.path),
-            ("GET", "/v1/executions/{exe}/report") | ("POST", "/v1/executions/{exe}/rerun")
-        );
+        let tombstones = comments
+            || recovery
+            || matches!(
+                (route.method, route.path),
+                ("GET", "/v1/executions/{exe}/document")
+                    | ("GET", "/v1/executions/{exe}/report")
+                    | ("POST", "/v1/executions/{exe}/rerun")
+            );
         // The router sends webhook trigger calls to `trigger_calls`, which
         // authenticates them its own way; never start one here.
         if route.path == TRIGGER_PATH {
@@ -395,6 +493,53 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             })
             .transpose()?;
         if let Some(execution) = execution {
+            if recovery {
+                let other = if route.method == "GET" {
+                    Scope::ExecutionsStart
+                } else {
+                    Scope::ExecutionsRead
+                };
+                self.authorize_target(r, &params, other, true).await?;
+                if !self.backend.continuation_enabled() {
+                    return Err(error(409, "continuation.disabled"));
+                }
+                let id: ExecutionId = format!("exe_{}", r.new_id)
+                    .parse()
+                    .map_err(|_| error(503, "server.invalid_id"))?;
+                let url = execution_api_url(&self.origin, &id);
+                if route.method == "POST" {
+                    let identity =
+                        identity(r, &principal, &["execution.continue", execution.as_str()])?;
+                    if let Some(saved) = self.backend.find_replay(&tenant, &identity).await? {
+                        return Ok((201, json!(saved)));
+                    }
+                    let request: ContinueRequest = serde_json::from_value(r.body.clone())
+                        .map_err(|_| error(422, "request.invalid"))?;
+                    return Ok((
+                        201,
+                        json!(
+                            self.backend
+                                .continue_run(
+                                    &tenant,
+                                    &execution,
+                                    id,
+                                    url,
+                                    identity,
+                                    request.source_sequence
+                                )
+                                .await?
+                        ),
+                    ));
+                }
+                return Ok((
+                    200,
+                    json!(
+                        self.backend
+                            .preview_continuation(&tenant, &execution, id, url)
+                            .await?
+                    ),
+                ));
+            }
             if tombstones
                 && self
                     .backend
@@ -402,23 +547,98 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
                     .await?
                     .is_none()
             {
+                if self.backend.expired_test(&tenant, &execution).await? {
+                    return Err(error(410, "test.expired"));
+                }
                 // ARC2 (PRD §14): a run reduced to its summary row by
                 // retention has no inputs left to rerun.
-                if route.method == "POST"
+                if !comments
+                    && route.method == "POST"
                     && self.backend.summary_retained(&tenant, &execution).await?
                 {
                     return Err(error(422, "execution.inputs_expired"));
                 }
                 return Err(error(410, "execution.history_expired"));
             }
+            if comments {
+                use runbook_core::comments::Mutation;
+                let actor = match &principal {
+                    Principal::Human { user_id } => Some(user_id),
+                    _ => None,
+                };
+                if actor.is_none() && route.method != "GET" {
+                    return Err(error(403, "auth.forbidden"));
+                }
+                let step = r
+                    .query
+                    .get("step_run_id")
+                    .map(|s| {
+                        s.parse::<StepRunId>()
+                            .map_err(|_| error(404, "resource.not_found"))
+                    })
+                    .transpose()?;
+                let input = || {
+                    serde_json::from_value(r.body.clone())
+                        .map_err(|_| error(422, "request.invalid"))
+                };
+                let mutation = match route.method {
+                    "GET" => None,
+                    "POST" => {
+                        let token = identity(r, &principal, &["comment", execution.as_str()])?;
+                        Some(Mutation::Create {
+                            id: format!("cmt_{}", r.new_id),
+                            key: token.key,
+                            hash: token.request_hash,
+                            input: input()?,
+                        })
+                    }
+                    _ => {
+                        let expected = r
+                            .if_match
+                            .as_deref()
+                            .ok_or_else(|| error(428, "request.if_match_required"))?
+                            .trim_matches('"')
+                            .parse()
+                            .map_err(|_| error(412, "comment.changed"))?;
+                        let id = params["comment"].clone();
+                        Some(if route.method == "PATCH" {
+                            Mutation::Edit {
+                                id,
+                                expected,
+                                input: input()?,
+                            }
+                        } else {
+                            Mutation::Delete { id, expected }
+                        })
+                    }
+                };
+                let q = CommentQuery {
+                    actor,
+                    step: step.as_ref(),
+                    cursor: r.query.get("cursor").map(String::as_str),
+                    runner: false,
+                    mutation,
+                };
+                return Ok((
+                    route.status,
+                    self.backend.comments(&tenant, &execution, q).await?,
+                ));
+            }
             return match (route.method, route.path) {
                 ("GET", "/v1/executions/{exe}") => {
                     Ok((200, json!(self.backend.read(&tenant, &execution).await?)))
                 }
+                ("GET", "/v1/executions/{exe}/document") => {
+                    Ok((200, json!(self.backend.report(&tenant, &execution).await?)))
+                }
                 ("GET", "/v1/executions/{exe}/report") => {
                     match r.query.get("format").map(String::as_str) {
                         None | Some("json") => {
-                            Ok((200, json!(self.backend.report(&tenant, &execution).await?)))
+                            let document = self.backend.report(&tenant, &execution).await?;
+                            if document.header.test_root_id.is_some() {
+                                return Err(error(409, "test.report_unavailable"));
+                            }
+                            Ok((200, json!(document)))
                         }
                         // `pdf` renders this same Markdown (D52) in `handle`.
                         Some("markdown" | "pdf") => Ok((
@@ -431,6 +651,28 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
                         )),
                         Some(_) => Err(error(400, "request.invalid_query")),
                     }
+                }
+                ("GET", "/v1/executions/{exe}/rerun-form") => {
+                    self.authorize_target(r, &params, Scope::ExecutionsStart, false)
+                        .await?;
+                    let version = r
+                        .query
+                        .get("version")
+                        .map(|s| {
+                            s.parse()
+                                .map(VersionSelector::Number)
+                                .or_else(|_| s.parse().map(VersionSelector::Id))
+                                .map_err(|_| error(400, "request.invalid_query"))
+                        })
+                        .transpose()?;
+                    Ok((
+                        200,
+                        json!(
+                            self.backend
+                                .rerun_form(&tenant, &execution, version)
+                                .await?
+                        ),
+                    ))
                 }
                 ("POST", "/v1/executions/{exe}/rerun") => {
                     self.rerun(r, tenant, principal, execution).await
@@ -452,6 +694,12 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
         }
         let request: StartRequest =
             serde_json::from_value(r.body.clone()).map_err(|_| error(422, "request.invalid"))?;
+        if request.title.as_deref().is_some_and(|v| v.contains('\0')) {
+            return Err(error(422, "execution.invalid_title"));
+        }
+        if request.tags.iter().any(|v| v.contains('\0')) {
+            return Err(error(422, "execution.invalid_tag"));
+        }
         // CF12b: the start record keeps this data whole, beside the
         // project's variables and the tags again.
         crate::field_caps::optional(
@@ -478,6 +726,8 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             .parse()
             .map_err(|_| error(503, "server.invalid_id"))?;
         let invocation = StartInvocation {
+            schedule_tick_ms: None,
+            webhook_sponsor: None,
             url: execution_api_url(&self.origin, &execution_id),
             execution_id,
             request,
@@ -492,7 +742,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
 /// principal, never the credential secret. The StartStore already binds the
 /// organization and project. JSON supplies length framing, so a raw key can
 /// never collide by injecting separators.
-fn identity(
+pub(crate) fn identity(
     r: &Request,
     principal: &Principal,
     namespace: &[&str],
@@ -528,7 +778,19 @@ fn identity(
 pub fn store_error(e: runbook_core::StoreError) -> ExecutionApiError {
     use runbook_core::StoreError;
     match e {
+        StoreError::InvalidBatch(code @ "test.expired") => ExecutionApiError::new(410, code),
+        StoreError::InvalidBatch(code @ "draft.revision_changed") => {
+            ExecutionApiError::new(412, code)
+        }
         StoreError::NotFound => ExecutionApiError::new(404, "resource.not_found"),
+        StoreError::InvalidBatch("runbook.archived") => {
+            ExecutionApiError::new(409, "runbook.archived")
+        }
+        StoreError::InvalidBatch(
+            code @ ("continuation.source_changed"
+            | "continuation.storage_quota"
+            | "continuation.file_limit"),
+        ) => ExecutionApiError::new(409, code),
         StoreError::InvalidBatch("request.idempotency_key_reused") => {
             ExecutionApiError::new(409, "request.idempotency_key_reused")
         }

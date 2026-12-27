@@ -112,3 +112,31 @@ seconds per million rows in this fixture, with no competing traffic and
 size the maintenance window. Drain webhook writers before applying the
 migration on a large delivery log. The migration runner applies each
 schema batch transactionally, so it cannot build this index concurrently.
+
+## Function capacity
+
+Both limits are unset by default. Upgrade every server before enabling
+limits. Existing claims made without admission tracking finish normally
+and do not count toward a newly enabled limit. Organization owners and
+admins can set a positive whole number in Project settings under
+Concurrent functions. Clear the field to remove the project limit.
+
+Use the server's database configuration to show, set or clear the shared
+installation ceiling.
+
+```sh
+runbook-server function-limit
+runbook-server function-limit 20
+runbook-server function-limit clear
+```
+
+All replicas read
+the same settings. At claim time a transaction lock serializes admissions
+and lease extensions. The queue orders requests by first claim attempt and
+skips projects at capacity. A waiting ticket expires after eight seconds
+without another poll. The next poll removes released or expired holders.
+A queued step has no claim and its task deadline resumes at claim time.
+The run deadline and the webhook delivery lifetime still apply. Existing
+per-subscription and project webhook guards also apply. Upgrade all servers
+before enabling this feature so older workers cannot bypass admission or
+replay a capacity wait with old deadline semantics.

@@ -1528,7 +1528,8 @@ fn status_filter_uses_the_committed_event_status_and_preserves_url_body() {
             runbook_title: "Pinned title".into(),
             run_title: "Original title".into(),
             failed_step_path: Some("deploy".into()),
-            failed_step_title: Some("Deploy".into()),
+            static_step_title: None,
+            failed_step_title: Some("Deploy api".into()),
             terminal_error_code: Some("test.failure".into()),
             terminal_error_message: Some("failed\n".repeat(300)),
         }),
@@ -1550,6 +1551,7 @@ fn status_filter_uses_the_committed_event_status_and_preserves_url_body() {
     let projected = event.function_event.unwrap();
     assert_eq!(projected["run_title"], "Original title");
     assert_eq!(projected["failed_step_path"], "deploy");
+    assert_eq!(projected["failed_step_title"], "Deploy api");
     assert_eq!(projected["runbook_slug"], "deploy-api");
     assert!(projected["terminal_error_message"].as_str().unwrap().len() <= 1024);
     assert!(projected.get("result").is_none());

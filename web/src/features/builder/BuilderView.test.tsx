@@ -279,6 +279,13 @@ describe('the builder: forms by kind', () => {
     await user.type(within(form).getByLabelText('Approving person 1'), 'Alice');
     expect(yamlText()).toContain('approvers: { teams: [oncall], users: [Alice] }');
 
+    await user.click(within(form).getByLabelText('Primary option 1'));
+    expect(yamlText()).toContain('primary: true');
+    await user.click(within(form).getByLabelText('Primary option 2'));
+    expect(within(form).getByLabelText('Primary option 1')).not.toBeChecked();
+    expect(within(form).getByLabelText('Primary option 2')).toBeChecked();
+    expect(yamlText()).not.toContain('auto: true');
+
     form = await select('signal');
     await user.click(within(form).getByRole('radio', { name: 'A duration' }));
     expect(yamlData().spec.steps[7]).toEqual({ id: 'signal', wait: { for: '1h' } });
@@ -336,6 +343,20 @@ describe('the builder: steps', () => {
       /Another step \(Health answers 200\) already uses this ID/,
     );
     expect(yamlData().spec.steps.at(-1)).toMatchObject({ id: 'page_on_call' });
+  });
+
+  it('keeps a new step title editable when a dynamic reference blocks its rename', async () => {
+    const { user } = await openBuilder({
+      draft: {
+        source: SOURCE.replace('steps.recheck.verdict', 'steps[inputs.risk].verdict'),
+        revision: 4,
+      },
+    });
+    await user.click(screen.getByRole('button', { name: 'Add a step at the end of the runbook' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^Task/ }));
+    const form = await stepPanel();
+    await user.type(within(form).getByLabelText('Title'), 'Page on-call');
+    expect(yamlData().spec.steps.at(-1)).toMatchObject({ title: 'Page on-call' });
   });
 
   it('deletes, moves and duplicates from the step menu, with undo and redo', async () => {

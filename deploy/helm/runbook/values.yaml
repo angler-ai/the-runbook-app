@@ -10,6 +10,11 @@ global:
   images: {}
 
 core:
+  metrics:
+    enabled: false
+    port: 9090
+    namespaceSelector: {}
+    podSelector: {}
   enabled: true
   developmentHTTP: false
   replicas: 1

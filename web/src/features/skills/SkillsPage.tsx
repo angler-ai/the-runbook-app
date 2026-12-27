@@ -1,3 +1,4 @@
+import { SkillComparison } from './SkillComparison';
 import { Link, useParams } from '@tanstack/react-router';
 import { useQueries } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
@@ -227,13 +228,20 @@ export function SkillsPage({ projectId: propProjectId }: { projectId?: string } 
                   <Skeleton className="h-48 w-full" />
                 </div>
               ) : activeSkill ? (
-                <SkillDetail
-                  skill={activeSkill}
-                  skillMarkdown={skillMarkdown}
-                  history={history}
-                  describeUsage={describeUsage}
-                  onNewVersion={canUpload ? handleOpenNewVersion : undefined}
-                />
+                <>
+                  <SkillComparison
+                    key={projectId + activeSkill.name}
+                    project={projectId}
+                    hashes={history.map((h) => h.hash)}
+                  />
+                  <SkillDetail
+                    skill={activeSkill}
+                    skillMarkdown={skillMarkdown}
+                    history={history}
+                    describeUsage={describeUsage}
+                    onNewVersion={canUpload ? handleOpenNewVersion : undefined}
+                  />
+                </>
               ) : null
             }
           />

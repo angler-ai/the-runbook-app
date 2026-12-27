@@ -21,6 +21,8 @@ pub(super) enum ProposalCommand {
     Get { proposal: String },
     /// Reject an open proposal. Approving needs the web app.
     Reject { proposal: String },
+    /// Withdraw a configuration proposal with the credential that filed it.
+    Withdraw { proposal: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -181,14 +183,33 @@ pub(super) fn proposals(
             )?;
             print_json(&view);
         }
+        ProposalCommand::Withdraw { proposal } => {
+            let id = segment(&proposal)?;
+            let path = format!("proposals/{id}");
+            let view = proxy(api, install, "GET", &path, None)?;
+            proxy(
+                api,
+                install,
+                "PATCH",
+                &path,
+                Some(&json!({"action":"withdraw","review_digest":view["review_digest"]})),
+            )?;
+            print_json(&json!({"withdrawn":true,"id":id}));
+        }
         ProposalCommand::Reject { proposal } => {
             let id = segment(&proposal)?;
+            let body = if id.starts_with("cfg_") {
+                let view = proxy(api, install, "GET", &format!("proposals/{id}"), None)?;
+                json!({"review_digest":view["review_digest"]})
+            } else {
+                json!({})
+            };
             proxy(
                 api,
                 install,
                 "POST",
                 &format!("proposals/{id}/reject"),
-                Some(&json!({})),
+                Some(&body),
             )?;
             if as_json {
                 print_json(&json!({"rejected": true, "id": id}));

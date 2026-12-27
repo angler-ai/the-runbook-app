@@ -84,6 +84,7 @@ fn listed(id: ExecutionId, day: i64, completed_at_ms: i64) -> ArchivedRun {
     // The seeded runs' revisions (`retention::seed`): run 1 at 2, run 2 at 1.
     let revision = if id == catalog::id(1) { 2 } else { 1 };
     ArchivedRun {
+        discussion_revision: 0,
         folder: format!("{id}/"),
         execution_id: id,
         runbook_id: projection().runbook_id,

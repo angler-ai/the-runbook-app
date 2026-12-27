@@ -118,7 +118,22 @@ export type ProjectRole = 'viewer' | 'operator' | 'editor' | 'admin';
 export type RunnerScope = 'runner:read' | 'runner:admin';
 
 /** JWT, typ `rb-user+jwt`, EdDSA, 60 s. */
+export interface ConfigReviewAssertion {
+  mfa_exempt?: boolean;
+  protocol: 'config_review_v1';
+  interaction: 'browser' | 'device' | 'pat' | 'oauth';
+  credential_id: string;
+  agent_config: 'propose' | 'non_widening' | 'auto';
+  policy_revision: number;
+  method: string;
+  target: string;
+  if_match?: string;
+  idempotency_key: string;
+  review_digest?: string;
+}
+
 export interface UserAssertionClaims {
+  config_review?: ConfigReviewAssertion;
   session_hash?: string;
   fresh_mfa?: boolean;
   group_projects_approval?: { group: string; change: { all?: boolean; project_ids?: string[] } };

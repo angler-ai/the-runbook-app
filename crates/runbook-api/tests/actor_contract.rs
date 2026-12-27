@@ -5,14 +5,16 @@ fn actor_contract_has_public_routes_replay_and_problem_codes() {
         let op = &doc["paths"][path][method.to_lowercase()];
         assert!(op.is_object(), "{method} {path}");
         assert_eq!(op["x-implementation"], "postgres");
-        assert_eq!(
-            op["x-required-scopes"],
+        let scopes = if path.ends_with("/reassign") {
+            serde_json::json!(["executions:read", "executions:act"])
+        } else {
             serde_json::json!([if *method == "PATCH" || path.ends_with("/overrides") {
                 "executions:admin"
             } else {
                 "executions:act"
             }])
-        );
+        };
+        assert_eq!(op["x-required-scopes"], scopes);
         let keys = op["parameters"]
             .as_array()
             .unwrap()

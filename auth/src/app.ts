@@ -414,6 +414,12 @@ export function createApp(deps: AppDeps, auth: Auth | null): App {
     if (failedDeliveries.has(request)) {
       return problem(503, 'auth.email_unavailable', 'We could not send your code. Please try again in a minute.');
     }
+    if (path === '/sign-in/email-otp' && response.status === 400 && otpEmail) {
+      const error = await response.clone().json().catch(() => null) as { code?: string } | null;
+      if (error?.code === 'INVALID_OTP' || error?.code === 'OTP_EXPIRED') {
+        await deps.store.failedSignin(otpEmail);
+      }
+    }
     if (path === '/sign-in/email-otp' && response.status === 200 && otpEmail) {
       // Gate fix 7: this client address has proved this mailbox.
       await deps.store.markKnown(`known:${await sha256Hex(`${otpEmail}\n${clientKey(raw.headers.get(deps.clientIpHeader))}`)}`, Date.now());

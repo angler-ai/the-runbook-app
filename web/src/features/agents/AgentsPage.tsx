@@ -12,6 +12,7 @@ import { useMyProjectRole } from '../execution/hooks';
 import { dollars } from '../execution/RunnerStep';
 import {
   runnerError,
+  supportsRunner06,
   runnerQueryOptions,
   useRunnerMutation,
   useRunnerQuery,
@@ -536,8 +537,14 @@ function AgentDetail({
       (selectedTab === 'configuration' && admin && status.status === 'online'),
   );
   const mutation = useRunnerMutation(status);
+  const [baseVersion, setBaseVersion] = useState(agent.current_version_id);
   const save = async (body: Row) => {
-    await mutation.mutateAsync({ path, method: 'PATCH', body });
+    const saved = (await mutation.mutateAsync({
+      path,
+      method: 'PATCH',
+      body: supportsRunner06(status.version) ? { ...body, expected_version_id: baseVersion } : body,
+    })) as { version_id?: string };
+    if (saved?.version_id) setBaseVersion(saved.version_id);
   };
   const [archive, setArchive] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
@@ -671,6 +678,40 @@ function AgentDetail({
         </TabsList>
         <TabsContent value="activity">
           {readError(activity.error)}
+          {activity.data?.blocked?.length ? (
+            <section className="rounded border border-border p-3">
+              <h3 className="font-semibold">Blocked access in the last seven days</h3>
+              <ul>
+                {activity.data.blocked.map(({ target, layer, execution_id }, i) => (
+                  <li key={i} className="break-words">
+                    {target} ·{' '}
+                    {layer ? (
+                      <a
+                        className="text-accent underline"
+                        href={
+                          layer === 'organization'
+                            ? '/runner/policy'
+                            : layer === 'environment'
+                              ? '/runner/environments'
+                              : layer === 'connection'
+                                ? '/runner/connections'
+                                : layer === 'step'
+                                  ? execution_id
+                                    ? '/x/' + encodeURIComponent(execution_id)
+                                    : '?tab=configuration'
+                                  : '?tab=configuration'
+                        }
+                      >
+                        Blocked by {layer} policy
+                      </a>
+                    ) : (
+                      'Blocked by policy'
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           <Activity
             activity={activity.data}
             cost={cost}
@@ -792,7 +833,7 @@ function AgentDetail({
         </TabsContent>
         <TabsContent value="versions">
           {readError(versions.error)}
-          <Versions versions={versions.data?.items ?? []} />
+          <Versions versions={versions.data?.items ?? []} restore={manage ? save : undefined} />
         </TabsContent>
         <TabsContent value="audit">
           <AgentAudit status={status} path={path} projectAdmin={projectAdmin} />

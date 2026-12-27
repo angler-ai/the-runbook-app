@@ -1,3 +1,4 @@
+import { RunFilters } from './RunFilters';
 // Execution list (M3): URL-synced filters, D22 cursor paging via the
 // A6 table's Load more, rows link to the live document. A runbook's Runs
 // tab reuses this with the runbook filter locked.
@@ -55,19 +56,24 @@ export function ExecutionList({
     .map((entry) => toTableRow(entry, slugById));
 
   const filtersBar = (
-    <FilterBar
-      className="contents"
-      statuses={filters.statuses}
-      onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
-      runbook={lockedRunbook ?? filters.runbook}
-      onRunbookChange={
-        lockedRunbook ? undefined : (runbook) => onFiltersChange({ ...filters, runbook })
-      }
-      runbookOptions={lockedRunbook ? undefined : runbookOptions}
-      tags={filters.tags}
-      onTagsChange={(tags) => onFiltersChange({ ...filters, tags })}
-      onReset={() => onFiltersChange({ statuses: [], runbook: '', tags: [] })}
-    />
+    <RunFilters filters={filters} project={project?.id} onFiltersChange={onFiltersChange}>
+      <FilterBar
+        additionalFiltersActive={Boolean(
+          filters.actor || filters.text || filters.from || filters.to || filters.trigger,
+        )}
+        className="contents"
+        statuses={filters.statuses}
+        onStatusChange={(statuses) => onFiltersChange({ ...filters, statuses })}
+        runbook={lockedRunbook ?? filters.runbook}
+        onRunbookChange={
+          lockedRunbook ? undefined : (runbook) => onFiltersChange({ ...filters, runbook })
+        }
+        runbookOptions={lockedRunbook ? undefined : runbookOptions}
+        tags={filters.tags}
+        onTagsChange={(tags) => onFiltersChange({ ...filters, tags })}
+        onReset={() => onFiltersChange({ statuses: [], runbook: '', tags: [] })}
+      />
+    </RunFilters>
   );
   const statusContent =
     search.isLoading || search.isError ? (

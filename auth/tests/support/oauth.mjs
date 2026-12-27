@@ -206,7 +206,7 @@ export function oauthSuite(h) {
     assert.equal(tokens.expires_in, 3600);
     const seen = await introspect(h, tokens.access_token);
     assert.equal(seen.status, 200);
-    assert.deepEqual(Object.keys(seen.body).sort(), ['auth_user_id', 'client_id', 'email', 'email_verified', 'expires_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'publication_session_id', 'scope', 'session_id']);
+    assert.deepEqual(Object.keys(seen.body).sort(), ['auth_user_id', 'client_id', 'email', 'email_verified', 'expires_at', 'issued_at', 'mfa_enrolled', 'mfa_method', 'mfa_verified_at', 'publication_session_id', 'scope', 'session_id']);
     assert.equal(seen.body.email, email);
     assert.equal(seen.body.email_verified, true);
     assert.equal(seen.body.client_id, flow.client.client_id);

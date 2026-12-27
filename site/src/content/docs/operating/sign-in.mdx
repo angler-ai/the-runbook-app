@@ -135,6 +135,18 @@ approval's approvers (or its escalation, once it has escalated). A token's
 scopes can only narrow a role, never widen it; see [Permissions and
 tokens](/security/permissions/).
 
+## Changing roles and offboarding
+
+In a browser, open **Organization → Members → Manage**. An admin can change another admin or a member. Only an owner can grant or remove the owner role, including by deactivation. Make a second active owner before demoting the last one. Complete the security check if prompted.
+
+A demotion takes effect on the next request. Explicit project roles stay in place. Sessions, CLI tokens and personal agent tokens keep only the permissions the person still has. A signed runner assertion or lease can remain valid until expiry.
+
+Choose **Deactivate** to suspend access immediately. Personal tokens, CLI sign-ins and pending invitations for or from the person are revoked. Existing sessions lose access even after reactivation. Open event streams close on the next credential check, normally within 30 seconds. A stalled reader has a 30-second send timeout. Service credentials and Git mirrors have separate identities. Review and rotate any shared credentials the person could use.
+
+**What they still own** works before and after deactivation. Remove project and team memberships individually. When recovery is enabled, choose an active successor under **Open steps and claims**. Use **Reassign** for one open step or **Reassign all open steps**. Check each result. The successor needs access to run the step and must still meet any approval rules. Follow **View step** to inspect work that cannot be moved. Release active claims first, then refresh the list.
+
+Choose an active successor and prepare each draft, then check the diff, validate assignments and publish through the usual review. Git sources and existing drafts require manual edits. Refresh after each external change. Deactivation does not pause schedules or signed triggers. A function webhook cannot read source through an inactive sponsor. Review vaults and reconnect personal integrations with new consent.
+
 ## Sessions and limits
 
 - Browser sessions use the cookie `__Host-runbook.session_token` on
@@ -170,3 +182,9 @@ tokens](/security/permissions/).
 `bootstrap --owner-email` refuses an owner outside
 `RUNBOOK_AUTH_ALLOWED_DOMAINS`, since that owner could never sign in.
 </Aside>
+
+## Reviewing organization activity
+
+Open **Organization settings → Audit log** in an administrator browser session. Select a person, project, action or inclusive UTC date range and apply the filters. The URL keeps your selection. Expand Details to see the actor kind and identifiers. An agent can act for a person. The actor kind distinguishes those operations from actions taken directly by the person.
+
+The log keeps 400 days. Core imports existing publication and security records in batches. Sign-in and runner events can arrive later. Check the last import times before treating an empty result as complete. Export CSV includes all matching pages up to 10,000 rows and 5 MiB. Narrow the filters if the export is too large.

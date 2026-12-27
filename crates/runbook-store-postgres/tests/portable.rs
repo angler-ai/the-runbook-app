@@ -850,3 +850,69 @@ async fn function_archive_restore_is_fenced() {
         .await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn restore_replaces_retained_run_facts_only_in_the_matching_project() {
+    with_factory(async |f| {
+        let source = memory();
+        ready(fixture::build(
+            &source.store,
+            &source.store.scoped(q()),
+            &source.directory,
+            &source.webhooks,
+        ));
+        let archive = memory_archive(&source);
+        let c = f.admin.client();
+        let scope = p();
+        let org = scope.org_id.as_str();
+        let project = scope.project_id.as_str();
+        let run = exe(1);
+        let id = run.as_str();
+        c.execute(
+            "INSERT INTO runbook.organization(org_id,title) VALUES ($1,'existing')",
+            &[&org],
+        ).await.unwrap();
+        c.execute("INSERT INTO runbook.directory_revision VALUES ($1,0)", &[&org])
+            .await.unwrap();
+        c.execute(
+            "INSERT INTO runbook.analytics_run(execution_id,org_id,project_id,runbook_id, \
+             sequence,status,start_kind,created_at_ms) VALUES \
+             ($1,$2,'wrong','old',99999,'failed','person',0), \
+             ('other',$2,$3,'old',99,'failed','person',0)",
+            &[&id, &org, &project],
+        ).await.unwrap();
+        c.execute(
+            "INSERT INTO runbook.analytics_cost(source_key,org_id,project_id,execution_id,at_ms,source) \
+             VALUES ('later',$1,$2,$3,1,'model'),('independent',$1,$2,NULL,2,'compute')",
+            &[&org, &project, &id],
+        ).await.unwrap();
+
+        assert_eq!(
+            import_with(&f.config, &archive, INTO_EXISTING).await,
+            Err(PortableError::Conflict("import.id_conflict"))
+        );
+        let costs = "SELECT source_key FROM runbook.analytics_cost";
+        assert_eq!(c.query(costs, &[]).await.unwrap().len(), 2);
+        c.execute(
+            "UPDATE runbook.analytics_run SET project_id=$1 WHERE execution_id=$2",
+            &[&project, &id],
+        ).await.unwrap();
+        import_with(&f.config, &archive, INTO_EXISTING).await.unwrap();
+        let remaining = c.query_one(costs, &[]).await.unwrap();
+        assert_eq!(remaining.get::<_, String>(0), "independent");
+        let other = c.query_one("SELECT execution_id FROM runbook.analytics_run", &[])
+            .await.unwrap();
+        assert_eq!(other.get::<_, String>(0), "other");
+
+        runbook_store_postgres::analytics::refresh(&f.config, None, 100).await.unwrap();
+        let row = c.query_one(
+            "SELECT a.sequence, s.sequence FROM runbook.analytics_run a \
+             JOIN runbook.run_summary s USING (execution_id) WHERE a.execution_id=$1",
+            &[&id],
+        ).await.unwrap();
+        assert_eq!(row.get::<_, i64>(0), row.get::<_, i64>(1));
+        assert!(row.get::<_, i64>(0) < 99999);
+        Ok(())
+    }).await;
+}

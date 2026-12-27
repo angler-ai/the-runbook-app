@@ -65,6 +65,8 @@ impl RunnerArgs {
 
 #[derive(Subcommand, Debug)]
 enum RunnerCommand {
+    #[command(subcommand, about = "Read the organization agent configuration policy")]
+    ConfigPolicy(ConfigPolicyCommand),
     /// Check runner setup using the API and report who can fix each finding.
     Doctor,
     #[command(subcommand, about = "Plan and generate local process secret files")]
@@ -151,7 +153,28 @@ enum RunnerCommand {
 }
 
 #[derive(Subcommand, Debug)]
+enum ConfigPolicyCommand {
+    Get,
+}
+#[derive(Subcommand, Debug)]
+enum CredentialPolicyCommand {
+    Set {
+        credential: String,
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
+}
+#[derive(Subcommand, Debug)]
 enum CredentialCommand {
+    /// Replace only the request policy. A binding change requires secret entry again.
+    #[command(subcommand)]
+    Policy(CredentialPolicyCommand),
+    /// Permanently delete a credential and free its name. Requires a person.
+    Delete {
+        credential: String,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
     #[command(about = "List the runner credentials you can see (metadata only)")]
     List,
     #[command(
@@ -354,20 +377,41 @@ fn proxy_reply(
     body: Option<&Value>,
 ) -> Exit<Reply> {
     let path = format!("/v1/runners/{}/proxy/runner/v1/{suffix}", segment(install)?);
-    let key = if method == "POST" {
+    let key = if method != "GET" {
         Some(idempotency_key(&None)?)
     } else {
         None
     };
-    api.send(&Request {
-        method,
-        path: &path,
-        query: &[],
-        body,
-        idempotency_key: key.as_deref(),
-        if_match: None,
-    })
-    .map_err(|error| {
+    let send = |if_match: Option<&str>| {
+        api.send(&Request {
+            method,
+            path: &path,
+            query: &[],
+            body,
+            idempotency_key: key.as_deref(),
+            if_match,
+        })
+    };
+    let result = match send(None) {
+        Err(error @ crate::api::ApiError::Problem { status: 428, .. }) if method != "GET" => {
+            let target = path
+                .strip_suffix("/pause")
+                .or_else(|| path.strip_suffix("/pin"))
+                .unwrap_or(&path);
+            api.send(&Request {
+                method: "GET",
+                path: target,
+                query: &[],
+                body: None,
+                idempotency_key: None,
+                if_match: None,
+            })
+            .and_then(|reply| reply.etag.ok_or(error))
+            .and_then(|tag| send(Some(&tag)))
+        }
+        result => result,
+    };
+    result.map_err(|error| {
         let scope = if method == "GET" {
             "runner:read"
         } else {
@@ -453,6 +497,11 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                 return Ok(OK);
             }
             reply
+        }
+        RunnerCommand::ConfigPolicy(ConfigPolicyCommand::Get) => {
+            let org = crate::admin::resolve_org(&api, org)?;
+            api.get_json(&format!("/v1/orgs/{org}/runner/config-policy"))
+                .map_err(api_failed)?
         }
         RunnerCommand::Status => {
             let org = crate::admin::resolve_org(&api, org)?;
@@ -683,6 +732,32 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
                             .map_err(fail)?;
                         reply.body
                     }
+                }
+                CredentialCommand::Policy(CredentialPolicyCommand::Set { credential, file }) => {
+                    let policy = file_json(&file)?;
+                    if !policy.is_object() {
+                        return Err(usage("request policy must be a JSON object"));
+                    }
+                    proxy(
+                        &api,
+                        &install,
+                        "PATCH",
+                        &format!("credentials/{}", segment(&credential)?),
+                        Some(&json!({"request_policy":policy})),
+                    )?
+                }
+                CredentialCommand::Delete { credential, yes } => {
+                    if !yes {
+                        return Err(usage("pass --yes to permanently delete this credential"));
+                    }
+                    proxy(
+                        &api,
+                        &install,
+                        "DELETE",
+                        &format!("credentials/{}", segment(&credential)?),
+                        None,
+                    )?;
+                    json!({"deleted":true,"id":credential})
                 }
                 CredentialCommand::Revoke { credential } => {
                     let credential = segment(&credential)?;

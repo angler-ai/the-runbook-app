@@ -73,6 +73,10 @@ pub(super) fn definitions() -> Vec<Value> {
             "runner:admin"
         };
         let mut about = format!("{verb} {description} configuration. Requires {scope}.");
+        if method == "DELETE" {
+            about
+                .push_str(" On review-enabled runners a person must remove it in Runner settings.");
+        }
         let mut properties = json!({"install_id": install()});
         let mut required = vec!["install_id"];
         if id {
@@ -83,7 +87,9 @@ pub(super) fn definitions() -> Vec<Value> {
             properties["change"] = object("Public configuration for this catalog entry");
             required.push("change");
             if resource == "providers" {
-                about.push_str(" Refer to a model-provider credential by ID. Use runbook runner credential set for API keys.");
+                about.push_str(
+                    " Refer to a model-provider credential by ID. Ask a person to enter API keys.",
+                );
             }
         }
         let mut definition = tool(&name, &about, method == "GET", properties, &required);
@@ -101,7 +107,7 @@ pub(super) fn definitions() -> Vec<Value> {
                 "all":{"type": "boolean", "description": "true: every project in the organization (omit project_ids)"},
                 "project_ids":string_list("Full list of allowed project IDs (when all is not true)")}),
             &["org_id", "group_id"]),
-        tool("discover_runner_mcp_tools", "Discover tools on the configured upstream MCP server. Requires runner:admin.",
+        tool("discover_runner_mcp_tools", "Live tool discovery requires a person in the browser under Runner connections. Agents can request a pin for an existing snapshot.",
             false, json!({"install_id": install(), "id":s("MCP server ID")}), &["install_id", "id"]),
         tool("pin_runner_mcp_snapshot", "Pin a discovered MCP tool snapshot. Requires runner:admin.",
             false, json!({"install_id": install(), "id":s("MCP server ID"), "snapshot_id":s("Discovered snapshot ID")}),
@@ -113,7 +119,11 @@ pub(super) fn definitions() -> Vec<Value> {
             true, json!({"install_id": install()}), &["install_id"]),
         tool("get_runner_credential", "Read the configuration and OAuth connection status of a runner credential. OAuth connect requires a browser session. Requires runner:read.",
             true, json!({"install_id": install(), "credential_id":s("Credential ID")}), &["install_id", "credential_id"]),
-        tool("label_runner_credential", "Set a credential label through the vault. Requires a human org admin with runner:admin.",
+        tool("set_runner_credential_policy","Replace only a credential request policy. Changed bindings require secret entry again. Requires runner:admin.",false,
+            json!({"install_id":install(),"credential_id":s("Credential ID"),"request_policy":object("Complete request policy without secrets")}),&["install_id","credential_id","request_policy"]),
+        tool("withdraw_runner_proposal","Withdraw an open configuration proposal with the credential that filed it.",false,
+            json!({"install_id":install(),"proposal_id":s("Configuration proposal ID"),"review_digest":s("Digest from get_runner_proposal")}),&["install_id","proposal_id","review_digest"]),
+        tool("label_runner_credential", "Change a credential label through the vault. Agent changes may require review. Requires runner:admin.",
             false, json!({"install_id": install(), "credential_id":s("Credential ID"), "label":label()}),
             &["install_id", "credential_id", "label"]),
         tool("share_runner_credential", "Replace project sharing for a credential through the vault. Requires runner:admin.",
@@ -149,7 +159,7 @@ pub(super) fn definitions() -> Vec<Value> {
             &["install_id"]),
         tool("list_runner_audit", "Export the runner audit log with its hash-chain check (every page). Requires runner:read and an org owner or admin.",
             true, json!({"install_id": install()}), &["install_id"]),
-        removing(tool("delete_runner_agent", "Delete a runner agent. Requires runner:admin and project admin.",
+        removing(tool("delete_runner_agent", "Archive a runner agent. On review-enabled runners a person must do this in Agents. Requires runner:admin and project admin.",
             false, json!({"install_id": install(), "project_id": s("Project ID"), "agent_id": s("Agent ID")}),
             &["install_id", "project_id", "agent_id"])),
         tool("list_runner_agent_versions", "List a runner agent's configuration versions with the runs that used each. Requires runner:read.",
@@ -568,6 +578,16 @@ pub(super) fn proxy_operation(name: &str, a: &Args<'_>) -> Result<Operation, Bac
             }
         }
         "list_runner_credential_types" => ("GET", "credentials".into(), Value::Null),
+        "set_runner_credential_policy" => (
+            "PATCH",
+            credential()?,
+            json!({"request_policy":a.object("request_policy")}),
+        ),
+        "withdraw_runner_proposal" => (
+            "PATCH",
+            format!("proposals/{}", ops::runner_segment(a.str("proposal_id"))?),
+            json!({"action":"withdraw","review_digest":a.str("review_digest")}),
+        ),
         "label_runner_credential" => ("PATCH", credential()?, json!({"label":a.str("label")})),
         "share_runner_credential" => {
             let projects = a.value("projects");

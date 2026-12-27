@@ -1,5 +1,7 @@
 // Command palette content (A10 wiring): recent + searchable jumps to
 // runbooks and executions, start a run, My tasks, sign out.
+import { destinations } from './destinations';
+import { useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -44,13 +46,22 @@ function anotherDialogOpen(): boolean {
 }
 
 export interface PaletteHostProps {
+  scopes: string[];
+  permittedProjects: string[];
   projectRef: string | undefined;
   runbooks: { runbook_id: string; slug: string; title?: string | null }[];
   executions: { id: string; title: string }[];
   onStartRun(): void;
 }
 
-export function PaletteHost({ projectRef, runbooks, executions, onStartRun }: PaletteHostProps) {
+export function PaletteHost({
+  scopes,
+  permittedProjects,
+  projectRef,
+  runbooks,
+  executions,
+  onStartRun,
+}: PaletteHostProps) {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -63,7 +74,26 @@ export function PaletteHost({ projectRef, runbooks, executions, onStartRun }: Pa
   useCommandPaletteHotkey(open, setOpenByHotkey);
   // Read on every open (U20): a recent recorded since, or the recents a
   // sign-out cleared, would otherwise show as they were at first render.
-  const recentEntries = useMemo(() => (open ? readRecents() : []), [open]);
+  const recentEntries = useMemo(
+    () =>
+      open
+        ? readRecents().filter(
+            (r) =>
+              r.projectRef &&
+              permittedProjects.includes(r.projectRef) &&
+              scopes.includes(r.kind === 'execution' ? 'executions:read' : 'runbooks:read'),
+          )
+        : [],
+    [open, permittedProjects, scopes],
+  );
+  useEffect(() => {
+    if (open && permittedProjects.length)
+      try {
+        sessionStorage.setItem(RECENTS_KEY, JSON.stringify(recentEntries));
+      } catch {
+        /* Optional storage */
+      }
+  }, [open, permittedProjects, recentEntries]);
 
   const items = useMemo<CommandPaletteItem[]>(() => {
     const goRunbook = (rb: { runbook_id: string; slug: string; title?: string | null }) => {
@@ -101,6 +131,18 @@ export function PaletteHost({ projectRef, runbooks, executions, onStartRun }: Pa
     }));
     return [
       ...recents,
+      ...(projectRef
+        ? destinations(scopes)
+            .filter((d) => d.allowed)
+            .map((d) => ({
+              id: 'destination-' + d.page,
+              label: d.label,
+              group: 'Project',
+              hint: projectRef,
+              onSelect: () =>
+                void navigate({ to: `/p/$project/${d.page}`, params: { project: projectRef } }),
+            }))
+        : []),
       {
         id: 'action-search',
         label: 'Search everything',
@@ -155,7 +197,7 @@ export function PaletteHost({ projectRef, runbooks, executions, onStartRun }: Pa
         onSelect: () => goExecution(exe),
       })),
     ];
-  }, [executions, navigate, onStartRun, projectRef, queryClient, recentEntries, runbooks]);
+  }, [scopes, executions, navigate, onStartRun, projectRef, queryClient, recentEntries, runbooks]);
 
   return (
     <>
