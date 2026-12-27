@@ -136,6 +136,18 @@ variable "allow_newer_schema" {
   description = "Allow the deployed release to run on a Postgres schema migrated by a newer release. Set true only for a rollback to a release at or above the newer binary's rollback floor."
 }
 
+variable "enable_v06_formats" {
+  type        = bool
+  default     = false
+  description = "Allow the features that 0.5.2 cannot read, such as continuing a failed run and testing drafts. Turn on only when every server runs 0.6.0 or later and you no longer need to roll back to 0.5.2."
+}
+
+variable "enable_v07_formats" {
+  type        = bool
+  default     = false
+  description = "Allow the features that 0.6.0 cannot read: Slack triggers, run metrics and everyday actions for agents. Turn on only when every server runs 0.7.0 or later and you no longer need to roll back to 0.6.0."
+}
+
 variable "replicas" {
   type        = number
   default     = 2

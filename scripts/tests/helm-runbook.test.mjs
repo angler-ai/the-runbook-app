@@ -80,6 +80,23 @@ test('core references operator secrets and migrates before rolling', { skip }, (
   assert.ok(docs.filter((d) => d.kind === 'Deployment').length === 1);
 });
 
+test('new-format switches reach the core only when enabled', { skip }, () => {
+  const switches = (values) => resource(render(values), 'Deployment', 'pilot-runbook-core')
+    .spec.template.spec.containers[0].env.filter((e) => /^RUNBOOK_ENABLE_V\d+_FORMATS$/.test(e.name));
+  assert.deepEqual(switches(core), []);
+  assert.deepEqual(switches({ ...core, core: { ...core.core, enableV06Formats: true, enableV07Formats: true } }), [
+    { name: 'RUNBOOK_ENABLE_V06_FORMATS', value: '1' },
+    { name: 'RUNBOOK_ENABLE_V07_FORMATS', value: '1' },
+  ]);
+});
+
+test('Compose passes the new-format switches to the server', () => {
+  const compose = readFileSync(new URL('../../deploy/docker-compose.yml', import.meta.url), 'utf8');
+  for (const name of ['RUNBOOK_ENABLE_V06_FORMATS', 'RUNBOOK_ENABLE_V07_FORMATS']) {
+    assert.ok(compose.includes(`${name}: \${${name}:-}`), name);
+  }
+});
+
 test('core Job uses the direct database URL when a transaction pooler is configured', { skip }, () => {
   const values = structuredClone(core);
   values.core.database.directUrl = { name: 'pg-core-direct', key: 'url' };

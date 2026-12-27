@@ -73,3 +73,34 @@ run "both_rollouts_check_their_jobs" {
     error_message = "Each migration must check its own Job."
   }
 }
+
+run "new_formats_stay_off_by_default" {
+  command = plan
+  plan_options {
+    target = [kubernetes_config_map.runbook_config]
+  }
+  assert {
+    condition = length([
+      for key in keys(kubernetes_config_map.runbook_config.data) : key if endswith(key, "_FORMATS")
+    ]) == 0
+    error_message = "New formats must stay off until an operator enables them."
+  }
+}
+
+run "new_formats_reach_the_server" {
+  command = plan
+  plan_options {
+    target = [kubernetes_config_map.runbook_config]
+  }
+  variables {
+    enable_v06_formats = true
+    enable_v07_formats = true
+  }
+  assert {
+    condition = (
+      kubernetes_config_map.runbook_config.data.RUNBOOK_ENABLE_V06_FORMATS == "1" &&
+      kubernetes_config_map.runbook_config.data.RUNBOOK_ENABLE_V07_FORMATS == "1"
+    )
+    error_message = "Each switch must be passed to the server as 1."
+  }
+}

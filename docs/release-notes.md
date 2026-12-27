@@ -77,7 +77,11 @@ agents permission to handle everyday work. Read the
    messages, replies, metrics and `agent_everyday_actions`. Keep
    `RUNBOOK_ENABLE_V07_FORMATS` off until every server runs 0.7.0 and
    you no longer need to roll back to 0.6.0. Then set
-   `RUNBOOK_ENABLE_V07_FORMATS=1` on every server. The builder checks
+   `RUNBOOK_ENABLE_V07_FORMATS=1` on every server: in `.env` with Docker
+   Compose, `core.enableV07Formats: true` with Helm or
+   `enable_v07_formats = true` in the GKE module. The 0.6.0 switch has the
+   same settings with `06`. Earlier versions of these files did not pass
+   either switch to the server. The builder checks
    `capabilities.v07_formats` in `/v1/meta`. Version 0.6.0 cannot read
    versions with Slack triggers or metrics. Once an agent reassigns a
    step, 0.6.0 cannot load that run, even if you turn everyday actions off.

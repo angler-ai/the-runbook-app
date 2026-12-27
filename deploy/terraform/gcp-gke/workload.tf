@@ -48,6 +48,8 @@ resource "kubernetes_config_map" "runbook_config" {
       RUNBOOK_SHUTDOWN_TIMEOUT_SECS   = tostring(var.shutdown_timeout_secs)
       RUNBOOK_BLOB_STORE              = var.blob_store
     },
+    var.enable_v06_formats ? { RUNBOOK_ENABLE_V06_FORMATS = "1" } : {},
+    var.enable_v07_formats ? { RUNBOOK_ENABLE_V07_FORMATS = "1" } : {},
     var.ingress_enabled ? {
       # Google's front ends, and the load balancer's own address: it appends
       # itself to X-Forwarded-For after the client, so without it every

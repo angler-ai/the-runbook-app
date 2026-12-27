@@ -98,6 +98,9 @@ services:
       RUNBOOK_UPLOAD_SIGNING_KEY: ${RUNBOOK_UPLOAD_SIGNING_KEY:-}
       RUNBOOK_USERCONTENT_ORIGIN: ${RUNBOOK_USERCONTENT_ORIGIN:-}
       RUNBOOK_USERCONTENT_LISTEN_ADDR: 0.0.0.0:8081
+      # Features an older release cannot read; 1 turns them on. See .env.example.
+      RUNBOOK_ENABLE_V06_FORMATS: ${RUNBOOK_ENABLE_V06_FORMATS:-}
+      RUNBOOK_ENABLE_V07_FORMATS: ${RUNBOOK_ENABLE_V07_FORMATS:-}
       # Theme colours (UI-1), each #rrggbb; empty means the web app's own.
       # An invalid value refuses startup. See .env.example.
       RUNBOOK_THEME_ACCENT: ${RUNBOOK_THEME_ACCENT:-}

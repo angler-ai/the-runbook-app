@@ -219,6 +219,8 @@
         "trustedProxies": {"type": "string"},
         "shutdownTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 300},
         "allowNewerSchema": {"type": "boolean"},
+        "enableV06Formats": {"type": "boolean"},
+        "enableV07Formats": {"type": "boolean"},
         "revision": {"type": "string"},
         "resources": {
           "type": "object",
