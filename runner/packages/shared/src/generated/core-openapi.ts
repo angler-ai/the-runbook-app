@@ -206,6 +206,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/executions/{exe}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET execution comments
+         * @description Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.
+         */
+        get: operations["get_v1_executions__exe__comments"];
+        put?: never;
+        /**
+         * POST execution comments
+         * @description Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.
+         */
+        post: operations["post_v1_executions__exe__comments"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{exe}/comments/{comment}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE execution comments
+         * @description Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.
+         */
+        delete: operations["delete_v1_executions__exe__comments__comment_"];
+        options?: never;
+        head?: never;
+        /**
+         * PATCH execution comments
+         * @description Readers can list untrusted text. Human readers can post. Authors edit their own text. Authors and administrators can delete. Use the quoted revision for If-Match.
+         */
+        patch: operations["patch_v1_executions__exe__comments__comment_"];
+        trace?: never;
+    };
+    "/v1/executions/{exe}/continuation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview a continuation
+         * @description Disabled by default. Preview returns step paths without results. POST needs the source sequence and an Idempotency-Key. The server rechecks evidence and writes before starting the pinned version.
+         */
+        get: operations["get_v1_executions__exe__continuation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{exe}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Continue a failed run
+         * @description Disabled by default. Preview returns step paths without results. POST needs the source sequence and an Idempotency-Key. The server rechecks evidence and writes before starting the pinned version.
+         */
+        post: operations["post_v1_executions__exe__continue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/executions/{exe}/credentials/{family}": {
         parameters: {
             query?: never;
@@ -218,6 +306,26 @@ export interface paths {
         post?: never;
         /** @description D30/D31: mint requires current operator-or-above and executions:act; queued 409 execution.not_started. Secrets returned only once after commit, never in replay or audit. Same principal/key/body mint returns 409 credentials.already_issued; changed body 409 request.idempotency_key_reused. Refresh authenticates its body token independently of bearer access, never replays a pair, and reuse revokes the whole family before 409 credentials.refresh_reused. Revoke requires current executions:act and either the minting principal or a human project admin. Execution tokens cannot mint/revoke families. */
         delete: operations["delete__v1_executions__exe__credentials__family_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{exe}/document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an execution
+         * @description Inspect a run, including a private draft test, under executions:read. No report downloads.
+         */
+        get: operations["get_v1_executions__exe__document"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -311,9 +419,29 @@ export interface paths {
         put?: never;
         /**
          * Rerun an execution
-         * @description B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). The new run reuses the original's resolved inputs and initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired.
+         * @description B9 rerun: executions:start on the original run's project and a required Idempotency-Key (D20, namespaced to this original). Optional inputs replace the complete map, including when empty. Otherwise reuse the original resolved inputs. Always use initial fields (never amended or later-edited fields) on the original's pinned version unless `version` selects another; it gets a new identity and rerun_of, goes through D24/D25 admission, and copies no credentials, claims or signatures. Data invalid for the target version returns 422 execution.inputs_invalid with field errors and creates nothing. Unknown or foreign versions are 404 runbook.version_not_found. ARC2 (PRD §14): once retention has reduced the original to its summary row (live detail deleted, the run kept in its daily archive), the original inputs are gone and the rerun returns 422 execution.inputs_expired; a run deleted for any other reason is 410 execution.history_expired.
          */
         post: operations["post_v1_executions__exe__rerun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{exe}/rerun-form": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Prepare an editable rerun
+         * @description Read the selected input schema and compatible original values without credential-named values. Omit version to use the pinned version.
+         */
+        get: operations["get_v1_executions__exe__rerun-form"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -639,6 +767,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/publication-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Browser session only. Open publication reviews eligible for this viewer, or this session's own submissions. */
+        get: operations["get_v1_me_publication_reviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/security": {
         parameters: {
             query?: never;
@@ -858,6 +1003,46 @@ export interface paths {
         };
         /** @description Organization analytics summary for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values. */
         get: operations["get_v1_orgs_org_analytics_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public pilot directory operation
+         * @description Organization audit for active administrators in browser sessions. Inclusive UTC days. CSV is limited to 10,000 records and 5 MiB.
+         */
+        get: operations["get_v1_orgs__org__audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/audit.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public pilot directory operation
+         * @description Organization audit for active administrators in browser sessions. Inclusive UTC days. CSV is limited to 10,000 records and 5 MiB.
+         */
+        get: operations["get_v1_orgs__org__audit.csv"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1261,6 +1446,46 @@ export interface paths {
         put?: never;
         /** @description Reset another member's factors and revoke their sessions and OAuth tokens. Requires a freshly verified organization owner. */
         post: operations["post_v1_orgs_org_users_user_mfa_reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/users/{user}/offboarding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public pilot directory operation
+         * @description Organization administrator browser session. Only owners may manage owners. Role changes require the current role and sensitive-route verification.
+         */
+        get: operations["get_v1_orgs__org__users__user__offboarding"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/users/{user}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Public pilot directory operation
+         * @description Organization administrator browser session. Only owners may manage owners. Role changes require the current role and sensitive-route verification.
+         */
+        put: operations["put_v1_orgs__org__users__user__role"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2528,7 +2753,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Public authoring and catalog operation
+         * @description Archive or restore a UI-managed runbook. Requires runbooks:read and runbooks:publish. Existing runs continue. Restoring skips missed ticks and preserves manual pauses.
+         */
+        patch: operations["patch_v1_runbooks__rb_"];
         trace?: never;
     };
     "/v1/runbooks/{rb}/archives": {
@@ -2705,6 +2934,23 @@ export interface paths {
         put?: never;
         /** @description Revalidates the sealed review. A browser checks sensitive MFA. Authorized headless callers publish or open a proposal according to the project policy. */
         post: operations["post_v1_runbooks__rb__publish-review_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runbooks/{rb}/test-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Human editors can seal a saved revision for seven days. Steps that need write access are blocked before dispatch. */
+        post: operations["post_v1_runbooks__rb__test-runs"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3528,6 +3774,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/step-runs/{sr}/reassign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Planned pilot operation
+         * @description Current PAT/service role, scope and project authorization precedes replay. Every POST requires Idempotency-Key; same principal/path/key/body returns the saved response even after step completion, changed payload is 409. State changes and replay commit together. PATCH is idempotent and outside POST replay. Agent/service credentials never become human signatures. X-Request-ID accompanies success and problem responses. A run's event log is held to a budget (8 MiB unless RUNBOOK_LIMIT_RUN_BYTES sets another); a request whose own event carries more than 4 KiB and would take the run past it is refused with 422 execution.too_large and nothing is written. Smaller writes (a claim, a release, a cancel, a short report) always pass, so a run at its budget can still be finished or cancelled.
+         */
+        post: operations["post_v1_step-runs__sr__reassign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/step-runs/{sr}/release": {
         parameters: {
             query?: never;
@@ -3721,6 +3987,7 @@ export interface components {
             kind: "system";
         };
         AdminReleaseRequest: {
+            expected_claim?: components["schemas"]["ClaimRef"] | null;
             reason: string;
         };
         /**
@@ -3983,6 +4250,7 @@ export interface components {
         ApprovalOption: {
             auto: boolean;
             id: string;
+            primary?: boolean;
             title: string;
         };
         ApprovalView: {
@@ -4102,6 +4370,26 @@ export interface components {
             step_run_id: components["schemas"]["StepRunId"];
             title: string;
         };
+        AuditEntry: {
+            action: string;
+            actor_id?: string | null;
+            actor_kind: string;
+            at: string;
+            credential_kind?: string | null;
+            id: string;
+            new_value?: string | null;
+            old_value?: string | null;
+            project_id?: string | null;
+            target_id?: string | null;
+            target_kind: string;
+        };
+        AuditPage: {
+            imports: {
+                [key: string]: string | null;
+            };
+            items: components["schemas"]["AuditEntry"][];
+            next_cursor?: string | null;
+        };
         /**
          * @description The `auth` block of `/.well-known/runbook`. Empty `methods` and a null
          *     endpoint mean sign-in is not configured (D48): the bootstrap PAT still works.
@@ -4114,6 +4402,10 @@ export interface components {
             device_authorization_endpoint?: string | null;
             /** @description Enabled sign-in methods, from `email` and `google`. */
             methods: string[];
+        };
+        ChangeRoleRequest: {
+            expected_role: components["schemas"]["OrganizationRole"];
+            role: components["schemas"]["OrganizationRole"];
         };
         ChecklistRequest: {
             checklist: components["schemas"]["ChecklistTick"][];
@@ -4177,6 +4469,26 @@ export interface components {
             /** @description F62: the author's text and the run data bound into it, apart. */
             template: components["schemas"]["StepTemplate"];
         };
+        CommentInput: {
+            body: string;
+            /**
+             * @description The sanitized body must contain the corresponding literal @<user id>.
+             * @default []
+             */
+            mentions: components["schemas"]["UserId"][];
+            step_run_id?: components["schemas"]["StepRunId"] | null;
+        };
+        CommentPage: {
+            can_moderate: boolean;
+            can_post: boolean;
+            next_cursor?: string | null;
+            recipients: components["schemas"]["RoutingChoice"][];
+            /** Format: uint64 */
+            revision: number;
+            /** Format: uint64 */
+            total: number;
+            untrusted_comments: components["schemas"]["RunComment"][];
+        };
         CommentView: {
             author: components["schemas"]["UserId"];
             body: string;
@@ -4232,6 +4544,21 @@ export interface components {
              */
             redirect_hosts: string[];
             scopes: string[];
+        };
+        ContinuationView: {
+            approval_reason: string;
+            continuations?: components["schemas"]["ExecutionId"][];
+            copied: string[];
+            failure: string;
+            repeat_approvals: string[];
+            repeat_completed: string[];
+            repeat_writes: string[];
+            /** Format: uint64 */
+            source_sequence: number;
+        };
+        ContinueRequest: {
+            /** Format: uint64 */
+            source_sequence: number;
         };
         CostReportSettings: {
             alert: boolean;
@@ -4616,6 +4943,10 @@ export interface components {
             items: components["schemas"]["InvitationView"][];
             next_cursor?: string | null;
         };
+        DirectoryPage_OffboardingItem: {
+            items: components["schemas"]["OffboardingItem"][];
+            next_cursor?: string | null;
+        };
         DirectoryPage_OrganizationView: {
             items: components["schemas"]["OrganizationView"][];
             next_cursor?: string | null;
@@ -4673,11 +5004,17 @@ export interface components {
             jwks_uri?: string | null;
             minimum_cli_version: string;
         };
+        DraftTestForm: {
+            fields: unknown;
+            inputs: unknown;
+        };
         DraftView: {
             /** Format: uint64 */
             revision: number;
             runbook_id: components["schemas"]["RunbookId"];
             source: string;
+            /** @description Start form schemas for this exact draft revision, when testing is enabled. */
+            test_form?: components["schemas"]["DraftTestForm"] | null;
         };
         DraftWriteView: {
             diagnostics: components["schemas"]["Diagnostic"][];
@@ -4685,6 +5022,8 @@ export interface components {
             revision: number;
             runbook_id: components["schemas"]["RunbookId"];
             source: string;
+            /** @description Start form schemas for this exact draft revision, when testing is enabled. */
+            test_form?: components["schemas"]["DraftTestForm"] | null;
         };
         /**
          * @description NOTIFY1: how much notification email a person wants. Names match
@@ -4768,6 +5107,8 @@ export interface components {
             state: components["schemas"]["ExecutionAdmissionState"];
         };
         ExecutionDocumentView: {
+            continuation_enabled?: boolean | null;
+            continuations?: components["schemas"]["ExecutionId"][];
             header: components["schemas"]["ExecutionView"];
             /** @description In execution step-path order, including iteration/attempt paths; not a map. */
             sections: components["schemas"]["StepSection"][];
@@ -4839,6 +5180,7 @@ export interface components {
             attention_steps?: components["schemas"]["AttentionStepView"][];
             /** Format: int64 */
             completed_at_ms?: number | null;
+            continued_from?: components["schemas"]["ExecutionId"] | null;
             /**
              * @description R0-6: what the run's steps reported they cost, summed. Absent when
              *     no step reported a cost.
@@ -4849,6 +5191,8 @@ export interface components {
             created_by?: string | null;
             /** Format: int64 */
             execution_deadline_at_ms?: number | null;
+            /** Format: int64 */
+            expires_at_ms?: number | null;
             fields: {
                 [key: string]: unknown;
             };
@@ -4902,6 +5246,7 @@ export interface components {
              *     failed by one of its steps carries none.
              */
             terminal_reason?: string | null;
+            test_root_id?: components["schemas"]["ExecutionId"] | null;
             title: string;
             /**
              * @description The run's API address.
@@ -5743,6 +6088,17 @@ export interface components {
         };
         /** @enum {string} */
         NextAction: "claim_ready_work" | "wait" | "exit" | "refresh_credentials" | "ask_human_to_publish";
+        OffboardingItem: {
+            /** Format: int64 */
+            expires_at_ms?: number | null;
+            id: string;
+            kind: string;
+            label: string;
+            project?: string | null;
+            references: string[];
+            /** Format: int64 */
+            revision?: number | null;
+        };
         OrganizationId: string;
         /** @enum {string} */
         OrganizationRole: "owner" | "admin" | "member";
@@ -6001,6 +6357,29 @@ export interface components {
             step_run_id: components["schemas"]["StepRunId"];
             title: string;
         };
+        ReassignRequest: {
+            reason?: string | null;
+            /** Format: uint64 */
+            revision: number;
+            to: string;
+        };
+        Reassignment: {
+            /** Format: int64 */
+            at_ms: number;
+            /** Format: uint32 */
+            attempt: number;
+            by: components["schemas"]["UserId"];
+            /** Format: uint64 */
+            directory_revision: number;
+            from: components["schemas"]["RecipientRef"][];
+            /** Format: uint64 */
+            prior_revision: number;
+            reason?: string | null;
+            /** Format: uint64 */
+            revision: number;
+            step_run_id: components["schemas"]["StepRunId"];
+            to: components["schemas"]["RecipientRef"];
+        };
         RecipientRef: {
             /** @constant */
             kind: "user";
@@ -6033,7 +6412,18 @@ export interface components {
         };
         /** @enum {string} */
         ReportStatus: "succeeded" | "failed" | "blocked" | "skipped";
+        RerunForm: {
+            inputs: {
+                [key: string]: unknown;
+            };
+            removed: string[];
+            schema: unknown;
+        };
         RerunRequest: {
+            /** @description Complete replacement. Omit to reuse all original inputs. */
+            inputs?: {
+                [key: string]: unknown;
+            };
             /** @description Omitted reuses the original run's version, including a preview. */
             version?: components["schemas"]["VersionSelector"] | null;
         };
@@ -6068,6 +6458,22 @@ export interface components {
             /** @description Non-secret canonical delivery, destination and policy rules shown in review. */
             rules: unknown;
         };
+        RoutingChoice: {
+            id: string;
+            name: string;
+        };
+        RunComment: {
+            author: components["schemas"]["UserId"];
+            content: components["schemas"]["CommentInput"];
+            /** Format: int64 */
+            created_at_ms: number;
+            /** Format: int64 */
+            edited_at_ms?: number | null;
+            execution_id: components["schemas"]["ExecutionId"];
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+        };
         RunSearchEntry: {
             /** Format: int64 */
             completed_at_ms?: number | null;
@@ -6097,6 +6503,9 @@ export interface components {
             items: components["schemas"]["RunSearchEntry"][];
             next_cursor?: string | null;
         };
+        RunbookArchiveState: {
+            archived: boolean;
+        };
         RunbookCatalogView: {
             /**
              * Format: uint32
@@ -6108,6 +6517,9 @@ export interface components {
              */
             active_runs?: number | null;
             archived: boolean;
+            /** Format: int64 */
+            archived_at_ms?: number | null;
+            archived_by?: string | null;
             /**
              * @description UI-1: draft `metadata.description`; absent when the draft has none
              *     (or does not parse). At most 300 characters in the list
@@ -6770,6 +7182,12 @@ export interface components {
             summary?: string | null;
             verdict?: components["schemas"]["Verdict"] | null;
         };
+        StepRouting: {
+            choices: components["schemas"]["RoutingChoice"][];
+            history: components["schemas"]["Reassignment"][];
+            /** Format: uint64 */
+            revision: number;
+        };
         StepRunId: string;
         /** @description R0: a runner agent's step on the run page. */
         StepRunnerView: {
@@ -6822,6 +7240,7 @@ export interface components {
             call?: components["schemas"]["StepCallView"] | null;
             /** Format: int64 */
             completed_at_ms?: number | null;
+            copied_from?: components["schemas"]["ExecutionId"] | null;
             evidence: string[];
             /**
              * @description LANG9: what kind of failure a failed step had (`timeout`, `failed`,
@@ -6854,7 +7273,10 @@ export interface components {
             outputs: {
                 [key: string]: unknown;
             };
+            /** @description Partial outputs allowed on a finished timeout, subject to project admin authorization. */
+            override_schema?: unknown;
             path: string;
+            routing?: components["schemas"]["StepRouting"] | null;
             stale: boolean;
             status: components["schemas"]["StepStatus"];
             step_run_id: components["schemas"]["StepRunId"];
@@ -6907,7 +7329,10 @@ export interface components {
              *     none, and for other steps.
              */
             assignees?: components["schemas"]["RecipientRef"][];
-            /** Format: uint32 */
+            /**
+             * Format: uint32
+             * @description Zero for a copied result, which performed no attempts.
+             */
             attempt: number;
             /**
              * @description UI-3: the branch a `switch` took, once it chose one. Omitted for
@@ -7537,6 +7962,9 @@ export interface components {
              *     that predate mirror pull, and when the version has none.
              */
             dependencies?: components["schemas"]["VersionDependenciesView"] | null;
+            /** Format: int64 */
+            published_at_ms?: number | null;
+            published_by?: string | null;
             runbook_id: components["schemas"]["RunbookId"];
             /** Format: uint32 */
             runbook_version?: number | null;
@@ -7552,6 +7980,9 @@ export interface components {
         VersionView: {
             branch?: string | null;
             commit_sha?: string | null;
+            /** Format: int64 */
+            published_at_ms?: number | null;
+            published_by?: string | null;
             runbook_id: components["schemas"]["RunbookId"];
             /** Format: uint32 */
             runbook_version?: number | null;
@@ -8616,6 +9047,743 @@ export interface operations {
             };
         };
     };
+    get_v1_executions__exe__comments: {
+        parameters: {
+            query?: {
+                step_run_id?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                exe: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentPage"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description History expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_v1_executions__exe__comments: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                exe: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentInput"];
+            };
+        };
+        responses: {
+            /** @description Planned typed response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunComment"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency-Key already used with a different payload. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description History expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency-Key required. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_v1_executions__exe__comments__comment_: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                exe: string;
+                comment: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description History expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Revision changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_v1_executions__exe__comments__comment_: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                exe: string;
+                comment: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentInput"];
+            };
+        };
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunComment"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description History expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Revision changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_v1_executions__exe__continuation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                exe: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContinuationView"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Review the source run and preview again. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_v1_executions__exe__continue: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                exe: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContinueRequest"];
+            };
+        };
+        responses: {
+            /** @description Typed execution response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionView"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Review the source run and preview again. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency-Key required. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     delete__v1_executions__exe__credentials__family_: {
         parameters: {
             query?: never;
@@ -8709,6 +9877,125 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    get_v1_executions__exe__document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                exe: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionDocumentView"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The run has expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9238,6 +10525,118 @@ export interface operations {
                 };
             };
             /** @description Idempotency-Key required. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get_v1_executions__exe__rerun-form": {
+        parameters: {
+            query?: {
+                version?: components["schemas"]["VersionSelector"];
+            };
+            header?: never;
+            path: {
+                exe: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RerunForm"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
             428: {
                 headers: {
                     [name: string]: unknown;
@@ -11089,6 +12488,60 @@ export interface operations {
             };
         };
     };
+    get_v1_me_publication_reviews: {
+        parameters: {
+            query?: {
+                view?: "review" | "mine";
+                project?: string;
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Eligible proposals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** @enum {string} */
+                            action: "review" | "withdraw";
+                            expires_at: number;
+                            project_id: string;
+                            proposal_id: string;
+                            runbook_id: string;
+                            slug: string;
+                        }[];
+                        next_cursor: string | null;
+                    };
+                };
+            };
+            /** @description Invalid cursor or filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Browser access required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_me_security: {
         parameters: {
             query?: never;
@@ -12204,6 +13657,304 @@ export interface operations {
             };
             /** @description Analytics unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs__org__audit: {
+        parameters: {
+            query?: {
+                actor?: string;
+                project?: string;
+                action?: string;
+                from?: string;
+                until?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    /** @description unlimited on native */
+                    "X-RateLimit-Limit"?: string;
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get_v1_orgs__org__audit.csv": {
+        parameters: {
+            query?: {
+                actor?: string;
+                project?: string;
+                action?: string;
+                from?: string;
+                until?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    /** @description unlimited on native */
+                    "X-RateLimit-Limit"?: string;
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15060,6 +16811,300 @@ export interface operations {
             };
             /** @description The directory or sign-in service is unavailable. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs__org__users__user__offboarding: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque principal/route/revision-bound cursor; directory changes invalidate it (409 cursor.stale). */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    /** @description unlimited on native */
+                    "X-RateLimit-Limit"?: string;
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryPage_OffboardingItem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_orgs__org__users__user__role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Typed response */
+            200: {
+                headers: {
+                    /** @description unlimited on native */
+                    "X-RateLimit-Limit"?: string;
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryUserView"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18297,6 +20342,8 @@ export interface operations {
                 include_expired?: boolean;
                 limit?: number;
                 cursor?: string;
+                /** @description all (default), project, or a runbook ID for that runbook alone. For scoped principals. */
+                scope?: string;
             };
             header?: never;
             path: {
@@ -19396,6 +21443,8 @@ export interface operations {
                 limit?: number;
                 /** @description Opaque scope/filter-bound cursor; mismatches return 400 request.invalid_cursor. */
                 cursor?: string;
+                /** @description Latest published version directly calls this project runbook slug. Follow next_cursor even on empty pages. */
+                calls?: string;
                 /** @description UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set: follow next_cursor until it is null; a short page is not the end of the list. */
                 q?: string;
                 /** @description UI-1: comma-separated tags the runbook must all carry (exact match after trimming). Write a comma inside a tag as \, and a backslash as \\. Empty means absent. Bound into the cursor. */
@@ -23649,6 +25698,151 @@ export interface operations {
             };
         };
     };
+    patch_v1_runbooks__rb_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rb: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunbookArchiveState"];
+            };
+        };
+        responses: {
+            /** @description Typed public response */
+            200: {
+                headers: {
+                    "X-RateLimit-Limit"?: string;
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunbookArchiveState"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_runbooks__rb__archives: {
         parameters: {
             query?: {
@@ -24963,6 +27157,141 @@ export interface operations {
             };
         };
     };
+    "post_v1_runbooks__rb__test-runs": {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                rb: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    fields?: {
+                        [key: string]: unknown;
+                    };
+                    inputs?: {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Sealed private test run */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionView"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_runbooks__rb__versions: {
         parameters: {
             query?: {
@@ -25113,7 +27442,10 @@ export interface operations {
     };
     post_v1_runbooks__rb__versions: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Latest numbered version reviewed by the publisher. Zero requires no numbered version. A mismatch returns 412. */
+                expected_base?: number;
+            };
             header: {
                 "Idempotency-Key": string;
                 /** @description Exact strong ETag selecting the expected draft revision. Missing 428; wildcard/weak/mismatched/stale 412. A prior successful POST replays before this precondition. */
@@ -29446,6 +31778,113 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Amendment"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency-Key is required. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem code; no mutation on rejection. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "post_v1_step-runs__sr__reassign": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                sr: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReassignRequest"];
+            };
+        };
+        responses: {
+            /** @description Planned typed response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reassignment"];
                 };
             };
             /** @description Stable problem code; no mutation on rejection. */

@@ -424,6 +424,10 @@ run "runner" {
         assert.match(name, /^runner-migration-[a-f0-9]{16}$/);
         assert.notEqual(name, manifest.metadata.name);
         manifest.metadata.name = name;
+        // 0.6.0 builds audit indexes concurrently, so the Job gets 30 minutes
+        // and Terraform waits slightly longer.
+        manifest.spec.activeDeadlineSeconds = 1800;
+        resources[address].timeouts = [{ create: '35m', delete: null, update: '35m' }];
       }
       const pod = manifest.spec.template.spec;
       if (!migration) pod.priorityClassName = control;
