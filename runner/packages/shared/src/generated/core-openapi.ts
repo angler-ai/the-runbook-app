@@ -932,7 +932,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read the organization setting for everyday actions by sponsored agents. */
+        /** @description Read whether everyday actions are enabled for sponsored agents on this server. */
         get: operations["get_v1_orgs_org_agent_actions"];
         /** @description Allow or deny sponsored agents everyday actions. Only owners with fresh MFA in the browser can change this. */
         put: operations["put_v1_orgs_org_agent_actions"];
@@ -13530,7 +13530,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Read the organization setting for everyday actions by sponsored agents. */
+            /** @description Read whether everyday actions are enabled for sponsored agents on this server. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13648,6 +13648,15 @@ export interface operations {
             };
             /** @description Organization changed concurrently. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before allowing everyday actions for agents. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
