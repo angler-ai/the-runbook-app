@@ -477,3 +477,116 @@ describe('creating a runbook', () => {
     expect(searchedForIt).toBe(0);
   });
 });
+
+describe('Slack agent setup', () => {
+  const app = { name: 'Help', slug: 'help', projects: ['prj_1'], follow_ups: true };
+  const agent = {
+    name: 'Quick',
+    status: 'active',
+    current_version_id: 'v1',
+    group_id: 'g',
+    ceiling: { tools: [], hosts: [], credentials: [] },
+  };
+  async function setup(
+    enabled = true,
+    apps: (typeof app)[] | null = [app],
+    agents: unknown[] = [agent, { ...agent, name: 'Research' }],
+  ) {
+    const posts: Post[] = [];
+    server.use(
+      createHandler(posts),
+      http.get('*/v1/projects/prj_1/executions', () => HttpResponse.json({ items: [] })),
+      http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { v07_formats: enabled } })),
+      http.get('*/v1/orgs/org_1/slack-apps', () =>
+        apps ? HttpResponse.json({ items: apps }) : problem(403, 'auth.forbidden'),
+      ),
+      http.get('*/v1/orgs/org_1/runner', () =>
+        HttpResponse.json({
+          status: 'online',
+          install_id: 'i',
+          groups: [{ id: 'g', projects: ['prj_1'] }],
+        }),
+      ),
+      http.get('*/v1/runners/i/proxy/runner/v1/projects/prj_1/agents', () =>
+        HttpResponse.json({ items: agents }),
+      ),
+    );
+    renderRunbooks(EDITOR_SCOPES);
+    const { user, dialog } = await openDialog();
+    const form = within(dialog);
+    await user.click(form.getByRole('radio', { name: 'From a template' }));
+    await user.click(form.getByRole('radio', { name: 'Slack agent' }));
+    return {
+      user,
+      form,
+      posts,
+      next: form.getByRole('button', { name: 'Continue to the builder' }),
+    };
+  }
+
+  it('explains a disabled publication format', async () => {
+    const { form, next } = await setup(false);
+    expect(await form.findByText(/RUNBOOK_ENABLE_V07_FORMATS/)).toBeVisible();
+    expect(next).toBeDisabled();
+  });
+
+  it('excludes apps restricted to other projects', async () => {
+    const { form, next } = await setup(true, [{ ...app, projects: ['other'] }]);
+    expect(await form.findByText(/No Slack app/)).toBeVisible();
+    expect(next).toBeDisabled();
+  });
+
+  it('lets editors without admin access enter a known slug', async () => {
+    const { user, form, next } = await setup(true, null);
+    const slug = await form.findByLabelText('Slack app slug');
+    expect(next).toBeDisabled();
+    await user.type(slug, 'help');
+    expect(next).toBeEnabled();
+  });
+
+  it('excludes agents with write access', async () => {
+    const { form, next } = await setup(
+      true,
+      [app],
+      [{ ...agent, ceiling: { ...agent.ceiling, tools: [{ label: 'write' }] } }],
+    );
+    expect(await form.findByText(/No suitable agent/)).toBeVisible();
+    expect(next).toBeDisabled();
+  });
+
+  it('requires an active agent', async () => {
+    const { form, next } = await setup(true, [app], [{ ...agent, status: 'paused' }]);
+    expect(await form.findByText(/No suitable agent/)).toBeVisible();
+    expect(next).toBeDisabled();
+  });
+
+  it('keeps follow-ups off for apps without channel subscriptions', async () => {
+    const { form } = await setup(true, [{ ...app, follow_ups: false }]);
+    expect(await form.findByRole('checkbox', { name: /Follow up/ })).toBeDisabled();
+  });
+
+  it('passes the app, agents, groups and opt-in through to the saved draft', async () => {
+    const { user, form, next, posts } = await setup();
+    const follow = await form.findByRole('checkbox', { name: /Follow up/ });
+    expect(follow).not.toBeChecked();
+    await user.click(follow);
+    await user.selectOptions(form.getByLabelText(/Escalated answer/), 'Research');
+    const groups = form.getByLabelText(/Slack user group IDs/);
+    await user.type(groups, 'name');
+    expect(next).toBeDisabled();
+    await user.clear(groups);
+    await user.type(groups, 'S1, S2');
+    await user.click(next);
+    await user.click(await screen.findByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const { parseDocument } = await import('yaml');
+    const doc = parseDocument(posts[0]!.body.source);
+    expect(doc.toJS().spec.triggers.slack[0]).toMatchObject({
+      app: 'help',
+      follow_ups: true,
+      user_groups: ['S1', 'S2'],
+    });
+    expect(doc.getIn(['spec', 'steps', 0, 'agent', 'name'])).toBe('Quick');
+    expect(doc.getIn(['spec', 'steps', 1, 'agent', 'name'])).toBe('Research');
+  });
+});

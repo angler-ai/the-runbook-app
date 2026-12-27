@@ -5,6 +5,26 @@ fn db<T>(_: T) -> DirectoryError {
     DirectoryError::Backend("postgres.directory_operation")
 }
 impl DirectoryOperations for PostgresDirectory {
+    async fn agent_creators(
+        &self,
+        org: &OrganizationId,
+        targets: &[String],
+    ) -> Result<BTreeMap<String, UserId>, DirectoryError> {
+        let conn = self.pool.get().await.map_err(db)?;
+        let rows = conn
+            .client()
+            .query(
+                "SELECT target_id,actor_id FROM runbook.org_audit
+             WHERE org_id=$1 AND target_id=ANY($2) AND actor_kind='agent'
+               AND action IN ('project.created','team.created') AND actor_id IS NOT NULL",
+                &[&org.as_str(), &targets],
+            )
+            .await
+            .map_err(db)?;
+        rows.into_iter()
+            .map(|row| Ok((row.get(0), parse(row.get(1))?)))
+            .collect()
+    }
     async fn audit_page(
         &self,
         org: &OrganizationId,
@@ -194,6 +214,14 @@ async fn apply(c: &Client, op: DirectoryOperation) -> Result<OperationResult, Di
         .map_err(db)?;
     } else if super::apply(c, op.commit.clone()).await? == CommitResult::Conflict {
         return Ok(OperationResult::Conflict);
+    }
+    // Project creation is already recorded by activity_project.
+    if let Some((Some(actor), "agent", credential)) = &op.actor {
+        for mutation in &op.commit.mutations {
+            if let DirectoryMutation::CreateTeam(team) = mutation {
+                c.execute("INSERT INTO runbook.org_audit(org_id,actor_kind,actor_id,credential_kind,action,target_kind,target_id) VALUES($1,'agent',$2,$3,'team.created','team',$4)",&[&org,&actor.as_str(),credential,&team.id.as_str()]).await.map_err(db)?;
+            }
+        }
     }
     if let Some(v) = &op.variables {
         if !project_in_org(c, org, &v.project_id).await? {

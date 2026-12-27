@@ -1,6 +1,7 @@
 use serde_json::{Map, Value, json};
 
 pub(crate) fn register(paths: &mut Map<String, Value>) {
+    let actions = json!({"type":"object","additionalProperties":false,"required":["agent_everyday_actions"],"properties":{"agent_everyday_actions":{"type":"boolean","default":false}}});
     let policy = json!({
         "type": "object",
         "additionalProperties": false,
@@ -73,6 +74,20 @@ pub(crate) fn register(paths: &mut Map<String, Value>) {
     let put_answer = json!({"oneOf": [policy, preview]});
     for (path, method, operation_id, description, schema) in [
         (
+            "/v1/orgs/{org}/agent-actions",
+            "get",
+            "get_v1_orgs_org_agent_actions",
+            "Read whether everyday actions are enabled for sponsored agents on this server.",
+            &actions,
+        ),
+        (
+            "/v1/orgs/{org}/agent-actions",
+            "put",
+            "put_v1_orgs_org_agent_actions",
+            "Allow or deny sponsored agents everyday actions. Only owners with fresh MFA in the browser can change this.",
+            &actions,
+        ),
+        (
             "/v1/me/security",
             "get",
             "get_v1_me_security",
@@ -118,7 +133,8 @@ pub(crate) fn register(paths: &mut Map<String, Value>) {
                 super::problem_response("Organization not found.", &["resource.not_found"]);
         }
         if method == "put" {
-            operation["parameters"]
+            if path.ends_with("/security") {
+                operation["parameters"]
                 .as_array_mut()
                 .expect("parameters")
                 .push(json!({
@@ -126,6 +142,16 @@ pub(crate) fn register(paths: &mut Map<String, Value>) {
                     "description": "Preview who the policy would lock out. Requires the same freshly verified owner session as saving. Nothing is saved.",
                     "schema": {"type": "boolean"}
                 }));
+            }
+            let policy = if path.ends_with("/agent-actions") {
+                operation["responses"]["422"] = super::problem_response(
+                    "Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before allowing everyday actions for agents.",
+                    &["agent_actions.formats_disabled"],
+                );
+                &actions
+            } else {
+                &policy
+            };
             operation["requestBody"] =
                 json!({"required": true, "content": {"application/json": {"schema": policy}}});
             operation["responses"]["400"] =

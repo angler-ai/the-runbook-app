@@ -5,6 +5,83 @@ sidebar:
   order: 4
 ---
 
+## Use the PagerDuty preset
+
+On a native runner, open **Connections → Add connection → PagerDuty**.
+Choose the projects and paste an Events v2 integration key, or select
+**Stored in Google Secret Manager** and enter an allowed resource and version.
+The vault must have access to that secret. The gateway inserts the key at
+`/routing_key` on the one approved POST to `events.pagerduty.com/v2/enqueue`.
+Only functions can use this write connection. To page after an agent step,
+add a separate function step.
+
+## Page on failed runs
+
+Enable Functions in project settings and attach a native runner with Python
+3.12 and function webhook support. Use a browser session as a project
+administrator who can publish functions, manage webhooks and read runner
+connections.
+
+1. In **Webhooks → Page on failed runs**, choose **Set up paging**. Choose
+   the shared PagerDuty connection and severity. Start with a test service.
+   Select runbooks and enter comma-separated tags. Empty filters include
+   every runbook in the project.
+2. Choose **Review setup**. Check the exact Python source, connection and
+   filters. The webhook matches only `execution.completed` with status
+   `failed`. Source execution reads stay off.
+3. Save the function and review the webhook. An identical `run_failed_page`
+   version is reused. If the current source differs, compare it and confirm
+   a new version. Existing pins keep their versions. If preparation fails
+   after saving, retry to continue with the saved version.
+4. Check the pinned version, destination and request policy, then choose
+   **Confirm review**. To stop paging, choose **Turn off paging** and
+   **Remove webhook**. The function stays in the library. Removing the
+   webhook does not close open incidents.
+
+Each incident includes the runbook and execution IDs, and when available
+the run link, failed step title (or path) and terminal error code. Keep
+titles and paths safe to share. The summary is capped at 1,024 UTF-8 bytes
+and each detail at 512. The function omits run titles, terminal error
+messages, inputs and outputs.
+
+To test delivery, restrict the webhook to a dedicated test runbook and
+test service. Start a real run that fails deliberately. Check the webhook
+delivery, invocation and receipt, then resolve the test incident in
+PagerDuty. A draft test cannot write, and a URL webhook test does not run
+this function.
+
+## Use individual templates
+
+In **Functions → From template**, open a template, review its code and
+choose **Save version**. The templates
+expect `pagerduty-events`. If you chose another connection name, update
+both the contract and the call in each draft. Saved versions stay pinned
+until you review and publish a change.
+
+- **pagerduty_trigger** takes `summary`, `source`, `severity` (critical, error,
+  warning or info) and a stable incident `key` of 1–255 UTF-8 bytes. Optionally
+  include an HTTPS `link` and up to eight `details` entries such as
+  `[{"name":"Queue","value":"emails"}]`. Each name can use 64 bytes and each
+  value 512. These fields appear together under `custom_details.fields`.
+  Use approved text only. Keep secrets, step outputs and raw errors out of
+  incident fields.
+- **pagerduty_resolve** takes the same incident `key`. Give each write step
+  its own [idempotency key](/language/functions/#keyed-writes-with-keyed_write).
+  The templates confirm a receipt only after HTTP 202, success and the
+  matching incident key. A retry with a confirmed receipt sends nothing.
+- **run_failed_page** is for a function webhook. Subscribe to
+  `execution.completed`, filter to `failed` and choose runbooks or tags.
+  Keep source execution access off. Review the pinned version, connection
+  and filters before confirming. Failures for the same project and runbook
+  share an incident. Resolve it manually in PagerDuty. A delayed success
+  could otherwise close a newer failure.
+
+Draft tests cannot page. Start with a dedicated test service before enabling
+production delivery. Acceptance confirms ingestion only. The service's
+escalation policy controls notifications. A stopped runner cannot send pages.
+
+## Manual examples
+
 Create a function webhook on self-hosted PostgreSQL to send a PagerDuty alert or
 a Slack message when a run fails. The examples subscribe to `execution.completed`
 and filter for `failed`. Successful runs create no delivery or receipt for this
@@ -18,7 +95,9 @@ they are different events.
 2. Save the selected code as a library file. Use **Test run** with the fixture to check input handling. A failed-run fixture stops at the missing receipt-key check in a draft test. The gateway enforces draft write denial independently. A success fixture returns `{"outputs":{"action":"skipped"}}`. Draft tests do not post to the provider.
 3. Create and confirm the subscription using the CLI or Webhooks form. Trigger a controlled failed run in the selected test scope. Inspect the delivery, invocation and receipt. A confirmed PagerDuty receipt means Events API acceptance. The PagerDuty service's escalation policy controls whether anyone is paged.
 
-### PagerDuty
+### PagerDuty with a custom trigger-only policy
+
+Use this alternative instead of the preset. Its function requires the custom policy below.
 
 Create an Events API v2 integration on the PagerDuty service. Store its routing key in a managed API key connection called `pagerduty-events`, with **Write** effect and the managed **JSON body field** auth placement at `/routing_key`. The configuration below describes the connection binding and its request policy. Enter the key in the vault prompt only. A write connection requires a pinned review. [PagerDuty integration and routing key](https://docs.pagerduty.com/developer/events-api-v2-overview)
 

@@ -77,7 +77,7 @@ resource "kubernetes_config_map" "runbook_config" {
 }
 
 resource "kubernetes_deployment" "runbook" {
-  depends_on = [kubernetes_manifest.migration_job]
+  depends_on = [terraform_data.core_migration]
 
   metadata {
     name      = "${var.name_prefix}runbook"

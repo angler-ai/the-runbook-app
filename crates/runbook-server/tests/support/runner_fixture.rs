@@ -418,7 +418,7 @@ pub async fn with_fixture_config(
         .unwrap();
     let result = AssertUnwindSafe(async {
         let fixture = Fixture::with(&db, adjust).await;
-        f(&fixture).await;
+        Box::pin(f(&fixture)).await;
     })
     .catch_unwind()
     .await;

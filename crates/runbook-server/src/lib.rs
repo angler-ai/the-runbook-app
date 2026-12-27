@@ -29,6 +29,8 @@ pub mod runner_proxy;
 pub mod session;
 pub mod signing;
 mod slack_http;
+pub mod slack_replies;
+pub mod slack_starts;
 mod telemetry;
 pub mod web_assets;
 pub mod webhooks;

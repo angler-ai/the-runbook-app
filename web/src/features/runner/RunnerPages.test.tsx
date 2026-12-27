@@ -352,7 +352,9 @@ test.each([
   openPage('/runner/' + page);
   const value = await screen.findByTitle(host);
   expect(value).toHaveTextContent(host);
-  expect(value).toHaveClass('wrap-anywhere', 'md:truncate');
+  expect(value).toHaveClass('wrap-anywhere');
+  if (page === 'connections') expect(value).not.toHaveClass('md:truncate');
+  else expect(value).toHaveClass('md:truncate');
   expect(value).not.toHaveClass('truncate');
 });
 
@@ -2788,7 +2790,8 @@ test('uses singular tool count and a titled destination', async () => {
   const row = { ...fixture.existingConnections[1]!, pinned_tool_count: 1 };
   openPage('/runner/connections', undefined, { ...proxyReads, '/mcp-servers': { items: [row] } });
   expect(await screen.findByText('1 tool')).toBeVisible();
-  expect(screen.getByTitle(row.url)).toHaveClass('wrap-anywhere', 'md:truncate');
+  expect(screen.getByTitle(row.url)).toHaveClass('wrap-anywhere');
+  expect(screen.getByTitle(row.url)).not.toHaveClass('md:truncate');
 });
 
 test('uses the policy ETag and requires confirmation before allowing automatic expansion', async () => {
@@ -2947,5 +2950,47 @@ test.each(['0.5.2', '0.6.0', undefined])(
     expect(bodies[0]?.instructions).toBe('Earlier');
     if (version === '0.6.0') expect(bodies[0]?.expected_version_id).toBe('new');
     else expect(bodies[0]).not.toHaveProperty('expected_version_id');
+  },
+);
+
+test.each(['sealed', 'gcp-secret-manager'])(
+  'PagerDuty creates a managed write credential with %s vault entry',
+  async (source) => {
+    const vault = await vaultFixture();
+    openPage('/runner/connections/new', undefined, proxyReads, {
+      ...fixture.fixtureStatus,
+      vault_identity_key: vault.identityKey,
+    });
+    server.use(...vault.handlers);
+    fireEvent.click(await screen.findByRole('radio', { name: /PagerDuty/ }));
+    expect(screen.queryByLabelText('MCP server URL')).toBeNull();
+    const secret = 'fake-pagerduty-routing-secret';
+    const resource = 'projects/ops/secrets/oncall';
+    if (source === 'sealed')
+      fireEvent.change(screen.getByLabelText('Integration key'), { target: { value: secret } });
+    else {
+      fireEvent.change(screen.getByLabelText('Secret source'), { target: { value: source } });
+      fireEvent.change(screen.getByLabelText('Secret resource name'), {
+        target: { value: resource },
+      });
+    }
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operations' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add PagerDuty' }));
+    await waitFor(() => expect(vault.bodies.secret).toHaveProperty('blob'));
+    expect(vault.bodies.credential).toMatchObject({
+      name: 'pagerduty-events',
+      type: 'api-key',
+      label: 'write',
+      sharing: { projects: [fixture.project.id] },
+      config: {
+        hosts: ['events.pagerduty.com'],
+        auth_placement: { kind: 'json_body', pointer: '/routing_key' },
+        request_policy: { max_requests: 1 },
+        ...(source !== 'sealed' && {
+          secret_source: { resource, version: 'latest', type: source },
+        }),
+      },
+    });
+    expect(JSON.stringify(vault.bodies)).not.toContain(secret);
   },
 );

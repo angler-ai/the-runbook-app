@@ -76,6 +76,7 @@ pub mod memory_entries;
 pub mod notify;
 pub mod pending;
 pub mod slack;
+pub mod slack_format;
 pub mod uploads;
 
 // R0-1: runner grants and user assertions.
@@ -89,3 +90,5 @@ pub mod agent_directory;
 pub mod analytics;
 pub mod function_admission;
 pub mod grants;
+pub mod slack_apps;
+pub mod slack_events;

@@ -198,7 +198,9 @@ fn statement(q: &AnalyticsQuery) -> String {
           ORDER BY execution_id DESC LIMIT 51)
           SELECT p.execution_id,p.status,p.deleted,r.title,a.started_at_ms,p.runbook_id,
           b.slug,CASE WHEN row_number() OVER(PARTITION BY p.runbook_id ORDER BY p.execution_id DESC)=1 THEN b.draft_source END,
-          t.total,t.removed,t.untied
+          t.total,t.removed,t.untied,
+          (SELECT count(*) FROM runbook.slack_feedback f WHERE f.org_id=$1 AND f.execution_id=p.execution_id COLLATE \"default\" AND f.positive AND NOT p.deleted),
+          (SELECT count(*) FROM runbook.slack_feedback f WHERE f.org_id=$1 AND f.execution_id=p.execution_id COLLATE \"default\" AND NOT f.positive AND NOT p.deleted)
           FROM totals t LEFT JOIN page p ON true
           LEFT JOIN runbook.run_summary r ON NOT p.deleted AND r.execution_id=p.execution_id COLLATE \"default\"
           LEFT JOIN runbook.analytics_run a ON a.org_id=$1 AND a.execution_id=p.execution_id AND a.project_id=p.project_id
@@ -485,6 +487,7 @@ async fn read_report(
                 })
                 .clone();
             items.push(AnalyticsRunEntry {
+                slack_feedback: runbook_model::SlackFeedback::counts(r.get(11), r.get(12)),
                 id,
                 status: r.get(1),
                 deleted: r.get(2),

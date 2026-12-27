@@ -11,6 +11,15 @@ Open a runner's **Agents** page, choose an allowed project, and choose **New age
 
 A project admin manages the tools, credentials, egress and limits an agent can use. Project editors can edit descriptions, instructions, and skills when their credential has runner write access. Operators and viewers can inspect agents and their work. Assign tools and credentials on the assumption that any editor in the project can steer the agent through a runbook or its instructions.
 
+For a native agent, a project admin with `runner:admin` can open **Configuration → Managed connections**.
+Leave both fields blank for 32 requests and 4 MiB of request and response data combined.
+Setting either field creates a version with `connection_limits`, for example
+`{"requests":200,"response_bytes":33554432}`. These are the maximum values.
+A blank field uses 32 or 4,194,304 respectively. Explicit byte limits count
+responses only. All managed connections share the step budget, including
+retries of the same step run. Each response is still limited to 1 MiB.
+Clear both fields to restore the original behavior.
+
 Review the tool snapshot and labels before allowing tools on an agent. A new agent created from a template still needs explicit tool and credential bindings for any integrations it will use.
 
 Create agents in the web app. Creating an agent, or changing its `limits` or `environment_id`, needs a signed-in browser session: the server refuses these from a personal token such as a CLI login. From an agent credential (Runbook MCP or `runbook agents create` with an agent token), the same request becomes a [proposal](#follow-runs-and-changes) for a project admin to approve in the browser. For such a request, include `name`, `group_id`, `profiles` and `status: "active"` in the JSON. A new agent defaults to draft without an explicit status. `runbook agents get` shows a saved agent, and `runbook agents update` applies a JSON patch. Use profile IDs in a file with `{"profiles":["PROFILE_ID"]}` to replace the agent's allowed profiles:

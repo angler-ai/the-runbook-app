@@ -7,6 +7,7 @@ pub mod auth;
 pub mod authoring;
 pub mod cliutil;
 pub mod config;
+pub mod control;
 pub mod credstore;
 pub mod diff;
 pub mod docgen;

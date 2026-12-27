@@ -484,6 +484,15 @@ Publication constraints that apply on top of the tables:
 | `spec.steps.*.escalate_to` | `["team:leads"]` | `LANG9` |
 | `spec.defaults.remind_after` | `"2h"` | `LANG9` |
 | `spec.defaults.escalate_to` | `["team:leads"]` | `LANG9` |
+| `spec.triggers.slack.*.id` | `"ask"` | `Slack` |
+| `spec.triggers.slack.*.app` | `"help"` | `Slack` |
+| `spec.triggers.slack.*.on` | `["mention"]` | `Slack` |
+| `spec.triggers.slack.*.channels` | `"any"` | `Slack` |
+| `spec.triggers.slack.*.user_groups` | `["S1"]` | `Slack` |
+| `spec.triggers.slack.*.follow_ups` | `true` | `Slack` |
+| `spec.triggers.slack.*.inputs.*` | `"${{ message.text }}"` | `Slack` |
+| `spec.triggers.slack.*.reply` | `"${{ outputs.answer }}"` | `Slack` |
+| `spec.triggers.slack.*.working` | `"${{ steps.ask.outputs.ready }}"` | `Slack` |
 | `spec.triggers.schedule.*.id` | `"nightly"` | `LANG9b` |
 | `spec.triggers.schedule.*.cron` | `"0 2 * * *"` | `LANG9b` |
 | `spec.triggers.schedule.*.timezone` | `"America/Los_Angeles"` | `LANG9b` |

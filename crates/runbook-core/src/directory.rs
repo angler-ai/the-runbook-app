@@ -53,6 +53,7 @@ pub struct DirectorySnapshot {
     pub revision: u64,
     pub organization: OrganizationRecord,
     pub security: OrgSecurity,
+    pub agent_everyday_actions: bool,
     pub users: BTreeMap<UserId, UserRecord>,
     pub projects: BTreeMap<ProjectId, ProjectRecord>,
     pub teams: BTreeMap<TeamId, TeamRecord>,
@@ -177,6 +178,10 @@ impl OrgSecurity {
 pub enum DirectoryMutation {
     CreateOrganization {
         title: String,
+    },
+    SetAgentActions {
+        enabled: bool,
+        actor: UserId,
     },
     SetOrgSecurity {
         policy: OrgSecurity,

@@ -16,7 +16,10 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
-import type { ConnectionPreset } from '../../../../runner/packages/shared/src/connection-presets';
+import {
+  pagerDutyConnection,
+  type ConnectionPreset,
+} from '../../../../runner/packages/shared/src/connection-presets';
 import { EmptyState } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
 import { Input } from '../../ui/primitives/input';
@@ -48,7 +51,8 @@ import {
   selectClasses,
   textLink,
 } from './runnerForms';
-import { validateSecret } from './credentialForm';
+import { canonicalJson } from './destination-binding';
+import { readSource, validateSecret } from './credentialForm';
 import { saveCredentialSecrets, verifyCredentialReceipt } from './seal';
 import { inAnthropicVault } from './vault-storage';
 import { readVaultTarget, VaultStorageSummary, VaultTargetFields } from './VaultTarget';
@@ -115,6 +119,14 @@ const presets: Preset[] = [
     detail: 'Issues and project tracking',
     icon: ListTodo,
     defaultLabel: 'read',
+  },
+  {
+    id: 'pagerduty',
+    name: 'PagerDuty',
+    url: 'https://events.pagerduty.com/v2/enqueue',
+    auth: 'none',
+    detail: 'Trigger or resolve incidents from functions',
+    icon: Megaphone,
   },
 ];
 const customPreset: Preset = {
@@ -332,7 +344,7 @@ export function Connections({ status, editable, projects }: Props) {
                   <UnusedBadge unused={unused} />
                 </div>,
                 <span
-                  className="block wrap-anywhere font-mono text-xs md:max-w-48 md:truncate xl:max-w-72"
+                  className="block wrap-anywhere font-mono text-xs md:max-w-48 xl:max-w-72"
                   title={connection.url}
                 >
                   {connection.url}
@@ -386,7 +398,7 @@ export function Connections({ status, editable, projects }: Props) {
                   <UnusedBadge unused={unused} />
                 </div>,
                 <span
-                  className="block wrap-anywhere font-mono text-xs md:max-w-48 md:truncate xl:max-w-72"
+                  className="block wrap-anywhere font-mono text-xs md:max-w-48 xl:max-w-72"
                   title={destination(credential)}
                 >
                   {destination(credential)}
@@ -454,10 +466,12 @@ export function ConnectionPage({ id, tab, ...props }: Props & { id: string; tab?
 
 function StartConnection({ status, org, projects }: Props) {
   const installPresets = useRunnerQuery<Items<ConnectionPreset>>(status, '/presets');
-  const choices = presetChoices(installPresets.data?.items);
+  const { root, scoped, others } = useRunnerRoot();
+  const choices = presetChoices(installPresets.data?.items).filter(
+    (item) => item.id !== 'pagerduty' || root?.kind === 'native',
+  );
   const [presetId, setPresetId] = useState(choices[0]!.id);
   const [auth, setAuth] = useState<Auth>('oauth');
-  const { root, scoped, others } = useRunnerRoot();
   const [alsoAllow, setAlsoAllow] = useState<string[]>([]);
   // Anthropic vault storage (design §6.6): under the Anthropic runner only.
   const [storage, setStorage] = useState<'runbook' | 'anthropic_vault'>('runbook');
@@ -474,6 +488,45 @@ function StartConnection({ status, org, projects }: Props) {
   const client = useQueryClient();
   const preset = choices.find(({ id }) => id === presetId) ?? choices[0]!;
   const signsIn = auth === 'oauth' || auth === 'bearer';
+
+  async function createPagerDuty(data: FormData) {
+    if (!root || root.kind !== 'native') return;
+    const install = status.install_id!;
+    const reference =
+      data.get('secret-source') === 'gcp-secret-manager' ? readSource(data) : undefined;
+    const key = reference ? canonicalJson(reference) : String(data.get('token') ?? '');
+    if (!reference) validateSecret(key, 'Integration key', true);
+    const binding = pagerDutyConnection();
+    const input = {
+      ...binding,
+      name: requiredText(data, 'name', 'Connection name'),
+      config: { ...binding.config, ...(reference && { secret_source: reference }) },
+      groups: [root.key],
+      sharing: readShare(data),
+    };
+    if (input.sharing.projects === 'none')
+      throw new FieldError('sharing', 'Choose at least one project.');
+    const identityKey = await runnerVaultIdentity(org, install);
+    const credential = await runnerRequest<Credential>(install, '/credentials', 'POST', input);
+    await verifyCredentialReceipt(credential, input, org, install, identityKey);
+    try {
+      await saveCredentialSecrets(
+        (path, method, body) => runnerRequest(install, path, method, body),
+        org,
+        { ...credential, ...input },
+        { key },
+        { installId: install, identityKey },
+      );
+    } catch {
+      setError('Connection created. Open it in Connections to finish saving the integration key.');
+      return;
+    } finally {
+      await client.invalidateQueries({ queryKey: ['runner-proxy', install] });
+    }
+    await navigate(`/runner/connections/host-${encodeURIComponent(credential.id)}`, {
+      replace: true,
+    });
+  }
 
   async function create(data: FormData) {
     const install = status.install_id!;
@@ -565,10 +618,12 @@ function StartConnection({ status, org, projects }: Props) {
         setError('');
         const form = event.currentTarget;
         const data = new FormData(form);
-        if (confirmed) {
+        if (busy) return;
+        if (confirmed || preset.id === 'pagerduty') {
           setBusy(true);
           try {
-            await create(data);
+            if (preset.id === 'pagerduty') await createPagerDuty(data);
+            else await create(data);
           } catch (problem) {
             if (problem instanceof FieldError) throw problem;
             setError(runnerError(problem));
@@ -592,7 +647,7 @@ function StartConnection({ status, org, projects }: Props) {
         }
       }}
     >
-      <ConnectionProgress step={confirmed ? 1 : 0} />
+      {preset.id !== 'pagerduty' && <ConnectionProgress step={confirmed ? 1 : 0} />}
       {confirmed ? (
         <FormSection
           title={auth === 'oauth' ? 'Prepare OAuth discovery' : 'Confirm the connection endpoint'}
@@ -783,66 +838,113 @@ function StartConnection({ status, org, projects }: Props) {
               ))}
             </div>
           </FormSection>
-          <FormSection title="Connection details">
-            <div key={preset.id} className="grid gap-3">
-              {preset.url && (
-                <p className="text-sm break-all text-fg-muted">Destination {preset.url}</p>
-              )}
-              {preset.id === 'notion' && auth === 'oauth' && (
-                <p className="text-sm text-fg-muted">
-                  Expect a Notion sign-in domain. You’ll confirm the exact domain after discovery.
-                </p>
-              )}
-              <Field label="Sign-in method">
-                <select
-                  name="auth"
-                  className={selectClasses}
-                  value={auth}
-                  onChange={(event) => setAuth(event.target.value as Auth)}
-                >
-                  <option value="oauth">OAuth</option>
-                  <option value="bearer">Bearer token</option>
-                  <option value="none">No authentication</option>
-                  {root?.kind === 'anthropic' && (
-                    <option value="linked">Credential in a linked Console vault</option>
-                  )}
-                </select>
-              </Field>
-              {!preset.url && (
-                <Field label="MCP server URL">
-                  <Input name="url" inputMode="url" placeholder="https://mcp.example.com/mcp" />
-                </Field>
-              )}
-              <details className="grid gap-3 rounded-md border border-border p-3">
-                <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
-                <p className="my-2 text-sm text-fg-muted">
-                  Use the standard HTTP transport unless your server requires server-sent events.
-                </p>
-                <Field label="Connection name">
-                  <Input name="name" defaultValue={preset.id === 'custom' ? '' : preset.name} />
-                </Field>
+          {preset.id === 'pagerduty' ? (
+            <PagerDutyFields projects={projects} busy={busy} />
+          ) : (
+            <FormSection title="Connection details">
+              <div key={preset.id} className="grid gap-3">
                 {preset.url && (
-                  <Field label="MCP server URL">
-                    <Input name="url" inputMode="url" defaultValue={preset.url} />
-                  </Field>
+                  <p className="text-sm break-all text-fg-muted">Destination {preset.url}</p>
                 )}
-                <Field label="Transport">
-                  <select name="transport" className={selectClasses}>
-                    <option value="streamable-http">Streamable HTTP</option>
-                    <option value="sse">Server-sent events</option>
+                {preset.id === 'notion' && auth === 'oauth' && (
+                  <p className="text-sm text-fg-muted">
+                    Expect a Notion sign-in domain. You’ll confirm the exact domain after discovery.
+                  </p>
+                )}
+                <Field label="Sign-in method">
+                  <select
+                    name="auth"
+                    className={selectClasses}
+                    value={auth}
+                    onChange={(event) => setAuth(event.target.value as Auth)}
+                  >
+                    <option value="oauth">OAuth</option>
+                    <option value="bearer">Bearer token</option>
+                    <option value="none">No authentication</option>
+                    {root?.kind === 'anthropic' && (
+                      <option value="linked">Credential in a linked Console vault</option>
+                    )}
                   </select>
                 </Field>
-              </details>
-            </div>
-            <Button type="submit" className="w-fit">
-              Continue
-              <ArrowRight aria-hidden />
-            </Button>
-          </FormSection>
+                {!preset.url && (
+                  <Field label="MCP server URL">
+                    <Input name="url" inputMode="url" placeholder="https://mcp.example.com/mcp" />
+                  </Field>
+                )}
+                <details className="grid gap-3 rounded-md border border-border p-3">
+                  <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
+                  <p className="my-2 text-sm text-fg-muted">
+                    Use the standard HTTP transport unless your server requires server-sent events.
+                  </p>
+                  <Field label="Connection name">
+                    <Input name="name" defaultValue={preset.id === 'custom' ? '' : preset.name} />
+                  </Field>
+                  {preset.url && (
+                    <Field label="MCP server URL">
+                      <Input name="url" inputMode="url" defaultValue={preset.url} />
+                    </Field>
+                  )}
+                  <Field label="Transport">
+                    <select name="transport" className={selectClasses}>
+                      <option value="streamable-http">Streamable HTTP</option>
+                      <option value="sse">Server-sent events</option>
+                    </select>
+                  </Field>
+                </details>
+              </div>
+              <Button type="submit" className="w-fit">
+                Continue
+                <ArrowRight aria-hidden />
+              </Button>
+            </FormSection>
+          )}
         </>
       )}
       <Problem>{error}</Problem>
     </RunnerForm>
+  );
+}
+
+function PagerDutyFields({ projects, busy }: { projects: Project[]; busy: boolean }) {
+  const [source, setSource] = useState('sealed');
+  return (
+    <FormSection
+      title="PagerDuty Events v2"
+      description="Functions can trigger and resolve incidents. The gateway adds the integration key only when sending to https://events.pagerduty.com/v2/enqueue."
+    >
+      <Field label="Connection name">
+        <Input name="name" defaultValue="pagerduty-events" />
+      </Field>
+      <ShareFields projects={projects} initial={{ projects: [] }} />
+      <Field label="Secret source">
+        <select
+          className={selectClasses}
+          name="secret-source"
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+        >
+          <option value="sealed">Enter a secret securely</option>
+          <option value="gcp-secret-manager">Stored in Google Secret Manager</option>
+        </select>
+      </Field>
+      {source === 'sealed' ? (
+        <Field label="Integration key">
+          <Input name="token" type="password" autoComplete="new-password" />
+        </Field>
+      ) : (
+        <>
+          <Field label="Secret resource name">
+            <Input name="secret-resource" placeholder="projects/PROJECT/secrets/SECRET" />
+          </Field>
+          <Field label="Secret version">
+            <Input name="secret-version" defaultValue="latest" />
+          </Field>
+        </>
+      )}
+      <Button type="submit" className="w-fit" disabled={busy}>
+        Add PagerDuty
+      </Button>
+    </FormSection>
   );
 }
 

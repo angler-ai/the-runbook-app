@@ -40,6 +40,7 @@ pub fn build_document(
         })
         .collect();
     ExecutionDocumentView {
+        slack_feedback: None,
         header,
         sections,
         trace_project: None,

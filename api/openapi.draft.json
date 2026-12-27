@@ -725,6 +725,16 @@
           "runbook_title": {
             "type": "string"
           },
+          "slack_feedback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlackFeedback"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "started_at_ms": {
             "format": "int64",
             "type": [
@@ -3580,6 +3590,16 @@
             },
             "type": "array"
           },
+          "slack_feedback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlackFeedback"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "trace_project": {
             "description": "Google Cloud project used to link this run's traces.",
             "type": [
@@ -6229,6 +6249,10 @@
       },
       "MeView": {
         "properties": {
+          "agent_everyday_actions": {
+            "description": "Effective for sponsored agents. Missing means disabled.",
+            "type": "boolean"
+          },
           "credential": {
             "$ref": "#/components/schemas/MeCredential"
           },
@@ -6873,6 +6897,229 @@
         ],
         "type": "object"
       },
+      "Metric": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetricLatest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/MetricPoint"
+            },
+            "type": "array"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/MetricType"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "step_id",
+          "output",
+          "title",
+          "type",
+          "count",
+          "points",
+          "latest",
+          "unit",
+          "options"
+        ],
+        "type": "object"
+      },
+      "MetricBucket": {
+        "enum": [
+          "day",
+          "month"
+        ],
+        "type": "string"
+      },
+      "MetricEntry": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "step_run_id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/MetricValue"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "execution_id",
+          "step_run_id",
+          "version",
+          "value",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "MetricLatest": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/MetricValue"
+          }
+        },
+        "required": [
+          "value",
+          "at_ms",
+          "execution_id"
+        ],
+        "type": "object"
+      },
+      "MetricPoint": {
+        "properties": {
+          "avg": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "date": {
+            "type": "string"
+          },
+          "max": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "min": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "options": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "true_count": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "date",
+          "count"
+        ],
+        "type": "object"
+      },
+      "MetricType": {
+        "enum": [
+          "integer",
+          "number",
+          "duration",
+          "boolean",
+          "enum"
+        ],
+        "type": "string"
+      },
+      "MetricValue": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "MetricValues": {
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/MetricEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "values",
+          "next"
+        ],
+        "type": "object"
+      },
       "MintTokenRequest": {
         "properties": {
           "session_id": {
@@ -7317,6 +7564,17 @@
       },
       "ProjectView": {
         "properties": {
+          "agent_sponsor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sponsor of the creating agent when recorded in the organization audit log."
+          },
           "archived": {
             "description": "Archived (2026-11-18): hidden in the app and read-only.",
             "type": "boolean"
@@ -7933,6 +8191,10 @@
       },
       "Reassignment": {
         "properties": {
+          "agent": {
+            "description": "When true the user ID identifies the sponsoring person, not the author.",
+            "type": "boolean"
+          },
           "at_ms": {
             "format": "int64",
             "type": "integer"
@@ -8282,6 +8544,10 @@
       "RunComment": {
         "additionalProperties": false,
         "properties": {
+          "agent": {
+            "description": "When true the user ID identifies the sponsoring person, not the author.",
+            "type": "boolean"
+          },
           "author": {
             "$ref": "#/components/schemas/UserId"
           },
@@ -8318,6 +8584,24 @@
           "created_at_ms",
           "revision",
           "content"
+        ],
+        "type": "object"
+      },
+      "RunMetrics": {
+        "properties": {
+          "bucket": {
+            "$ref": "#/components/schemas/MetricBucket"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/Metric"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bucket",
+          "metrics"
         ],
         "type": "object"
       },
@@ -9684,6 +9968,231 @@
           "files",
           "usages",
           "latest"
+        ],
+        "type": "object"
+      },
+      "SlackAppError": {
+        "enum": [
+          "token_revoked",
+          "channel_not_found",
+          "not_in_channel",
+          "missing_scope",
+          "delivery_failed",
+          "invalid_auth"
+        ],
+        "type": "string"
+      },
+      "SlackAppList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SlackAppRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SlackAppRecord": {
+        "properties": {
+          "api_app_id": {
+            "type": "string"
+          },
+          "bot_user_id": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "follow_ups": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlackAppError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_event_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrganizationId"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "redact_contacts": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "slug",
+          "name",
+          "team_id",
+          "api_app_id",
+          "bot_user_id",
+          "redact_contacts",
+          "follow_ups",
+          "disabled"
+        ],
+        "type": "object"
+      },
+      "SlackAppRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_app_id": {
+            "type": "string"
+          },
+          "bot_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "disabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "follow_ups": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "redact_contacts": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "signing_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "api_app_id"
+        ],
+        "type": "object"
+      },
+      "SlackConnectionTest": {
+        "properties": {
+          "events_received": {
+            "type": "boolean"
+          },
+          "missing_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events_received",
+          "missing_scopes"
+        ],
+        "type": "object"
+      },
+      "SlackFeedback": {
+        "properties": {
+          "down": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "up": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "up",
+          "down"
+        ],
+        "type": "object"
+      },
+      "SlackManifestPreview": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "manifest": true
+        },
+        "required": [
+          "id",
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "SlackManifestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "follow_ups": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "follow_ups"
         ],
         "type": "object"
       },
@@ -11276,6 +11785,17 @@
       },
       "TeamView": {
         "properties": {
+          "agent_sponsor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sponsor of the creating agent when recorded in the organization audit log."
+          },
           "id": {
             "$ref": "#/components/schemas/TeamId"
           },
@@ -11748,6 +12268,12 @@
           },
           "schedule": {
             "type": "boolean"
+          },
+          "slack": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "slug": {
             "type": "string"
@@ -20854,6 +21380,268 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/orgs/{org}/agent-actions": {
+      "get": {
+        "description": "Read whether everyday actions are enabled for sponsored agents on this server.",
+        "operationId": "get_v1_orgs_org_agent_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agent_everyday_actions": {
+                      "default": false,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "agent_everyday_actions"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Read whether everyday actions are enabled for sponsored agents on this server."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "A valid credential is required.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The operation is forbidden or MFA is required.",
+            "x-error-codes": [
+              "auth.forbidden",
+              "auth.mfa_required",
+              "auth.mfa_step_up",
+              "auth.csrf"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization not found.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The directory or sign-in service is unavailable.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "auth.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-implementation": "implemented"
+      },
+      "put": {
+        "description": "Allow or deny sponsored agents everyday actions. Only owners with fresh MFA in the browser can change this.",
+        "operationId": "put_v1_orgs_org_agent_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_everyday_actions": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "agent_everyday_actions"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agent_everyday_actions": {
+                      "default": false,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "agent_everyday_actions"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Allow or deny sponsored agents everyday actions. Only owners with fresh MFA in the browser can change this."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid security policy.",
+            "x-error-codes": [
+              "request.invalid"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "A valid credential is required.",
+            "x-error-codes": [
+              "auth.required",
+              "auth.invalid_credential"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The operation is forbidden or MFA is required.",
+            "x-error-codes": [
+              "auth.forbidden",
+              "auth.mfa_required",
+              "auth.mfa_step_up",
+              "auth.csrf"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization not found.",
+            "x-error-codes": [
+              "resource.not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Organization changed concurrently.",
+            "x-error-codes": [
+              "directory.concurrent_change"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before allowing everyday actions for agents.",
+            "x-error-codes": [
+              "agent_actions.formats_disabled"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The directory or sign-in service is unavailable.",
+            "x-error-codes": [
+              "storage.unavailable",
+              "auth.unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented"
+      }
+    },
     "/v1/orgs/{org}/analytics/breakdown": {
       "get": {
         "description": "Organization analytics breakdown for active owners and admins with unrestricted project access. Dates are inclusive, up to 731 days. Repeat filter parameters to match any of their values.",
@@ -25386,6 +26174,608 @@
         "x-implementation": "implemented"
       }
     },
+    "/v1/orgs/{org}/slack-apps": {
+      "get": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "get_v1_orgs__org__slack-apps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackAppList"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      },
+      "post": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "post_v1_orgs__org__slack-apps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackAppRecord"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/slack-apps/manifest": {
+      "post": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "post_v1_orgs__org__slack-apps_manifest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackManifestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackManifestPreview"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/slack-apps/{id}": {
+      "delete": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "delete_v1_orgs__org__slack-apps__id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      },
+      "get": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "get_v1_orgs__org__slack-apps__id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackAppRecord"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      },
+      "put": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "put_v1_orgs__org__slack-apps__id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackAppRecord"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/slack-apps/{id}/manifest": {
+      "get": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "get_v1_orgs__org__slack-apps__id__manifest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
+    "/v1/orgs/{org}/slack-apps/{id}/test": {
+      "post": {
+        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "operationId": "post_v1_orgs__org__slack-apps__id__test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackConnectionTest"
+                }
+              }
+            },
+            "description": "Slack app operation succeeded."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Slack app already exists or is in use.",
+            "x-error-codes": [
+              "slack_app.exists",
+              "slack_app.in_use"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Organization Slack apps",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "project:admin"
+        ]
+      }
+    },
     "/v1/orgs/{org}/teams": {
       "get": {
         "description": "Bearer credentials only. D37 directory reads require active membership and a directory-capable read scope (runbooks:read, executions:read or project:admin). Users/teams are org-wide recipient identities; project lists intersect membership, org role, and token project restrictions. Service credentials may read recipients in their own project's org. Directory mutations require a human owner/admin plus project:admin and an unrestricted project list. Project variable reads require runbooks:read, writes project:admin with project role checks; If-Match fences writes, and D34 secret-like values return 422 vars.secret_like. No cookie/session authorization or private UI API.",
@@ -27624,6 +29014,481 @@
         ],
         "summary": "Public pilot directory operation",
         "x-implementation": "implemented"
+      }
+    },
+    "/v1/projects/{project}/runbooks/{runbook}/metrics": {
+      "get": {
+        "description": "Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.",
+        "operationId": "get_v1_projects__project__runbooks__runbook__metrics",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runbook",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": true,
+            "schema": {
+              "enum": [
+                "day",
+                "month"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "items": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunMetrics"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Read run metrics",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/projects/{project}/runbooks/{runbook}/metrics/values": {
+      "get": {
+        "description": "Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.",
+        "operationId": "get_v1_projects__project__runbooks__runbook__metrics_values",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runbook",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": true,
+            "schema": {
+              "enum": [
+                "day",
+                "month"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "items": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricValues"
+                }
+              }
+            },
+            "description": "Typed execution response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid cursor/query or unindexed field.",
+            "x-error-codes": [
+              "request.invalid_cursor",
+              "request.invalid_query",
+              "query.field_not_indexed"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown or foreign execution/runbook/version.",
+            "x-error-codes": [
+              "resource.not_found",
+              "runbook.version_not_found"
+            ]
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Stable problem details and X-Request-ID.",
+            "x-error-codes": []
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "List metric values",
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "executions:read"
+        ]
       }
     },
     "/v1/projects/{p}": {
@@ -47909,6 +49774,74 @@
           "runner:read",
           "runner:admin"
         ]
+      }
+    },
+    "/v1/slack/apps/{id}/events": {
+      "post": {
+        "description": "Draft contract only. This operation has no server implementation in Gate A.",
+        "operationId": "post_v1_slack_apps__id__events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [],
+        "summary": "Signed Slack app callback",
+        "x-implementation": "implemented"
+      }
+    },
+    "/v1/slack/apps/{id}/interactions": {
+      "post": {
+        "description": "Draft contract only. This operation has no server implementation in Gate A.",
+        "operationId": "post_v1_slack_apps__id__interactions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request, including incompatible rerun inputs."
+          },
+          "default": {
+            "description": "Response details will be finalized with the durable API implementation."
+          }
+        },
+        "security": [],
+        "summary": "Signed Slack app callback",
+        "x-implementation": "implemented"
       }
     },
     "/v1/slack/interactions": {

@@ -9,7 +9,7 @@ import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import type pg from 'pg';
 import type { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Delivery, GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
-import { MAX_TRANSCRIPT_BYTES, TRANSCRIPT_ROLES, type TranscriptRole, type EgressPolicy, type ToolCallRecord } from '@runbook/runner-shared/contracts/internal';
+import { validConnectionLimits, MAX_TRANSCRIPT_BYTES, TRANSCRIPT_ROLES, type TranscriptRole, type EgressPolicy, type ToolCallRecord } from '@runbook/runner-shared/contracts/internal';
 import { claudeSettings, type ClaudeEffort } from '@runbook/runner-shared/claude-settings';
 import { vertexBinding } from '@runbook/runner-shared/vertex-binding';
 import { modelCachePricing } from '@runbook/runner-shared/model-pricing';
@@ -135,6 +135,13 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
   if (heartbeat && size > 256 * 1024) throw new FunctionBindingLimit('capability_256_kib');
   if (size > 1024 * 1024) denied();
   return result;
+}
+
+function checkConnectionSupport(body: unknown, config: AgentConfig) {
+  if (config.connection_limits === undefined) return;
+  if ((body as { connection_limits_version?: unknown }).connection_limits_version !== 1 ||
+      !validConnectionLimits(config.connection_limits))
+    throw new HttpError(409, 'agent.connection_limits_unsupported', 'Upgrade the worker and gateway for agent connection limits');
 }
 
 export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, orgId = ''): Route[] {
@@ -292,6 +299,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     method: 'POST', path: '/internal/worker/step', callers: ['worker'],
     async handle({ body, runnerId }) {
       const { claims, config } = await pinned(body);
+      checkConnectionSupport(body, config);
       const profile = (body as { profile?: unknown })?.profile;
       if (claims.runner_id !== runnerId || (profile !== undefined && typeof profile !== 'string')) denied();
       const selected = await modelProfile(claims, config, profile);
@@ -356,6 +364,47 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       return { body: { bindings: await functionBindingsForProject(pool, orgId, runner.group_id, project) } };
     },
   }, {
+    method: 'POST', path: '/internal/egress/charge', callers: ['gateway'],
+    async handle({ body }) {
+      const { claims, config } = await pinned(body);
+      const limits = config.connection_limits;
+      if (!validConnectionLimits(limits)) denied();
+      const { connection, max_requests, response_bytes } = body as Record<string, unknown>;
+      const call = connection !== undefined;
+      if (call ? (typeof connection !== 'string' || !connection || connection.length > 128 ||
+          typeof max_requests !== 'number' || !Number.isSafeInteger(max_requests) || max_requests < 1 || max_requests > 200 ||
+          response_bytes !== undefined) :
+        (typeof response_bytes !== 'number' || !Number.isSafeInteger(response_bytes) || response_bytes < 0 ||
+          response_bytes > 1048576)) denied();
+      // The verified grant selects the slot. Upsert serializes concurrent charges
+      // across listeners, including a replacement claim for the same step run.
+      const { rows: [result] } = await pool.query<{ live: boolean; admitted: boolean }>(
+        `WITH live AS (
+           SELECT project_id, agent_id, step_run_id FROM slots
+           WHERE project_id=$1 AND agent_id=$2 AND step_run_id=$3 AND group_id=$4 AND runner_id=$5
+             AND agent_version_id=$6 AND claim_id=$7 AND claim_generation=$8
+             AND released_at IS NULL AND expires_at > now()
+         ), charged AS (
+           INSERT INTO agent_connection_usage AS u (project_id,agent_id,step_run_id,requests,response_bytes,per_connection)
+           SELECT project_id,agent_id,step_run_id,$9,$10,
+             CASE WHEN $11::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object($11::text,1) END
+           FROM live WHERE $10::int <= $13
+           ON CONFLICT (project_id,agent_id,step_run_id) DO UPDATE
+             SET updated_at=now(), requests=u.requests+$9, response_bytes=u.response_bytes+$10,
+                 per_connection=CASE WHEN $11::text IS NULL THEN u.per_connection ELSE
+                   jsonb_set(u.per_connection,ARRAY[$11::text],to_jsonb(coalesce((u.per_connection->>$11::text)::int,0)+1)) END
+             WHERE u.requests+$9 <= $12 AND u.response_bytes+$10 <= $13
+               AND ($11::text IS NULL OR (u.response_bytes < $13 AND coalesce((u.per_connection->>$11::text)::int,0) < $14))
+           RETURNING 1
+         ) SELECT EXISTS(SELECT FROM live) AS live, EXISTS(SELECT FROM charged) AS admitted`,
+        [claims.project_id, claims.agent_id, claims.sub, claims.group_id, claims.runner_id, claims.agent_version,
+          claims.claim_id, claims.generation, call ? 1 : 0, response_bytes ?? 0, connection ?? null,
+          limits.requests, limits.response_bytes, max_requests ?? 0]);
+      if (!result?.live) denied();
+      if (!result.admitted) throw new HttpError(413, 'egress.limit', 'Connection limit exceeded');
+      return { status: 204 };
+    },
+  }, {
     method: 'POST', path: '/internal/egress/policy', callers: ['gateway'],
     async handle({ body }) {
       const claims = await capabilityClaims(body);
@@ -396,6 +445,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
           layers: [rules(policy.default_egress), group.sandbox.egress ? rules(group.sandbox.egress) : rules(policy.default_egress), declared] } satisfies EgressPolicy };
       }
       const { config } = await pinned(body);
+      checkConnectionSupport(body, config);
       const hosts = validateEgress(config.egress);
       const narrowing = claims.network?.map((host) => host.toLowerCase());
       const rules = (entries: typeof hosts) => Object.fromEntries(entries
@@ -407,6 +457,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         `SELECT id, encode(binding_hash, 'hex') AS hash, name FROM credentials WHERE id = ANY($1::text[]) AND binding ? 'request_policy'`,
         [Object.keys(credentialLabels)]) : { rows: [] };
       const reply: EgressPolicy = {
+        ...(config.connection_limits && { connectionLimits: config.connection_limits }),
         destructive: claims.destructive,
         credentialLabels,
         bindingHashes: Object.fromEntries(bindings.map(({ id, hash }) => [id, hash])),

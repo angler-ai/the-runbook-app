@@ -336,10 +336,10 @@ fn bound_scoped(
         at_ms(state.at_ms),
     )
 }
-/// LANG9b: the bindings of a webhook trigger's expressions, outside any
-/// run: only `payload` (already reduced to its declared fields).
+/// Isolated trigger bindings with only the declared root.
 pub(crate) fn trigger_bindings(
     env: &runbook_expr::TypeEnv,
+    name: &str,
     payload: Option<&Value>,
     now_ms: i64,
 ) -> Result<runbook_expr::Bindings, EngineError> {
@@ -352,8 +352,8 @@ pub(crate) fn trigger_bindings(
     let mut values = BTreeMap::new();
     let mut revisions = BTreeMap::new();
     if let Some(payload) = payload {
-        values.insert("payload".to_owned(), payload.clone());
-        revisions.insert("payload".to_owned(), record.clone());
+        values.insert(name.to_owned(), payload.clone());
+        revisions.insert(name.to_owned(), record.clone());
     }
     let root = Origin {
         path: String::new(),

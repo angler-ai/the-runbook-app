@@ -3,6 +3,8 @@ import { cn } from '../primitives/cn';
 
 export interface FramedCardProps {
   title: ReactNode;
+  /** Accessible region name when the visible heading alone is ambiguous. */
+  label?: string;
   icon?: ReactNode;
   count?: ReactNode;
   action?: ReactNode;
@@ -15,6 +17,7 @@ export interface FramedCardProps {
 
 export function FramedCard({
   title,
+  label,
   icon,
   count,
   action,
@@ -30,7 +33,8 @@ export function FramedCard({
     <section
       id={id}
       data-slot="framed-card"
-      aria-labelledby={headingId}
+      aria-label={label}
+      aria-labelledby={label ? undefined : headingId}
       className={cn('min-w-0 rounded-lg bg-frame ring-1 ring-border', className)}
     >
       <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-4 py-1">

@@ -390,6 +390,27 @@ pub trait CredentialStore {
     ) -> impl Future<Output = Result<bool, CredentialError>>;
 }
 
+/// Only after normal authorization (including scopes and project restrictions).
+/// The directory is the live snapshot for this request, never a token claim.
+/// No caller outside the everyday action allowlist should use this grant.
+pub fn everyday_actor<'a>(
+    record: &'a CredentialRecord,
+    directory: &DirectorySnapshot,
+    v07_formats: bool,
+) -> Option<(&'a UserId, ActorKind)> {
+    let CredentialPrincipal::User { user_id, actor } = &record.principal else {
+        return None;
+    };
+    if record.kind != TokenKind::Personal
+        || record.org_id != directory.org_id
+        || !directory.users.get(user_id).is_some_and(|u| u.active)
+        || (*actor == ActorKind::Agent && !(v07_formats && directory.agent_everyday_actions))
+    {
+        return None;
+    }
+    Some((user_id, *actor))
+}
+
 /// Organization administration never follows from a project role. Narrowed
 /// project credentials cannot perform organization-wide directory operations.
 pub fn authorize_organization(
@@ -397,6 +418,32 @@ pub fn authorize_organization(
     s: &DirectorySnapshot,
     now: i64,
     action: crate::identity::OrgAction,
+) -> Result<Principal, AuthError> {
+    organization_permission(r, s, now, action, false)
+}
+
+/// Only creation, never changes to an existing project, team or membership.
+pub fn authorize_directory_creation(
+    r: &CredentialRecord,
+    s: &DirectorySnapshot,
+    now: i64,
+    v07_formats: bool,
+) -> Result<Principal, AuthError> {
+    organization_permission(
+        r,
+        s,
+        now,
+        crate::identity::OrgAction::ManageMemberships,
+        v07_formats,
+    )
+}
+
+fn organization_permission(
+    r: &CredentialRecord,
+    s: &DirectorySnapshot,
+    now: i64,
+    action: crate::identity::OrgAction,
+    allow_agent_creation: bool,
 ) -> Result<Principal, AuthError> {
     r.validate().map_err(|_| AuthError::InvalidCredential)?;
     if r.revoked_at.is_some() {
@@ -421,13 +468,12 @@ pub fn authorize_organization(
     {
         return Err(AuthError::Forbidden);
     }
-    let CredentialPrincipal::User {
-        user_id,
-        actor: ActorKind::Human,
-    } = &r.principal
-    else {
+    let CredentialPrincipal::User { user_id, actor } = &r.principal else {
         return Err(AuthError::Forbidden);
     };
+    if *actor == ActorKind::Agent && everyday_actor(r, s, allow_agent_creation).is_none() {
+        return Err(AuthError::Forbidden);
+    }
     let user = s
         .users
         .get(user_id)
@@ -436,8 +482,13 @@ pub fn authorize_organization(
     if !crate::identity::org_action_allowed(user.role, action) {
         return Err(AuthError::Forbidden);
     }
-    Ok(Principal::Human {
-        user_id: user_id.clone(),
+    Ok(match actor {
+        ActorKind::Agent => Principal::Agent {
+            sponsor: user_id.clone(),
+        },
+        ActorKind::Human => Principal::Human {
+            user_id: user_id.clone(),
+        },
     })
 }
 

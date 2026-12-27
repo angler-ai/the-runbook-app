@@ -418,3 +418,73 @@ fn function_webhook_reads_use_the_additive_routes_when_supported() {
     assert_eq!(json_out(&o)["items"][0]["kind"], "function");
     assert_eq!(line(&seen[1]), "GET /v1/projects/ops/webhook-targets");
 }
+
+#[test]
+fn metrics_repeats_filters_and_preserves_the_page_cursor() {
+    for action in ["summary", "values"] {
+        let mut args = vec![
+            "metrics",
+            action,
+            "parity",
+            "--project",
+            "default",
+            "--from",
+            "2026-12-01",
+            "--to",
+            "2026-12-25",
+            "--bucket",
+            "month",
+            "--tz",
+            "UTC",
+            "--version",
+            "1",
+            "--version",
+            "2",
+            "--status",
+            "failed",
+            "--status",
+            "succeeded",
+            "--json",
+        ];
+        let (suffix, body) = if action == "values" {
+            args.extend([
+                "--key",
+                "latency",
+                "--date",
+                "2026-12-01",
+                "--before",
+                "abc+def",
+            ]);
+            ("/values", json!({"values":[],"next":"more"}))
+        } else {
+            ("", json!({"bucket":"month","metrics":[]}))
+        };
+        let (o, seen) = run(vec![Reply::json(200, body.clone())], &args, None);
+        assert_eq!(json_out(&o), body);
+        assert_eq!(seen.len(), 1);
+        let line = seen[0].lines().next().unwrap();
+        assert!(
+            line.starts_with(&format!(
+                "GET /v1/projects/default/runbooks/parity/metrics{suffix}?"
+            )),
+            "{line}"
+        );
+        for filter in [
+            "version=1",
+            "version=2",
+            "status=failed",
+            "status=succeeded",
+            "tz=UTC",
+            "from=2026-12-01",
+            "to=2026-12-25",
+            "bucket=month",
+        ] {
+            assert!(line.contains(filter), "{line}");
+        }
+        if action == "values" {
+            for filter in ["date=2026-12-01", "key=latency", "before=abc%2Bdef"] {
+                assert!(line.contains(filter), "{line}");
+            }
+        }
+    }
+}

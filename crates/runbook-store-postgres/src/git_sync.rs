@@ -604,7 +604,12 @@ impl Pg<'_> {
                     Some((&anchor, refresh)),
                 )
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| match e {
+                    StoreError::InvalidBatch(
+                        code @ ("slack_trigger.overlap" | "slack_app.unavailable"),
+                    ) => GitStoreError::Conflict(code),
+                    _ => GitStoreError::Unavailable,
+                })?;
             if view.runbook_version_id == fresh {
                 crate::blob::insert_blob(self.c, self.scope, &snapshot_key(digest), &bytes)
                     .await

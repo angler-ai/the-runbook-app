@@ -281,7 +281,7 @@ pub(crate) fn failure_message(key: &str, title: &str, code: &str) -> String {
 }
 
 /// Only the transaction that adds a new failure code sends a notice.
-pub(crate) async fn attempt<B: Backends>(
+pub async fn attempt<B: Backends>(
     b: &B,
     scope: &TenantScope,
     rb: &RunbookId,

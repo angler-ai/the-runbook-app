@@ -18,6 +18,8 @@ resource "google_sql_database" "runner_temporary" {
 }
 
 locals {
+  runner_migration_jobs = kubernetes_manifest.runner_database_migration
+
   runner_database_name = "${var.name_prefix}runbook_runner"
   runner_db_users = { for role, account in google_service_account.runner :
     role => trimsuffix(account.email, ".gserviceaccount.com")
@@ -137,12 +139,6 @@ resource "kubernetes_manifest" "runner_database_migration" {
   timeouts {
     create = "35m"
     update = "35m"
-  }
-  wait {
-    condition {
-      type   = "Complete"
-      status = "True"
-    }
   }
 }
 

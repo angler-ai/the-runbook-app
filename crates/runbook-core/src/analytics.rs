@@ -1,4 +1,4 @@
-//! Content-free analytics derived from one consistent run revision.
+//! Analytics including explicitly tracked step values, derived from one consistent run revision.
 use crate::{
     StoreError,
     catalog::TenantScope,
@@ -19,7 +19,11 @@ pub struct FactScope {
     pub version: Option<u32>,
     pub created_at_ms: i64,
 }
+mod metrics;
+pub use metrics::{MetricDefinition, MetricFact};
 pub struct RunFacts {
+    pub metrics: Vec<MetricFact>,
+    pub has_metrics: bool,
     pub run: RunFact,
     pub steps: Vec<StepFact>,
     pub costs: Vec<CostFact>,
@@ -143,6 +147,11 @@ pub fn run_facts(
         duration_ms: elapsed(s.started_at_ms, completed_at_ms),
     };
     let mut steps = vec![];
+    let mut metrics = vec![];
+    let has_metrics = finished
+        && run.scope.version.is_some()
+        && s.draft_test.is_none()
+        && s.compiled().ir().metric_outputs().next().is_some();
     let mut claims = HashMap::new();
     let mut legacy_claims = HashMap::new();
     let mut charges = std::collections::BTreeMap::new();
@@ -235,6 +244,9 @@ pub fn run_facts(
         if finished {
             let kind =
                 step_kind(s, step).ok_or(StoreError::InvalidBatch("analytics.unknown_step"))?;
+            if has_metrics && step.status == StepStatus::Succeeded {
+                metrics::collect(s, step, sr, &mut metrics);
+            }
             steps.push(StepFact {
                 step_run_id: sr.clone(),
                 step_id: step.node_id.clone(),
@@ -306,5 +318,11 @@ pub fn run_facts(
         }
     }
     costs.sort_by_key(|c| c.at_ms);
-    Ok(RunFacts { run, steps, costs })
+    Ok(RunFacts {
+        run,
+        steps,
+        costs,
+        metrics,
+        has_metrics,
+    })
 }

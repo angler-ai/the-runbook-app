@@ -233,12 +233,25 @@ pub fn render(intent: &NotificationIntent, to: &str, facts: &EmailFacts) -> Opti
                 .as_deref()
                 .map(|_| "Its summary on the run page says what it is waiting on."),
         ),
-        "comment.mentioned" => frame(
-            facts,
-            "You were mentioned in a comment".into(),
-            "Someone mentioned you in a run comment.",
-            None,
-        ),
+        "comment.mentioned" => {
+            let sponsor = intent
+                .reason
+                .as_deref()
+                .and_then(|v| v.strip_prefix("agent:"))
+                .and_then(|v| v.parse::<runbook_model::UserId>().ok());
+            if let Some(user) = sponsor {
+                // Daily summaries use just the subject. Never include the comment body.
+                let lead = format!("An agent sponsored by {user} mentioned you in a run comment");
+                frame(facts, lead.clone(), &format!("{lead}."), None)
+            } else {
+                frame(
+                    facts,
+                    "You were mentioned in a comment".into(),
+                    "Someone mentioned you in a run comment.",
+                    None,
+                )
+            }
+        }
         "step.reassigned" => frame(
             facts,
             format!("Work assigned in {run}"),
@@ -390,6 +403,21 @@ mod tests {
             step_title: Some("Sign off".into()),
             link: "https://runs.example.test/x/exe_1?step=signoff".into(),
             unsubscribe_url: "https://runs.example.test/unsubscribe?token=t".into(),
+        }
+    }
+
+    #[test]
+    fn mention_identifies_the_sponsoring_agent_in_email_and_digest() {
+        let mut event = intent("comment.mentioned");
+        let sponsor = "usr_00000000000000000000000001";
+        event.reason = Some(format!("agent:{sponsor}"));
+        let message = render(&event, "recipient@example.test", &facts()).unwrap();
+        for text in [
+            message.text,
+            message.html,
+            digest_line(&event, &facts()).unwrap(),
+        ] {
+            assert!(text.contains(&format!("agent sponsored by {sponsor}")));
         }
     }
 

@@ -7,11 +7,12 @@ import { isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
 import type { Config } from '@runbook/runner-shared/config';
-import type { EgressPolicy } from '@runbook/runner-shared/contracts/internal';
+import { validConnectionLimits, type ConnectionCharge, type EgressPolicy } from '@runbook/runner-shared/contracts/internal';
 import { isCredentialFile } from '@runbook/runner-shared/credential-source';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import type { CapabilityVerifier } from '../capability.ts';
 import type { MaterialStore } from '../material.ts';
+import { ConnectionLimitExceeded } from './failure.ts';
 import { ConnectionRates } from './request-policy.ts';
 import type { ReceiptFence } from './receipts.ts';
 import { connectHost, type HostRules } from './rules.ts';
@@ -99,11 +100,12 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
       const response = await fetch(`${config.urls.api}/internal/egress/policy`, {
         method: 'POST',
         headers: { authorization: `Bearer ${config.outboundTokens.api}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ capability }), redirect: 'error', signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ capability, connection_limits_version: 1 }), redirect: 'error', signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) throw new Error();
       const result = await response.json() as EgressPolicy;
-      if (!Array.isArray(result.layers) || result.layers.length !== 3 ||
+      if ((result.connectionLimits !== undefined && !validConnectionLimits(result.connectionLimits)) ||
+          !Array.isArray(result.layers) || result.layers.length !== 3 ||
           result.layers.some((layer) => !layer || typeof layer !== 'object' || Array.isArray(layer)) ||
           typeof result.destructive !== 'boolean' || !result.credentialLabels ||
           typeof result.credentialLabels !== 'object' || Array.isArray(result.credentialLabels)) throw new Error();
@@ -153,7 +155,7 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
       }
       creating.add(id);
       try {
-        await policy(capability);
+        const { connectionLimits } = await policy(capability);
         if (closing || claims.exp * 1000 <= Date.now()) throw new Error();
         // A Docker listener is bound to its dedicated bridge address. The
         // control-plane listener must bind a different, explicit interface.
@@ -165,7 +167,24 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
         const entry = { capability };
         const options = {
           claims, store, layers: [], environmentRules, rates, controlPlaneHosts: new Set([config.coreUrl, config.corePublicUrl, claims.iss]
-            .filter((url): url is string => !!url).map((url) => new URL(url).hostname)), policy: () => policy(entry.capability), variables,
+            .filter((url): url is string => !!url).map((url) => new URL(url).hostname)), variables,
+          policy: async () => {
+            const current = await policy(entry.capability);
+            if (current.connectionLimits?.requests !== connectionLimits?.requests ||
+                current.connectionLimits?.response_bytes !== connectionLimits?.response_bytes)
+              throw new HttpError(503, 'egress.unavailable', 'connection limits changed');
+            return current;
+          },
+          charge: async (cost: ConnectionCharge) => {
+            if (!connectionLimits) throw new HttpError(403, 'egress.denied', 'connection limits unavailable');
+            const response = await fetch(`${config.urls.api}/internal/egress/charge`, {
+              method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+              headers: { authorization: `Bearer ${config.outboundTokens.api}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ capability: entry.capability, ...cost }),
+            });
+            if (response.status === 413) throw new ConnectionLimitExceeded(connectionLimits);
+            if (response.status !== 204) throw new HttpError(503, 'egress.unavailable', 'connection usage unavailable');
+          },
           live: async () => { await vaultDispatch(config, 'check', entry.capability); },
           sourceRead: context.function?.purpose.kind === 'invocation' ? async (_claims: unknown, action: 'detail' | 'report', continuation?: string) =>
             await vaultDispatch(config, 'source-execution', entry.capability, { action, continuation }) as { data_base64: string; continuation?: string } : undefined,

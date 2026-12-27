@@ -89,6 +89,9 @@ pub struct ConnectedAppPage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MeView {
+    /// Effective for sponsored agents. Missing means disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_everyday_actions: bool,
     /// Absent for service tokens, which act for a project, not a person.
     #[serde(default)]
     pub user: Option<MeUser>,

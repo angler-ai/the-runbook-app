@@ -71,7 +71,7 @@ impl PostgresExecutionStore {
     pub async fn discussion(
         &self,
         id: &ExecutionId,
-        actor: Option<&UserId>,
+        actor: Option<(&UserId, runbook_core::credentials::ActorKind)>,
         step: Option<&StepRunId>,
         cursor: Option<&str>,
         runner: bool,
@@ -95,12 +95,17 @@ impl PostgresExecutionStore {
         &self,
         c: &Client,
         id: &ExecutionId,
-        actor: Option<&UserId>,
+        actor: Option<(&UserId, runbook_core::credentials::ActorKind)>,
         step: Option<&StepRunId>,
         cursor: Option<&str>,
         runner: bool,
         mutation: Option<Mutation>,
     ) -> Result<CommentResult, E> {
+        let agent = matches!(
+            actor,
+            Some((_, runbook_core::credentials::ActorKind::Agent))
+        );
+        let actor = actor.map(|(user, _)| user);
         let Some(change) = mutation else {
             let (time, key) = if let Some(cursor) = cursor {
                 let (t, k) = cursor
@@ -134,7 +139,7 @@ impl PostgresExecutionStore {
             let choices: Option<&str> = access.get(3);
             let mut page = CommentPage {
                 revision: uint(access.get(0))?,
-                can_moderate: access.get(2),
+                can_moderate: !agent && access.get(2),
                 can_post: choices.is_some(),
                 recipients: choices.map(decode).transpose()?.unwrap_or_default(),
                 total: 0,
@@ -178,8 +183,9 @@ impl PostgresExecutionStore {
             .await
             .map_err(|_| E::Backend("directory.unavailable"))?;
         let access = |u: &UserId, a| project_access(&directory, project, u, a);
-        let admin = actor.is_some_and(|u| access(u, ProjectAction::Manage));
-        let can_post = actor.is_some_and(|u| access(u, ProjectAction::Read))
+        let admin = !agent && actor.is_some_and(|u| access(u, ProjectAction::Manage));
+        let can_post = (!agent || directory.agent_everyday_actions)
+            && actor.is_some_and(|u| access(u, ProjectAction::Read))
             && !directory.archived_projects.contains(project);
         let user = actor
             .filter(|_| can_post)
@@ -217,6 +223,7 @@ impl PostgresExecutionStore {
                         id: cid,
                         execution_id: id.clone(),
                         author: user.clone(),
+                        agent,
                         created_at_ms: now,
                         edited_at_ms: None,
                         revision: 1,
@@ -235,7 +242,9 @@ impl PostgresExecutionStore {
                 expected,
             } => {
                 let mut row = find(c, id, cid).await?;
-                if !(&row.author == user || admin && matches!(change, Mutation::Delete { .. })) {
+                if !(row.agent == agent && &row.author == user
+                    || admin && matches!(change, Mutation::Delete { .. }))
+                {
                     return Err(E::InvalidBatch("auth.forbidden"));
                 }
                 if row.revision != expected {
@@ -317,7 +326,7 @@ impl PostgresExecutionStore {
             let row:RunComment=decode(r.get(2))?;
             let mut link=format!("/x/{}",row.execution_id);
             if let Some(step)=&row.content.step_run_id{link.push_str(&format!("?step={step}"));}
-            Ok(runbook_engine::NotificationIntent{event_id:r.get(0),kind:"comment.mentioned".into(),execution_id:row.execution_id,sequence:0,at_ms:row.edited_at_ms.unwrap_or(row.created_at_ms),step_run_ids:row.content.step_run_id.into_iter().collect(),recipients:vec![RecipientRef::User(r.get::<_,&str>(1).parse().map_err(|_|E::NotFound)?)],reason:None,link,ready_steps:vec![],params:None,function_context:None,detail:None})
+            Ok(runbook_engine::NotificationIntent{event_id:r.get(0),kind:"comment.mentioned".into(),execution_id:row.execution_id,sequence:0,at_ms:row.edited_at_ms.unwrap_or(row.created_at_ms),step_run_ids:row.content.step_run_id.into_iter().collect(),recipients:vec![RecipientRef::User(r.get::<_,&str>(1).parse().map_err(|_|E::NotFound)?)],reason:row.agent.then(||format!("agent:{}",row.author)),link,ready_steps:vec![],params:None,function_context:None,detail:None})
             }).collect())
         }).await
     }

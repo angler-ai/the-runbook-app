@@ -5,13 +5,16 @@
 //! The trace: `initialize`, `notifications/initialized`, `tools/list`,
 //! `start_execution`, `get_next_steps`, `claim_step`, `get_step`,
 //! `report_step`, `resources/list`, `resources/read`, `prompts/list` and
-//! `prompts/get`; then `search` and `fetch`. Each transport starts its own run, so IDs, data-block
+//! `prompts/get`, `list_run_comments`, then `search` and `fetch`. Each transport starts its own run, so IDs, data-block
 //! nonces, idempotency keys and timestamps are normalized before comparing.
 //!
 //! Ignored by default: needs DATABASE_URL and creates/drops its own
 //! `rb_test_` database.
 #[path = "../../runbook-store-postgres/tests/support/database.rs"]
 mod database;
+#[path = "mcp_http_parity/management.rs"]
+mod management;
+mod support;
 
 use runbook_server::config::ServerConfig;
 use runbook_server::drain::{DrainSettings, DrainWorker};
@@ -44,6 +47,7 @@ spec:
 struct Stack {
     host: String,
     owner: String,
+    database: runbook_store_postgres::DatabaseConfig,
     _drain: DrainWorker,
 }
 
@@ -57,8 +61,14 @@ async fn stack(db: &database::TestDatabase) -> Stack {
         .unwrap()
         .port();
     let host = format!("http://127.0.0.1:{port}");
-    let config =
+    let mut config =
         ServerConfig::new(db.config().clone(), &host, &format!("127.0.0.1:{port}")).unwrap();
+    config.runner.private_networks = true;
+    config.webhooks.secret_key = Some([6; 32]);
+    config.uploads.usercontent_origin = Some("https://files.invalid".into());
+    config.uploads.signing_key = Some(runbook_core::uploads::signing::UploadSigningKey::new(
+        [9; 32],
+    ));
     let issued = runbook_server::bootstrap::run(&config, &Default::default())
         .await
         .unwrap();
@@ -88,6 +98,7 @@ async fn stack(db: &database::TestDatabase) -> Stack {
     }
     Stack {
         host,
+        database: db.config().clone(),
         owner: issued["pat"].as_str().unwrap().into(),
         _drain: drain,
     }
@@ -303,6 +314,8 @@ fn trace(t: &mut dyn Transport, start_key: &str) -> Vec<Value> {
         "prompts/get",
         json!({"name": "run_runbook", "arguments": {"runbook": "parity", "project": "default", "inputs": "{\"service\":\"api\"}"}}),
     )));
+    let comments = push(t.send(&tool(12, "list_run_comments", json!({"execution_id": exe}))));
+    assert_eq!(control(&comments)["ok"], true, "{comments}");
     out
 }
 
@@ -325,49 +338,55 @@ fn normalize(responses: &[Value]) -> Vec<String> {
         .collect()
 }
 
+fn publish(stack: &Stack, spec: &str) -> String {
+    publish_named(stack, spec, "parity")
+}
+fn publish_named(stack: &Stack, spec: &str, slug: &str) -> String {
+    // Publish the runbook once, as the owner.
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("parity.yaml");
+    std::fs::write(&file, spec).unwrap();
+    let cli = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_runbook"))
+            .args(["--host", &stack.host])
+            .args(args)
+            .env_remove("RUNBOOK_HOST")
+            .env("RUNBOOK_TOKEN", &stack.owner)
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("HOME", home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        o.stdout
+    };
+    cli(&[
+        "push",
+        file.to_str().unwrap(),
+        "--draft",
+        "--project",
+        "default",
+        "--json",
+    ]);
+    cli(&["publish", slug, "--project", "default"]);
+    // The agent: a PAT of actor kind agent, used on both transports.
+    let created: Value = serde_json::from_slice(&cli(&[
+        "token", "create", "--name", "parity", "--agent", "--json",
+    ]))
+    .unwrap();
+    created["secret"].as_str().unwrap().to_owned()
+}
+
 #[test]
 #[ignore = "requires DATABASE_URL; owned databases only"]
 fn stdio_and_remote_mcp_give_the_same_trace() {
     with_stack(|stack| {
-        // Publish the runbook once, as the owner.
-        let home = tempfile::tempdir().unwrap();
-        let file = home.path().join("parity.yaml");
-        std::fs::write(&file, SPEC).unwrap();
-        let cli = |args: &[&str]| {
-            let o = Command::new(env!("CARGO_BIN_EXE_runbook"))
-                .args(["--host", &stack.host])
-                .args(args)
-                .env_remove("RUNBOOK_HOST")
-                .env("RUNBOOK_TOKEN", &stack.owner)
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("HOME", home.path())
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            assert_eq!(
-                o.status.code(),
-                Some(0),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&o.stderr)
-            );
-            o.stdout
-        };
-        cli(&[
-            "push",
-            file.to_str().unwrap(),
-            "--draft",
-            "--project",
-            "default",
-            "--json",
-        ]);
-        cli(&["publish", "parity", "--project", "default"]);
-        // The agent: a PAT of actor kind agent, used on both transports.
-        let created: Value = serde_json::from_slice(&cli(&[
-            "token", "create", "--name", "parity", "--agent", "--json",
-        ]))
-        .unwrap();
-        let agent = created["secret"].as_str().unwrap().to_owned();
-
+        let agent = publish(stack, SPEC);
         let mut stdio = StdioServer::start(&stack.host, &agent);
         let over_stdio = trace(&mut stdio, "parity-stdio");
         let mut http = Http {
@@ -384,7 +403,7 @@ fn stdio_and_remote_mcp_give_the_same_trace() {
         );
         // The trace carries real content on both sides.
         for responses in [&over_stdio, &over_http] {
-            assert_eq!(responses.len(), 11);
+            assert_eq!(responses.len(), 12);
             assert_eq!(responses[7]["result"]["resources"][0]["name"], "parity");
             assert!(
                 responses[8]["result"]["contents"][0]["text"]

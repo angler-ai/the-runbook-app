@@ -15,13 +15,16 @@ pub(crate) fn recognizes(path: &str) -> bool {
 /// The shared request map has one string per key. Retain every occurrence
 /// on these routes with a separator forbidden in PostgreSQL text.
 pub(crate) fn decode_query(raw: &str) -> Option<BTreeMap<String, String>> {
+    decode_filters(raw, &FILTERS)
+}
+pub(crate) fn decode_filters(raw: &str, filters: &[&str]) -> Option<BTreeMap<String, String>> {
     let mut out = BTreeMap::<String, String>::new();
     for (k, v) in serde_urlencoded::from_str::<Vec<(String, String)>>(raw).ok()? {
         if v.contains('\0') {
             return None;
         }
         if let Some(old) = out.get_mut(&k) {
-            if !FILTERS.contains(&k.as_str()) {
+            if !filters.contains(&k.as_str()) {
                 return None;
             }
             old.push('\0');

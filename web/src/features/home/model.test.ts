@@ -372,12 +372,20 @@ describe('counts and activity', () => {
       kind: 'person',
       label: 'Alice',
     });
+    expect(principalActor('agent:usr_alice', names.nameOf)).toEqual({
+      kind: 'agent',
+      label: 'Agent for Alice',
+    });
     expect(principalActor('agent:deploy-bot', names.nameOf)).toEqual({
       kind: 'agent',
       label: 'deploy-bot',
     });
     expect(principalActor('service:tok_1', names.nameOf).kind).toBe('service');
     expect(principalActor('execution:fam_1', names.nameOf).kind).toBe('run');
+    expect(principalActor('slack:ask', names.nameOf)).toEqual({
+      kind: 'system',
+      label: 'Slack trigger ask',
+    });
     expect(principalActor('weird', names.nameOf)).toEqual({ kind: 'system', label: 'weird' });
   });
 });

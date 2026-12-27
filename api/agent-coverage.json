@@ -1,0 +1,2191 @@
+[
+  {
+    "operation": "get__well_known_jwks_json",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Clients discover the server, keys and capabilities during setup.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_.well-known_runbook",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Clients discover the server, keys and capabilities during setup.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_device_approve",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: The signed-in person checks and approves a device code.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_device_code",
+    "cli": "runbook login",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_device_lookup",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: The signed-in person checks and approves a device code.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_device_token",
+    "cli": "runbook login",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_docs_read",
+    "cli": "runbook docs read",
+    "mcp": "read_doc",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_docs_search",
+    "cli": "runbook docs search",
+    "mcp": "search_docs",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe_",
+    "cli": "runbook run get",
+    "mcp": "get_execution",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_executions__exe_",
+    "cli": "runbook run fields set",
+    "mcp": "update_fields",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe__archive",
+    "cli": "runbook run archive --json",
+    "mcp": "get_archived_run",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe__comments",
+    "cli": "runbook run comment list --cursor --json",
+    "mcp": "list_run_comments",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_executions__exe__comments",
+    "cli": "runbook run comment add --body --idempotency-key --json",
+    "mcp": "change_run_comment",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "delete_v1_executions__exe__comments__comment_",
+    "cli": "runbook run comment delete --revision --json",
+    "mcp": "change_run_comment",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "patch_v1_executions__exe__comments__comment_",
+    "cli": "runbook run comment edit --revision --json",
+    "mcp": "change_run_comment",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "get_v1_executions__exe__continuation",
+    "cli": "runbook run continuation --json",
+    "mcp": "preview_continuation",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_executions__exe__continue",
+    "cli": "runbook run continue --source-sequence --idempotency-key --json",
+    "mcp": "continue_execution",
+    "caller": "any"
+  },
+  {
+    "operation": "delete__v1_executions__exe__credentials__family_",
+    "cli": "runbook run revoke-token",
+    "mcp": "revoke_execution_credential",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe__document",
+    "cli": "runbook run document --json",
+    "mcp": "get_run_document",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe__events",
+    "cli": "runbook run watch",
+    "mcp": null,
+    "reason": "internal: The live event stream needs an SSE client such as run watch, outside the JSON tool transport.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_executions__exe__evidence",
+    "cli": "runbook run evidence",
+    "mcp": "list_execution_evidence",
+    "caller": "any"
+  },
+  {
+    "operation": "get__v1_executions__exe__next",
+    "cli": "runbook step next",
+    "mcp": "get_next_steps",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe__report",
+    "cli": "runbook run report",
+    "mcp": "get_execution_report",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_executions__exe__rerun",
+    "cli": "runbook run rerun",
+    "mcp": "rerun_execution",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_executions__exe__rerun-form",
+    "cli": "runbook run rerun-form --json",
+    "mcp": "get_rerun_form",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_executions__exe__signals__name_",
+    "cli": "runbook run signal",
+    "mcp": "send_execution_signal",
+    "caller": "any"
+  },
+  {
+    "operation": "post__v1_executions__exe__tokens",
+    "cli": "runbook run token",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "post__v1_executions__exe__tokens_refresh",
+    "cli": null,
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__claim",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_function-invocations__id__function-artifact",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__grants",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__heartbeat",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__receipt-confirm",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__receipt-send",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__release",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__report",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_function-invocations__id__source-execution",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Only the function worker protocol uses these routes.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_me",
+    "cli": "runbook whoami",
+    "mcp": "get_identity",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_me",
+    "cli": "runbook me update",
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_me_apps",
+    "cli": "runbook apps list",
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_me_apps__client_",
+    "cli": "runbook apps revoke",
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_me_email-preferences",
+    "cli": "runbook me email-preferences",
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_me_email-preferences",
+    "cli": "runbook me email-preferences",
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_me_picture",
+    "cli": null,
+    "mcp": null,
+    "reason": "browser_asset: Profile and project images use the binary image interface.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_me_picture",
+    "cli": null,
+    "mcp": null,
+    "reason": "browser_asset: Profile and project images use the binary image interface.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_me_publication_reviews",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Publication review and policy changes need a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_me_security",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_me_tasks",
+    "cli": "runbook me tasks",
+    "mcp": "list_my_tasks",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_me_token",
+    "cli": "runbook logout",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_memory__mem_",
+    "cli": "runbook memory get --json",
+    "mcp": "get_memory",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_memory__mem_",
+    "cli": "runbook memory edit",
+    "mcp": "update_memory",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_memory__mem__revisions",
+    "cli": "runbook memory history",
+    "mcp": "list_memory_revisions",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_meta",
+    "cli": "runbook version",
+    "mcp": null,
+    "reason": "internal: Clients discover the server, keys and capabilities during setup.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_orgs",
+    "cli": "runbook org list",
+    "mcp": "list_orgs",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_orgs_org_analytics_breakdown",
+    "cli": "runbook org analytics breakdown --json",
+    "mcp": "org_analytics",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_orgs_org_analytics_delivery",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Organization admins need a browser session for analytics delivery and function capacity.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_orgs_org_analytics_delivery",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Organization admins need a browser session for analytics delivery and function capacity.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs_org_analytics_runs",
+    "cli": "runbook org analytics runs --json",
+    "mcp": "org_analytics",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_orgs_org_analytics_series",
+    "cli": "runbook org analytics series --json",
+    "mcp": "org_analytics",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_orgs_org_analytics_summary",
+    "cli": "runbook org analytics summary --json",
+    "mcp": "org_analytics",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_orgs__org__audit",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Directory administrators must use a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs__org__audit.csv",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Directory administrators must use a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs__org__git-publish-policy",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Only an owner in a browser can manage Git publish policy.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_orgs__org__git-publish-policy",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Only an owner in a browser can manage Git publish policy.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs__org__invitations",
+    "cli": "runbook invitation list",
+    "mcp": "list_invitations",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs__org__invitations",
+    "cli": "runbook invitation create",
+    "mcp": "create_invitation",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_orgs__org__invitations__inv_",
+    "cli": "runbook invitation revoke",
+    "mcp": "revoke_invitation",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__projects",
+    "cli": "runbook project list",
+    "mcp": "list_projects",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_orgs__org__projects",
+    "cli": "runbook project create",
+    "mcp": "create_project",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "get_v1_orgs_org_projects_project_function_capacity",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Organization admins need a browser session for analytics delivery and function capacity.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_orgs_org_projects_project_function_capacity",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Organization admins need a browser session for analytics delivery and function capacity.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs__org__runner",
+    "cli": "runbook runner status",
+    "mcp": "runner_status",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_orgs__org__runner_bootstrap_tokens",
+    "cli": "runbook runner bootstrap",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__runner_config_policy",
+    "cli": "runbook runner config-policy get",
+    "mcp": "get_runner_config_policy",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_orgs__org__runner_config_policy",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Security and runner policy changes require a signed-in administrator.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_orgs__org__runner_groups__g__projects",
+    "cli": "runbook runner group projects",
+    "mcp": "set_runner_group_projects",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_orgs__org__runner_join_tokens",
+    "cli": "runbook runner join-token",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_orgs__org__runner_vault_identity",
+    "cli": "runbook runner vault-identity",
+    "mcp": null,
+    "reason": "secret: Changing the vault key determines who can decrypt new secrets.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__search",
+    "cli": "runbook search",
+    "mcp": "search",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_orgs_org_agent_actions",
+    "cli": "runbook org agent-actions --json",
+    "mcp": "get_agent_actions",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_orgs_org_agent_actions",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: An owner with fresh MFA changes this setting in the browser.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs_org_security",
+    "cli": "runbook org security",
+    "mcp": "get_org_security",
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_orgs_org_security",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Security and runner policy changes require a signed-in administrator.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs__org__slack-apps",
+    "cli": "runbook org slack-app list --json",
+    "mcp": "list_slack_apps",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs__org__slack-apps",
+    "cli": "runbook org slack-app create --file --json",
+    "mcp": null,
+    "reason": "secret: A person supplies the Slack bot token and signing secret locally.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs__org__slack-apps_manifest",
+    "cli": "runbook org slack-app preview --json",
+    "mcp": "preview_slack_manifest",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_orgs__org__slack-apps__id_",
+    "cli": "runbook org slack-app delete --json",
+    "mcp": "delete_slack_app",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__slack-apps__id_",
+    "cli": "runbook org slack-app get --json",
+    "mcp": "get_slack_app",
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_orgs__org__slack-apps__id_",
+    "cli": "runbook org slack-app update --file --json",
+    "mcp": "update_slack_app",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__slack-apps__id__manifest",
+    "cli": "runbook org slack-app manifest --json",
+    "mcp": "get_slack_manifest",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs__org__slack-apps__id__test",
+    "cli": "runbook org slack-app test --json",
+    "mcp": "test_slack_app",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__teams",
+    "cli": "runbook team list",
+    "mcp": "list_teams",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_orgs__org__teams",
+    "cli": "runbook team create",
+    "mcp": "create_team",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "get_v1_orgs__org__teams__team__members",
+    "cli": "runbook team member list",
+    "mcp": "list_team_members",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_orgs__org__teams__team__members",
+    "cli": "runbook team member add",
+    "mcp": "add_team_member",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_orgs__org__teams__team__members__user_",
+    "cli": "runbook team member remove",
+    "mcp": "remove_team_member",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs__org__users",
+    "cli": "runbook user list",
+    "mcp": "list_users",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_orgs__org__users",
+    "cli": "runbook user create",
+    "mcp": "create_user",
+    "caller": "person"
+  },
+  {
+    "operation": "patch_v1_orgs__org__users__user_",
+    "cli": "runbook user deactivate",
+    "mcp": "update_user",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs_org_users_user_mfa_reset",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Security and runner policy changes require a signed-in administrator.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_orgs__org__users__user__offboarding",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Directory administrators must use a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_orgs__org__users__user__role",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Directory administrators must use a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "patch_v1_projects__p_",
+    "cli": "runbook project update",
+    "mcp": "update_project",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__project__runbooks__runbook__metrics",
+    "cli": "runbook metrics summary <runbook> --project <project> --from <from> --to <to> --bucket <bucket> --json",
+    "mcp": "get_runbook_metrics",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__project__runbooks__runbook__metrics_values",
+    "cli": "runbook metrics values <runbook> --project <project> --from <from> --to <to> --bucket <bucket> --key <key> --date <date> --before <cursor> --json",
+    "mcp": "get_runbook_metrics",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__executions",
+    "cli": "runbook run list",
+    "mcp": "search_executions",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__executions",
+    "cli": "runbook run start",
+    "mcp": "start_execution",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__function_invocations",
+    "cli": "runbook function invocation list",
+    "mcp": "list_function_invocations",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__function_invocations__invocation_",
+    "cli": "runbook function invocation get",
+    "mcp": "get_function_invocation",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__function_invocations__invocation__receipt",
+    "cli": "runbook function receipts get --json",
+    "mcp": "get_invocation_receipt",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__function_invocations__invocation__receipt_resolve",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Function tests, policy changes and receipt resolutions require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__function-policy",
+    "cli": "runbook function policy --json",
+    "mcp": "get_function_policy",
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_projects__p__function-policy",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Function tests, policy changes and receipt resolutions require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_projects__p__function-policy_reconcile-receipts",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Function tests, policy changes and receipt resolutions require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__function-receipts",
+    "cli": "runbook function receipts list --cursor --json",
+    "mcp": "list_function_receipts",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__function-receipts__receipt__resolve",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Function tests, policy changes and receipt resolutions require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_projects__p__function-tests",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Function tests, policy changes and receipt resolutions require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__function-tests__test_",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Function tests, policy changes and receipt resolutions require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__functions",
+    "cli": "runbook function list",
+    "mcp": "list_functions",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__functions",
+    "cli": "runbook function push",
+    "mcp": "push_function",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__functions__name_",
+    "cli": "runbook function get",
+    "mcp": "get_function",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__functions__name__usage",
+    "cli": "runbook function usage",
+    "mcp": "get_function_usage",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__functions__name__versions",
+    "cli": "runbook function versions",
+    "mcp": "list_function_versions",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__functions__name__versions__number_",
+    "cli": "runbook function get",
+    "mcp": "get_function",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__git_proposals",
+    "cli": "runbook sync proposals",
+    "mcp": null,
+    "reason": "internal: Git delivery work and reports require the CI service credential.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_projects__p__git_proposals__id__report",
+    "cli": "runbook sync proposals",
+    "mcp": null,
+    "reason": "internal: Git delivery work and reports require the CI service credential.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_projects__p__git_reviews",
+    "cli": "runbook sync reviews --cursor --json",
+    "mcp": "list_git_reviews",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__git_reviews__batch_",
+    "cli": "runbook sync review --json",
+    "mcp": "get_git_review",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__git_reviews__batch__decision",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: A reviewer must decide in the browser.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__git_reviews__batch__items__slug_",
+    "cli": "runbook sync review-item --json",
+    "mcp": "get_git_review_item",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__git_status",
+    "cli": "runbook sync status --json",
+    "mcp": "get_git_status",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__members",
+    "cli": "runbook project member list",
+    "mcp": "list_project_members",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__members",
+    "cli": "runbook project member add",
+    "mcp": "add_project_member",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_projects__p__members__user_",
+    "cli": "runbook project member remove",
+    "mcp": "remove_project_member",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_projects__p__memory",
+    "cli": "runbook memory search",
+    "mcp": "search_memory",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__memory",
+    "cli": "runbook memory save",
+    "mcp": "save_memory",
+    "caller": "any"
+  },
+  {
+    "operation": "delete_v1_projects__p__picture",
+    "cli": null,
+    "mcp": null,
+    "reason": "browser_asset: Profile and project images use the binary image interface.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__picture",
+    "cli": null,
+    "mcp": null,
+    "reason": "browser_asset: Profile and project images use the binary image interface.",
+    "caller": "browser"
+  },
+  {
+    "operation": "put_v1_projects__p__picture",
+    "cli": null,
+    "mcp": null,
+    "reason": "browser_asset: Profile and project images use the binary image interface.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__publish-policy",
+    "cli": "runbook project publish-policy get",
+    "mcp": "get_publish_policy",
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_projects__p__publish-policy",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Publication review and policy changes need a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__publish-proposals",
+    "cli": "runbook project publish-proposals list",
+    "mcp": "list_publish_proposals",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__publish-proposals__proposal_",
+    "cli": "runbook project proposal --json",
+    "mcp": "get_publish_proposal",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__publish-proposals__proposal__approve",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Publication review and policy changes need a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_projects__p__publish-proposals__proposal__reject",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Publication review and policy changes need a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_projects__p__publish-proposals__proposal__withdraw",
+    "cli": "runbook project publish-proposals withdraw",
+    "mcp": "withdraw_publish_proposal",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__runbooks",
+    "cli": "runbook list",
+    "mcp": "list_runbooks",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__runbooks",
+    "cli": "runbook push",
+    "mcp": "save_runbook_draft",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__runbooks__rb__triggers",
+    "cli": "runbook trigger list",
+    "mcp": "list_triggers",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__runbooks__rb__triggers__trigger_",
+    "cli": null,
+    "mcp": null,
+    "reason": "secret: Inbound webhook calls authenticate separately with the trigger credential.",
+    "caller": "internal"
+  },
+  {
+    "operation": "delete_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret",
+    "cli": "runbook trigger remove-secret",
+    "mcp": null,
+    "reason": "secret: A person must decide whether to remove signing protection.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_projects__p__runbooks__rb__triggers__trigger__signing_secret",
+    "cli": "runbook trigger rotate-secret",
+    "mcp": null,
+    "reason": "secret: A person receives the new signing secret once in the CLI.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_projects__p__runbooks__slug_",
+    "cli": "runbook get",
+    "mcp": "get_runbook",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__schedules",
+    "cli": "runbook schedule list --json",
+    "mcp": "list_schedules",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_projects__p__schedules",
+    "cli": "runbook schedule pause --json",
+    "mcp": "change_schedule",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__skills",
+    "cli": "runbook skill list",
+    "mcp": "list_skills",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__skills",
+    "cli": "runbook skill push",
+    "mcp": "push_skill",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__skills__hash_",
+    "cli": "runbook skill pull",
+    "mcp": "get_skill",
+    "caller": "any"
+  },
+  {
+    "operation": "delete_v1_projects__p__slack",
+    "cli": "runbook project slack remove",
+    "mcp": "remove_project_slack",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__slack",
+    "cli": "runbook project slack get",
+    "mcp": "get_project_slack",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_projects__p__slack",
+    "cli": "runbook project slack set",
+    "mcp": "update_project_slack",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__slack_test",
+    "cli": "runbook project test-slack --json",
+    "mcp": "test_project_slack",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__sync",
+    "cli": "runbook sync push",
+    "mcp": "sync_runbooks",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__trigger_policy",
+    "cli": "runbook trigger policy",
+    "mcp": "get_trigger_policy",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_projects__p__trigger_policy",
+    "cli": "runbook trigger policy",
+    "mcp": null,
+    "reason": "secret: Enabling tokens in URLs can reveal credentials in logs.",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_projects__p__vars",
+    "cli": "runbook project clear-vars --json",
+    "mcp": "clear_project_vars",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__vars",
+    "cli": "runbook project var list",
+    "mcp": "list_project_vars",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_projects__p__vars",
+    "cli": "runbook project var replace",
+    "mcp": "replace_project_vars",
+    "caller": "any"
+  },
+  {
+    "operation": "delete_v1_projects__p__vars__name_",
+    "cli": "runbook project var unset",
+    "mcp": "delete_project_var",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__vars__name_",
+    "cli": "runbook project var get",
+    "mcp": "get_project_var",
+    "caller": "any"
+  },
+  {
+    "operation": "put_v1_projects__p__vars__name_",
+    "cli": "runbook project var set",
+    "mcp": "set_project_var",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__webhook_targets",
+    "cli": "runbook webhook list",
+    "mcp": "list_webhooks",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__webhook_targets_function_review",
+    "cli": "runbook webhook create",
+    "mcp": null,
+    "reason": "secret: The CLI coordinates function target review with a private browser verification link.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_projects__p__webhook_targets_function_review_confirm",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: A publisher must confirm the function target review in a browser.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__webhook_targets_function_review__review_",
+    "cli": "runbook webhook create",
+    "mcp": null,
+    "reason": "secret: The CLI coordinates function target review with a private browser verification link.",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_projects__p__webhook_targets__id_",
+    "cli": "runbook webhook delete",
+    "mcp": "delete_webhook",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_projects__p__webhook_targets__id_",
+    "cli": "runbook webhook get",
+    "mcp": "get_webhook",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_projects__p__webhook_targets__id_",
+    "cli": "runbook webhook update",
+    "mcp": "update_webhook",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_projects__p__webhook_targets__id__deliveries",
+    "cli": "runbook webhook deliveries",
+    "mcp": "list_webhook_deliveries",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__webhook_targets__id__deliveries__d__redeliver",
+    "cli": "runbook webhook redeliver",
+    "mcp": null,
+    "reason": "people_only: A person reviews function redelivery in the browser.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_projects__p__webhooks",
+    "cli": "runbook webhook list",
+    "mcp": "list_webhooks",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__webhooks",
+    "cli": "runbook webhook create",
+    "mcp": null,
+    "reason": "secret: A person receives the new signing secret once in the CLI.",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_projects__p__webhooks__id_",
+    "cli": "runbook webhook delete",
+    "mcp": "delete_webhook",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__webhooks__id_",
+    "cli": "runbook webhook get",
+    "mcp": "get_webhook",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_projects__p__webhooks__id_",
+    "cli": "runbook webhook update",
+    "mcp": "update_webhook",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__webhooks__id__deliveries",
+    "cli": "runbook webhook deliveries",
+    "mcp": "list_webhook_deliveries",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__webhooks__id__deliveries__d__redeliver",
+    "cli": "runbook webhook redeliver",
+    "mcp": "redeliver_webhook",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_projects__p__webhooks__id__rotate_secret",
+    "cli": "runbook webhook rotate-secret",
+    "mcp": null,
+    "reason": "secret: A person receives the new signing secret once in the CLI.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_projects__p__webhooks__id__test",
+    "cli": "runbook webhook test",
+    "mcp": "test_webhook",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb_",
+    "cli": "runbook get",
+    "mcp": "get_runbook",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_runbooks__rb_",
+    "cli": "runbook runbook archive --json",
+    "mcp": "set_runbook_archive",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__archives",
+    "cli": "runbook archive list",
+    "mcp": "list_runbook_archives",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__archives__date_",
+    "cli": "runbook archive download",
+    "mcp": null,
+    "reason": "people_only: Archive downloads are local binary files.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__detach",
+    "cli": "runbook runbook detach --json",
+    "mcp": null,
+    "reason": "people_only: Detaching can bypass Git publication review.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__draft",
+    "cli": "runbook pull",
+    "mcp": "get_runbook_source",
+    "caller": "any"
+  },
+  {
+    "operation": "patch_v1_runbooks__rb__draft",
+    "cli": "runbook push",
+    "mcp": "save_runbook_draft",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__git_proposals",
+    "cli": "runbook sync propose --json",
+    "mcp": "propose_git_change",
+    "caller": "any"
+  },
+  {
+    "operation": "delete_v1_runbooks__rb__git_proposals__id_",
+    "cli": "runbook sync cancel-proposal --json",
+    "mcp": "cancel_git_proposal",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__git_proposals__id_",
+    "cli": "runbook sync proposal --json",
+    "mcp": "get_git_proposal",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__memory",
+    "cli": "runbook memory search",
+    "mcp": "search_memory",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__memory",
+    "cli": "runbook memory save",
+    "mcp": "save_memory",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__publish-review",
+    "cli": "runbook publish",
+    "mcp": "publish_runbook",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__publish-review_confirm",
+    "cli": "runbook publish",
+    "mcp": "publish_runbook",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__test-runs",
+    "cli": "runbook run test --revision --json",
+    "mcp": "test_runbook_draft",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__versions",
+    "cli": "runbook versions list",
+    "mcp": "list_runbook_versions",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runbooks__rb__versions",
+    "cli": "runbook publish",
+    "mcp": "publish_runbook",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__versions__a__diff__b_",
+    "cli": "runbook runbook diff --json",
+    "mcp": "diff_runbook_versions",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__versions__version_",
+    "cli": "runbook versions get",
+    "mcp": "get_runbook_version",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_runbooks__rb__versions__version__form",
+    "cli": "runbook run start",
+    "mcp": "get_run_form",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_runner_installs_register",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "delete_v1_runner_installs__ri__agents__agent_id_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "put_v1_runner_installs__ri__agents__agent_id_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_installs__ri__cost_adjustments",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_installs__ri__events",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_runner-installs__ri__function-invocations",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_installs__ri__group_project_proposals__proposal__apply",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_runner_installs__ri__groups",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_installs__ri__heartbeat",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_runner_installs__ri__projects__project_id__skills__name_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_runner_installs__ri__ready",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_installs__ri__runners",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_installs__ri__waiting",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_decisions__lease__abstain",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runner_decisions__lease__decide",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Runner installation, leases and decisions use the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_runner_oauth_callback__credential_id_",
+    "cli": null,
+    "mcp": null,
+    "reason": "secret: Credential enrollment, sealing and OAuth callbacks stay with the credential holder.",
+    "caller": "internal"
+  },
+  {
+    "operation": "delete_v1_runners__ri__proxy___path_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Proxy transport is inventoried separately by method and runner route below.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_runners__ri__proxy___path_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Proxy transport is inventoried separately by method and runner route below.",
+    "caller": "internal"
+  },
+  {
+    "operation": "patch_v1_runners__ri__proxy___path_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Proxy transport is inventoried separately by method and runner route below.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_runners__ri__proxy___path_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Proxy transport is inventoried separately by method and runner route below.",
+    "caller": "internal"
+  },
+  {
+    "operation": "put_v1_runners__ri__proxy___path_",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Proxy transport is inventoried separately by method and runner route below.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_slack_apps__id__interactions",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Slack signs inbound feedback and interaction callbacks.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_slack_apps__id__events",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Slack signs inbound messages and replies.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_slack_interactions",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Slack authenticates interaction callbacks.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get__v1_step-runs__sr_",
+    "cli": "runbook step get",
+    "mcp": "get_step",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__checklist",
+    "cli": "runbook step checklist",
+    "mcp": "update_checklist",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__claim",
+    "cli": "runbook step claim",
+    "mcp": "claim_step",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_step_runs__sr__context_memory",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Claim-bound context is part of the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step_runs__sr__context_memory",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Claim-bound context is part of the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_step_runs__sr__context_past_run",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Claim-bound context is part of the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_step_runs__sr__context_run",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Claim-bound context is part of the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_step_runs__sr__context_runs",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Claim-bound context is part of the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "get_v1_step_runs__sr__context_step",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Claim-bound context is part of the runner protocol.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__decisions",
+    "cli": "runbook step decide",
+    "mcp": "decide",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__evidence",
+    "cli": "runbook step evidence",
+    "mcp": null,
+    "reason": "secret: Local evidence upload uses a private signed storage URL.",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__evidence__evd__finalize",
+    "cli": "runbook step evidence",
+    "mcp": null,
+    "reason": "secret: Local evidence upload uses a private signed storage URL.",
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_step-runs__sr__function-artifact",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Function workers exchange artifacts, receipts and grants.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__function-receipt_confirm",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Function workers exchange artifacts, receipts and grants.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__function-receipt_send",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Function workers exchange artifacts, receipts and grants.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step_runs__sr__grants",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Function workers exchange artifacts, receipts and grants.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step_runs__sr__grants_revoked",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Function workers exchange artifacts, receipts and grants.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__heartbeat",
+    "cli": "runbook step heartbeat",
+    "mcp": "heartbeat_step",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_step-runs__sr__logs",
+    "cli": "runbook step logs",
+    "mcp": "get_step_logs",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__logs",
+    "cli": "runbook step log",
+    "mcp": "append_log",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__overrides",
+    "cli": "runbook run record-result --reason --json",
+    "mcp": "record_late_result",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__reassign",
+    "cli": "runbook step reassign --revision --json",
+    "mcp": "reassign_step",
+    "caller": "opt_in"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__release",
+    "cli": "runbook step release",
+    "mcp": "release_step",
+    "caller": "any"
+  },
+  {
+    "operation": "post_v1_step-runs__sr__report",
+    "cli": "runbook step report",
+    "mcp": "report_step",
+    "caller": "any"
+  },
+  {
+    "operation": "get__v1_step-runs__sr__skill-files",
+    "cli": "runbook step skill-file",
+    "mcp": "get_skill_file",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_tokens",
+    "cli": "runbook token list --cursor --json",
+    "mcp": "list_tokens",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_tokens",
+    "cli": "runbook token create",
+    "mcp": null,
+    "reason": "secret: Credential issuance, refresh and local logout belong to the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_tokens__id_",
+    "cli": "runbook token revoke",
+    "mcp": "revoke_token",
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_unsubscribe",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Personal identity, connected apps and notification choices belong to the account holder.",
+    "caller": "browser"
+  },
+  {
+    "operation": "get_v1_users__user__picture",
+    "cli": null,
+    "mcp": null,
+    "reason": "browser_asset: Profile and project images use the binary image interface.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_validate",
+    "cli": "runbook spec check --file --project --json",
+    "mcp": "validate_runbook",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/groups",
+    "cli": "runbook runner group list",
+    "mcp": "list_runner_groups",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/groups/{group_id}",
+    "cli": "runbook runner group get",
+    "mcp": "get_runner_group",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/groups",
+    "cli": "runbook runner group create --json",
+    "mcp": "create_runner_group",
+    "caller": "any"
+  },
+  {
+    "operation": "PATCH /runner/v1/groups/{group_id}",
+    "cli": "runbook runner group update",
+    "mcp": "update_runner_group",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/groups/{group_id}",
+    "cli": null,
+    "mcp": null,
+    "caller": "browser",
+    "reason": "people_only: An organization administrator deletes runner groups in the browser."
+  },
+  {
+    "operation": "GET /runner/v1/providers",
+    "cli": "runbook runner provider list",
+    "mcp": "list_runner_providers",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/providers/{provider_id}",
+    "cli": "runbook runner provider get",
+    "mcp": "get_runner_provider",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/providers",
+    "cli": "runbook runner provider create",
+    "mcp": "create_runner_provider",
+    "caller": "any"
+  },
+  {
+    "operation": "PATCH /runner/v1/providers/{provider_id}",
+    "cli": "runbook runner provider update",
+    "mcp": "update_runner_provider",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/providers/{provider_id}",
+    "cli": "runbook runner provider delete",
+    "mcp": "delete_runner_provider",
+    "caller": "person"
+  },
+  {
+    "operation": "GET /runner/v1/profiles",
+    "cli": "runbook runner profile list",
+    "mcp": "list_runner_profiles",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/profiles/{profile_id}",
+    "cli": "runbook runner profile get",
+    "mcp": "get_runner_profile",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/profiles",
+    "cli": "runbook runner profile create",
+    "mcp": "create_runner_profile",
+    "caller": "any"
+  },
+  {
+    "operation": "PATCH /runner/v1/profiles/{profile_id}",
+    "cli": "runbook runner profile update",
+    "mcp": "update_runner_profile",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/profiles/{profile_id}",
+    "cli": "runbook runner profile delete",
+    "mcp": "delete_runner_profile",
+    "caller": "person"
+  },
+  {
+    "operation": "GET /runner/v1/mcp-servers",
+    "cli": "runbook runner mcp-server list",
+    "mcp": "list_runner_mcp_servers",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/mcp-servers/{server_id}",
+    "cli": "runbook runner mcp-server get",
+    "mcp": "get_runner_mcp_server",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/mcp-servers",
+    "cli": "runbook runner mcp-server create",
+    "mcp": "create_runner_mcp_server",
+    "caller": "any"
+  },
+  {
+    "operation": "PATCH /runner/v1/mcp-servers/{server_id}",
+    "cli": "runbook runner mcp-server update",
+    "mcp": "update_runner_mcp_server",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/mcp-servers/{server_id}",
+    "cli": "runbook runner mcp-server delete",
+    "mcp": "delete_runner_mcp_server",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/mcp-servers/{server_id}/discover",
+    "cli": "runbook runner mcp-server discover",
+    "mcp": "discover_runner_mcp_tools",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/mcp-servers/{server_id}/pin",
+    "cli": "runbook runner mcp-server pin",
+    "mcp": "pin_runner_mcp_snapshot",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/mcp-servers/{server_id}/tools",
+    "cli": "runbook runner mcp-server tools",
+    "mcp": "list_runner_mcp_server_tools",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/mcp-servers/{server_id}/drift",
+    "cli": "runbook runner mcp-server drift",
+    "mcp": "get_runner_mcp_server_drift",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/credentials",
+    "cli": "runbook runner credential list",
+    "mcp": "list_runner_credentials",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/credentials/{credential_id}",
+    "cli": "runbook runner credential status",
+    "mcp": "get_runner_credential",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/credentials",
+    "cli": "runbook runner credential create",
+    "mcp": "create_runner_credential",
+    "caller": "any"
+  },
+  {
+    "operation": "PATCH /runner/v1/credentials/{credential_id}",
+    "cli": "runbook runner credential label",
+    "mcp": "label_runner_credential",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/credentials/{credential_id}",
+    "cli": "runbook runner credential delete",
+    "mcp": "delete_runner_credential",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/secrets/{field}",
+    "cli": "runbook runner credential set",
+    "mcp": null,
+    "reason": "secret: Credential enrollment, sealing and OAuth callbacks stay with the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/test",
+    "cli": "runbook runner credential test",
+    "mcp": "test_runner_credential",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/revoke",
+    "cli": "runbook runner credential revoke",
+    "mcp": "revoke_runner_credential",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/oauth-discover",
+    "cli": "runbook runner credential discover",
+    "mcp": null,
+    "reason": "secret: Credential enrollment, sealing and OAuth callbacks stay with the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/oauth-confirm",
+    "cli": "runbook runner credential confirm",
+    "mcp": null,
+    "reason": "secret: Credential enrollment, sealing and OAuth callbacks stay with the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/connect",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: OAuth consent and the credential connection require a browser.",
+    "caller": "browser"
+  },
+  {
+    "operation": "POST /runner/v1/credentials/{credential_id}/disconnect",
+    "cli": "runbook runner credential disconnect",
+    "mcp": null,
+    "reason": "secret: Credential enrollment, sealing and OAuth callbacks stay with the credential holder.",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/oauth/callback/{credential_id}",
+    "cli": null,
+    "mcp": null,
+    "reason": "secret: Credential enrollment, sealing and OAuth callbacks stay with the credential holder.",
+    "caller": "internal"
+  },
+  {
+    "operation": "GET /runner/v1/ingest-key",
+    "cli": "runbook runner credential set",
+    "mcp": null,
+    "reason": "internal: The CLI fetches the public ingest key while sealing credentials locally.",
+    "caller": "internal"
+  },
+  {
+    "operation": "GET /runner/v1/policy",
+    "cli": "runbook runner policy get",
+    "mcp": "get_runner_policy",
+    "caller": "any"
+  },
+  {
+    "operation": "PUT /runner/v1/policy",
+    "cli": "runbook runner policy update",
+    "mcp": "update_runner_policy",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/agents",
+    "cli": "runbook agents list",
+    "mcp": "list_runner_agents",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/agents/{agent_id}",
+    "cli": "runbook agents get",
+    "mcp": "get_runner_agent",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/projects/{project_id}/agents",
+    "cli": "runbook agents create",
+    "mcp": "create_runner_agent",
+    "caller": "any"
+  },
+  {
+    "operation": "PATCH /runner/v1/projects/{project_id}/agents/{agent_id}",
+    "cli": "runbook agents update",
+    "mcp": "update_runner_agent",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/projects/{project_id}/agents/{agent_id}",
+    "cli": "runbook agents delete",
+    "mcp": "delete_runner_agent",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/agents/{agent_id}/versions",
+    "cli": "runbook agents versions",
+    "mcp": "list_runner_agent_versions",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/agents/{agent_id}/audit",
+    "cli": "runbook agents audit",
+    "mcp": "list_runner_agent_audit",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/projects/{project_id}/agents/{agent_id}/pause",
+    "cli": "runbook agents pause",
+    "mcp": "pause_runner_agent",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/agents/{agent_id}/activity",
+    "cli": "runbook agents activity",
+    "mcp": "get_runner_agent_activity",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/agents/{agent_id}/tool-calls",
+    "cli": "runbook agents tool-calls",
+    "mcp": "list_runner_agent_tool_calls",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/proposals",
+    "cli": "runbook runner proposal list",
+    "mcp": "list_runner_proposals",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/proposals/{proposal_id}",
+    "cli": "runbook runner proposal get",
+    "mcp": "get_runner_proposal",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/proposals",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: The runner advertises the route but its proposal handler returns proposal.not_found.",
+    "caller": "internal"
+  },
+  {
+    "operation": "PATCH /runner/v1/proposals/{proposal_id}",
+    "cli": "runbook runner proposal withdraw",
+    "mcp": "withdraw_runner_proposal",
+    "caller": "any"
+  },
+  {
+    "operation": "DELETE /runner/v1/proposals/{proposal_id}",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: The runner advertises the route but its proposal handler returns proposal.not_found.",
+    "caller": "internal"
+  },
+  {
+    "operation": "POST /runner/v1/proposals/{proposal_id}/approve",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Direct environment changes and approval require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "POST /runner/v1/proposals/{proposal_id}/reject",
+    "cli": "runbook runner proposal reject",
+    "mcp": "reject_runner_proposal",
+    "caller": "person"
+  },
+  {
+    "operation": "GET /runner/v1/environments",
+    "cli": "runbook runner environment list",
+    "mcp": "list_runner_environments",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/environments/{environment_id}",
+    "cli": "runbook runner environment get",
+    "mcp": "get_runner_environment",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/environments",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Direct environment changes and approval require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "PATCH /runner/v1/environments/{environment_id}",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Direct environment changes and approval require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "DELETE /runner/v1/environments/{environment_id}",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Direct environment changes and approval require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "POST /runner/v1/environments/{environment_id}/resolve-digest",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Direct environment changes and approval require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "GET /runner/v1/environment-registries",
+    "cli": "runbook runner environment registries",
+    "mcp": "list_runner_environment_registries",
+    "caller": "any"
+  },
+  {
+    "operation": "PUT /runner/v1/environment-registries",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: Direct environment changes and approval require a browser session.",
+    "caller": "browser"
+  },
+  {
+    "operation": "GET /runner/v1/projects/{project_id}/mcp-tools",
+    "cli": "runbook agents mcp-tools",
+    "mcp": "list_runner_project_mcp_tools",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/budgets",
+    "cli": "runbook runner budgets",
+    "mcp": "list_runner_budgets",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/usage",
+    "cli": "runbook runner usage",
+    "mcp": "get_runner_usage",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/setup-progress",
+    "cli": "runbook runner setup-progress --json",
+    "mcp": "get_runner_setup_progress",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/transcripts/{step_run_id}",
+    "cli": "runbook runner transcript --json",
+    "mcp": "get_runner_transcript",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/audit",
+    "cli": "runbook runner audit",
+    "mcp": "list_runner_audit",
+    "caller": "any"
+  },
+  {
+    "operation": "GET /runner/v1/anthropic/vaults",
+    "cli": "runbook runner vault list",
+    "mcp": "list_runner_vaults",
+    "caller": "person"
+  },
+  {
+    "operation": "POST /runner/v1/anthropic/vaults",
+    "cli": "runbook runner vault create",
+    "mcp": "create_runner_vault",
+    "caller": "person"
+  },
+  {
+    "operation": "GET /runner/v1/anthropic/vaults/conflicts",
+    "cli": "runbook runner vault conflicts",
+    "mcp": "get_runner_vault_conflicts",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/anthropic/vaults/link",
+    "cli": "runbook runner vault link",
+    "mcp": "link_runner_vault",
+    "caller": "person"
+  },
+  {
+    "operation": "PATCH /runner/v1/anthropic/vaults/{vault_id}",
+    "cli": "runbook runner vault rename",
+    "mcp": "rename_runner_vault",
+    "caller": "person"
+  },
+  {
+    "operation": "DELETE /runner/v1/anthropic/vaults/{vault_id}",
+    "cli": "runbook runner vault archive",
+    "mcp": "archive_runner_vault",
+    "caller": "person"
+  },
+  {
+    "operation": "GET /runner/v1/presets",
+    "cli": "runbook runner presets --json",
+    "mcp": "list_runner_presets",
+    "caller": "any"
+  },
+  {
+    "operation": "POST /runner/v1/proposal-requests",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: The runner creates proposals as part of reviewed writes.",
+    "caller": "internal"
+  }
+]

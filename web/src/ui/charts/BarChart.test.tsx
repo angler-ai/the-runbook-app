@@ -65,3 +65,22 @@ test('labels each month with its year when space allows and rounds the upper bou
     vi.unstubAllGlobals();
   }
 });
+
+test('drops a tooltip when a filter removes that date from a sparse chart', () => {
+  const chart = (values: number[]) => (
+    <BarChart
+      title="Options"
+      series={[{ label: 'Passed' }]}
+      rows={[
+        { date: '2026-03-01', values },
+        { date: '2026-03-02', values: [1] },
+      ]}
+    />
+  );
+  const { rerender } = render(chart([4]));
+  fireEvent.mouseEnter(screen.getByRole('button', { name: /03-01/ }));
+  expect(screen.getByRole('tooltip')).toHaveTextContent('Passed 4');
+  rerender(chart([]));
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect(screen.getByRole('button', { name: /03-02/ })).toHaveAttribute('tabindex', '0');
+});

@@ -197,7 +197,8 @@ pub fn anonymous_body_refused(method: &str, path: &str) -> bool {
     // NOTIFY1: the one-click unsubscribe body is its credential.
     let unsubscribe = method == "POST" && path == "/v1/unsubscribe";
     // SLACK1 stage 2: Slack's signature over the body is the credential.
-    let slack = method == "POST" && path == runbook_model::SLACK_INTERACTIONS;
+    let slack = method == "POST"
+        && (path == runbook_model::SLACK_INTERACTIONS || crate::slack_events::recognizes(path));
     !refresh && !device_poll && !trigger && !unsubscribe && !slack
 }
 
@@ -217,7 +218,8 @@ pub fn decode(
     use crate::problem::Response;
     // SLACK1 stage 2: Slack posts a signed form; the API checks the
     // signature over these exact bytes, so they pass through verbatim.
-    let slack = method == "POST" && path == runbook_model::SLACK_INTERACTIONS;
+    let slack = method == "POST"
+        && (path == runbook_model::SLACK_INTERACTIONS || crate::slack_events::recognizes(path));
     if slack {
         let raw = std::str::from_utf8(bytes)
             .map_err(|_| Response::error(400, "slack.invalid_request", request_id))?;
@@ -275,7 +277,10 @@ pub fn decode(
     {
         body = crate::trigger_calls::envelope(body, bytes, headers);
     }
-    let query = if crate::analytics::recognizes(path) {
+    let query = if crate::run_metrics::recognizes(path) {
+        crate::analytics::decode_filters(query.unwrap_or(""), &["status", "version"])
+            .ok_or_else(|| Response::error(400, "request.invalid_query", request_id))?
+    } else if crate::analytics::recognizes(path) {
         crate::analytics::decode_query(query.unwrap_or(""))
             .ok_or_else(|| Response::error(422, "request.invalid", request_id))?
     } else {

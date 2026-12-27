@@ -148,6 +148,10 @@ provider quota alone does not set a precise spend ceiling.
 
 ## Limits that still apply
 
+Set `max_requests` to a positive integer up to 200. Each connection allows at
+most 32 requests unless a [native agent](/runner/agents/) also has a higher
+request limit. The smaller limit wins. The separate per-minute rate still applies.
+
 The policy sits inside the ordinary gateway limits. Each request still needs
 an exact normalized HTTPS host on port 443, verified upstream TLS, and no
 redirects. Response limits apply as well as request limits. Function steps

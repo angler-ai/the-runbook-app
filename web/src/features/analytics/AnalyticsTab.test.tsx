@@ -702,6 +702,7 @@ test('opens the filtered report membership only on demand and marks deleted runs
           {
             id: 'exe_one',
             title: 'Deploy east',
+            slack_feedback: { up: 2, down: 1 },
             runbook_title: 'Operations',
             started_at_ms: 1600000000000,
             status: 'failed',
@@ -716,6 +717,7 @@ test('opens the filtered report membership only on demand and marks deleted runs
   expect(seen).toHaveLength(0);
   await user.click(within(table).getByRole('button', { name: 'Operations' }));
   expect(await screen.findByText('Deleted run')).toBeVisible();
+  expect(screen.getByText('Slack feedback · 2 helpful · 1 unhelpful')).toBeVisible();
   expect(screen.getByRole('link', { name: 'Deploy east' })).toHaveAttribute('href', '/x/exe_one');
   expect(seen[0]?.searchParams.get('by')).toBe('runbook');
   expect(seen[0]?.searchParams.get('key')).toBe(PROJECT);

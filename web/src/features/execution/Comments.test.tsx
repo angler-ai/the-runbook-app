@@ -34,7 +34,7 @@ it.each([undefined, 'sr_1'])(
   'shows comments directly and hides empty read-only cards for %s',
   (step) => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-    const show = (can_post: boolean, withRow: boolean) => {
+    const show = (can_post: boolean, withRow: boolean, agent = false) => {
       client.setQueryData(['discussion', 'exe', 'me', step], {
         pages: [
           {
@@ -46,6 +46,7 @@ it.each([undefined, 'sr_1'])(
                   {
                     id: 'one',
                     author: 'me',
+                    agent,
                     created_at_ms: 123,
                     content: { body: 'Ready to deploy' },
                   },
@@ -68,6 +69,11 @@ it.each([undefined, 'sr_1'])(
     expect(read.getByText('Ready to deploy')).toBeVisible();
     expect(read.queryByRole('textbox')).toBeNull();
     read.unmount();
+    const sponsored = show(true, true, true);
+    expect(sponsored.getByText(/Agent for Ada/)).toBeVisible();
+    expect(sponsored.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(sponsored.queryByRole('button', { name: 'Delete' })).toBeNull();
+    sponsored.unmount();
     const write = show(true, false);
     const card = write.getByRole('region', { name: step ? 'Step comments' : 'Comments' });
     expect(card).toHaveClass('print:hidden');

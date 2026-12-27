@@ -166,7 +166,7 @@ fn pins<'a>(
     }
 }
 fn finish(
-    ir: NormalizedRunbook,
+    mut ir: NormalizedRunbook,
     bindings: crate::bindings::Bindings,
     project_variables: DataSchema,
     spans: &BTreeMap<String, crate::SourceSpan>,
@@ -174,6 +174,9 @@ fn finish(
     emit_snapshot: bool,
 ) -> Result<CompiledRunbook, Vec<Diagnostic>> {
     let scopes = crate::scopes::check(&ir, spans, &project_variables).map_err(|e| vec![e])?;
+    for t in &mut ir.triggers.slack {
+        t.environments = scopes.slack.clone();
+    }
     let worst_case_step_runs = crate::estimate_step_runs(&ir).map_err(|e| vec![e])?;
     let hash = crate::semantic::hash(&ir, &pins(&bindings, &project_variables));
     if let Some((claimed_hash, claimed_budget)) = expected {

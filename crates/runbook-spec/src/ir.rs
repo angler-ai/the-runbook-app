@@ -58,7 +58,38 @@ pub struct NormalizedRunbook {
     pub source_json: Value,
     pub source_yaml: String,
 }
+impl Node {
+    pub fn metric_declarations(&self) -> Option<&BTreeMap<String, DataSchema>> {
+        let outputs = match &self.kind {
+            NodeKind::Task(t) => &t.outputs,
+            NodeKind::Call(c) => &c.outputs,
+            _ => return None,
+        };
+        match &outputs.kind {
+            crate::DataType::Object { properties } => Some(properties),
+            _ => None,
+        }
+    }
+}
 impl NormalizedRunbook {
+    /// Step output declarations eligible for metrics, including control-flow children.
+    pub fn metric_outputs(&self) -> impl Iterator<Item = (&str, &str, &DataSchema)> {
+        let mut pending: Vec<_> = self.steps.iter().chain(&self.finally).rev().collect();
+        std::iter::from_fn(move || {
+            while let Some(node) = pending.pop() {
+                if let Some(outputs) = node.metric_declarations() {
+                    return Some((node.id.as_str(), outputs));
+                }
+                pending.extend(crate::calls::children(node).into_iter().flatten().rev());
+            }
+            None
+        })
+        .flat_map(|(id, map)| {
+            map.iter()
+                .filter(|(_, s)| s.metric.is_some())
+                .map(move |(name, s)| (id, name.as_str(), s))
+        })
+    }
     /// All function and receipt-keyed tasks in source order, including cleanup.
     pub fn function_feature_tasks(&self) -> impl Iterator<Item = (&Node, &Task)> {
         self.tasks()
@@ -88,10 +119,78 @@ pub struct Triggers {
     pub schedule: Vec<ScheduleTrigger>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhook: Vec<WebhookTrigger>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slack: Vec<SlackTrigger>,
 }
 impl Triggers {
     pub fn is_empty(&self) -> bool {
-        self.schedule.is_empty() && self.webhook.is_empty()
+        self.schedule.is_empty() && self.webhook.is_empty() && self.slack.is_empty()
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackOn {
+    DirectMessage,
+    Mention,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlackTrigger {
+    pub id: String,
+    pub app: String,
+    pub on: BTreeSet<SlackOn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
+    pub user_groups: Vec<String>,
+    pub follow_ups: bool,
+    #[serde(
+        serialize_with = "crate::schema::storage::serialize_map",
+        deserialize_with = "crate::schema::storage::deserialize_map"
+    )]
+    pub inputs: BTreeMap<String, Value>,
+    pub reply: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working: Option<String>,
+    /// Rebuilt by compilation and restore. Never trust types from storage.
+    #[serde(skip)]
+    pub(crate) environments: Option<std::sync::Arc<SlackEnvironments>>,
+}
+#[derive(Debug)]
+pub struct SlackEnvironments {
+    pub message: runbook_expr::TypeEnv,
+    pub outputs: runbook_expr::TypeEnv,
+    pub steps: runbook_expr::TypeEnv,
+}
+impl PartialEq for SlackEnvironments {
+    fn eq(&self, other: &Self) -> bool {
+        self.message.fingerprint() == other.message.fingerprint()
+            && self.outputs.fingerprint() == other.outputs.fingerprint()
+            && self.steps.fingerprint() == other.steps.fingerprint()
+    }
+}
+impl SlackTrigger {
+    pub fn environments(&self) -> Option<&SlackEnvironments> {
+        self.environments.as_deref()
+    }
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.app == other.app
+            && !self.on.is_disjoint(&other.on)
+            && match (&self.channels, &other.channels) {
+                (Some(a), Some(b)) => a.iter().any(|c| b.contains(c)),
+                _ => true,
+            }
+    }
+    // The source and semantic projections use ordinary JSON, unlike snapshot storage.
+    pub fn source(&self) -> Value {
+        let mut v = serde_json::json!({"id":self.id,"app":self.app,"on":self.on,"inputs":self.inputs,"user_groups":self.user_groups,"follow_ups":self.follow_ups,"reply":self.reply});
+        if let Some(c) = &self.channels {
+            v["channels"] = serde_json::json!(c);
+        }
+        if let Some(w) = &self.working {
+            v["working"] = Value::String(w.clone());
+        }
+        v
     }
 }
 /// Starts a run at each tick of `cron` in `timezone`, with these inputs.

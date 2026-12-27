@@ -10,7 +10,7 @@ import { allowsLabel, confirmsKeyedWrite, gatewayClaim } from '@runbook/runner-s
 import { isCredentialPlaceholder, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
 import { bodyAuthPlacement, jsonObject, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { HttpError } from '@runbook/runner-shared/http';
-import type { EgressPolicy, MaterialPush } from '@runbook/runner-shared/contracts/internal';
+import type { ConnectionCharge, EgressPolicy, MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import type { SandboxCredentialVariable } from '@runbook/runner-shared/contracts/environments';
 import type { MaterialStore } from '../material.ts';
 import { sandboxCA } from './tls.ts';
@@ -18,7 +18,7 @@ import { checkAuthority, checkMethod, connectHost, deny, pinnedAddress, policyFo
 import { bodyAuthResponse, insertBodyAuth, removeBodyAuthMarker } from './body-auth.ts';
 import { injectHeader } from './inject.ts';
 import { responseGuard } from './guard.ts';
-import { describeEgressFailure, EgressFailure, upstreamFailure, type DescribedFailure } from './failure.ts';
+import { ConnectionLimitExceeded, describeEgressFailure, EgressFailure, upstreamFailure, type DescribedFailure } from './failure.ts';
 import { MAX_SUBSTITUTION_BODY_BYTES, newPlaceholder, substituteSecrets, type SecretRelease } from './substitute.ts';
 
 import { receiptFromResponse, RequestPolicies, strictJson, type ConnectionRates, type DeclaredReceipt } from './request-policy.ts';
@@ -89,6 +89,7 @@ export async function sandboxListener(options: {
   layers: readonly HostRules[];
   environmentRules?: HostRules;
   policy?: () => Promise<EgressPolicy>;
+  charge?: (cost: ConnectionCharge) => Promise<void>;
   listenHost: string;
   publicHost: string;
   port?: number;
@@ -194,7 +195,7 @@ export async function sandboxListener(options: {
     if ((context.function || context.keyed || (release && releaseIsGoogle(release))) && release?.binding.request_policy === undefined) deny();
     const connectionName = release && current.connectionNames && Object.hasOwn(current.connectionNames, release.credential_id)
       ? current.connectionNames[release.credential_id] : undefined;
-    return { releases, release, connectionName, secrets: secretReleases(managed.length ? candidates : allowed), access, label, pin };
+    return { connectionLimits: context.function ? undefined : current.connectionLimits, releases, release, connectionName, secrets: secretReleases(managed.length ? candidates : allowed), access, label, pin };
   }
   // The sandbox's placeholders for `secret` credentials, by placeholder.
   const placeholders = new Map<string, string>();
@@ -240,7 +241,7 @@ export async function sandboxListener(options: {
     address?: Awaited<ReturnType<typeof pinnedAddress>>, traced = false, selector?: string, authPlaceholder?: string) {
     const started = Date.now();
     if (context.function?.purpose.kind === 'invocation' && options.controlPlaneHosts?.has(host)) deny();
-    const { releases, release, connectionName, secrets, access, label, pin } = await proxyPolicy(host, selector);
+    const { connectionLimits, releases, release, connectionName, secrets, access, label, pin } = await proxyPolicy(host, selector);
     const managed = release?.binding.request_policy !== undefined;
     const placement = release?.binding.auth_placement === undefined ? undefined :
       bodyAuthPlacement(release.binding.auth_placement, release.binding.hosts, parseRequestPolicy(release.binding.request_policy));
@@ -249,8 +250,15 @@ export async function sandboxListener(options: {
         placement.origin !== `https://${host}` || placement.method !== method || placement.path !== target)) deny();
     if (authPlaceholder !== undefined && (!placement || issued.get(authPlaceholder) !== release?.credential_id)) deny();
     if (managed && release) {
-      if (received.length > requestLimit || ++calls > limits.egress_requests) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
-      budget(received.length);
+      if (received.length > requestLimit) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+      calls++;
+      if (connectionLimits) {
+        if (calls > connectionLimits.requests || transferred >= connectionLimits.response_bytes)
+          throw new ConnectionLimitExceeded(connectionLimits);
+      } else {
+        if (calls > limits.egress_requests) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+        budget(received.length);
+      }
     }
     const prepared = managed && release ? policies.prepare(release.credential_id, release.binding.request_policy,
       { host, target, method, headers, body: received }) : undefined;
@@ -308,7 +316,11 @@ export async function sandboxListener(options: {
     stripTraceHeaders(headers);
 
     const pinned = address ?? await (options.resolve ?? pinnedAddress)(host);
-    prepared?.admit();
+    prepared?.admit(connectionLimits?.requests);
+    if (connectionLimits && prepared && release) {
+      if (!options.charge) deny();
+      await options.charge({ connection: release.credential_id, max_requests: prepared.maxRequests });
+    }
     if (prepared && release) {
       options.rates?.admit(JSON.stringify([claims.project_id, release.credential_id]), prepared.rate);
       await options.audit?.('credential.request_admitted', release.credential_id, {
@@ -372,7 +384,12 @@ export async function sandboxListener(options: {
     } catch (error) {
       throw upstreamFailure(error, signal);
     }
-    if (managed) budget(bytes.length);
+    if (managed && connectionLimits) {
+      transferred += bytes.length;
+      if (transferred > connectionLimits.response_bytes) throw new ConnectionLimitExceeded(connectionLimits);
+      if (!options.charge) deny();
+      await options.charge({ response_bytes: bytes.length });
+    } else if (managed) budget(bytes.length);
     checkLive();
     signal.throwIfAborted();
     const values = [...[...releases, ...store.forStep(claims)].flatMap(({ material }) => Object.values(material.fields)),

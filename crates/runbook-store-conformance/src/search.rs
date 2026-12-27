@@ -282,6 +282,7 @@ pub async fn inbox_tracks_current_access_and_completion<F: CatalogFactory>(
             org_id: scope(1).org_id,
             revision: 1,
             security: Default::default(),
+            agent_everyday_actions: false,
             organization: OrganizationRecord {
                 id: scope(1).org_id.clone(),
                 title: "Org".into(),

@@ -476,3 +476,46 @@ fn the_all_setting_still_sends_mfa_decisions_to_the_app() {
     run(r.handle(slack_request(&click_gate(&gate), "1", SECRET)));
     assert_eq!(only_reply(&r.backends), "Your vote (keep) is recorded.");
 }
+
+#[test]
+fn shared_interactivity_url_is_bound_to_the_right_app() {
+    let r = router(false);
+    let b = &r.backends;
+    let owner = run(b.seed());
+    b.sealing.set(true);
+    b.slack.borrow_mut().app = Some(app());
+    b.slack.borrow_mut().users_info = Some(json!({"user":{"profile":{}}}));
+    let saved=run(r.handle(fake_backends::request("POST","/v1/orgs/org_00000000000000000000000001/slack-apps",Some(&owner),
+        json!({"name":"Help","slug":"help","api_app_id":"A1","bot_token":"xoxb-org","signing_secret":SECRET}))));
+    let id = saved.body["id"].as_str().unwrap();
+    let send = |payload: &Value, secret: &str| {
+        let mut req = slack_request(payload, "1", secret);
+        req.path = format!("/v1/slack/apps/{id}/interactions");
+        run(r.handle(req)).status
+    };
+    let mut payload = click("yes");
+    payload["team"] = json!({"id":"T1"});
+    payload["api_app_id"] = json!("A1");
+    assert_eq!(send(&payload, "forged"), 401);
+    assert_eq!(send(&payload, SECRET), 200);
+    assert!(only_reply(b).contains("users:read.email"));
+    b.slack.borrow_mut().replies.clear();
+    payload["api_app_id"] = json!("A2");
+    assert_eq!(send(&payload, SECRET), 401);
+    b.slack.borrow_mut().saved[0].0.api_app_id = "A2".into();
+    assert_eq!(send(&payload, SECRET), 401);
+    payload["actions"][0]["action_id"] = json!("runbook.slack.decide.yes");
+    assert_eq!(send(&payload, SECRET), 200);
+    assert!(only_reply(b).contains("users:read.email"));
+    payload["actions"][0]["value"] = json!(
+        json!({"org":format!("org_{:026}",2),"sr":format!("sr_{:026}",9),"option":"yes"})
+            .to_string()
+    );
+    assert_eq!(send(&payload, SECRET), 401);
+    payload["actions"][0] = json!({"action_id":"runbook.slack.up","value":format!("exe_{:026}",1)});
+    payload["channel"] = json!({"id":"C1"});
+    payload["user"]["team_id"] = json!("T2");
+    assert_eq!(send(&payload, SECRET), 401);
+    payload["user"]["team_id"] = json!("T1");
+    assert_eq!(send(&payload, SECRET), 200);
+}

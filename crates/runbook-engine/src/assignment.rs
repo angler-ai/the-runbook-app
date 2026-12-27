@@ -267,9 +267,16 @@ pub(crate) fn reassign(
     }
     let index = state.step_index(&change.step_run_id)?;
     let step = &state.steps[index];
-    if !can_route(state, step)
-        || !matches!(&event.actor,runbook_model::ActorRef::Human{user_id} if *user_id==change.by)
-    {
+    let valid_actor = match &event.actor {
+        runbook_model::ActorRef::Human { user_id } => !change.agent && *user_id == change.by,
+        runbook_model::ActorRef::Agent { principal_id, .. } => {
+            change.agent
+                && step.approval.is_none()
+                && principal_id.strip_prefix("agent:") == Some(change.by.as_str())
+        }
+        _ => false,
+    };
+    if !can_route(state, step) || !valid_actor {
         return Err(EngineError::new("step.not_reassignable"));
     }
     if change.prior_revision != step.revision

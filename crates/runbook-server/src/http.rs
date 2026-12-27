@@ -236,6 +236,7 @@ impl Worker {
                         router_config,
                     ));
                     let executions = runbook_api::executions::ExecutionService {
+                        v07_formats: router.config.authoring.v07_formats,
                         directory: PostgresDirectory::new(config.database.clone()),
                         credentials: PostgresCredentials::new(config.database.clone()),
                         backend: crate::executions::PostgresExecutionBackend {
@@ -627,12 +628,18 @@ async fn dispatch(State(client): State<Client>, request: Request<Body>) -> Respo
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok()),
     );
-    let response = tokio::time::timeout(
-        client.request_timeout,
-        process(client, request, nonce, &request_id),
-    )
-    .await
-    .unwrap_or_else(|_| ApiResponse::error(503, "server.timeout", &request_id));
+    // Bound the entire callback (including queueing and body reads). Slack
+    // retries a 503. Never report success before durable acceptance.
+    let timeout = if runbook_api::slack_events::recognizes(&path) {
+        client
+            .request_timeout
+            .min(std::time::Duration::from_millis(2500))
+    } else {
+        client.request_timeout
+    };
+    let response = tokio::time::timeout(timeout, process(client, request, nonce, &request_id))
+        .await
+        .unwrap_or_else(|_| ApiResponse::error(503, "server.timeout", &request_id));
     if response.problem
         && let Some(failed) =
             runbook_api::http::oauth_callback_failure(method.as_str(), &path, &request_id)

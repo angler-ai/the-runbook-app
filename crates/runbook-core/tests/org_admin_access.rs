@@ -24,6 +24,7 @@ fn snapshot() -> DirectorySnapshot {
         org_id: org(1),
         revision: 1,
         security: Default::default(),
+        agent_everyday_actions: false,
         organization: OrganizationRecord {
             id: org(1),
             title: "Org".into(),

@@ -222,7 +222,7 @@ async fn upgrade_retries_a_blocked_column_addition() {
         let reader = PostgresStore::connect(db.config()).await.unwrap();
         reader
             .client()
-            .batch_execute("BEGIN; SELECT FROM runbook.execution_start")
+            .batch_execute("BEGIN; SET LOCAL application_name='upgrade-reader'; SELECT FROM runbook.execution_start /* secret-query-sentinel */")
             .await
             .unwrap();
         let (version, ()) = tokio::join!(store.migrate(), async {

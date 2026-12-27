@@ -19,6 +19,9 @@ These work with every command.
 
 ## Commands
 
+- [`metrics`](#runbook-metrics): Read runbook metrics and their contributing values
+- [`schedule`](#runbook-schedule): Inspect and control published schedules
+- [`runbook`](#runbook-runbook): Archive, detach and compare runbooks
 - [`server`](#runbook-server): Manage a local single-server installation
 - [`context`](#runbook-context): Manage CLI contexts
 - [`spec`](#runbook-spec): Manage and validate runbook specs
@@ -55,6 +58,196 @@ These work with every command.
 - [`function`](#runbook-function): Manage project functions
 - [`sync`](#runbook-sync): Sync a repository folder of runbooks with a project (push from CI, pull to start)
 - [`version`](#runbook-version): Show this CLI's release and the server's release and schema
+
+## `runbook metrics`
+
+Read runbook metrics and their contributing values
+
+```text
+runbook metrics <COMMAND>
+```
+
+**Commands**
+
+- [`summary`](#runbook-metrics-summary): Summarize marked outputs by day or month.
+- [`values`](#runbook-metrics-values): Read the runs behind a metric point. Pass next as before to continue.
+
+### `runbook metrics summary`
+
+Summarize marked outputs by day or month.
+
+```text
+runbook metrics summary <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Runbook slug or ID. Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--from <FROM>`: Inclusive date (YYYY-MM-DD). Required.
+- `--to <TO>`: Inclusive date (YYYY-MM-DD). Required.
+- `--bucket <BUCKET>`: Required. One of `day`, `month`.
+- `--tz <TZ>`: Time zone for date boundaries (default UTC).
+- `--status <STATUS>`: Match any selected status. Repeatable. One of `succeeded`, `failed`, `cancelled`.
+- `--version <VERSION>`: Match any selected version number. Repeatable.
+
+### `runbook metrics values`
+
+Read the runs behind a metric point. Pass next as before to continue.
+
+```text
+runbook metrics values <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Runbook slug or ID. Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--from <FROM>`: Inclusive date (YYYY-MM-DD). Required.
+- `--to <TO>`: Inclusive date (YYYY-MM-DD). Required.
+- `--bucket <BUCKET>`: Required. One of `day`, `month`.
+- `--key <KEY>`: Metric key from the summary. Required.
+- `--date <DATE>`: Point date from the summary (first day for monthly buckets). Required.
+- `--tz <TZ>`: Time zone for date boundaries (default UTC).
+- `--status <STATUS>`: Match any selected status. Repeatable. One of `succeeded`, `failed`, `cancelled`.
+- `--version <VERSION>`: Match any selected version number. Repeatable.
+- `--before <BEFORE>`: Pass next from the previous values page.
+
+## `runbook schedule`
+
+Inspect and control published schedules
+
+```text
+runbook schedule <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-schedule-list): Read published triggers and recent history.
+- [`pause`](#runbook-schedule-pause): Pause a published schedule by runbook ID and trigger ID.
+- [`resume`](#runbook-schedule-resume): Resume a published schedule.
+
+### `runbook schedule list`
+
+Read published triggers and recent history.
+
+```text
+runbook schedule list [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--runbook <RUNBOOK>`
+
+### `runbook schedule pause`
+
+Pause a published schedule by runbook ID and trigger ID.
+
+```text
+runbook schedule pause [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--runbook <RUNBOOK>`: Required.
+- `--trigger <TRIGGER>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook schedule resume`
+
+Resume a published schedule.
+
+```text
+runbook schedule resume [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--runbook <RUNBOOK>`: Required.
+- `--trigger <TRIGGER>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+## `runbook runbook`
+
+Archive, detach and compare runbooks
+
+```text
+runbook runbook <COMMAND>
+```
+
+**Commands**
+
+- [`archive`](#runbook-runbook-archive): Archive a runbook or restore it with archived=false.
+- [`detach`](#runbook-runbook-detach): Detach a runbook from Git.
+- [`diff`](#runbook-runbook-diff): Compare two published versions.
+
+### `runbook runbook archive`
+
+Archive a runbook or restore it with archived=false.
+
+```text
+runbook runbook archive <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--archived <ARCHIVED>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook runbook detach`
+
+Detach a runbook from Git.
+
+```text
+runbook runbook detach <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--yes`: Confirm this change Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook runbook diff`
+
+Compare two published versions.
+
+```text
+runbook runbook diff <RUNBOOK> <A> <B> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+- `A`: Required.
+- `B`: Required.
+
+**Options**
+
+- `--json`: Output JSON
 
 ## `runbook server`
 
@@ -249,7 +442,23 @@ runbook spec <COMMAND>
 
 **Commands**
 
+- [`check`](#runbook-spec-check): Validate a local spec on the server, optionally resolving project references.
 - [`validate`](#runbook-spec-validate): Validate a runbook spec offline
+
+### `runbook spec check`
+
+Validate a local spec on the server, optionally resolving project references.
+
+```text
+runbook spec check [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--file <FILE>`: Local runbook source file Required.
+- `--project <PROJECT>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 ### `runbook spec validate`
 
@@ -277,6 +486,14 @@ runbook run <COMMAND>
 
 **Commands**
 
+- [`archive`](#runbook-run-archive): Read an archived run.
+- [`document`](#runbook-run-document): Read the execution document.
+- [`rerun-form`](#runbook-run-rerun-form): Read inputs for rerunning an execution.
+- [`continuation`](#runbook-run-continuation): Preview repeated work and get the source sequence.
+- [`continue`](#runbook-run-continue): Continue from the previewed source sequence.
+- [`comment`](#runbook-run-comment)
+- [`record-result`](#runbook-run-record-result): Amend a timed-out step without running it again. Human project admins.
+- [`test`](#runbook-run-test): Test a draft revision. Agents need everyday actions enabled. Functions require the browser.
 - [`start`](#runbook-run-start): Start an execution
 - [`get`](#runbook-run-get): Get an execution's details
 - [`list`](#runbook-run-list): List executions
@@ -292,6 +509,222 @@ runbook run <COMMAND>
 - [`token`](#runbook-run-token): Mint an execution access/refresh pair
 - [`revoke-token`](#runbook-run-revoke-token): Revoke an execution credential family (its access and refresh tokens)
 - [`evidence`](#runbook-run-evidence): List an execution's evidence files
+
+### `runbook run archive`
+
+Read an archived run.
+
+```text
+runbook run archive <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+
+### `runbook run document`
+
+Read the execution document.
+
+```text
+runbook run document <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+
+### `runbook run rerun-form`
+
+Read inputs for rerunning an execution.
+
+```text
+runbook run rerun-form <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--version <VERSION>`
+
+### `runbook run continuation`
+
+Preview repeated work and get the source sequence.
+
+```text
+runbook run continuation <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+
+### `runbook run continue`
+
+Continue from the previewed source sequence.
+
+```text
+runbook run continue <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--source-sequence <SOURCE_SEQUENCE>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook run comment`
+
+```text
+runbook run comment <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-run-comment-list): Read comments. Pass next_cursor as cursor for more.
+- [`add`](#runbook-run-comment-add): Add a comment as yourself or a sponsored agent with everyday actions enabled.
+- [`edit`](#runbook-run-comment-edit): Edit your comment at its current revision.
+- [`delete`](#runbook-run-comment-delete): Delete a comment at its current revision.
+
+#### `runbook run comment list`
+
+Read comments. Pass next_cursor as cursor for more.
+
+```text
+runbook run comment list <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--step-run-id <STEP_RUN_ID>`
+- `--cursor <CURSOR>`
+
+#### `runbook run comment add`
+
+Add a comment as yourself or a sponsored agent with everyday actions enabled.
+
+```text
+runbook run comment add <EXECUTION_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--body <BODY>`: Required.
+- `--step-run-id <STEP_RUN_ID>`
+- `--mentions <MENTIONS>`: JSON array of user IDs
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook run comment edit`
+
+Edit your comment at its current revision.
+
+```text
+runbook run comment edit <EXECUTION_ID> <COMMENT_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+- `COMMENT_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--body <BODY>`: Required.
+- `--revision <REVISION>`: Required.
+- `--step-run-id <STEP_RUN_ID>`
+- `--mentions <MENTIONS>`: JSON array of user IDs
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook run comment delete`
+
+Delete a comment at its current revision.
+
+```text
+runbook run comment delete <EXECUTION_ID> <COMMENT_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `EXECUTION_ID`: Required.
+- `COMMENT_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--revision <REVISION>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook run record-result`
+
+Amend a timed-out step without running it again. Human project admins.
+
+```text
+runbook run record-result <STEP_RUN_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `STEP_RUN_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--reason <REASON>`: Required.
+- `--outputs <OUTPUTS>`: JSON object Required.
+- `--summary <SUMMARY>`
+- `--verdict <VERDICT>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook run test`
+
+Test a draft revision. Agents need everyday actions enabled. Functions require the browser.
+
+```text
+runbook run test <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--revision <REVISION>`: Required.
+- `--inputs <INPUTS>`: JSON object
+- `--fields <FIELDS>`: JSON object
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 ### `runbook run start`
 
@@ -497,6 +930,7 @@ runbook run rerun <EXECUTION_ID> [OPTIONS]
 
 **Options**
 
+- `--version <VERSION>`: Runbook version (&#60;n|rbv_id&#62;)
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Idempotency key
 - `--json`: Output response as JSON
 
@@ -591,6 +1025,7 @@ runbook step <COMMAND>
 
 **Commands**
 
+- [`reassign`](#runbook-step-reassign): Reassign a step at its current revision. Agents need everyday actions enabled and cannot reassign approvals.
 - [`next`](#runbook-step-next): Show the resume brief: completed work and ready steps
 - [`get`](#runbook-step-get): Read the step you claimed: instructions, checklist and pinned skill (claim first)
 - [`skill-file`](#runbook-step-skill-file): Read one file of the claimed step's pinned skill
@@ -605,6 +1040,26 @@ runbook step <COMMAND>
 - [`release`](#runbook-step-release): Release a claim (or, with --reason, an admin release)
 - [`request-human`](#runbook-step-request-human): Hand the step to a person
 - [`exec`](#runbook-step-exec): Run a local command as the claimed step's work: stream its output as logs, heartbeat, and report by exit code
+
+### `runbook step reassign`
+
+Reassign a step at its current revision. Agents need everyday actions enabled and cannot reassign approvals.
+
+```text
+runbook step reassign <STEP_RUN_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `STEP_RUN_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--to <TO>`: Required.
+- `--revision <REVISION>`: Required.
+- `--reason <REASON>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 ### `runbook step next`
 
@@ -952,8 +1407,322 @@ runbook org <COMMAND>
 
 **Commands**
 
+- [`analytics`](#runbook-org-analytics)
+- [`agent-actions`](#runbook-org-agent-actions): Read whether sponsored agents can perform everyday actions. Only an owner can change this in the browser.
+- [`slack-app`](#runbook-org-slack-app)
+- [`audit`](#runbook-org-audit): Organization admins can read and export audit events in the browser.
+- [`git-publish-policy`](#runbook-org-git-publish-policy): Organization owners manage Git publish policy in the browser.
 - [`list`](#runbook-org-list): List the organizations this credential can see
 - [`security`](#runbook-org-security): Show the organization's sign-in security policy (owners only)
+
+### `runbook org analytics`
+
+```text
+runbook org analytics <COMMAND>
+```
+
+**Commands**
+
+- [`summary`](#runbook-org-analytics-summary): Summarize usage between dates (YYYY-MM-DD).
+- [`series`](#runbook-org-analytics-series): Group usage by day or month.
+- [`breakdown`](#runbook-org-analytics-breakdown): Group usage by dimension.
+- [`runs`](#runbook-org-analytics-runs): Read matching runs. Continue with before.
+
+#### `runbook org analytics summary`
+
+Summarize usage between dates (YYYY-MM-DD).
+
+```text
+runbook org analytics summary [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--from <FROM>`: Required.
+- `--to <TO>`: Required.
+- `--tz <TZ>`
+- `--project <PROJECT>`
+- `--runbook <RUNBOOK>`
+- `--status <STATUS>`
+- `--start-kind <START_KIND>`
+- `--runner-group <RUNNER_GROUP>`
+- `--agent <AGENT>`
+- `--model <MODEL>`
+
+#### `runbook org analytics series`
+
+Group usage by day or month.
+
+```text
+runbook org analytics series [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--from <FROM>`: Required.
+- `--to <TO>`: Required.
+- `--bucket <BUCKET>`: Required.
+- `--tz <TZ>`
+- `--split <SPLIT>`
+- `--project <PROJECT>`
+- `--runbook <RUNBOOK>`
+- `--status <STATUS>`
+- `--start-kind <START_KIND>`
+- `--runner-group <RUNNER_GROUP>`
+- `--agent <AGENT>`
+- `--model <MODEL>`
+
+#### `runbook org analytics breakdown`
+
+Group usage by dimension.
+
+```text
+runbook org analytics breakdown [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--from <FROM>`: Required.
+- `--to <TO>`: Required.
+- `--by <BY>`: Required.
+- `--tz <TZ>`
+- `--sort <SORT>`
+- `--order <ORDER>`
+- `--limit <LIMIT>`
+- `--project <PROJECT>`
+- `--runbook <RUNBOOK>`
+- `--status <STATUS>`
+- `--start-kind <START_KIND>`
+- `--runner-group <RUNNER_GROUP>`
+- `--agent <AGENT>`
+- `--model <MODEL>`
+
+#### `runbook org analytics runs`
+
+Read matching runs. Continue with before.
+
+```text
+runbook org analytics runs [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--from <FROM>`: Required.
+- `--to <TO>`: Required.
+- `--tz <TZ>`
+- `--bucket <BUCKET>`
+- `--split <SPLIT>`
+- `--by <BY>`
+- `--key <KEY>`
+- `--date <DATE>`
+- `--before <BEFORE>`
+- `--project <PROJECT>`
+- `--runbook <RUNBOOK>`
+- `--status <STATUS>`
+- `--start-kind <START_KIND>`
+- `--runner-group <RUNNER_GROUP>`
+- `--agent <AGENT>`
+- `--model <MODEL>`
+
+### `runbook org agent-actions`
+
+Read whether sponsored agents can perform everyday actions. Only an owner can change this in the browser.
+
+```text
+runbook org agent-actions [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--edit`: Show the organization settings link for an owner to change this with fresh MFA
+- `--org <ORG>`
+
+### `runbook org slack-app`
+
+```text
+runbook org slack-app <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-org-slack-app-list): List Slack apps without credentials.
+- [`get`](#runbook-org-slack-app-get): Read Slack app settings.
+- [`manifest`](#runbook-org-slack-app-manifest): Read a Slack app manifest.
+- [`preview`](#runbook-org-slack-app-preview): Prepare a Slack manifest for a new app.
+- [`create`](#runbook-org-slack-app-create): Create from a private SlackAppRequest JSON file including credentials.
+- [`update`](#runbook-org-slack-app-update): Replace Slack app settings. Keep slug and api_app_id unchanged.
+- [`delete`](#runbook-org-slack-app-delete): Remove an unused Slack app.
+- [`test`](#runbook-org-slack-app-test): Verify the installed bot and scopes.
+
+#### `runbook org slack-app list`
+
+List Slack apps without credentials.
+
+```text
+runbook org slack-app list [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+#### `runbook org slack-app get`
+
+Read Slack app settings.
+
+```text
+runbook org slack-app get <APP_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `APP_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+#### `runbook org slack-app manifest`
+
+Read a Slack app manifest.
+
+```text
+runbook org slack-app manifest <APP_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `APP_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+#### `runbook org slack-app preview`
+
+Prepare a Slack manifest for a new app.
+
+```text
+runbook org slack-app preview [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--name <NAME>`: Required.
+- `--follow-ups <FOLLOW_UPS>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook org slack-app create`
+
+Create from a private SlackAppRequest JSON file including credentials.
+
+```text
+runbook org slack-app create [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--file <FILE>`: Local JSON request file Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook org slack-app update`
+
+Replace Slack app settings. Keep slug and api_app_id unchanged.
+
+```text
+runbook org slack-app update <APP_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `APP_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--file <FILE>`: Local JSON request file Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook org slack-app delete`
+
+Remove an unused Slack app.
+
+```text
+runbook org slack-app delete <APP_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `APP_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--yes`: Confirm this change Required.
+- `--org <ORG>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook org slack-app test`
+
+Verify the installed bot and scopes.
+
+```text
+runbook org slack-app test <APP_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `APP_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook org audit`
+
+Organization admins can read and export audit events in the browser.
+
+```text
+runbook org audit [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--csv`
+
+### `runbook org git-publish-policy`
+
+Organization owners manage Git publish policy in the browser.
+
+```text
+runbook org git-publish-policy [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
 
 ### `runbook org list`
 
@@ -990,10 +1759,46 @@ runbook user <COMMAND>
 
 **Commands**
 
+- [`role`](#runbook-user-role): Organization admins change roles in the browser.
+- [`offboarding`](#runbook-user-offboarding): Organization admins review offboarding in the browser.
 - [`create`](#runbook-user-create): Create a user in the organization
 - [`deactivate`](#runbook-user-deactivate): Deactivate a user
 - [`reactivate`](#runbook-user-reactivate): Reactivate a deactivated user
 - [`list`](#runbook-user-list): List users in the organization
+
+### `runbook user role`
+
+Organization admins change roles in the browser.
+
+```text
+runbook user role <USER> [OPTIONS]
+```
+
+**Arguments**
+
+- `USER`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+### `runbook user offboarding`
+
+Organization admins review offboarding in the browser.
+
+```text
+runbook user offboarding <USER> [OPTIONS]
+```
+
+**Arguments**
+
+- `USER`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
 
 ### `runbook user create`
 
@@ -1194,6 +1999,10 @@ runbook project <COMMAND>
 
 **Commands**
 
+- [`proposal`](#runbook-project-proposal): Read a publication proposal.
+- [`test-slack`](#runbook-project-test-slack): Send a Slack test notification.
+- [`clear-vars`](#runbook-project-clear-vars): Remove all project variables at the given revision.
+- [`function-capacity`](#runbook-project-function-capacity): Organization admins manage capacity in the browser.
 - [`create`](#runbook-project-create): Create a project
 - [`list`](#runbook-project-list): List the projects you can see in the organization
 - [`update`](#runbook-project-update): Rename, archive or restore a project, or set its default runner agent
@@ -1202,6 +2011,67 @@ runbook project <COMMAND>
 - [`publish-policy`](#runbook-project-publish-policy): Read the project's headless publishing policy
 - [`publish-proposals`](#runbook-project-publish-proposals): List or withdraw publication proposals
 - [`slack`](#runbook-project-slack): Show or change the project's Slack notifications
+
+### `runbook project proposal`
+
+Read a publication proposal.
+
+```text
+runbook project proposal <PROPOSAL> [OPTIONS]
+```
+
+**Arguments**
+
+- `PROPOSAL`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+### `runbook project test-slack`
+
+Send a Slack test notification.
+
+```text
+runbook project test-slack [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook project clear-vars`
+
+Remove all project variables at the given revision.
+
+```text
+runbook project clear-vars [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--yes`: Confirm this change Required.
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--revision <REVISION>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook project function-capacity`
+
+Organization admins manage capacity in the browser.
+
+```text
+runbook project function-capacity [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--org <ORG>`
 
 ### `runbook project create`
 
@@ -1761,6 +2631,7 @@ runbook token list [OPTIONS]
 
 **Options**
 
+- `--cursor <CURSOR>`: Continue from the previous page's next_cursor
 - `--json`: Output response as JSON
 
 ### `runbook token revoke`
@@ -2119,6 +2990,9 @@ runbook runner [OPTIONS] <COMMAND>
 
 **Commands**
 
+- [`setup-progress`](#runbook-runner-setup-progress): Read runner onboarding progress
+- [`presets`](#runbook-runner-presets): Read available runner presets
+- [`transcript`](#runbook-runner-transcript): Read the transcript of a step run
 - [`config-policy`](#runbook-runner-config-policy): Read the organization agent configuration policy
 - [`doctor`](#runbook-runner-doctor): Check runner setup using the API and report who can fix each finding
 - [`secrets`](#runbook-runner-secrets): Plan and generate local process secret files
@@ -2139,6 +3013,38 @@ runbook runner [OPTIONS] <COMMAND>
 - [`usage`](#runbook-runner-usage): Show model and compute usage for a day or month
 - [`audit`](#runbook-runner-audit): Export the runner audit log, every page (org owners and admins)
 - [`agent-profiles`](#runbook-runner-agent-profiles): Replace the profiles an agent is allowed to use
+
+### `runbook runner setup-progress`
+
+Read runner onboarding progress
+
+```text
+runbook runner setup-progress
+```
+
+### `runbook runner presets`
+
+Read available runner presets
+
+```text
+runbook runner presets
+```
+
+### `runbook runner transcript`
+
+Read the transcript of a step run
+
+```text
+runbook runner transcript <STEP_RUN_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `STEP_RUN_ID`: Required.
+
+**Options**
+
+- `--after <AFTER>`: Resume after the last seq of a full 1000-row page Default `0`.
 
 ### `runbook runner config-policy`
 
@@ -2979,10 +3885,40 @@ runbook runner group <COMMAND>
 
 **Commands**
 
+- [`create`](#runbook-runner-group-create): Create a runner group from a public JSON configuration file
+- [`delete`](#runbook-runner-group-delete): Remove a group
 - [`list`](#runbook-runner-group-list): List runner groups
 - [`get`](#runbook-runner-group-get): Show a runner group
 - [`update`](#runbook-runner-group-update): Modify group configuration, limits and budgets from JSON
 - [`projects`](#runbook-runner-group-projects): Set which projects the group serves: every project in the organization (`--all`, the default for a new group), or the list in a JSON file with project_ids (or &#123;"all": true&#125;)
+
+#### `runbook runner group create`
+
+Create a runner group from a public JSON configuration file
+
+```text
+runbook runner group create [OPTIONS]
+```
+
+**Options**
+
+- `--file <FILE>`: Required.
+
+#### `runbook runner group delete`
+
+Remove a group
+
+```text
+runbook runner group delete <GROUP> [OPTIONS]
+```
+
+**Arguments**
+
+- `GROUP`: Required.
+
+**Options**
+
+- `--yes`: Required.
 
 #### `runbook runner group list`
 
@@ -3361,6 +4297,7 @@ runbook memory <COMMAND>
 
 **Commands**
 
+- [`get`](#runbook-memory-get): Read one memory entry.
 - [`search`](#runbook-memory-search): Search a runbook's active memory
 - [`save`](#runbook-memory-save): Save a durable fact for future runs: live at once, or a proposal with --propose
 - [`edit`](#runbook-memory-edit): Edit a memory entry at the revision you read (agents and people)
@@ -3372,6 +4309,22 @@ runbook memory <COMMAND>
 - [`accept`](#runbook-memory-accept): Accept a proposed memory entry (people only)
 - [`reject`](#runbook-memory-reject): Reject a proposed memory entry, or every proposal of a runbook (people only)
 - [`archive`](#runbook-memory-archive): Archive a memory entry (people only)
+
+### `runbook memory get`
+
+Read one memory entry.
+
+```text
+runbook memory get <MEMORY_ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `MEMORY_ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
 
 ### `runbook memory search`
 
@@ -3909,12 +4862,102 @@ runbook function <COMMAND>
 
 **Commands**
 
+- [`policy`](#runbook-function-policy): Read function policy as a human project admin.
+- [`receipts`](#runbook-function-receipts)
+- [`test`](#runbook-function-test): Editors test unpublished code in the browser.
 - [`push`](#runbook-function-push): Upload a .py or .ts file as a project function
 - [`list`](#runbook-function-list): List the current project function versions
 - [`get`](#runbook-function-get): Read a project function's source
 - [`versions`](#runbook-function-versions): List immutable versions of a project function
 - [`usage`](#runbook-function-usage): List runbook versions that use a project function
 - [`invocation`](#runbook-function-invocation): Read function webhook invocations
+
+### `runbook function policy`
+
+Read function policy as a human project admin.
+
+```text
+runbook function policy [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+### `runbook function receipts`
+
+```text
+runbook function receipts <COMMAND>
+```
+
+**Commands**
+
+- [`list`](#runbook-function-receipts-list): Read receipts. Pass next_cursor as cursor for more.
+- [`get`](#runbook-function-receipts-get): Read a webhook invocation receipt.
+- [`resolve`](#runbook-function-receipts-resolve): Publishers resolve uncertain outcomes in the browser.
+
+#### `runbook function receipts list`
+
+Read receipts. Pass next_cursor as cursor for more.
+
+```text
+runbook function receipts list [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--receipt <RECEIPT>`
+- `--execution-id <EXECUTION_ID>`
+- `--step-run-id <STEP_RUN_ID>`
+- `--state <STATE>`
+- `--cursor <CURSOR>`
+- `--limit <LIMIT>`
+
+#### `runbook function receipts get`
+
+Read a webhook invocation receipt.
+
+```text
+runbook function receipts get <INVOCATION> [OPTIONS]
+```
+
+**Arguments**
+
+- `INVOCATION`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+#### `runbook function receipts resolve`
+
+Publishers resolve uncertain outcomes in the browser.
+
+```text
+runbook function receipts resolve [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+### `runbook function test`
+
+Editors test unpublished code in the browser.
+
+```text
+runbook function test [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
 
 ### `runbook function push`
 
@@ -4058,9 +5101,137 @@ runbook sync <COMMAND>
 
 **Commands**
 
+- [`reviews`](#runbook-sync-reviews): List Git reviews. Pass next_cursor as cursor for more.
+- [`review`](#runbook-sync-review): Read a Git review batch.
+- [`review-item`](#runbook-sync-review-item): Read a reviewed runbook.
+- [`status`](#runbook-sync-status): Read sync status. Continue each list with its cursor.
+- [`propose`](#runbook-sync-propose): Submit GitProposalRequest JSON with the source or proposal ETag.
+- [`proposal`](#runbook-sync-proposal): Read a Git publication proposal.
+- [`cancel-proposal`](#runbook-sync-cancel-proposal): Cancel a Git proposal at its current ETag.
 - [`push`](#runbook-sync-push): Submit a folder of runbook sources as one batch from CI
 - [`pull`](#runbook-sync-pull): Write each runbook's latest published source to a folder (to start a repository from the app)
 - [`proposals`](#runbook-sync-proposals): Deliver Runbook proposals to pull requests on GitHub from CI
+
+### `runbook sync reviews`
+
+List Git reviews. Pass next_cursor as cursor for more.
+
+```text
+runbook sync reviews [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--cursor <CURSOR>`
+- `--limit <LIMIT>`
+
+### `runbook sync review`
+
+Read a Git review batch.
+
+```text
+runbook sync review <BATCH> [OPTIONS]
+```
+
+**Arguments**
+
+- `BATCH`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+### `runbook sync review-item`
+
+Read a reviewed runbook.
+
+```text
+runbook sync review-item <BATCH> <SLUG> [OPTIONS]
+```
+
+**Arguments**
+
+- `BATCH`: Required.
+- `SLUG`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+### `runbook sync status`
+
+Read sync status. Continue each list with its cursor.
+
+```text
+runbook sync status [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--proposal-cursor <PROPOSAL_CURSOR>`
+- `--detached-cursor <DETACHED_CURSOR>`
+
+### `runbook sync propose`
+
+Submit GitProposalRequest JSON with the source or proposal ETag.
+
+```text
+runbook sync propose <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--file <FILE>`: Local JSON request file Required.
+- `--etag <ETAG>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+### `runbook sync proposal`
+
+Read a Git publication proposal.
+
+```text
+runbook sync proposal <RUNBOOK> <PROPOSAL> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+- `PROPOSAL`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+
+### `runbook sync cancel-proposal`
+
+Cancel a Git proposal at its current ETag.
+
+```text
+runbook sync cancel-proposal <RUNBOOK> <PROPOSAL> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+- `PROPOSAL`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--yes`: Confirm this change Required.
+- `--etag <ETAG>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 ### `runbook sync push`
 

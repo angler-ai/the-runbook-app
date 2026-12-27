@@ -80,12 +80,18 @@ fn brief(next: &str) -> Value {
 #[test]
 fn a_fresh_mcp_connection_round_trips_against_the_api() {
     let home = tmp();
-    let (host, server) = serve(vec![reply(
-        200,
-        json!({"id": EXE, "status": "running", "phase": "active", "runbook_version_id": RBV,
+    let (host, server) = serve(vec![
+        reply(
+            200,
+            json!({"credential":{"kind":"personal","actor_kind":"agent"}}),
+        ),
+        reply(
+            200,
+            json!({"id": EXE, "status": "running", "phase": "active", "runbook_version_id": RBV,
                "runbook_version": 2, "inputs": {"service": "api"}, "fields": {},
                "resume_brief": brief("claim_ready_work")}),
-    )]);
+        ),
+    ]);
     let (responses, raw) = mcp(
         &host,
         home.path(),
@@ -106,10 +112,11 @@ fn a_fresh_mcp_connection_round_trips_against_the_api() {
     assert_eq!(c["runbook_version"], 2);
     assert_eq!(c["next_action"], "claim_ready_work");
     assert_eq!(c["ready_work"][0]["step_run_id"], SR);
-    assert_eq!(seen.len(), 1);
-    assert!(request_line(&seen[0]).starts_with(&format!("GET /v1/executions/{EXE} ")));
+    assert_eq!(seen.len(), 2);
+    assert!(request_line(&seen[0]).starts_with("GET /v1/me "));
+    assert!(request_line(&seen[1]).starts_with(&format!("GET /v1/executions/{EXE} ")));
     assert_eq!(
-        header(&seen[0], "Authorization"),
+        header(&seen[1], "Authorization"),
         Some(format!("Bearer {PAT}").as_str())
     );
     assert!(!raw.contains(PAT));
@@ -394,4 +401,124 @@ fn search_and_fetch_link_to_the_host_over_stdio() {
             .contains("-----BEGIN RUNBOOK DATA ")
     );
     assert!(!raw.contains(PAT));
+}
+
+#[test]
+fn execution_credentials_do_not_list_or_dispatch_management_tools() {
+    let home = tmp();
+    let (responses, _) = mcp(
+        "http://127.0.0.1:1",
+        home.path(),
+        &[(
+            "RUNBOOK_TOKEN",
+            "trb_exe_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        )],
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            call(2, "create_token", json!({})),
+        ],
+    );
+    let names = responses[0]["result"]["tools"].as_array().unwrap();
+    assert!(names.iter().any(|t| t["name"] == "claim_step"));
+    assert!(!names.iter().any(|t| matches!(
+        t["name"].as_str(),
+        Some(
+            "create_token"
+                | "list_tokens"
+                | "get_run_document"
+                | "create_user"
+                | "get_runbook_metrics"
+        )
+    )));
+    assert_eq!(responses[1]["result"]["isError"], true);
+}
+
+#[test]
+fn management_visibility_tracks_actor_kind_and_fails_closed() {
+    for actor in ["human", "agent", "unknown"] {
+        let home = tmp();
+        let identity = if actor == "unknown" {
+            json!({"credential":{"kind":"personal"}})
+        } else {
+            json!({"credential":{"kind":"personal","actor_kind":actor}})
+        };
+        let (host, server) = serve(vec![reply(200, identity)]);
+        let (responses, _) = mcp(
+            &host,
+            home.path(),
+            &[("RUNBOOK_TOKEN", PAT)],
+            &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
+        );
+        let catalog = responses[0]["result"]["tools"].as_array().unwrap();
+        for name in [
+            "create_team",
+            "create_project",
+            "list_tokens",
+            "create_invitation",
+            "change_run_comment",
+            "test_runbook_draft",
+            "record_late_result",
+            "list_slack_apps",
+            "get_publish_policy",
+            "list_memory_revisions",
+            "list_runner_vaults",
+        ] {
+            assert_eq!(
+                catalog.iter().any(|t| t["name"] == name),
+                actor == "human",
+                "{actor} {name}"
+            );
+        }
+        assert!(catalog.iter().any(|t| t["name"] == "claim_step"));
+        assert!(catalog.iter().any(|t| t["name"] == "get_runbook_metrics"));
+        let project = catalog
+            .iter()
+            .find(|t| t["name"] == "update_project")
+            .unwrap();
+        assert_eq!(
+            project["inputSchema"]["properties"]["archived"].is_object(),
+            actor == "human"
+        );
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(request_line(&seen[0]).starts_with("GET /v1/me "));
+    }
+}
+
+#[test]
+fn agent_refreshes_only_for_the_live_setting_and_refuses_person_calls_locally() {
+    let home = tmp();
+    let (host, server) = serve(vec![
+        reply(
+            200,
+            json!({"credential":{"kind":"personal","actor_kind":"agent"}}),
+        );
+        3
+    ]);
+    let (responses, _) = mcp(
+        &host,
+        home.path(),
+        &[("RUNBOOK_TOKEN", PAT)],
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            call(
+                2,
+                "change_run_comment",
+                json!({"execution_id":EXE,"action":"add","body":"hello"}),
+            ),
+            call(3, "create_project", json!({})),
+            call(
+                4,
+                "update_project",
+                json!({"project":"default","archived":false}),
+            ),
+            call(5, "list_invitations", json!({})),
+        ],
+    );
+    assert_eq!(server.join().unwrap().len(), 3);
+    assert_eq!(responses.len(), 5);
+    for response in &responses[1..] {
+        assert_eq!(response["result"]["isError"], true);
+        assert!(response["result"].to_string().contains("request_human"));
+    }
 }

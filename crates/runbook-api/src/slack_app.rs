@@ -54,27 +54,45 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
     if !signed {
         return Response::error(401, "slack.invalid_signature", &r.request_id);
     }
-    let payload: Option<Value> = serde_urlencoded::from_str::<Vec<(String, String)>>(&envelope.raw)
+    let payload = parse(&envelope);
+    let Some(payload) = payload else {
+        return Response::error(400, "slack.invalid_request", &r.request_id);
+    };
+    if payload["actions"][0]["action_id"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("runbook.slack."))
+    {
+        return Response::json(200, Value::Null, &r.request_id);
+    }
+    handle_verified(backends, &r, &app.bot_token, &payload, now_ms).await
+}
+pub(crate) fn parse(envelope: &SlackInteractionEnvelope) -> Option<Value> {
+    serde_urlencoded::from_str::<Vec<(String, String)>>(&envelope.raw)
         .ok()
         .and_then(|fields| {
             fields
                 .into_iter()
                 .find(|(k, _)| k == "payload")
                 .and_then(|(_, v)| serde_json::from_str(&v).ok())
-        });
-    let Some(payload) = payload else {
-        return Response::error(400, "slack.invalid_request", &r.request_id);
-    };
+        })
+}
+pub(crate) async fn handle_verified(
+    backends: &impl Backends,
+    r: &Request,
+    token: &str,
+    payload: &Value,
+    now_ms: i64,
+) -> Response {
     // Only our buttons; anything else is acknowledged and ignored.
     let action = &payload["actions"][0];
     let is_decision = payload["type"] == "block_actions"
-        && action["action_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with(DECIDE_ACTION));
+        && action["action_id"].as_str().is_some_and(|id| {
+            id.starts_with(DECIDE_ACTION) || id.starts_with("runbook.slack.decide.")
+        });
     if !is_decision {
         return Response::json(200, Value::Null, &r.request_id);
     }
-    let text = match decide(backends, &app.bot_token, &payload, action, &r, now_ms).await {
+    let text = match decide(backends, token, payload, action, r, now_ms).await {
         Ok(text) | Err(text) => text,
     };
     if let Some(url) = payload["response_url"]
@@ -245,6 +263,7 @@ async fn decide<B: Backends>(
         new_id: r.new_id.clone(),
     };
     let answer = crate::actors::ActorService {
+        v07_formats: false,
         directory: backends.directory(),
         credentials: backends.credentials(),
         backend: crate::actor_store::StoreActorBackend {

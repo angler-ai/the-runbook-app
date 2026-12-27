@@ -7,7 +7,10 @@ sidebar:
 
 import { Aside, Steps } from '@astrojs/starlight/components';
 
-Chat apps have no shell, so they use your server's remote MCP endpoint
+For Slack, [connect a Slack app to a runbook](/agents/slack/). A mention
+or direct message starts the run without an MCP connector.
+
+Claude and ChatGPT have no shell in this setup, so they use your server's remote MCP endpoint
 (`/mcp`) instead of the CLI. Two things to add, each once:
 
 - **The connector**: your server's `/mcp` URL. You sign in with OAuth, and

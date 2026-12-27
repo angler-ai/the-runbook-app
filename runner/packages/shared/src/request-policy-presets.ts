@@ -26,7 +26,7 @@ export interface BigQueryQueryOptions {
   max_results?: number;
   /** Fixed job labels. */
   labels?: Record<string, string>;
-  /** Requests per attempt (default 16, at most 32). */
+  /** Requests per attempt (default 16, at most 200). */
   max_requests?: number;
 }
 
@@ -174,7 +174,29 @@ export function gitHubIssueCommentPolicy(options: GitHubIssueCommentOptions): Re
   return parseRequestPolicy({ version: 2, max_requests: options.max_requests ?? 1, routes: [route] });
 }
 
+export function pagerDutyPolicy(): RequestPolicy {
+  const text = (max_length: number) => ({ type: 'string', max_length });
+  return parseRequestPolicy({ version: 2, max_requests: 1, max_requests_per_minute: 30, routes: [{
+    id: 'enqueue', method: 'POST', path: '/v2/enqueue', effect: 'write',
+    parameters: {
+      event_action: { ...text(7), enum: ['trigger', 'resolve'] },
+      dedup_key: text(255), summary: text(1024), source: text(255),
+      severity: { ...text(8), enum: ['critical', 'error', 'warning', 'info'] },
+      links: { type: 'array', max_items: 1, items: { type: 'object', properties: { href: text(2048) } } },
+      details: { type: 'array', max_items: 8, items: { type: 'object', properties: { name: text(64), value: text(512) } } },
+    },
+    body: {
+      routing_key: { $credential: true }, event_action: { $parameter: 'event_action' }, dedup_key: { $parameter: 'dedup_key' },
+      payload: { summary: { $parameter: 'summary' }, severity: { $parameter: 'severity' }, source: { $parameter: 'source' },
+        custom_details: { fields: { $parameter: 'details' } } },
+      links: { $parameter: 'links' },
+    },
+    omit_when: { parameter: 'event_action', equals: 'resolve', fields: ['payload', 'links'] },
+  }] });
+}
+
 export const REQUEST_POLICY_PRESETS = {
+  pagerduty: pagerDutyPolicy,
   'bigquery-query': bigQueryQueryPolicy,
   'slack-post-message': slackPostMessagePolicy,
   'slack-thread-reply': slackThreadReplyPolicy,

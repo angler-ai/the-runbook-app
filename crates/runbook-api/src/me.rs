@@ -111,7 +111,7 @@ fn app_view(grant: &serde_json::Value) -> Option<runbook_model::ConnectedAppView
 
 type Failure = (u16, &'static str);
 
-pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
+pub async fn handle<B: Backends>(backends: &B, r: Request, v07_formats: bool) -> Response {
     if r.method == "GET" && r.path == crate::mfa::MY_SECURITY {
         let (status, code) = if r.credential.is_none() {
             (401, "auth.required")
@@ -120,7 +120,7 @@ pub async fn handle<B: Backends>(backends: &B, r: Request) -> Response {
         };
         return Response::error(status, code, &r.request_id);
     }
-    match dispatch(backends, &r).await {
+    match dispatch(backends, &r, v07_formats).await {
         Ok((status, body)) => Response::json(status, body, &r.request_id),
         Err((status, code)) => Response::error(status, code, &r.request_id),
     }
@@ -161,6 +161,7 @@ fn scope_name(scope: &runbook_core::credentials::Scope) -> String {
 async fn dispatch<B: Backends>(
     backends: &B,
     r: &Request,
+    v07_formats: bool,
 ) -> Result<(u16, serde_json::Value), Failure> {
     let credentials = backends.credentials();
     let directory = backends.directory();
@@ -222,6 +223,10 @@ async fn dispatch<B: Backends>(
                 .await
                 .map_err(|_| unavailable)?;
             let view = MeView {
+                agent_everyday_actions: matches!(
+                    runbook_core::credentials::everyday_actor(&record, &snapshot, v07_formats),
+                    Some((_, ActorKind::Agent))
+                ),
                 user,
                 org: MeOrg {
                     id: record.org_id.clone(),

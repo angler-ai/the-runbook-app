@@ -68,9 +68,11 @@ async fn agent_writes_commit_a_notice() {
 async fn runs_edit_under_a_claim_and_agents_learn_nothing_hidden() {
     with_factory(async |f| {
         let store = f.fresh_store(p()).await;
-        memory_entries::runs_edit_under_a_claim_and_agents_learn_nothing_hidden(
-            &store,
-            &f.fresh_directory(),
+        Box::pin(
+            memory_entries::runs_edit_under_a_claim_and_agents_learn_nothing_hidden(
+                &store,
+                &f.fresh_directory(),
+            ),
         )
         .await;
         Ok::<(), StoreError>(())

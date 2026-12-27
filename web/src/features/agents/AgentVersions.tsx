@@ -68,6 +68,9 @@ export function Versions({
         environment_id,
       } = config;
       await restore?.({
+        ...(Boolean(config.connection_limits || versions[0]?.config.connection_limits) && {
+          connection_limits: config.connection_limits ?? null,
+        }),
         profiles,
         credentials,
         limits,

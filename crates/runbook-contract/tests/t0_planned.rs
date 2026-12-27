@@ -119,7 +119,10 @@ fn cookie_scheme_sits_beside_bearer_on_human_routes() {
                     | "/v1/orgs/{org}/audit.csv"
                     | "/v1/orgs/{org}/runner/config-policy"
                     | "/v1/orgs/{org}/users/{user}/offboarding"
-            ) || (path == "/v1/orgs/{org}/security" && method == "put");
+            ) || (matches!(
+                path.as_str(),
+                "/v1/orgs/{org}/security" | "/v1/orgs/{org}/agent-actions"
+            ) && method == "put");
             if cookie && !session_only {
                 assert!(bearer, "{method} {path}");
             }

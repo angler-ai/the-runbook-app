@@ -180,15 +180,16 @@ impl Fixture {
     async fn drain(&self) {
         let mut drainer = self.drainer(0);
         for _ in 0..20 {
-            let busy = drainer.drain_once().await.unwrap().busy();
-            if !drainer.analytics_once().await.unwrap().busy() && !busy {
+            // Keep nested worker futures off the default debug test stack.
+            let busy = Box::pin(drainer.drain_once()).await.unwrap().busy();
+            if !Box::pin(drainer.analytics_once()).await.unwrap().busy() && !busy {
                 break;
             }
         }
     }
     /// The archive job, with the store clock moved `days` ahead.
     pub async fn archive(&self, days: i64) -> DrainStats {
-        self.drainer(days).archive_once().await.unwrap()
+        Box::pin(self.drainer(days).archive_once()).await.unwrap()
     }
     pub fn store(&self) -> PostgresExecutionStore {
         PostgresExecutionStore::new(self.config.database.clone(), self.scope.clone())
@@ -1049,4 +1050,85 @@ async fn only_the_analytics_worker_processes_backfill() {
         }).await.unwrap();
         assert!(worker.finish(std::time::Instant::now()+Duration::from_secs(1)).await);
     }).await;
+}
+
+#[tokio::test]
+#[ignore = "owned Postgres database"]
+async fn metric_reads_filter_before_aggregation_and_drill_down() {
+    with_fixture(retention(90), check_metric_reads).await;
+}
+async fn check_metric_reads(f: &Fixture) {
+    let visible = f.finished_run(1).await;
+    let hidden = f.finished_run(2).await;
+    let db = runbook_store_postgres::PostgresStore::connect(&f.config.database)
+        .await
+        .unwrap();
+    let c = db.client();
+    // Even a stale projected value for a private test cannot affect the read.
+    c.execute("INSERT INTO runbook.draft_test(execution_id,org_id,project_id,root_id,expires_at_ms,version_id,snapshot_digest)
+      SELECT execution_id,org_id,project_id,execution_id,0,'test','' FROM runbook.execution_owner WHERE execution_id=$1",&[&hidden.as_str()]).await.unwrap();
+    c.execute("INSERT INTO runbook.run_metric(role,org_id,project_id,runbook_id,execution_id,step_run_id,step_id,output,series,kind,unit,version,status,at_ms,value)
+      SELECT 'value',org_id,project_id,$1,execution_id,'sr_'||i,'ship','size','series','integer','kg',1,'succeeded',
+      (extract(epoch FROM timestamptz '2026-03-09 08:00 UTC')*1000)::bigint+i,
+      CASE WHEN execution_id=$2 THEN '500'::jsonb ELSE '7'::jsonb END
+      FROM runbook.execution_owner CROSS JOIN generate_series(1,101)i",&[&f.runbook.as_str(),&hidden.as_str()]).await.unwrap();
+    let base = format!(
+        "/v1/projects/{}/runbooks/{}/metrics",
+        f.scope.project_id, f.runbook
+    );
+    let filters = "from=2026-03-09&to=2026-03-09&bucket=month&version=2&version=1&status=failed&status=succeeded&tz=America%2FLos_Angeles";
+    let summary = format!("{base}?{filters}");
+    let drill = format!("{base}/values?{filters}&key=series&date=2026-03-01");
+    let result = f.owner("GET", &summary, Value::Null, None).await;
+    assert_eq!(result.status, 200, "{}", result.text);
+    assert!(!result.text.contains(hidden.as_str()));
+    let series = &result.body["metrics"][0];
+    assert_eq!(series["count"], 101);
+    assert_eq!(series["points"][0]["avg"], 7.0);
+    assert_eq!(series["latest"]["execution_id"], visible.as_str());
+    let page = f.owner("GET", &drill, Value::Null, None).await;
+    assert_eq!(page.status, 200);
+    assert!(!page.text.contains(hidden.as_str()));
+    assert_eq!(page.body["values"].as_array().unwrap().len(), 100);
+    let cursor = page.body["next"]
+        .as_str()
+        .unwrap()
+        .replace('"', "%22")
+        .replace('[', "%5B")
+        .replace(']', "%5D");
+    let last = f
+        .owner(
+            "GET",
+            &format!("{drill}&before={cursor}"),
+            Value::Null,
+            None,
+        )
+        .await;
+    assert_eq!(last.body["values"].as_array().unwrap().len(), 1);
+    assert_eq!(last.body["values"][0]["step_run_id"], "sr_1");
+    assert!(last.body["next"].is_null());
+    let empty = f
+        .owner("GET", &drill.replace("03-09", "03-10"), Value::Null, None)
+        .await;
+    assert_eq!(empty.body["values"], json!([]));
+    for suffix in [
+        "&bucket=day",
+        "&version=0",
+        "&status=running",
+        "&unexpected=true",
+        "&from=2020-01-01",
+    ] {
+        let response = f
+            .owner("GET", &format!("{summary}{suffix}"), Value::Null, None)
+            .await;
+        assert!(matches!(response.status, 400 | 422));
+    }
+    for foreign in [true, false] {
+        let token = outsider(f, foreign).await;
+        for path in [&summary, &drill] {
+            let denied = call(&f.app, Some(&token), "GET", path, Value::Null, None).await;
+            assert!(matches!(denied.status, 403 | 404));
+            assert!(!denied.text.contains(visible.as_str()));
+        }
+    }
 }

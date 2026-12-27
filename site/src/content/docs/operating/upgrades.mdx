@@ -5,6 +5,9 @@ sidebar:
   order: 5
 ---
 
+Before enabling 0.7.0 formats, check the [Slack agent setup](/agents/slack/)
+and [environment settings](/reference/environment/).
+
 ## Single-server Docker installs
 
 ```sh
@@ -120,6 +123,17 @@ Roll out the new image tag. `serve` applies pending migrations before it
 listens, forward-only and under an advisory lock; or set
 `RUNBOOK_MIGRATE_ON_START=false` and run `runbook-server migrate` as a Job
 first. Back up the database before you roll out.
+
+For the [GKE module](/getting-started/gke/), install Python 3.8+ and
+`gke-gcloud-auth-plugin` on the Terraform host. Configure Application Default
+Credentials for cluster access. Terraform waits for each core and runner
+migration Job. A pod can retry. If the Job fails, Terraform stops that
+rollout and prints a command to read the logs. Fix the cause, delete the
+failed Job and apply again.
+
+For outage alerts, set `alert_notification_channels` to a list of Cloud
+Monitoring channel IDs. Alerts for failed readiness checks and missing
+runner processes are off by default and clear on recovery.
 
 A native binary: stop the server, back up, install the release's
 `runbook-server-X.Y.Z-linux-<arch>.tar.gz` (checked with

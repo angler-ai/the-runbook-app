@@ -32,15 +32,12 @@ struct CatalogTool {
 
 fn catalog_tools() -> impl Iterator<Item = CatalogTool> {
     CATALOGS.iter().flat_map(|&(noun, resource, description)| {
-        ACTIONS.iter().filter_map(move |&(verb, method, id, body)| {
-            if noun == "group" && matches!(verb, "create" | "delete") {
-                return None;
-            }
+        ACTIONS.iter().map(move |&(verb, method, id, body)| {
             let name = format!(
                 "{verb}_runner_{noun}{}",
                 if verb == "list" { "s" } else { "" }
             );
-            Some(CatalogTool {
+            CatalogTool {
                 name,
                 verb,
                 method,
@@ -48,7 +45,7 @@ fn catalog_tools() -> impl Iterator<Item = CatalogTool> {
                 description,
                 id,
                 body,
-            })
+            }
         })
     })
 }
@@ -93,7 +90,8 @@ pub(super) fn definitions() -> Vec<Value> {
             }
         }
         let mut definition = tool(&name, &about, method == "GET", properties, &required);
-        definition["annotations"]["destructiveHint"] = json!(method == "DELETE");
+        definition["annotations"]["destructiveHint"] =
+            json!(method == "DELETE" || name == "create_runner_group");
         definitions.push(definition);
     }
     definitions.extend([

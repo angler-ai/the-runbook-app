@@ -109,6 +109,16 @@ describe('StepAssignment (LANG7)', () => {
     );
   });
 
+  it('resolves the strict destination after an agent reassigns work', () => {
+    render(
+      <StepAssignment
+        section={section({ assignee: { to: 'user:usr_1', strict: true } })}
+        nameOf={nameOf}
+      />,
+    );
+    expect(screen.getByText(/strict assignee/i)).toHaveTextContent('Strict assignee: Alice');
+  });
+
   it('renders nothing for a guidance assignee or an untouched step', () => {
     const { container } = render(
       <StepAssignment

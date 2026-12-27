@@ -15,10 +15,10 @@ import { useRunnerStatus } from '../runner/api';
 import { DiffView } from '../../ui/lists/DiffView';
 import { friendlyWebhookError } from './hooks';
 
-type Target = Extract<Schemas['WebhookTargetView'], { kind: 'function' }>;
+export type Target = Extract<Schemas['WebhookTargetView'], { kind: 'function' }>;
 type Review = Schemas['FunctionWebhookReviewView'];
 type InvocationReceiptView = Schemas['FunctionInvocationReceiptView'];
-type Runbook = { runbook_id: string; slug: string; title?: string | null };
+export type Runbook = { runbook_id: string; slug: string; title?: string | null };
 
 export const useFunctionWebhookCapability = () =>
   useMeta().data?.capabilities?.function_webhook_targets === true;
@@ -38,7 +38,8 @@ function InvocationStatus({ state }: { state: string }) {
             : 'waiting';
   return <StatusPill status={status} label={sentenceCase(state)} />;
 }
-const code = 'max-h-64 overflow-auto rounded border border-border p-2 text-xs';
+const code =
+  'max-h-64 overflow-auto rounded border border-border p-2 text-xs max-sm:whitespace-pre-wrap max-sm:wrap-anywhere';
 const invocationStatuses = [
   'queued',
   'running',
@@ -48,7 +49,7 @@ const invocationStatuses = [
   'cancelled',
 ] as const;
 
-function useTargets(p: string, enabled: boolean) {
+export function useTargets(p: string, enabled: boolean) {
   return useQuery({
     queryKey: targetsKey(p),
     enabled,
@@ -201,12 +202,29 @@ function RunnerName({ id }: { id: string }) {
   );
   return <span title={id}>{titles.get(id) ?? id}</span>;
 }
-function ReviewChanges({ previous, target }: { previous: Target; target: Target }) {
+export function runbookNames(ids: string[], runbooks: Runbook[]) {
+  return ids
+    .map((id) => {
+      const row = runbooks.find((r) => r.runbook_id === id);
+      return row?.title ?? row?.slug ?? id;
+    })
+    .join(', ');
+}
+
+function ReviewChanges({
+  previous,
+  target,
+  runbooks,
+}: {
+  previous: Target;
+  target: Target;
+  runbooks: Runbook[];
+}) {
   const fields = (value: Target): Record<string, string> => ({
     Enabled: value.enabled ? 'Yes' : 'No',
     Events: value.events.join(', '),
     Statuses: value.statuses.join(', ') || 'All',
-    Runbooks: value.runbooks.join(', ') || 'All',
+    Runbooks: runbookNames(value.runbooks, runbooks) || 'All',
     Tags: value.tags.join(', ') || 'Any',
     'Function pin': `${value.function_name} v${value.version.version} · ${value.version.digest}`,
     'Runner group': value.execution.group_id,
@@ -300,6 +318,183 @@ function BindingSummary({ target, review = false }: { target: Target; review?: b
   );
 }
 
+export async function prepareFunctionReview(
+  p: string,
+  body: Schemas['FunctionWebhookReviewRequest'],
+  target?: Target,
+) {
+  const { data } = await api.POST('/v1/projects/{p}/webhook-targets/function-review', {
+    params: {
+      path: { p },
+      ...(target ? { header: { 'If-Match': `"webhook-${target.revision}"` } } : {}),
+    },
+    body,
+  });
+  if (!data) throw new Error('Review is unavailable.');
+  return data;
+}
+
+export function useRemoveTarget(p: string, onRemoved: () => void) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (target: Target) =>
+      api.DELETE('/v1/projects/{p}/webhook-targets/{id}', {
+        params: {
+          path: { p, id: target.id },
+          header: { 'If-Match': `"webhook-${target.revision}"` },
+        },
+      }),
+    onSuccess: () => {
+      onRemoved();
+      return client.invalidateQueries({ queryKey: targetsKey(p) });
+    },
+  });
+}
+
+export function FunctionReview({
+  p,
+  runbooks,
+  activeReview,
+  onClose,
+  onConfirmed,
+}: {
+  p: string;
+  activeReview: Review;
+  runbooks: Runbook[];
+  onClose: () => void;
+  onConfirmed: () => void;
+}) {
+  const client = useQueryClient();
+  const confirm = useMutation({
+    mutationFn: async (review: Review) =>
+      (
+        await api.POST('/v1/projects/{p}/webhook-targets/function-review/confirm', {
+          params: {
+            path: { p },
+            header: { 'Idempotency-Key': review.id, 'If-Match': review.target_etag ?? undefined },
+          },
+          body: { review_id: review.id, operation: review.operation },
+        })
+      ).data,
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: targetsKey(p) });
+      onConfirmed();
+    },
+  });
+  if (activeReview.target.kind !== 'function') return null;
+  return (
+    <FramedCard
+      bodyClassName={section}
+      title={
+        activeReview.operation === 'redeliver' ? 'Send webhook again' : 'Review function webhook'
+      }
+    >
+      <h3>{activeReview.target.name}</h3>
+      {activeReview.operation === 'redeliver' && activeReview.redelivery ? (
+        <>
+          <p>Queue another delivery of this event.</p>
+          <RedeliveryDetails details={activeReview.redelivery} />
+        </>
+      ) : activeReview.previous?.kind === 'function' ? (
+        <ReviewChanges
+          runbooks={runbooks}
+          previous={activeReview.previous}
+          target={activeReview.target}
+        />
+      ) : null}
+      <BindingSummary target={activeReview.target} review />
+      <ReviewSource
+        p={p}
+        target={activeReview.target}
+        previous={activeReview.previous?.kind === 'function' ? activeReview.previous : undefined}
+      />
+      <p className="text-sm">
+        {activeReview.target.events.join(', ')}
+        {activeReview.target.statuses.length ? ` · ${activeReview.target.statuses.join(', ')}` : ''}
+      </p>
+      <p className="text-sm">
+        Runbooks · {runbookNames(activeReview.target.runbooks, runbooks) || 'All runbooks'}
+      </p>
+      <p className="text-sm">Tags · {activeReview.target.tags.join(', ') || 'Any tag'}</p>
+      <div className="flex gap-2">
+        <Button
+          disabled={
+            confirm.isPending ||
+            Boolean(activeReview.applied) ||
+            !activeReview.operation ||
+            (activeReview.operation === 'redeliver' && !activeReview.redelivery)
+          }
+          onClick={() => confirm.mutate(activeReview)}
+        >
+          {activeReview.operation === 'redeliver' ? 'Send again' : 'Confirm review'}
+        </Button>
+        <Button variant="secondary" disabled={confirm.isPending} onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      {confirm.isError ? <p role="alert">{friendlyWebhookError(confirm.error)}</p> : null}
+    </FramedCard>
+  );
+}
+
+export function RunbookFilters({
+  runbooks,
+  selectedRunbooks,
+  setRunbooks,
+  tags,
+  setTags,
+  more,
+  tagLabel = 'Tags',
+}: {
+  runbooks: Runbook[];
+  selectedRunbooks: string[];
+  setRunbooks: (items: string[]) => void;
+  tags: string;
+  setTags: (value: string) => void;
+  more?: () => void;
+  tagLabel?: string;
+}) {
+  return (
+    <>
+      {runbooks.length ? (
+        <fieldset className="grid gap-2 text-sm">
+          <legend className="font-medium">Runbooks</legend>
+          <p>Leave all clear to include every runbook in this project.</p>
+          {runbooks.map((row) => (
+            <label key={row.runbook_id} className="flex gap-2">
+              <input
+                type="checkbox"
+                checked={selectedRunbooks.includes(row.runbook_id)}
+                onChange={(event) =>
+                  setRunbooks(
+                    event.target.checked
+                      ? [...selectedRunbooks, row.runbook_id]
+                      : selectedRunbooks.filter((id) => id !== row.runbook_id),
+                  )
+                }
+              />
+              {row.title ?? row.slug}
+            </label>
+          ))}
+          {more && (
+            <Button variant="secondary" type="button" onClick={more}>
+              Load more runbooks
+            </Button>
+          )}
+        </fieldset>
+      ) : null}
+      <label className="grid gap-1 text-sm">
+        {tagLabel}
+        <Input
+          value={tags}
+          onChange={(event) => setTags(event.target.value)}
+          placeholder="Comma-separated tags"
+        />
+      </label>
+    </>
+  );
+}
+
 function TargetForm({
   p,
   runbooks,
@@ -337,12 +532,9 @@ function TargetForm({
   const entry = library.data?.items.find(({ entry }) => entry.name === functionName)?.entry;
   const prepare = useMutation({
     mutationFn: async () => {
-      const { data } = await api.POST('/v1/projects/{p}/webhook-targets/function-review', {
-        params: {
-          path: { p },
-          ...(target ? { header: { 'If-Match': `"webhook-${target.revision}"` } } : {}),
-        },
-        body: {
+      const data = await prepareFunctionReview(
+        p,
+        {
           subscription_id: target?.id,
           name: name.trim() || functionName,
           function_name: functionName,
@@ -359,8 +551,8 @@ function TargetForm({
           read_source_execution: sourceRead,
           enabled,
         },
-      });
-      if (!data) throw new Error('Review is unavailable.');
+        target,
+      );
       onReview(data);
     },
   });
@@ -454,33 +646,12 @@ function TargetForm({
           ))}
         </fieldset>
         <StatusFilter events={events} values={statuses} onChange={setStatuses} />
-        {runbooks.length ? (
-          <fieldset className="grid gap-2 text-sm">
-            <legend className="font-medium">Runbooks</legend>
-            {runbooks.map((row) => (
-              <label key={row.runbook_id} className="flex gap-2">
-                <input
-                  type="checkbox"
-                  checked={selectedRunbooks.includes(row.runbook_id)}
-                  onChange={(event) =>
-                    setRunbooks(
-                      event.target.checked
-                        ? [...selectedRunbooks, row.runbook_id]
-                        : selectedRunbooks.filter((id) => id !== row.runbook_id),
-                    )
-                  }
-                />
-                {row.title ?? row.slug}
-              </label>
-            ))}
-          </fieldset>
-        ) : null}
-        <Label htmlFor="function-webhook-tags">Tags</Label>
-        <Input
-          id="function-webhook-tags"
-          value={tags}
-          onChange={(event) => setTags(event.target.value)}
-          placeholder="Comma-separated tags"
+        <RunbookFilters
+          runbooks={runbooks}
+          selectedRunbooks={selectedRunbooks}
+          setRunbooks={setRunbooks}
+          tags={tags}
+          setTags={setTags}
         />
         <label className="flex gap-2 text-sm">
           <input
@@ -751,26 +922,6 @@ export function FunctionWebhooks({
       ).data,
     getNextPageParam: (page) => page?.next_cursor ?? undefined,
   });
-  const confirm = useMutation({
-    mutationFn: async (review: Review) =>
-      (
-        await api.POST('/v1/projects/{p}/webhook-targets/function-review/confirm', {
-          params: {
-            path: { p },
-            header: { 'Idempotency-Key': review.id, 'If-Match': review.target_etag ?? undefined },
-          },
-          body: { review_id: review.id, operation: review.operation },
-        })
-      ).data,
-    onSuccess: async () => {
-      setDismissed(true);
-      setReview(undefined);
-      setEditing(false);
-      setCreating(false);
-      if (activeReview?.target.kind === 'function') setSelected(activeReview.target.id);
-      await client.invalidateQueries({ queryKey: targetsKey(p) });
-    },
-  });
   const disable = useMutation({
     mutationFn: async (target: Target) =>
       api.PATCH('/v1/projects/{p}/webhook-targets/{id}', {
@@ -783,19 +934,9 @@ export function FunctionWebhooks({
     onSuccess: () => client.invalidateQueries({ queryKey: targetsKey(p) }),
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const remove = useMutation({
-    mutationFn: async (target: Target) =>
-      api.DELETE('/v1/projects/{p}/webhook-targets/{id}', {
-        params: {
-          path: { p, id: target.id },
-          header: { 'If-Match': `"webhook-${target.revision}"` },
-        },
-      }),
-    onSuccess: () => {
-      setConfirmDelete(false);
-      setSelected('');
-      return client.invalidateQueries({ queryKey: targetsKey(p) });
-    },
+  const remove = useRemoveTarget(p, () => {
+    setConfirmDelete(false);
+    setSelected('');
   });
   const redeliver = useMutation({
     mutationFn: async ({ delivery, target }: { delivery: string; target: Target }) =>
@@ -861,70 +1002,25 @@ export function FunctionWebhooks({
       {reviewQuery.isError && !dismissed ? (
         <p role="alert">{friendlyWebhookError(reviewQuery.error)}</p>
       ) : null}
-      {!dismissed || review ? (
-        activeReview?.target.kind === 'function' ? (
-          <FramedCard
-            bodyClassName={section}
-            title={
-              activeReview.operation === 'redeliver'
-                ? 'Send webhook again'
-                : 'Review function webhook'
-            }
-          >
-            <h3>{activeReview.target.name}</h3>
-            {activeReview.operation === 'redeliver' && activeReview.redelivery ? (
-              <>
-                <p>Queue another delivery of this event.</p>
-                <RedeliveryDetails details={activeReview.redelivery} />
-              </>
-            ) : activeReview.previous?.kind === 'function' ? (
-              <ReviewChanges previous={activeReview.previous} target={activeReview.target} />
-            ) : null}
-            <BindingSummary target={activeReview.target} review />
-            <ReviewSource
-              p={p}
-              target={activeReview.target}
-              previous={
-                activeReview.previous?.kind === 'function' ? activeReview.previous : undefined
-              }
-            />
-            <p className="text-sm">
-              {activeReview.target.events.join(', ')}
-              {activeReview.target.statuses.length
-                ? ` · ${activeReview.target.statuses.join(', ')}`
-                : ''}
-            </p>
-            {activeReview.target.runbooks.length || activeReview.target.tags.length ? (
-              <p className="text-sm">
-                {[...activeReview.target.runbooks, ...activeReview.target.tags].join(', ')}
-              </p>
-            ) : null}
-            <div className="flex gap-2">
-              <Button
-                disabled={
-                  confirm.isPending ||
-                  Boolean(activeReview.applied) ||
-                  !activeReview.operation ||
-                  (activeReview.operation === 'redeliver' && !activeReview.redelivery)
-                }
-                onClick={() => confirm.mutate(activeReview)}
-              >
-                {activeReview.operation === 'redeliver' ? 'Send again' : 'Confirm review'}
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setDismissed(true);
-                  setReview(undefined);
-                }}
-              >
-                Close
-              </Button>
-            </div>
-            {confirm.isError ? <p role="alert">{friendlyWebhookError(confirm.error)}</p> : null}
-          </FramedCard>
-        ) : null
-      ) : null}
+      {(!dismissed || review) && activeReview && (
+        <FunctionReview
+          key={activeReview.id}
+          runbooks={runbooks}
+          p={p}
+          activeReview={activeReview}
+          onClose={() => {
+            setDismissed(true);
+            setReview(undefined);
+          }}
+          onConfirmed={() => {
+            setDismissed(true);
+            setReview(undefined);
+            setEditing(false);
+            setCreating(false);
+            if (activeReview.target.kind === 'function') setSelected(activeReview.target.id);
+          }}
+        />
+      )}
       {(editing || creating) && !review ? (
         <TargetForm
           key={editing ? target?.id : 'new'}

@@ -266,7 +266,7 @@ pub fn verify_signature(
     let Ok(ts) = timestamp.parse::<i64>() else {
         return false;
     };
-    if (now_s - ts).abs() > 300 {
+    if now_s.abs_diff(ts) > 300 {
         return false;
     }
     let mac = crate::webhooks::hmac_sha256(

@@ -1,3 +1,4 @@
+import { validConnectionLimits } from '@runbook/runner-shared/contracts/internal';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DELIVERIES, type AgentCeiling, type AgentDirectoryEntry } from '@runbook/runner-shared/contracts/core';
@@ -174,7 +175,9 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
     const keys = Object.keys(input).filter(key => key !== 'expected_version_id');
     if ('expected_version_id' in input && (!id || typeof input.expected_version_id !== 'string' || !keys.length)) invalid();
     if (keys.some((key) => !['name', 'description', 'group_id', 'status', 'instructions', 'skills',
-      'profiles', 'credentials', 'limits', 'egress', 'mcp', 'sandbox', 'environment_id'].includes(key)) || findSecretShapedValues(input).length) invalid();
+      'profiles', 'credentials', 'limits', 'connection_limits', 'egress', 'mcp', 'sandbox', 'environment_id'].includes(key)) || findSecretShapedValues(input).length) invalid();
+    if ('connection_limits' in input && input.connection_limits !== null && !validConnectionLimits(input.connection_limits))
+      throw new HttpError(400, 'agent.invalid_connection_limits', 'Expected 1–200 requests and 1–33554432 response bytes');
     const editableFields = claims.principal === 'human' || preview ? ['description', 'instructions', 'skills'] : ['description'];
     const action = id && keys.every((key) => editableFields.includes(key)) ? 'edit' : 'widen';
     const access = authorize(claims, action, resource);
@@ -185,7 +188,7 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
       }) };
     }
 
-    const changesBudget = !id || 'limits' in input || 'environment_id' in input;
+    const changesBudget = !id || 'connection_limits' in input || 'limits' in input || 'environment_id' in input;
     if (!preview && changesBudget && (claims.principal !== 'human' || !claims.session_hash)) denied();
 
     const write = async (client: pg.PoolClient) => {
@@ -212,7 +215,11 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
         if (!target.allowed) runnerDisabled();
       }
       if ('limits' in input && (!input.limits || typeof input.limits !== 'object' || Array.isArray(input.limits))) invalid();
+      const connectionLimits = 'connection_limits' in input ? input.connection_limits : current?.config?.connection_limits;
+      if (connectionLimits && !(await client.query("SELECT 1 FROM groups WHERE group_id=$1 AND kind='native'", [group])).rowCount)
+        throw new HttpError(400, 'agent.native_required', 'Connection limits require a native runner');
       const config = {
+        ...(connectionLimits ? { connection_limits: connectionLimits } : {}),
         profiles: input.profiles ?? current?.config?.profiles ?? [],
         credentials: input.credentials ?? current?.config?.credentials ?? [],
         limits: input.limits ?? current?.config?.limits ?? { max_cost_usd: 1, max_tokens: 16_384, timeout_s: 600 },

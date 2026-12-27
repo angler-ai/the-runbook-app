@@ -26,6 +26,7 @@ import {
   runbookQueryOptions,
   type RunbookView,
 } from '../editor/hooks';
+import { MetricsTab } from '../metrics/MetricsTab';
 import { RunbookRuns } from '../executions/RunbookRuns';
 import { parseExecutionSearch, toExecutionSearch } from '../executions/filters';
 import { VersionsPage } from '../runbooks/VersionsPage';
@@ -47,6 +48,7 @@ const RunbookGraph = lazy(() =>
 const TAB_LABELS: Record<OverviewTab, string> = {
   graph: 'Graph',
   runs: 'Runs',
+  metrics: 'Metrics',
   versions: 'Versions',
   memory: 'Memory',
   archives: 'Archives',
@@ -250,7 +252,8 @@ function Overview({
   const row = runbook.data;
 
   function setTab(next: string) {
-    const { tab: _old, run: _run, ...rest } = search;
+    const { tab: _old, run: _run, ...filters } = search;
+    const rest = tab === 'metrics' || next === 'metrics' ? {} : filters;
     void navigate({
       to: '.',
       search: next === 'graph' ? rest : { ...rest, tab: next as OverviewSearch['tab'] },
@@ -282,7 +285,7 @@ function Overview({
         />
       )}
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList aria-label="Runbook views">
+        <TabsList className="flex-wrap gap-y-0 max-sm:gap-x-4" aria-label="Runbook views">
           {(Object.keys(TAB_LABELS) as OverviewTab[]).map((value) => (
             <TabsTrigger key={value} value={value}>
               {TAB_LABELS[value]}
@@ -321,6 +324,29 @@ function Overview({
               }
             />
           ) : null}
+        </TabsContent>
+        <TabsContent value="metrics">
+          {tab === 'metrics' &&
+            (me.isPending ? (
+              <p role="status">Loading metrics…</p>
+            ) : me.isError ? (
+              <ErrorState
+                title="Could not check access to metrics"
+                onRetry={() => void me.refetch()}
+              />
+            ) : !projectId || !me.data.credential.scopes.includes('executions:read') ? (
+              <ErrorState title="You need access to this runbook’s runs to see metrics." />
+            ) : (
+              <MetricsTab
+                key={projectId + ':' + row.runbook_id}
+                project={projectId}
+                runbook={row.runbook_id}
+                search={search}
+                onChange={(filters) =>
+                  void navigate({ to: '.', search: { ...filters, tab: 'metrics' }, replace: true })
+                }
+              />
+            ))}
         </TabsContent>
         <TabsContent value="versions">
           {tab === 'versions' ? <VersionsPage runbookId={row.runbook_id} embedded /> : null}

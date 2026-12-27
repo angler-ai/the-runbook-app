@@ -681,7 +681,42 @@ impl ApiClient {
         }
     }
 
+    // Keep the server code and scope guidance. Never copy a request query,
+    // fragment or embedded credential into a browser handoff.
+    fn handoff(mut problem: ApiError, url: &str) -> ApiError {
+        if let ApiError::Problem {
+            status: 403,
+            code,
+            message,
+            ..
+        } = &mut problem
+            && let Ok(url) = url::Url::parse(url)
+        {
+            let path = url.path();
+            let (page, who) = if path.starts_with("/v1/tokens") {
+                (
+                    "/settings",
+                    "the token owner or an administrator with tokens:manage",
+                )
+            } else if path.contains("/runner") {
+                ("/runner", "a runner administrator")
+            } else if path.starts_with("/v1/orgs/") || path.contains("/members") {
+                ("/settings/organization", "an organization owner or admin")
+            } else if code == "auth.browser_session_required" {
+                ("/home", "an authorized person")
+            } else {
+                return problem;
+            };
+            message.push_str(&format!(
+                " Ask {who} to use the browser at {}{page}.",
+                url.origin().ascii_serialization()
+            ));
+        }
+        problem
+    }
+
     fn problem(status: u16, resp: ureq::Response) -> ApiError {
+        let url = resp.get_url().to_owned();
         let retry_after = resp
             .header("Retry-After")
             .and_then(|val| val.trim().parse::<u64>().ok());
@@ -698,13 +733,16 @@ impl ApiClient {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        ApiError::Problem {
-            missing_scope: missing_scope(&code, &body, &message),
-            status,
-            code,
-            message,
-            retry_after,
-        }
+        Self::handoff(
+            ApiError::Problem {
+                missing_scope: missing_scope(&code, &body, &message),
+                status,
+                code,
+                message,
+                retry_after,
+            },
+            &url,
+        )
     }
 
     /// Send any request. A problem's `errors` list (which field failed and
@@ -748,7 +786,10 @@ impl ApiClient {
             }
             Err(ureq::Error::Status(status, resp)) => {
                 let body: serde_json::Value = resp.into_json().unwrap_or_default();
-                Err(problem_from_body(status, &body))
+                Err(Self::handoff(
+                    problem_from_body(status, &body),
+                    &self.url(r.path),
+                ))
             }
             Err(ureq::Error::Transport(t)) => Err(ApiError::Transport(t.to_string())),
         }

@@ -65,6 +65,17 @@ impl RunnerArgs {
 
 #[derive(Subcommand, Debug)]
 enum RunnerCommand {
+    /// Read runner onboarding progress.
+    SetupProgress,
+    /// Read available runner presets.
+    Presets,
+    /// Read the transcript of a step run.
+    Transcript {
+        step_run_id: String,
+        /// Resume after the last seq of a full 1000-row page.
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+    },
     #[command(subcommand, about = "Read the organization agent configuration policy")]
     ConfigPolicy(ConfigPolicyCommand),
     /// Check runner setup using the API and report who can fix each finding.
@@ -458,6 +469,27 @@ fn run_runner(env: &Env, args: RunnerArgs) -> Exit<i32> {
     let org = args.org.as_deref();
     let result = match args.command {
         RunnerCommand::Doctor | RunnerCommand::Secrets(_) => unreachable!(),
+        RunnerCommand::SetupProgress => proxy(
+            &api,
+            &install(&api, org, args.install.as_deref())?,
+            "GET",
+            "setup-progress",
+            None,
+        )?,
+        RunnerCommand::Presets => proxy(
+            &api,
+            &install(&api, org, args.install.as_deref())?,
+            "GET",
+            "presets",
+            None,
+        )?,
+        RunnerCommand::Transcript { step_run_id, after } => proxy(
+            &api,
+            &install(&api, org, args.install.as_deref())?,
+            "GET",
+            &format!("transcripts/{}?after={after}", segment(&step_run_id)?),
+            None,
+        )?,
         RunnerCommand::Bootstrap { url } => {
             let org = crate::admin::resolve_org(&api, org)?;
             let reply = api

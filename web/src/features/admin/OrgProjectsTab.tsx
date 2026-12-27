@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '../../ui/primitives/dialog';
 import { PictureAvatar } from '../../ui/status/PictureAvatar';
+import { useDirectoryNames } from '../context/names';
 import { useOrgContext } from '../context/OrgContext';
 import { ProjectProfileForm } from '../profile/ProjectProfileForm';
 import { CreateProjectDialog } from './CreateProjectDialog';
@@ -22,6 +23,7 @@ import { useSetProjectArchived } from './hooks';
 
 export function OrgProjectsTab({ canEdit }: { canEdit: boolean }) {
   const { org, projects, archivedProjects } = useOrgContext();
+  const { nameOf } = useDirectoryNames();
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +86,11 @@ export function OrgProjectsTab({ canEdit }: { canEdit: boolean }) {
                     <div className="min-w-0 flex-1">
                       <p className="wrap-anywhere text-sm font-medium text-fg">{p.title}</p>
                       <p className="wrap-anywhere font-mono text-2xs text-fg-muted">{p.slug}</p>
+                      {p.agent_sponsor && (
+                        <p className="text-xs text-fg-muted">
+                          Created by an agent for {nameOf(p.agent_sponsor)}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </td>
@@ -160,6 +167,11 @@ export function OrgProjectsTab({ canEdit }: { canEdit: boolean }) {
                       <div className="min-w-0 flex-1">
                         <p className="wrap-anywhere text-sm font-medium text-fg-muted">{p.title}</p>
                         <p className="wrap-anywhere font-mono text-2xs text-fg-muted">{p.slug}</p>
+                        {p.agent_sponsor && (
+                          <p className="text-xs text-fg-muted">
+                            Created by an agent for {nameOf(p.agent_sponsor)}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </td>

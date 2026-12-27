@@ -15,6 +15,7 @@ import { findRunbookBySlug, useRunbookCatalog } from '../runbooks/hooks';
 import { AgentCreatePanel } from '../runbooks/RunbooksEmpty';
 import { paletteEntry } from './kinds';
 import { RUNBOOK_ID } from './ids';
+import { useSlackTemplate } from './useSlackTemplate';
 import { TEMPLATES, type TemplateId } from './templates';
 
 type Way = 'blank' | 'template' | 'agent';
@@ -46,6 +47,9 @@ export function NewRunbookForm({
   const [tried, setTried] = useState(false);
   const ids = { name: useId(), id: useId(), idHint: useId(), error: useId(), ways: useId() };
 
+  const isSlack = way === 'template' && template === 'slack-agent';
+  const slack = useSlackTemplate(isSlack, projectId);
+  const blocked = isSlack && !slack.options;
   const effectiveId = idEdited ? id : slugify(name);
   const wellFormed = RUNBOOK_ID.test(effectiveId) && effectiveId.length <= 63;
   // Review round 1: whether the ID is taken is read for that ID itself
@@ -85,7 +89,7 @@ export function NewRunbookForm({
 
   async function onContinue() {
     setTried(true);
-    if (problem) return;
+    if (problem || blocked) return;
     // An unanswered read does not block: the server refuses a taken slug on save.
     const existing = await queryClient.fetchQuery(slugQuery(effectiveId)).catch(() => null);
     if (existing) {
@@ -97,6 +101,7 @@ export function NewRunbookForm({
       params: { project: projectRef },
       search: {
         template: way === 'template' ? template : 'blank',
+        ...(slack.options ? { slack: slack.options } : {}),
         name: name.trim(),
         id: effectiveId,
       },
@@ -122,7 +127,7 @@ export function NewRunbookForm({
       value: 'template',
       label: 'From a template',
       icon: <LayoutTemplate className="size-4" aria-hidden="true" />,
-      hint: 'Post-deploy checks, customer onboarding.',
+      hint: 'Post-deploy checks, Slack agent, customer onboarding.',
     },
     ...(withAgent
       ? [
@@ -250,6 +255,7 @@ export function NewRunbookForm({
               </div>
             </fieldset>
           ) : null}
+          {slack.fields}
           <div className="grid gap-1.5">
             <label htmlFor={ids.name} className="text-sm font-medium text-fg">
               Name
@@ -304,7 +310,7 @@ export function NewRunbookForm({
                 Cancel
               </Button>
             ) : null}
-            <Button type="submit">
+            <Button type="submit" disabled={blocked}>
               Continue to the builder
               <ArrowRight aria-hidden="true" />
             </Button>

@@ -529,3 +529,190 @@ async fn publication_commits_runbook_published_in_its_transaction() {
     })
     .await;
 }
+
+const SLACK_SOURCE: &str = "metadata: {id: help}
+spec:
+  triggers: {slack: [{id: ask, app: help, on: [mention], reply: ok}]}
+  steps: [{id: start, title: Start}]
+";
+const INSERT_APP: &str = "INSERT INTO runbook.slack_app
+    (id,org_id,slug,name,team_id,api_app_id,bot_user_id,sealed_token,sealed_signing)
+    VALUES ('sla_a',$1,'help','Help','T1','A1','U1','sealed','sealed')";
+
+fn slack_actor(user: &runbook_model::UserId) -> runbook_core::slack_apps::SlackAppActor<'_> {
+    runbook_core::slack_apps::SlackAppActor {
+        user,
+        session: true,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; test-owned database"]
+async fn slack_publication_refuses_unknown_app() {
+    with_factory(async |f| {
+        let text = SLACK_SOURCE;
+        let store = create(f, 1, "help", text.into()).await;
+        assert_eq!(
+            publish_draft(&store, &store, &rb(1), 1, prepared("help", text, 1)).await,
+            Err(StoreError::InvalidBatch("slack_app.unavailable"))
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; test-owned database"]
+async fn competing_slack_publications_across_projects() {
+    with_factory(async |f| {
+        let text = SLACK_SOURCE;
+        let a = create(f, 1, "help", text.into()).await;
+        let b = f
+            .fresh_store(runbook_core::catalog::TenantScope {
+                org_id: scope(1).org_id,
+                ..scope(2)
+            })
+            .await;
+        b.create_runbook(
+            RunbookRecord {
+                runbook_id: rb(2),
+                slug: "help".into(),
+                origin: RunbookOrigin::Ui,
+                archived: false,
+            },
+            text.into(),
+        )
+        .await?;
+        f.admin
+            .client()
+            .execute(INSERT_APP, &[&scope(1).org_id.as_str()])
+            .await
+            .unwrap();
+        for sql in [
+            "UPDATE runbook.slack_app SET disabled=true",
+            "UPDATE runbook.slack_app SET disabled=false, projects=ARRAY[]::text[]",
+        ] {
+            f.admin.client().batch_execute(sql).await.unwrap();
+            assert_eq!(
+                publish_draft(&a, &a, &rb(1), 1, prepared("help", text, 1)).await,
+                Err(StoreError::InvalidBatch("slack_app.unavailable"))
+            );
+        }
+        f.admin
+            .client()
+            .batch_execute("UPDATE runbook.slack_app SET projects=NULL")
+            .await
+            .unwrap();
+        let (id1, id2) = (rb(1), rb(2));
+        let (first, second) = tokio::join!(
+            publish_draft(&a, &a, &id1, 1, prepared("help", text, 1)),
+            publish_draft(&b, &b, &id2, 1, prepared("help", text, 2))
+        );
+        let results = [first, second];
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert!(results.contains(&Err(StoreError::InvalidBatch("slack_trigger.overlap"))));
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires private DATABASE_URL"]
+async fn app_deletion_waits_for_publication_without_trigger() {
+    use runbook_core::slack_apps::SlackAppStore;
+    let user = "usr_00000000000000000000000001".parse().unwrap();
+    with_factory(async |f| {
+        let text = SLACK_SOURCE;
+        let store = create(f, 1, "help", text.into()).await;
+        f.admin
+            .client()
+            .execute(INSERT_APP, &[&scope(1).org_id.as_str()])
+            .await
+            .unwrap();
+        publish_draft(&store, &store, &rb(1), 1, prepared("help", text, 1)).await?;
+        assert_eq!(
+            SlackAppStore::delete(&store, slack_actor(&user), "sla_a").await?,
+            vec![(scope(1).project_id, "help".to_owned())]
+        );
+        f.admin
+            .client()
+            .batch_execute("UPDATE runbook.slack_app SET disabled=true")
+            .await
+            .unwrap();
+        assert_eq!(
+            publish_draft(&store, &store, &rb(1), 1, prepared("help", text, 3)).await,
+            Err(StoreError::InvalidBatch("slack_app.unavailable"))
+        );
+        let replacement = source("help", "Help");
+        store.save_draft(&rb(1), 1, replacement.clone()).await?;
+        publish_draft(&store, &store, &rb(1), 2, prepared("help", &replacement, 2)).await?;
+        assert!(
+            SlackAppStore::delete(&store, slack_actor(&user), "sla_a")
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires private DATABASE_URL"]
+async fn archived_slack_route_is_free_until_restore() {
+    use runbook_core::{
+        authoring::{AuthoringCommand, AuthoringFactory, AuthoringStore},
+        slack_apps::SlackAppStore,
+    };
+    use runbook_store_postgres::PostgresAuthoring;
+    let user = "usr_00000000000000000000000001".parse().unwrap();
+    with_factory(async |f| {
+        let store = create(f, 1, "help", SLACK_SOURCE.into()).await;
+        let org = scope(1).org_id;
+        let c = f.admin.client();
+        for sql in [
+            "INSERT INTO runbook.organization VALUES ($1,'Org')",
+            "INSERT INTO runbook.directory_revision VALUES ($1,1)",
+            INSERT_APP,
+        ] {
+            c.execute(sql, &[&org.as_str()]).await.unwrap();
+        }
+        publish_draft(&store, &store, &rb(1), 1, prepared("help", SLACK_SOURCE, 1)).await?;
+        let author = PostgresAuthoring::new(f.config.clone()).scoped(scope(1));
+        let archive = |archived| {
+            author.commit_authoring(
+                1,
+                None,
+                AuthoringCommand::Archive {
+                    runbook_id: rb(1),
+                    archived,
+                    actor: "user:test".into(),
+                },
+            )
+        };
+        archive(true).await?;
+        assert!(
+            SlackAppStore::delete(&store, slack_actor(&user), "sla_a")
+                .await?
+                .is_empty()
+        );
+        assert!(matches!(
+            archive(false).await,
+            Err(StoreError::InvalidBatch("slack_app.unavailable"))
+        ));
+        c.execute(INSERT_APP, &[&org.as_str()]).await.unwrap();
+        let other = SLACK_SOURCE.replace("id: help", "id: other");
+        create(f, 2, "other", other.clone()).await;
+        publish_draft(&store, &store, &rb(2), 1, prepared("other", &other, 2)).await?;
+        assert!(matches!(
+            archive(false).await,
+            Err(StoreError::InvalidBatch("slack_trigger.overlap"))
+        ));
+        assert!(store.read_runbook(&rb(1)).await?.unwrap().archived);
+        Ok(())
+    })
+    .await;
+}

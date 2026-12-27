@@ -44,6 +44,8 @@ export interface RequestRule {
   /** Save response fields as named references usable on this connection in this attempt. */
   remember?: Record<string, string>;
   require_observed?: string[];
+  /** v2: remove top-level fields for one reviewed string enum value. */
+  omit_when?: { parameter: string; equals: string; fields: string[] };
   /** v2, write and destructive routes only. */
   receipt?: ReceiptRule;
 }
@@ -144,9 +146,14 @@ function validReceipt(value: unknown): value is ReceiptRule {
     (affected_rows === undefined || (typeof affected_rows === 'string' && responsePointer.test(affected_rows)));
 }
 
+function containsCredential(node: unknown): boolean {
+  return jsonObject(node) && Object.hasOwn(node, '$credential') ||
+    (Array.isArray(node) || jsonObject(node)) && Object.values(node).some(containsCredential);
+}
+
 function validRule(value: unknown, version: 1 | 2): boolean {
   const fields = ['id', 'method', 'path', 'effect', 'parameters', 'query', 'body', 'ceilings', 'remember', 'require_observed'];
-  if (!closed(value, version === 2 ? [...fields, 'receipt'] : fields)) return false;
+  if (!closed(value, version === 2 ? [...fields, 'receipt', 'omit_when'] : fields)) return false;
   const { id, method, path, effect, parameters = {}, query = {}, body, ceilings = {}, remember = {}, require_observed = [], receipt } = value;
   if (typeof id !== 'string' || !name.test(id) || typeof method !== 'string' ||
       !['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
@@ -205,6 +212,16 @@ function validRule(value: unknown, version: 1 | 2): boolean {
   if (!Object.entries(query).every(([key, entry]) => name.test(key) &&
       (typeof entry === 'string' || (templateParameter(entry) !== undefined && use(templateParameter(entry)!, true))))) return false;
   if (body && !template(body, 0)) return false;
+  if (value.omit_when !== undefined) {
+    const rule = value.omit_when;
+    if (!body || !closed(rule, ['parameter', 'equals', 'fields']) || typeof rule.parameter !== 'string' ||
+        !Object.hasOwn(schemas, rule.parameter) || typeof rule.equals !== 'string') return false;
+    const selector = schemas[rule.parameter]!;
+    if (selector.type !== 'string' || !selector.enum?.includes(rule.equals) ||
+        !Array.isArray(rule.fields) || !rule.fields.length || rule.fields.length > 16 ||
+        !rule.fields.every(field => typeof field === 'string' && name.test(field) && Object.hasOwn(body, field) &&
+          !containsCredential(body[field]))) return false;
+  }
   return Object.keys(schemas).every((key) => used.has(key)) &&
     Object.entries(ceilings).every(([path, limit]) => body !== undefined && responsePointer.test(path) &&
       typeof limit === 'string' && decimal.test(limit) && BigInt(limit) <= 9223372036854775807n) &&
@@ -214,7 +231,7 @@ function validRule(value: unknown, version: 1 | 2): boolean {
 
 export function parseRequestPolicy(value: unknown): RequestPolicy {
   if (!closed(value, ['version', 'max_requests', 'max_requests_per_minute', 'routes']) || (value.version !== 1 && value.version !== 2) ||
-      !int(value.max_requests, 1, 32) ||
+      !int(value.max_requests, 1, 200) ||
       (value.max_requests_per_minute !== undefined && !int(value.max_requests_per_minute, 1, 120)) || !Array.isArray(value.routes) || value.routes.length < 1 || value.routes.length > 32 ||
       !value.routes.every((route) => validRule(route, value.version as 1 | 2)) || new TextEncoder().encode(JSON.stringify(value)).byteLength > 128 * 1024) throw new Error('invalid request_policy');
   const routes = value.routes as RequestRule[];

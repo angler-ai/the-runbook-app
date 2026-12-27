@@ -439,6 +439,8 @@ export async function startStack(
       const serverEnv: NodeJS.ProcessEnv = {
         ...process.env,
         DATABASE_URL: databaseUrl,
+        // LISTEN must use the owned database even when the shell sets a direct URL.
+        DATABASE_URL_DIRECT: databaseUrl,
         RUNBOOK_ORIGIN: baseURL.replace(/\/$/, ''),
         RUNBOOK_LISTEN_ADDR: `127.0.0.1:${apiPort}`,
         RUNBOOK_WEBHOOK_SECRET_KEY: randomBytes(32).toString('base64'),

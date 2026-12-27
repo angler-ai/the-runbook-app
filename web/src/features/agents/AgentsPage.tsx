@@ -669,7 +669,7 @@ function AgentDetail({
           })
         }
       >
-        <TabsList aria-label="Agent details">
+        <TabsList className="flex-wrap gap-y-0 max-sm:gap-x-4" aria-label="Agent details">
           {detailTabs.map(([id, label]) => (
             <TabsTrigger key={id} value={id}>
               {label}

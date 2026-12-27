@@ -125,6 +125,14 @@ pub struct RunnerAgents {
 
 pub trait AuthoringStore {
     type Catalog: CatalogStore + BlobStore;
+    /// Only for enriching an already refused publication. The store enforces
+    /// exclusivity in the transaction, independent of this display lookup.
+    fn slack_conflicts(
+        &self,
+        _candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],
+    ) -> impl Future<Output = Result<Vec<(ProjectId, String)>, StoreError>> {
+        std::future::ready(Ok(vec![]))
+    }
     fn catalog(&self) -> &Self::Catalog;
     fn functions(&self) -> Option<&impl crate::function_store::FunctionStore> {
         None::<&crate::store::memory::MemoryExecutionStore>

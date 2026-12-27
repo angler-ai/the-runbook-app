@@ -231,7 +231,7 @@ where
     let mut db = TestDatabase::create_from_env().await.unwrap();
     let result = AssertUnwindSafe(async {
         let factory = PostgresFactory::new(&db).await;
-        case(&factory).await.unwrap();
+        Box::pin(case(&factory)).await.unwrap();
     })
     .catch_unwind()
     .await;

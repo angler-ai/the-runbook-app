@@ -33,6 +33,7 @@ import { useMyProjectRole } from '../execution/hooks';
 import { useOrgContext } from '../context/OrgContext';
 import { ListPaneHeading, ListPaneItem, ListPaneItems, SplitPane } from '../../ui/layout';
 import { useRunbookCatalog } from '../runbooks/hooks';
+import { PageOnFailure } from './PageOnFailure';
 import { FunctionWebhooks } from './FunctionWebhooks';
 import { WebhookForm } from './WebhookForm';
 import { RotateSecretDialog } from './RotateSecretDialog';
@@ -207,7 +208,11 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
       <div className="w-full">
         <PageHeader
           title="Webhooks"
-          description="Receive real-time HTTP callbacks when events occur in this project."
+          description={
+            supportsFunctionTargets
+              ? 'Send project events to HTTPS endpoints or run functions.'
+              : 'Receive HTTP callbacks when events occur in this project.'
+          }
         />
         <div
           role="status"
@@ -243,6 +248,17 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
     </div>
   );
 
+  const paging = projectId && canManage && !pageSearch.review && !pageSearch.invocation && (
+    <PageOnFailure
+      key={projectId}
+      p={projectId}
+      project={currentProject?.slug ?? projectId}
+      runbooks={catalogRunbooks}
+      more={catalogQuery.hasNextPage ? () => void catalogQuery.fetchNextPage() : undefined}
+      supported={supportsFunctionTargets && meta.data?.capabilities?.functions === true}
+    />
+  );
+
   if (showFunctionTargets && projectId && hasManageScope) {
     return (
       <div className="grid gap-4">
@@ -252,6 +268,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
           description="Run a project function when a matching event occurs."
         />
         {targetPicker}
+        {paging}
         <FunctionWebhooks
           p={projectId}
           project={currentProject?.slug ?? projectId}
@@ -302,7 +319,11 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
     <div className="w-full">
       <PageHeader
         title="Webhooks"
-        description="Receive real-time HTTP callbacks when events occur in this project."
+        description={
+          supportsFunctionTargets
+            ? 'Send project events to HTTPS endpoints or run functions.'
+            : 'Receive HTTP callbacks when events occur in this project.'
+        }
         actions={
           canManage ? (
             <Button onClick={() => setCreateOpen(true)}>
@@ -314,6 +335,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
       />
 
       {targetPicker}
+      {paging}
       {/* Permission notice if read-only */}
       {!canManage ? (
         <div className="mt-4 rounded-lg border border-border bg-surface p-3 text-xs text-fg-muted flex items-center gap-2">
@@ -382,7 +404,9 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
         <div className="mt-6">
           <EmptyState
             icon={WebhookIcon}
-            title="No webhooks configured"
+            title={
+              supportsFunctionTargets ? 'No URL webhooks configured' : 'No webhooks configured'
+            }
             description="Create an HTTPS webhook subscription to receive alerts and notifications."
             action={
               canManage ? (

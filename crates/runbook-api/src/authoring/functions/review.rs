@@ -157,19 +157,29 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 );
                 (id, url)
             });
+            let candidates = slack_candidate(runbook, &publication.source)
+                .into_iter()
+                .collect::<Vec<_>>();
             let command = PublishCommand::Confirm {
                 intent: Box::new(intent),
                 prepared: Box::new(publication),
                 proposal,
                 review,
             };
-            return store
+            let result = store
                 .commit_authoring(
                     directory.revision,
                     replay,
                     AuthoringCommand::PublishReview(Box::new(command)),
                 )
-                .await
+                .await;
+            if matches!(
+                result,
+                Err(StoreError::InvalidBatch("slack_trigger.overlap"))
+            ) {
+                return Err(slack_overlap(r, store, &candidates, record, directory, now).await);
+            }
+            return result
                 .map_err(|e| proposals::publish_error(r, e))
                 .and_then(|answer| proposals::decision_response(r, answer));
         }

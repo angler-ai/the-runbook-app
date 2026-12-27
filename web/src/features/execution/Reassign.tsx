@@ -10,10 +10,12 @@ export function Reassign({
   section,
   executionId,
   nameOf,
+  teamName,
 }: {
   section: Schemas['StepSection'];
   executionId: string;
   nameOf: NameOf;
+  teamName: NameOf;
 }) {
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
@@ -40,11 +42,11 @@ export function Reassign({
   if (!route) return null;
   const code = move.error instanceof ApiError ? move.error.code : '';
   return (
-    <div className="grid gap-2 text-sm">
+    <div className="grid min-w-0 gap-2 py-2 text-sm wrap-anywhere">
       {route.history.map((r) => (
         <div key={r.revision} className="text-fg-muted">
-          {nameOf(r.by)} reassigned to{' '}
-          {r.to.kind === 'user' ? nameOf(r.to.reference) : r.to.reference}
+          {r.agent ? `Agent for ${nameOf(r.by)}` : nameOf(r.by)} reassigned to{' '}
+          {r.to.kind === 'user' ? nameOf(r.to.reference) : `team ${teamName(r.to.reference)}`}
           {r.reason ? ' · ' + r.reason : ''}
         </div>
       ))}

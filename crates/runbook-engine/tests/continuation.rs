@@ -557,6 +557,7 @@ fn routing_preserves_the_open_clock_and_does_not_sign_an_approval() {
         user_id: user.clone(),
     };
     let change = runbook_model::Reassignment {
+        agent: false,
         step_run_id: gate.id.clone().unwrap(),
         attempt: gate.attempt,
         prior_revision: gate.revision,

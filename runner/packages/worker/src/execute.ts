@@ -49,7 +49,7 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
       setLabels({ project: claims.project_id });
       const profile = claims.model_profile ?? decision?.model_profile ?? step?.runner_limits?.model;
       const runner = await clients.request<RunnerStep>('api', '/internal/worker/step', {
-        body: { capability: ctx.capability(), ...(profile && { profile }) },
+        body: { capability: ctx.capability(), connection_limits_version: 1, ...(profile && { profile }) },
         signal: ctx.signal,
       });
       const maxTokens = Math.min(runner.limits.max_tokens, decision?.max_tokens ?? step?.runner_limits?.max_tokens ?? Infinity);

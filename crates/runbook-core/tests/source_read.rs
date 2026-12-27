@@ -20,6 +20,7 @@ fn source_read_rechecks_claim_scope_and_sponsor_on_every_page() {
         },
         revision: 1,
         security: Default::default(),
+        agent_everyday_actions: false,
         users: [(
             sponsor.clone(),
             UserRecord {

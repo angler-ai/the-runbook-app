@@ -3,7 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 const baseURL = 'http://127.0.0.1:5186';
 export default defineConfig({
   testDir: '.',
-  testMatch: ['runner.walk.ts', 'functions.spec.ts', 'ui-polish.spec.ts'],
+  testMatch: ['runner.walk.ts', 'functions.spec.ts', 'slack.spec.ts', 'ui-polish.spec.ts'],
   workers: 2,
   timeout: 90_000,
   reporter: [['list']],

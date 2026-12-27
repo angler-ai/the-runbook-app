@@ -23,6 +23,8 @@ pub struct Env {
 
 #[derive(Subcommand, Debug)]
 pub enum StepCommands {
+    #[command(flatten)]
+    Control(crate::control::Step),
     #[command(about = "Show the resume brief: completed work and ready steps")]
     Next(NextArgs),
     #[command(
@@ -565,6 +567,7 @@ fn with_next_action(value: Value, sr: &str, next_action: Value) -> Value {
 
 pub fn handle_step(env: &Env, command: StepCommands) -> i32 {
     let result = match command {
+        StepCommands::Control(c) => return c.0.run(env).unwrap_or_else(|e| e),
         StepCommands::Next(a) => step_next(env, a),
         StepCommands::Get(a) => step_get(env, a),
         StepCommands::SkillFile(a) => step_skill_file(env, a),

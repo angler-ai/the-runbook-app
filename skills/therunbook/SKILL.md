@@ -42,6 +42,13 @@ options, search the connected server's docs. Use `runbook docs search "<query>"`
 and `runbook docs read <path> [--section "<heading>"]`, or call MCP
 `search_docs` and `read_doc`. The docs match the server's release.
 
+## Set up a Slack agent runbook
+
+Read `agents/slack` and `samples/slack-agent` in the release docs, then
+follow the Slack section in `references/authoring.md`. Ask for the app
+slug, project, audience and agent names. A person installs the app and
+enters credentials. Keep follow-ups off unless explicitly requested.
+
 ## Starting a run
 
 Start a run only when you are asked to. Read the runbook first (`runbook

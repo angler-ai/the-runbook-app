@@ -6,15 +6,16 @@ use crate::agent::{Env, NoSession, resolve_session};
 use crate::api::{ApiError, Request};
 use crate::credstore::StepState;
 use crate::session::{SessionError, random_hex};
-use runbook_mcp::backend::{Backend, BackendError, CredentialHint, HttpCall, HttpReply};
+use runbook_mcp::backend::{Backend, BackendError, Caller, CredentialHint, HttpCall, HttpReply};
 
 pub struct CliBackend {
+    caller: Option<Caller>,
     env: Env,
 }
 
 impl CliBackend {
     pub fn new(env: Env) -> Self {
-        Self { env }
+        Self { env, caller: None }
     }
     pub fn env(&self) -> &Env {
         &self.env
@@ -58,6 +59,31 @@ pub fn backend_error(e: SessionError) -> BackendError {
 }
 
 impl Backend for CliBackend {
+    fn live_caller(&mut self) -> Caller {
+        self.caller = None;
+        self.caller()
+    }
+
+    fn caller(&mut self) -> Caller {
+        // One immutable credential per stdio connection. Never fall back
+        // to a stored execution pair, even on an identity lookup failure.
+        if let Some(caller) = self.caller {
+            return caller;
+        }
+        if self
+            .env
+            .token
+            .as_deref()
+            .is_none_or(|t| t.starts_with("trb_exe_") || t.starts_with("trb_exr_"))
+        {
+            return Caller::Unknown;
+        }
+        let caller = Caller::from_identity(self.call(HttpCall::get("/v1/me")));
+        if caller != Caller::Unknown {
+            self.caller = Some(caller);
+        }
+        caller
+    }
     fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError> {
         let execution = match &call.credentials {
             CredentialHint::Default => None,

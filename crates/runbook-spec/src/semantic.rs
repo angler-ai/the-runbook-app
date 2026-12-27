@@ -174,6 +174,9 @@ fn schema(value: &DataSchema) -> Value {
         Value::Object(m) => m,
         _ => unreachable!(),
     };
+    if let Some(metric) = &value.metric {
+        map.insert("metric".into(), serde_json::json!(metric));
+    }
     if let Some(pattern) = &value.pattern {
         map.insert("pattern".into(), string(pattern));
     }
@@ -537,7 +540,11 @@ pub(crate) fn projection(ir: &NormalizedRunbook, pins: &SelectedPins<'_>) -> Val
     if !ir.triggers.is_empty()
         && let Value::Object(m) = &mut projected
     {
-        m.insert("triggers".into(), triggers(&ir.triggers));
+        let mut value = triggers(&ir.triggers);
+        if !ir.triggers.slack.is_empty() {
+            value["slack"] = array(&ir.triggers.slack, SlackTrigger::source);
+        }
+        m.insert("triggers".into(), value);
     }
     // Anthropic runner §6.6: projected only when the runbook selects vaults.
     if !ir.vaults.is_empty()

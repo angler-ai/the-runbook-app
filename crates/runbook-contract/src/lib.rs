@@ -15,6 +15,7 @@ mod post_pilot;
 mod runners;
 mod tokens;
 mod webhooks;
+use runbook_model::slack_apps_api::*;
 use runbook_model::*;
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -38,8 +39,10 @@ pub fn openapi() -> Value {
     register!(requests; RunSearchPage, StepView, ExecutionView, ApprovalView, ResumeBrief, Problem, ClaimRef, DecisionRecord);
     register!(requests; MemoryEntryView, SaveMemoryRequest, MemoryReadRef, MemoryPatchRequest, MemoryPage, MemoryRevisionPage, ExecutionDocumentView);
     register!(requests; InboxPage);
+    register!(requests; run_metrics::RunMetrics,run_metrics::MetricValues);
     register!(requests; analytics_api::FunctionCapacity, analytics_api::CostReportSettings, analytics_api::AnalyticsRuns, analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
     register!(requests; TriggerResponse);
+    register!(requests; SlackAppRequest,SlackAppRecord,SlackAppList,SlackManifestRequest,SlackManifestPreview,SlackConnectionTest);
     register!(requests; TriggerStatusList, ScheduleChange, MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
     register!(requests; StepLogPage);
     git_sync::schemas(&mut requests);
@@ -67,6 +70,14 @@ pub fn openapi() -> Value {
         ArchivedEvidenceView);
     register!(requests; RunnerConfigPolicy, SetRunnerConfigPolicy);
     let mut schemas = requests.definitions().clone();
+    // These response fields are always present, including explicit nulls.
+    for (name, fields) in [
+        ("Metric", &["latest", "unit", "options"][..]),
+        ("MetricValues", &["next"][..]),
+    ] {
+        let required = schemas[name]["required"].as_array_mut().unwrap();
+        required.extend(fields.iter().map(|key| json!(key)));
+    }
     git_sync::describe_sync(&mut schemas);
 
     let mut paths = Map::new();
@@ -131,6 +142,44 @@ pub fn openapi() -> Value {
             Some("UniversalSearchView"),
         ),
         (
+            "/v1/orgs/{org}/slack-apps",
+            "get",
+            None,
+            Some("SlackAppList"),
+        ),
+        (
+            "/v1/orgs/{org}/slack-apps",
+            "post",
+            Some("SlackAppRequest"),
+            Some("SlackAppRecord"),
+        ),
+        (
+            "/v1/orgs/{org}/slack-apps/manifest",
+            "post",
+            Some("SlackManifestRequest"),
+            Some("SlackManifestPreview"),
+        ),
+        (
+            "/v1/orgs/{org}/slack-apps/{id}",
+            "get",
+            None,
+            Some("SlackAppRecord"),
+        ),
+        (
+            "/v1/orgs/{org}/slack-apps/{id}",
+            "put",
+            Some("SlackAppRequest"),
+            Some("SlackAppRecord"),
+        ),
+        ("/v1/orgs/{org}/slack-apps/{id}", "delete", None, None),
+        ("/v1/orgs/{org}/slack-apps/{id}/manifest", "get", None, None),
+        (
+            "/v1/orgs/{org}/slack-apps/{id}/test",
+            "post",
+            None,
+            Some("SlackConnectionTest"),
+        ),
+        (
             "/v1/projects/{p}/slack",
             "get",
             None,
@@ -161,6 +210,8 @@ pub fn openapi() -> Value {
             Some("ProjectSlackView"),
         ),
         ("/v1/projects/{p}/slack", "delete", None, None),
+        ("/v1/slack/apps/{id}/events", "post", None, None),
+        ("/v1/slack/apps/{id}/interactions", "post", None, None),
         ("/v1/slack/interactions", "post", None, None),
         (
             "/v1/me/picture",
@@ -266,6 +317,8 @@ pub fn openapi() -> Value {
             None,
         ),
         ("/v1/projects/{p}/members/{user}", "delete", None, None),
+        (METRICS_PATH, "get", None, Some("RunMetrics")),
+        (METRIC_VALUES_PATH, "get", None, Some("MetricValues")),
         ("/v1/projects/{p}/executions", "get", None, None),
         (
             "/v1/projects/{p}/executions",
@@ -468,6 +521,7 @@ pub fn openapi() -> Value {
                 && matches!(
                     response,
                     "ExecutionView"
+                        | "SlackAppRecord"
                         | "DraftView"
                         | "PublishedVersionView"
                         | "MemoryEntryView"
@@ -629,6 +683,22 @@ pub fn openapi() -> Value {
             operation["description"] = json!(
                 "Implemented. A PNG or JPEG of at most 512x512 pixels and 1 MiB, sent base64-encoded and kept in the database. Reading a project's image needs only membership of its organization; setting or removing it needs project admin. A larger or other image is 422 picture.too_large or picture.unsupported_format."
             );
+            operation["x-implementation"] = json!("implemented");
+        }
+        if path.starts_with("/v1/orgs/{org}/slack-apps") {
+            operation["summary"] = json!("Organization Slack apps");
+            operation["description"] = json!(
+                "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials."
+            );
+            operation["x-implementation"] = json!("implemented");
+            operation["x-required-scopes"] = json!(["project:admin"]);
+            parameters_for_slack(&mut operation, method, path);
+        }
+        if path.starts_with("/v1/slack/apps/") {
+            operation["summary"] = json!("Signed Slack app callback");
+            operation["security"] = json!([]);
+            operation["parameters"] =
+                json!([{"in":"path","name":"id","required":true,"schema":{"type":"string"}}]);
             operation["x-implementation"] = json!("implemented");
         }
         if path == "/v1/slack/interactions" {
@@ -900,4 +970,25 @@ fn problem_response(description: &str, codes: &[&str]) -> Value {
     json!({"description":description,"x-error-codes":codes,"content":{
         "application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}
     }})
+}
+
+fn parameters_for_slack(operation: &mut Value, method: &str, path: &str) {
+    if let Some(params) = operation["parameters"].as_array_mut() {
+        params.retain(|v| v["name"] != "Idempotency-Key");
+    }
+    let status = if method == "delete" {
+        "204"
+    } else if method == "post" && path.ends_with("slack-apps") {
+        "201"
+    } else {
+        "200"
+    };
+    if path.ends_with("/{id}/manifest") {
+        operation["responses"]["200"] = json!({"content":{"application/json":{"schema":{"type":"object","additionalProperties":true}}}});
+    }
+    operation["responses"][status]["description"] = json!("Slack app operation succeeded.");
+    operation["responses"]["409"] = problem_response(
+        "Slack app already exists or is in use.",
+        &["slack_app.exists", "slack_app.in_use"],
+    );
 }

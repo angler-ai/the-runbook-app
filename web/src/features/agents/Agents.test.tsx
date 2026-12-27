@@ -496,3 +496,56 @@ test('restore confirms and sends editable fields without old skill pins', async 
     expect.objectContaining({ skill_pins: expect.anything() }),
   );
 });
+
+test('native agent admins can set managed connection limits, editors cannot', async () => {
+  const save = vi.fn(async () => {});
+  const props = {
+    agent: { id: 'a', name: 'reader', description: '', status: 'active', group_id: 'g' },
+    groups: [{ id: 'g', name: 'Default' }],
+    profiles: [],
+    canEdit: true,
+    save,
+  };
+  const view = render(<AgentConfiguration {...props} admin={false} />);
+  expect(screen.queryByLabelText('Managed requests')).toBeNull();
+  view.rerender(<AgentConfiguration {...props} admin />);
+  fireEvent.change(screen.getByLabelText('Managed requests'), { target: { value: '201' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('200');
+  fireEvent.change(screen.getByLabelText('Managed requests'), { target: { value: '200' } });
+  fireEvent.change(screen.getByLabelText('Response bytes'), { target: { value: '33554432' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connection_limits: { requests: 200, response_bytes: 33554432 },
+      }),
+    ),
+  );
+});
+
+test.each([undefined, { requests: 80, response_bytes: 8388608 }])(
+  'restoring an agent restores its connection limits including defaults (%j)',
+  async (prior) => {
+    const restore = vi.fn(async () => {});
+    render(
+      <Versions
+        restore={restore}
+        versions={[
+          {
+            id: 'new',
+            version: 2,
+            config: { connection_limits: { requests: 200, response_bytes: 33554432 } },
+          },
+          { id: 'old', version: 1, config: prior ? { connection_limits: prior } : {} },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Restore version 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+    await screen.findByText('Restored as a new version.');
+    expect(restore).toHaveBeenCalledWith(
+      expect.objectContaining({ connection_limits: prior ?? null }),
+    );
+  },
+);

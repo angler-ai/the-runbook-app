@@ -430,7 +430,7 @@ async fn with_config(
     let mut db = database::TestDatabase::create_from_env().await.unwrap();
     let result = AssertUnwindSafe(async {
         let mut fixture = Fixture::new(&db, uploads, tweak).await;
-        f(&mut fixture).await;
+        Box::pin(f(&mut fixture)).await;
     })
     .catch_unwind()
     .await;

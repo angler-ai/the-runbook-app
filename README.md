@@ -138,9 +138,9 @@ same runbook tools, approvals, budgets and audit.
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.6.0
+## Upgrade to v0.7.0
 
-Read the [v0.6.0 release notes](https://docs.therunbook.app/changelog/#060)
+Read the [v0.7.0 release notes](https://docs.therunbook.app/changelog/#070)
 first. If you are upgrading from 0.3.2 or earlier, also read the
 [v0.4.0 release notes](https://docs.therunbook.app/changelog/#040): a rollback
 to 0.3.2 needs extra steps, and signing secrets for webhook triggers need
@@ -177,7 +177,8 @@ If you're upgrading from 0.1.x, also complete the following v0.2.0 steps.
    with `RUNNER_CONNECTION_PRESETS` (or Terraform's
    `runner_connection_presets`).
 
-See the [v0.6.0 release notes](https://docs.therunbook.app/changelog/#060),
+See the [v0.7.0 release notes](https://docs.therunbook.app/changelog/#070),
+[v0.6.0 release notes](https://docs.therunbook.app/changelog/#060),
 [v0.5.2 release notes](https://docs.therunbook.app/changelog/#052),
 [v0.5.1 release notes](https://docs.therunbook.app/changelog/#051),
 [v0.5.0 release notes](https://docs.therunbook.app/changelog/#050),

@@ -54,6 +54,7 @@ export const INTERNAL_ROUTES: readonly InternalRoute[] = [
   { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/cost', callers: ['worker', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/slots/{slot_id}/heartbeat', callers: ['worker', 'anthropic'] },
   { process: 'api', method: 'POST', path: '/internal/model/verified', callers: ['gateway'] },
+  { process: 'api', method: 'POST', path: '/internal/egress/charge', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/egress/policy', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/mcp/snapshot', callers: ['gateway'] },
   { process: 'api', method: 'POST', path: '/internal/mcp/tool-calls', callers: ['gateway'] },
@@ -126,7 +127,20 @@ export interface McpDiscoveryRequest {
   release_id?: string;
 }
 
+export interface ConnectionLimits { requests: number; response_bytes: number }
+export type ConnectionCharge = { connection: string; max_requests: number } | { response_bytes: number };
+export const CONNECTION_LIMIT_DEFAULTS = { requests: 32, response_bytes: 4194304 };
+export const CONNECTION_LIMIT_CEILINGS = { requests: 200, response_bytes: 33554432 };
+
+export function validConnectionLimits(value: unknown): value is ConnectionLimits {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2) return false;
+  const { requests, response_bytes } = value as ConnectionLimits;
+  return Number.isSafeInteger(requests) && requests >= 1 && requests <= CONNECTION_LIMIT_CEILINGS.requests &&
+    Number.isSafeInteger(response_bytes) && response_bytes >= 1 && response_bytes <= CONNECTION_LIMIT_CEILINGS.response_bytes;
+}
+
 export interface EgressPolicy {
+  connectionLimits?: ConnectionLimits;
   destructive: boolean;
   layers: readonly Record<string, 'read' | 'write'>[];
   credentialLabels: Record<string, Label>;

@@ -283,6 +283,14 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
     async sweep() {
       if (await reapSlots(db)) options.wakeAlerts?.();
       await db.query("DELETE FROM work_event_receipts WHERE received_at < now() - interval '7 days'");
+      await db.query(`DELETE FROM agent_connection_usage
+        WHERE updated_at < now() - interval '7 days' AND (project_id, agent_id, step_run_id) IN (
+        SELECT u.project_id, u.agent_id, u.step_run_id FROM agent_connection_usage u
+        WHERE u.updated_at < now() - interval '7 days'
+          AND NOT EXISTS (SELECT FROM slots s WHERE s.released_at IS NULL
+            AND s.project_id=u.project_id AND s.agent_id=u.agent_id AND s.step_run_id=u.step_run_id)
+        ORDER BY u.updated_at LIMIT 100
+      )`);
       const groups = await db.query<{ group_id: string }>('SELECT group_id FROM groups');
       await Promise.allSettled(groups.rows.map(({ group_id }) => wake(group_id)));
     },

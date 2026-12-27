@@ -104,6 +104,8 @@ pub struct TokenCreateArgs {
 
 #[derive(Args, Debug)]
 pub struct TokenListArgs {
+    #[arg(long, help = "Continue from the previous page's next_cursor")]
+    pub cursor: Option<String>,
     #[arg(long, help = "Output response as JSON")]
     pub json: bool,
 }
@@ -272,7 +274,12 @@ fn create(env: &Env, a: TokenCreateArgs) -> Exit<i32> {
 }
 
 fn list(env: &Env, a: TokenListArgs) -> Exit<i32> {
-    let page = client(env)?.get_json("/v1/tokens").map_err(api_failed)?;
+    let api = client(env)?;
+    let page = match a.cursor {
+        Some(cursor) => api.get_json_query("/v1/tokens", &[("cursor", &cursor)]),
+        None => api.get_json("/v1/tokens"),
+    }
+    .map_err(api_failed)?;
     if a.json {
         print_json(&page);
         return Ok(OK);
@@ -290,6 +297,9 @@ fn list(env: &Env, a: TokenListArgs) -> Exit<i32> {
             scopes.join(",")
         };
         println!("{}  {}  {scopes}", text(t, "id"), text(t, "name"));
+    }
+    if let Some(cursor) = page["next_cursor"].as_str() {
+        eprintln!("More tokens available. Continue with --cursor {cursor}");
     }
     Ok(OK)
 }

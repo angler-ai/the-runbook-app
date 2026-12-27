@@ -52,7 +52,7 @@ pub struct StartInvocation {
 /// Non-Send backend boundary. No HTTP-specific replay table: implementations use
 /// the StartStore's atomic start/replay and its immutable initial outcome.
 pub struct CommentQuery<'a> {
-    pub actor: Option<&'a UserId>,
+    pub actor: Option<(&'a UserId, runbook_core::credentials::ActorKind)>,
     pub step: Option<&'a StepRunId>,
     pub cursor: Option<&'a str>,
     pub runner: bool,
@@ -87,6 +87,14 @@ pub trait ExecutionBackend {
         async { Ok(json!({"untrusted_comments":[]})) }
     }
 
+    fn metrics(
+        &self,
+        _scope: &TenantScope,
+        _book: &str,
+        _query: run_metrics::MetricsQuery,
+    ) -> impl Future<Output = Result<Value, ExecutionApiError>> {
+        async { Err(ExecutionApiError::new(503, "storage.unavailable")) }
+    }
     fn search(
         &self,
         scope: &TenantScope,
@@ -206,6 +214,7 @@ pub trait ExecutionBackend {
 }
 #[derive(Clone)]
 pub struct ExecutionService<D, C, B> {
+    pub v07_formats: bool,
     pub directory: D,
     pub credentials: C,
     pub backend: B,
@@ -296,7 +305,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
     ) -> Result<(TenantScope, ExecutionId), ExecutionApiError> {
         let params = crate::directory::match_path("/v1/executions/{exe}/events", &r.path)
             .ok_or_else(|| ExecutionApiError::new(404, "resource.not_found"))?;
-        let (scope, _) = self
+        let (scope, _, _) = self
             .authorize_target(r, &params, Scope::ExecutionsRead, true)
             .await?;
         let id = params["exe"]
@@ -310,7 +319,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
         params: &std::collections::BTreeMap<String, String>,
         scope: Scope,
         include_tombstones: bool,
-    ) -> Result<(TenantScope, Principal), ExecutionApiError> {
+    ) -> Result<(TenantScope, Principal, bool), ExecutionApiError> {
         let error = ExecutionApiError::new;
         let record = r.credential_record(&self.credentials).await.map_err(|e| {
             let (status, code) = e.status();
@@ -374,7 +383,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
                 None => return Err(error(404, "resource.not_found")),
             }
         } else {
-            let name = &params["p"];
+            let name = params.get("project").unwrap_or_else(|| &params["p"]);
             snapshot
                 .projects
                 .values()
@@ -406,7 +415,11 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             org_id: record.org_id.clone(),
             project_id: project,
         };
-        Ok((tenant, principal))
+        Ok((
+            tenant,
+            principal,
+            everyday_actor(&record, &snapshot, self.v07_formats).is_some(),
+        ))
     }
     /// B9: rerun after authorization on the original's project; the replay
     /// key is namespaced to this original so it never collides with starts.
@@ -484,7 +497,15 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
         if route.path == TRIGGER_PATH {
             return Err(error(404, "resource.not_found"));
         }
-        let (tenant, principal) = self.authorize_target(r, &params, scope, tombstones).await?;
+        let (tenant, principal, everyday) =
+            self.authorize_target(r, &params, scope, tombstones).await?;
+        if matches!(route.path, METRICS_PATH | METRIC_VALUES_PATH) {
+            let q = crate::run_metrics::parse(r)?;
+            return Ok((
+                200,
+                self.backend.metrics(&tenant, &params["runbook"], q).await?,
+            ));
+        }
         let execution = params
             .get("exe")
             .map(|s| {
@@ -563,7 +584,12 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ExecutionBackend> ExecutionS
             if comments {
                 use runbook_core::comments::Mutation;
                 let actor = match &principal {
-                    Principal::Human { user_id } => Some(user_id),
+                    Principal::Human { user_id } => {
+                        Some((user_id, runbook_core::credentials::ActorKind::Human))
+                    }
+                    Principal::Agent { sponsor } if everyday => {
+                        Some((sponsor, runbook_core::credentials::ActorKind::Agent))
+                    }
                     _ => None,
                 };
                 if actor.is_none() && route.method != "GET" {

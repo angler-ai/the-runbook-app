@@ -1,4 +1,6 @@
 locals {
+  core_migration_job = kubernetes_manifest.migration_job
+
   # A Job's pod template is immutable. Change the name when its inputs
   # change. Increment the revision when changing static template fields.
   migration_job_name = "${var.name_prefix}runbook-migrate-${substr(sha256(jsonencode(concat([
@@ -19,12 +21,6 @@ resource "kubernetes_manifest" "migration_job" {
     "spec.template.metadata.labels",
     "status",
   ]
-
-  wait {
-    fields = {
-      "status.succeeded" = "1"
-    }
-  }
 
   timeouts {
     create = "15m"

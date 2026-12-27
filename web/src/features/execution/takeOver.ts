@@ -48,7 +48,12 @@ export function strictAssigneeLabel(
   names: Pick<DirectoryNames, 'nameOf' | 'teamName'>,
 ): string {
   const recipients = section.assignee?.recipients ?? [];
-  if (recipients.length === 0) return section.assignee?.to ?? 'someone else';
+  if (recipients.length === 0) {
+    const to = section.assignee?.to;
+    if (to?.startsWith('user:usr_')) return names.nameOf(to.slice(5));
+    if (to?.startsWith('team:team_')) return names.teamName(to.slice(5));
+    return to ?? 'someone else';
+  }
   return recipients
     .map((ref) =>
       ref.kind === 'user' ? names.nameOf(ref.reference) : names.teamName(ref.reference),
@@ -66,7 +71,8 @@ export function takenOverText(section: Section, nameOf: (id: string) => string):
       : taken.by.kind === 'agent'
         ? taken.by.name
         : 'the system';
-  const from = taken.previous_actor_kind === 'agent' ? 'an agent' : `a ${taken.previous_actor_kind}`;
+  const from =
+    taken.previous_actor_kind === 'agent' ? 'an agent' : `a ${taken.previous_actor_kind}`;
   return `Taken over by ${by} from ${from}`;
 }
 

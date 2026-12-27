@@ -4,7 +4,13 @@ import { FunctionWebhookUsage } from '../webhooks/FunctionWebhooks';
 import { Link, useBlocker, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
-import { Code, Plus } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '../../ui/primitives/dropdown-menu';
+import { Code, ChevronDown } from 'lucide-react';
 import { ApiError } from '../../api/client';
 import { useMeta, useRunbooks } from '../../api/hooks';
 import { EmptyState, ErrorState, PageHeader } from '../../ui/layout';
@@ -38,6 +44,37 @@ import { FunctionCode } from './FunctionCode';
 import { RuntimeFields } from './RuntimeFields';
 import { TestRunDrawer } from './TestRunDrawer';
 
+import trigger from './templates/pagerduty_trigger.py?raw';
+import resolve from './templates/pagerduty_resolve.py?raw';
+import failed from './templates/run_failed_page.py?raw';
+
+const maintained = new Map([
+  [
+    'pagerduty_trigger',
+    {
+      source: trigger,
+      label: 'Trigger a PagerDuty incident',
+      description: 'Send an alert with a stable incident key.',
+    },
+  ],
+  [
+    'pagerduty_resolve',
+    {
+      source: resolve,
+      label: 'Resolve a PagerDuty incident',
+      description: 'Close an incident using its original key.',
+    },
+  ],
+  [
+    'run_failed_page',
+    {
+      source: failed,
+      label: 'Page on failed runs',
+      description: 'Notify PagerDuty when a runbook fails.',
+    },
+  ],
+]);
+
 export function FunctionRoute() {
   const params = useParams({ strict: false }) as {
     project: string;
@@ -70,7 +107,8 @@ export function FunctionRoute() {
   if (
     params.language !== undefined &&
     params.language !== 'python' &&
-    params.language !== 'typescript'
+    params.language !== 'typescript' &&
+    !maintained.has(params.language)
   )
     return <ErrorState title="Choose Python or TypeScript" />;
   if (params.function || params.language)
@@ -79,7 +117,8 @@ export function FunctionRoute() {
         {...props}
         key={`${props.project}:${params.function ?? params.language}:${version ?? 'head'}`}
         name={params.function}
-        language={params.language}
+        language={params.language === 'typescript' ? 'typescript' : 'python'}
+        starter={params.language && maintained.has(params.language) ? params.language : undefined}
         version={version}
       />
     );
@@ -101,7 +140,6 @@ export function FunctionsList({ project, projectRef }: { project: string; projec
     queryKey: functionApi.key(project),
     queryFn: () => functionApi.list(project),
   });
-  const [templates, setTemplates] = useState(false);
   const canCreate = access.canWrite && access.policy.data?.policy.enabled !== false;
   return (
     <>
@@ -122,9 +160,40 @@ export function FunctionsList({ project, projectRef }: { project: string; projec
               </Button>
             )}
             {canCreate && (
-              <Button aria-expanded={templates} onClick={() => setTemplates(!templates)}>
-                <Plus className="size-4" /> New function
-              </Button>
+              <>
+                {(['python', 'typescript'] as const).map((language) => (
+                  <Button key={language} variant="secondary" asChild>
+                    <Link
+                      to="/p/$project/functions/create/$language"
+                      params={{ project: projectRef, language }}
+                    >
+                      New {languageName(language)}
+                    </Link>
+                  </Button>
+                ))}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button>
+                      From template <ChevronDown aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {[...maintained].map(([language, { label, description }]) => (
+                      <DropdownMenuItem key={language} asChild>
+                        <Link
+                          to="/p/$project/functions/create/$language"
+                          params={{ project: projectRef, language }}
+                        >
+                          <span className="grid gap-1 py-1">
+                            <strong>{label}</strong>
+                            <span className="text-xs text-fg-muted">{description}</span>
+                          </span>
+                        </Link>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
             )}
           </div>
         }
@@ -133,20 +202,6 @@ export function FunctionsList({ project, projectRef }: { project: string; projec
         <p className="mb-4 text-sm text-fg-muted">
           Enable functions in project settings to save versions or run tests.
         </p>
-      )}
-      {templates && (
-        <div className="mb-4 flex flex-wrap gap-2" aria-label="Function templates">
-          {(['python', 'typescript'] as const).map((language) => (
-            <Button key={language} variant="secondary" asChild>
-              <Link
-                to="/p/$project/functions/create/$language"
-                params={{ project: projectRef, language }}
-              >
-                {languageName(language)} template
-              </Link>
-            </Button>
-          ))}
-        </div>
       )}
       {list.isPending ? (
         <p role="status">Loading functions…</p>
@@ -219,12 +274,14 @@ function FunctionDetail({
   projectRef,
   name,
   language,
+  starter,
   version,
 }: {
   project: string;
   projectRef: string;
   name?: string;
   language?: Language;
+  starter?: string;
   version?: number;
 }) {
   const head = useQuery({
@@ -247,6 +304,7 @@ function FunctionDetail({
       projectRef={projectRef}
       head={head.data}
       initialVersion={version}
+      starter={starter}
       language={
         head.data
           ? head.data.version.entry.family === 'python'
@@ -263,12 +321,14 @@ function FunctionDraft({
   projectRef,
   head,
   initialVersion,
+  starter,
   language,
 }: {
   project: string;
   projectRef: string;
   head?: { version: FunctionSource; etag?: string };
   initialVersion?: number;
+  starter?: string;
   language: Language;
 }) {
   const access = useFunctionAccess(project, true);
@@ -278,8 +338,10 @@ function FunctionDraft({
   const navigate = useNavigate();
   const { directory } = useOrgContext();
   const originalName = head?.version.entry.name;
-  const [name, setName] = useState(originalName ?? '');
-  const [source, setSource] = useState(() => head?.version.source ?? template(language));
+  const [name, setName] = useState(originalName ?? starter ?? '');
+  const [source, setSource] = useState(
+    () => head?.version.source ?? maintained.get(starter ?? '')?.source ?? template(language),
+  );
   const [base, setBase] = useState(() => ({ source, etag: head?.etag }));
   const [runtime, setRuntime] = useState(profiles(language)[0]!);
   const [environment, setEnvironment] = useState('');
@@ -324,7 +386,7 @@ function FunctionDraft({
       key: string;
     }) => functionApi.save(project, request, base.etag, key),
   });
-  const dirty = source !== base.source || name !== (originalName ?? '');
+  const dirty = source !== base.source || name !== (originalName ?? starter ?? '');
   const canWrite = access.canWrite && access.policy.data?.policy.enabled !== false;
   const readOnly = selected !== undefined || !canWrite;
   const shown = selected !== undefined ? historical.data?.version.source : source;

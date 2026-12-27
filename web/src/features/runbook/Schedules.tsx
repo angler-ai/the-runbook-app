@@ -91,7 +91,7 @@ export function Schedules({ projectRef, slug }: { projectRef: string; slug?: str
               ...old,
               can_edit: data.can_edit,
               items: old.items.map((row) =>
-                row.schedule &&
+                (row.schedule || row.slack) &&
                 row.runbook_id === updated.runbook_id &&
                 row.trigger_id === updated.trigger_id
                   ? updated
@@ -138,7 +138,7 @@ export function Schedules({ projectRef, slug }: { projectRef: string; slug?: str
               )}
               <strong>{row.trigger_id}</strong>
               <span className="text-xs text-fg-muted">
-                {row.schedule ? `${row.cron} · ${row.timezone}` : 'Webhook'}
+                {row.schedule ? `${row.cron} · ${row.timezone}` : row.slack ? 'Slack' : 'Webhook'}
               </span>
             </div>,
             row.paused ? (
@@ -171,7 +171,7 @@ export function Schedules({ projectRef, slug }: { projectRef: string; slug?: str
             ) : (
               '—'
             ),
-            row.schedule ? (
+            row.schedule || row.slack ? (
               <div className="grid gap-1 wrap-anywhere">
                 {row.paused ? 'Paused' : 'Active'}
                 {query.data.can_edit && (
@@ -209,7 +209,7 @@ export function Schedules({ projectRef, slug }: { projectRef: string; slug?: str
           description={`${selected.runbook_title} · Missed runs will not start on resume. This setting carries over when you publish.`}
           confirmLabel={action}
           pending={change.isPending}
-          error={change.isError ? 'Could not change the schedule. Try again.' : undefined}
+          error={change.isError ? 'Could not change the trigger. Try again.' : undefined}
           onConfirm={() => change.mutate(selected)}
         />
       )}

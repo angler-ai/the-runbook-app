@@ -2,7 +2,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { tokenStore } from '../../api/token-store';
+import { pagerDutyConnection } from '../../../../runner/packages/shared/src/connection-presets';
+import failedSource from '../functions/templates/run_failed_page.py?raw';
+import { sessionStore, tokenStore } from '../../api/token-store';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
@@ -74,8 +76,9 @@ const sampleDelivery: DeliveryView = {
   ],
 };
 
-function renderWebhooksPage() {
-  tokenStore.set('trb_pat_test');
+function renderWebhooksPage(cookie = false) {
+  if (cookie) sessionStore.setCookieSession();
+  else tokenStore.set('trb_pat_test');
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -587,3 +590,248 @@ it.each(['redeliver', 'update'] as const)(
     }
   },
 );
+
+describe('Page on failed runs', () => {
+  function setup(
+    options: { existing?: string; missing?: string; failOnce?: boolean; admin?: boolean } = {},
+  ) {
+    const { existing, missing, admin = true } = options;
+    const name = 'run_failed_page';
+    let source = existing;
+    let installed = false;
+    const saves: unknown[] = [];
+    const preparations: unknown[] = [];
+    const confirmations: unknown[] = [];
+    const keys: (string | null)[] = [];
+    const deletes: string[] = [];
+    const entry = { name, version: { function_id: 'fun', version: 2, digest: 'b'.repeat(64) } };
+    const target = {
+      kind: 'function',
+      id: 'whk_page',
+      revision: 3,
+      enabled: true,
+      name: 'Test paging',
+      function_name: name,
+      version: entry.version,
+      events: ['execution.completed'],
+      statuses: ['failed'],
+      runbooks: ['rb_1'],
+      tags: ['prod'],
+      read_source_execution: false,
+      execution: {
+        group_id: 'native',
+        environment: { release: '3.12' },
+        connections: { pager: { privilege: 'write' } },
+      },
+      binding_rules: { pager: pagerDutyConnection().config },
+    };
+    server.use(
+      http.get('*/v1/meta', () =>
+        HttpResponse.json({
+          capabilities: {
+            functions: true,
+            function_webhook_targets: true,
+            webhook_status_filters: true,
+          },
+        }),
+      ),
+      http.get('*/v1/me', () =>
+        HttpResponse.json({
+          user: { id: 'usr_1' },
+          org: { id: 'org_1', role: admin ? 'admin' : 'member' },
+          credential: {
+            scopes: admin
+              ? [
+                  'project:admin',
+                  'webhooks:manage',
+                  'runbooks:read',
+                  'runbooks:write',
+                  'runbooks:publish',
+                  'runner:read',
+                ]
+              : ['runbooks:read'],
+          },
+        }),
+      ),
+      http.get('*/v1/projects/:p/runbooks', () =>
+        HttpResponse.json({ items: [{ runbook_id: 'rb_1', slug: 'nightly' }] }),
+      ),
+      http.get('*/v1/projects/:p/function-policy', () =>
+        HttpResponse.json({ enabled: missing !== 'functions', group_id: 'native' }),
+      ),
+      http.get('*/v1/orgs/:org/runner', () =>
+        HttpResponse.json({
+          status: 'online',
+          install_id: 'install',
+          groups: [{ id: 'native', kind: 'native', all_projects: true }],
+          runners:
+            missing === 'runner'
+              ? []
+              : [
+                  {
+                    group_id: 'native',
+                    kind: 'native',
+                    status: 'ready',
+                    capacity: 1,
+                    last_heartbeat_at: Date.now(),
+                    functions: {
+                      protocol_version: 1,
+                      invocation_protocol_version: 1,
+                      environments: [],
+                    },
+                  },
+                ],
+        }),
+      ),
+      http.get('*/proxy/runner/v1/credentials', () =>
+        HttpResponse.json({
+          items: [
+            'bad"]\nprint(1)',
+            ...(missing === 'connection' ? [] : ['pagerduty-events', 'pager']),
+          ].map((n) => ({
+            ...pagerDutyConnection(),
+            name: n,
+            id: n,
+            status: 'active',
+            delivery: ['proxy'],
+            storage: 'runbook',
+            groups: ['native'],
+            sharing: { projects: [PRJ] },
+          })),
+        }),
+      ),
+      http.get('*/v1/projects/:p/functions/:name', () =>
+        source
+          ? HttpResponse.json({ entry, source }, { headers: { etag: '"current"' } })
+          : HttpResponse.json({ code: 'resource.not_found' }, { status: 404 }),
+      ),
+      http.get('*/v1/projects/:p/functions/:name/versions/2', () =>
+        HttpResponse.json({ entry, source }),
+      ),
+      http.post('*/v1/projects/:p/functions', async ({ request }) => {
+        const body = (await request.json()) as { source: string };
+        saves.push({ ...body, etag: request.headers.get('If-Match') });
+        source = body.source;
+        return HttpResponse.json({ entry }, { status: 201 });
+      }),
+      http.get('*/v1/projects/:p/webhook-targets', () =>
+        HttpResponse.json({ items: installed ? [target] : [] }),
+      ),
+      http.post('*/v1/projects/:p/webhook-targets/function-review', async ({ request }) => {
+        preparations.push(await request.json());
+        if (options.failOnce && preparations.length === 1)
+          return HttpResponse.json({ code: 'function.binding_changed' }, { status: 409 });
+        return HttpResponse.json({ id: 'review_1', operation: 'create', target });
+      }),
+      http.post('*/v1/projects/:p/webhook-targets/function-review/confirm', async ({ request }) => {
+        confirmations.push(await request.json());
+        keys.push(request.headers.get('Idempotency-Key'));
+        installed = true;
+        if (options.failOnce && confirmations.length === 1)
+          return HttpResponse.json({ code: 'service.unavailable' }, { status: 503 });
+        return HttpResponse.json(target);
+      }),
+      http.get('*/v1/projects/:p/webhook-targets/:id/deliveries', () =>
+        HttpResponse.json({ items: [] }),
+      ),
+      http.delete('*/v1/projects/:p/webhook-targets/:id', ({ request }) => {
+        deletes.push(request.headers.get('If-Match') ?? '');
+        installed = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      ...baseHandlers(admin),
+    );
+    renderWebhooksPage(true);
+    return { saves, preparations, confirmations, deletes, keys };
+  }
+
+  it('reviews exact source and filters, resumes after saving and removes only the webhook', async () => {
+    const user = userEvent.setup();
+    const { saves, preparations, confirmations, deletes, keys } = setup({ failOnce: true });
+    await user.click(await screen.findByRole('button', { name: 'Set up paging' }));
+    await user.selectOptions(await screen.findByLabelText('PagerDuty connection'), 'pager');
+    await user.selectOptions(screen.getByLabelText('Severity'), 'critical');
+    await user.click(screen.getByLabelText('nightly'));
+    await user.type(screen.getByLabelText('Runbook tags'), 'prod');
+    await user.click(screen.getByRole('button', { name: 'Review setup' }));
+    const code = await screen.findByLabelText('Proposed function source');
+    expect(code.textContent).toContain('severity = "critical"');
+    expect(code.textContent).toContain('operation, "pager", "POST"');
+    expect(code.textContent).not.toContain('prod');
+    expect(saves).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Save and review webhook' }));
+    await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: 'Retry setup' }));
+    const confirm = await screen.findByRole('button', { name: 'Confirm review' });
+    expect(screen.getByText('Runbooks · nightly')).toBeVisible();
+    expect(screen.getByText('Tags · prod')).toBeVisible();
+    expect(saves).toEqual([
+      {
+        name: 'run_failed_page',
+        path: 'functions/run_failed_page.py',
+        source: code.textContent,
+        etag: null,
+      },
+    ]);
+    expect(preparations).toHaveLength(2);
+    expect(preparations[1]).toMatchObject({
+      function_name: 'run_failed_page',
+      version: 2,
+      events: ['execution.completed'],
+      statuses: ['failed'],
+      read_source_execution: false,
+      runbooks: ['rb_1'],
+      tags: ['prod'],
+      enabled: true,
+    });
+    expect(confirmations).toEqual([]);
+    await user.click(confirm);
+    await screen.findByRole('alert');
+    await user.click(confirm);
+    const turnOff = await screen.findByRole('button', { name: 'Turn off paging' });
+    expect(screen.queryByText('No webhooks configured')).toBeNull();
+    await user.click(turnOff);
+    expect(screen.getByText(/stays in the library/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Remove webhook' }));
+    await screen.findByRole('button', { name: 'Set up paging' });
+    expect(keys).toEqual(['review_1', 'review_1']);
+    expect(confirmations).toEqual(Array(2).fill({ review_id: 'review_1', operation: 'create' }));
+    expect(preparations).toHaveLength(2);
+    expect(deletes).toEqual(['"webhook-3"']);
+    expect(saves).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    'reuses identical source and requires confirmation of differences, identical=%s',
+    async (identical) => {
+      const { saves } = setup({ existing: identical ? failedSource : 'print("old")' });
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: 'Set up paging' }));
+      await user.click(await screen.findByRole('button', { name: 'Review setup' }));
+      if (!identical) {
+        expect(await screen.findByText('print("old")')).toBeVisible();
+        expect(saves).toHaveLength(0);
+        await user.click(
+          screen.getByRole('button', { name: 'Confirm new version and review webhook' }),
+        );
+      } else await user.click(await screen.findByRole('button', { name: 'Review webhook' }));
+      await screen.findByRole('button', { name: 'Confirm review' });
+      expect(saves).toEqual(identical ? [] : [expect.objectContaining({ etag: '"current"' })]);
+    },
+  );
+
+  it.each([
+    ['functions', /Enable Functions/],
+    ['runner', /native runner/],
+    ['connection', /Add a PagerDuty connection/],
+  ] as const)('links to the missing %s prerequisite', async (missing, label) => {
+    setup({ missing });
+    expect(await screen.findByRole('link', { name: label })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Set up paging' })).toBeNull();
+  });
+  it('keeps setup controls out of the non-admin view', async () => {
+    setup({ admin: false });
+    await screen.findByText(/read-only access to webhooks/);
+    expect(screen.queryByRole('button', { name: 'Set up paging' })).toBeNull();
+  });
+});

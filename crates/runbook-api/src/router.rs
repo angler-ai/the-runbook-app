@@ -172,6 +172,7 @@ impl<B: Backends> Router<B> {
     /// wasm's, are small).
     fn dispatch(&self, r: Request) -> Pin<Box<dyn Future<Output = Response> + '_>> {
         let b = &self.backends;
+        let v07_formats = self.config.authoring.v07_formats;
         // R0-2: a runner token reaches only its allow-list.
         if crate::runner_access::is_runner(&r) {
             return Box::pin(crate::runner_access::handle(b, r));
@@ -211,7 +212,9 @@ impl<B: Backends> Router<B> {
             Area::Tokens => Box::pin(crate::tokens::handle(b, r)),
             Area::UniversalSearch => Box::pin(crate::universal::handle(b, r)),
             Area::Schedules => Box::pin(crate::schedules::handle(b, r)),
+            Area::SlackApps => Box::pin(crate::slack_apps::handle(b, r)),
             Area::Slack => Box::pin(crate::slack::handle(b, r)),
+            Area::SlackEvents => Box::pin(crate::slack_events::handle(b, r)),
             Area::SlackInteractions => Box::pin(crate::slack_app::handle(b, r)),
             Area::Pictures => Box::pin(crate::pictures::handle(b, r)),
             Area::Analytics => Box::pin(crate::analytics::handle(b, r)),
@@ -219,10 +222,10 @@ impl<B: Backends> Router<B> {
                 if r.method == "POST" {
                     crate::mfa::owner_reset(b, &r).await
                 } else {
-                    crate::mfa::org_security(b, &r).await
+                    crate::mfa::org_security(b, &r, v07_formats).await
                 }
             }),
-            Area::Me => Box::pin(crate::me::handle(b, r)),
+            Area::Me => Box::pin(crate::me::handle(b, r, v07_formats)),
             Area::MeTasks => Box::pin(crate::me_tasks::handle(b, r)),
             Area::StepReads => Box::pin(crate::step_reads::handle(b, r)),
             Area::Webhooks => Box::pin(async move {
@@ -242,6 +245,7 @@ impl<B: Backends> Router<B> {
             }),
             Area::Actors => Box::pin(async move {
                 crate::actors::ActorService {
+                    v07_formats,
                     directory: b.directory(),
                     credentials: b.credentials(),
                     backend: crate::actor_store::StoreActorBackend {
@@ -259,6 +263,7 @@ impl<B: Backends> Router<B> {
             )),
             Area::Executions => Box::pin(async move {
                 crate::executions::ExecutionService {
+                    v07_formats,
                     directory: b.directory(),
                     credentials: b.credentials(),
                     backend: b.executions(),
@@ -296,13 +301,13 @@ impl<B: Backends> Router<B> {
                 Box::pin(crate::org_audit::handle(b, r))
             }
             Area::Directory => Box::pin(async move {
-                crate::Service::new(
+                let mut service = crate::Service::new(
                     b.directory(),
                     b.credentials(),
                     self.config.discovery.clone(),
-                )
-                .handle(r)
-                .await
+                );
+                service.v07_formats = v07_formats;
+                service.handle(r).await
             }),
         }
     }
@@ -325,6 +330,7 @@ impl<B: Backends> Router<B> {
         body["capabilities"]["executions"] = json!(true);
         body["capabilities"]["authoring"] = json!(true);
         body["capabilities"]["recovery"] = json!(self.backends.v06_formats_enabled());
+        body["capabilities"]["v07_formats"] = json!(limits.v07_formats);
         body["capabilities"]["functions"] = json!(true);
         body["capabilities"]["function_webhook_targets"] = json!(true);
         body["capabilities"]["webhook_status_filters"] = json!(true);
@@ -367,6 +373,8 @@ pub enum Area {
     Schedules,
     Slack,
     /// SLACK1 stage 2: Slack's signed button clicks.
+    SlackApps,
+    SlackEvents,
     SlackInteractions,
     Pictures,
     UniversalSearch,
@@ -411,6 +419,10 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
         Area::Tokens
     } else if crate::universal::recognizes(path) {
         Area::UniversalSearch
+    } else if crate::slack_apps::recognizes(path) {
+        Area::SlackApps
+    } else if crate::slack_events::recognizes(path) {
+        Area::SlackEvents
     } else if crate::slack_app::recognizes(path) {
         Area::SlackInteractions
     } else if crate::directory::match_path(crate::schedules::PATH, path).is_some() {
@@ -420,7 +432,9 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
     } else if crate::pictures::recognizes(path) {
         Area::Pictures
     } else if (matches!(method, "GET" | "PUT")
-        && crate::directory::match_path(crate::mfa::ORG_SECURITY, path).is_some())
+        && [crate::mfa::ORG_SECURITY, crate::mfa::AGENT_ACTIONS]
+            .iter()
+            .any(|pattern| crate::directory::match_path(pattern, path).is_some()))
         || (method == "POST"
             && crate::directory::match_path(crate::mfa::OWNER_RESET, path).is_some())
     {

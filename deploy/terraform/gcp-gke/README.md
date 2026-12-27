@@ -33,6 +33,12 @@ Changing priority or policy rolls Deployments. Allow downtime for singletons.
 
 ## Upgrading the GKE module
 
+Install `gke-gcloud-auth-plugin` and Python 3.8+ on the Terraform host.
+The Kubernetes provider and migration checks use Application Default
+Credentials. Configure them for the identity that has access to the cluster.
+For a local install, run `gcloud auth application-default login`. In CI, set
+`GOOGLE_APPLICATION_CREDENTIALS` to the workload identity credential file.
+
 ### Upgrade from 0.2.3 or earlier
 
 For an existing runner gateway, patch the live Deployment before planning the
@@ -82,6 +88,21 @@ URL. It rolls the gateway Deployment once.
 Discard any Terraform plan saved before the patch. Run a fresh plan against
 the live cluster with refresh enabled and apply it. For installs without a
 runner gateway, use the normal upgrade procedure.
+
+## Outage alerts
+
+Alerts are off by default. Once `app_domain` serves public HTTPS, set
+`alert_notification_channels` to a list of existing Cloud Monitoring channel IDs.
+
+```hcl
+alert_notification_channels = ["projects/PROJECT/notificationChannels/123456789"]
+```
+
+If you manage APIs yourself, enable `monitoring.googleapis.com`. Monitoring
+checks `/health/ready` every minute and alerts after five minutes of failures
+from multiple locations. Once runner workloads are enabled, it also alerts
+when a process stops reporting container uptime for 15 minutes. A replacement
+pod counts toward recovery. Incidents close when the service recovers.
 
 ## Terraform state and credentials
 
@@ -331,7 +352,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.6.0"
+image              = "ghcr.io/angler-ai/runbook:0.7.0"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -412,7 +433,7 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}
-          image: ghcr.io/angler-ai/runbook:0.6.0
+          image: ghcr.io/angler-ai/runbook:0.7.0
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -461,7 +482,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.6.0"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.7.0"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -534,7 +555,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.6.0`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.7.0`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:
@@ -569,9 +590,12 @@ kubectl logs "job/$(terraform output -raw migration_job_name)" -n runbook -c run
 kubectl rollout status deployment/runbook -n runbook
 ```
 
-If the Job exhausts its retries, the Deployment does not roll. Fix the cause,
-delete that failed Job by the name above, and apply again; migrations are
-idempotent, so rerunning the Job is safe.
+On the first apply after upgrading the module and whenever a migration Job
+is created again, Terraform checks its status every two seconds. A failed pod
+can retry. When Kubernetes marks the Job failed, Terraform stops that rollout
+and prints a `kubectl logs` command for all attempts. Use the Job name in
+the error, since Terraform outputs may still refer to the previous release.
+Fix the cause, delete only the failed Job, then plan and apply again.
 
 To roll back to a release at or above the rollback floor, set that release's
 exact image and `allow_newer_schema = true`, then apply. Its migration Job

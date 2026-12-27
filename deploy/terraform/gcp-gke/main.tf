@@ -8,8 +8,6 @@ provider "google-beta" {
   region  = var.region
 }
 
-data "google_client_config" "default" {}
-
 locals {
   additional_labels   = length(var.labels) == 0 ? null : var.labels
   cluster_name        = "${var.create_cluster ? var.name_prefix : ""}${var.cluster_name}"
@@ -22,11 +20,20 @@ locals {
 
   cluster_location = var.cluster_location != "" ? var.cluster_location : var.region
   cluster_endpoint = var.create_cluster ? google_container_cluster.autopilot[0].endpoint : data.google_container_cluster.existing[0].endpoint
-  cluster_ca_cert  = base64decode(var.create_cluster ? google_container_cluster.autopilot[0].master_auth[0].cluster_ca_certificate : data.google_container_cluster.existing[0].master_auth[0].cluster_ca_certificate)
+  # The computed master_auth block can still be empty during a targeted plan.
+  cluster_auth    = var.create_cluster ? google_container_cluster.autopilot[0].master_auth : data.google_container_cluster.existing[0].master_auth
+  cluster_ca_cert = one([for auth in local.cluster_auth : base64decode(auth.cluster_ca_certificate)])
 }
 
 provider "kubernetes" {
   host                   = "https://${local.cluster_endpoint}"
-  token                  = data.google_client_config.default.access_token
   cluster_ca_certificate = local.cluster_ca_cert
+
+  # Resolve credentials at runtime. A google_client_config data source
+  # persists its access token even when only used by the provider.
+  exec {
+    api_version = "client.authentication.k8s.io/v1beta1"
+    command     = "gke-gcloud-auth-plugin"
+    args        = ["--use_application_default_credentials"]
+  }
 }

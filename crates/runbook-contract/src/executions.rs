@@ -55,6 +55,48 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         if let Some(response) = route.response {
             op["responses"][route.status.to_string()] = json!({"description":"Typed execution response","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}});
         }
+        if matches!(route.path, METRICS_PATH | METRIC_VALUES_PATH) {
+            let drill = route.path == METRIC_VALUES_PATH;
+            op["summary"] = json!(if drill {
+                "List metric values"
+            } else {
+                "Read run metrics"
+            });
+            op["description"] = json!(
+                "Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page."
+            );
+            op["security"] = json!([{"bearerAuth":[]},{"cookieAuth":[]}]);
+            let mut query = |name: &str, required: bool, schema: Value| {
+                op["parameters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"name":name,"in":"query","required":required,"schema":schema}))
+            };
+            for date in ["from", "to"] {
+                query(date, true, json!({"type":"string","format":"date"}))
+            }
+            query("tz", false, json!({"type":"string","default":"UTC"}));
+            query(
+                "bucket",
+                true,
+                json!({"type":"string","enum":["day","month"]}),
+            );
+            query(
+                "version",
+                false,
+                json!({"type":"array","items":{"type":"integer","minimum":1}}),
+            );
+            query(
+                "status",
+                false,
+                json!({"type":"array","items":{"type":"string","enum":["succeeded","failed","cancelled"]}}),
+            );
+            if drill {
+                query("date", true, json!({"type":"string","format":"date"}));
+                query("key", true, json!({"type":"string"}));
+                query("before", false, json!({"type":"string"}));
+            }
+        }
         if route.path.ends_with("/document") {
             op["description"] = json!(
                 "Inspect a run, including a private draft test, under executions:read. No report downloads."
