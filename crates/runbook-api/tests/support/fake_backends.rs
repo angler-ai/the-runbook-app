@@ -67,6 +67,7 @@ pub struct FakeSlack {
     pub events: std::collections::BTreeSet<(String, String)>,
     pub saved: Vec<(SlackAppRecord, SealedSecret, SealedSecret)>,
     pub used_by: Vec<(ProjectId, String)>,
+    pub issue: Option<runbook_core::authoring::SlackAppIssue>,
     pub auth_error: Option<String>,
     pub app: Option<runbook_core::slack::SlackApp>,
     pub users_info: Option<Value>,
@@ -367,9 +368,20 @@ impl AuthoringStore for FakeAuthoring {
         if matches!(command, AuthoringCommand::Publish { .. })
             && !self.1.borrow().used_by.is_empty()
         {
+            if self.1.borrow().issue.is_some() {
+                return Err(StoreError::InvalidBatch("slack_app.unavailable"));
+            }
             return Err(StoreError::InvalidBatch("slack_trigger.overlap"));
         }
         Err(StoreError::Backend("fake.authoring"))
+    }
+    async fn slack_issue(
+        &self,
+        app: &str,
+        _: bool,
+    ) -> Result<Option<runbook_core::authoring::SlackAppIssue>, StoreError> {
+        assert_eq!(app, "help");
+        Ok(self.1.borrow().issue)
     }
     async fn slack_conflicts(
         &self,
@@ -839,5 +851,47 @@ impl SlackAppStore for FakeAppStore {
     }
     async fn note_error(&self, _: &str, _: Option<SlackAppError>) -> Result<(), StoreError> {
         Ok(())
+    }
+}
+
+pub fn owner_browser(fake: &Fake) -> runbook_api::ResolvedSession {
+    use runbook_core::directory::{DirectoryCommit, DirectoryMutation, DirectoryStore};
+    run(fake.directory.commit(DirectoryCommit {
+        org_id: format!("org_{:026}", 1).parse().unwrap(),
+        expected_revision: 1,
+        mutations: vec![DirectoryMutation::BindVerifiedEmail {
+            user_id: format!("usr_{:026}", 1).parse().unwrap(),
+            email: "owner@example.test".into(),
+        }],
+    }))
+    .unwrap();
+    use runbook_core::auth_links::{AuthLinkStore, LinkRequest};
+    run(fake.directory.link_identity(
+        &format!("org_{:026}", 1).parse().unwrap(),
+        LinkRequest {
+            auth_user_id: "owner".into(),
+            verified_email: "owner@example.test".into(),
+            user_id: format!("usr_{:026}", 1).parse().unwrap(),
+            name: "Owner".into(),
+            invitation: None,
+            now_ms: 1,
+        },
+    ))
+    .unwrap();
+    runbook_api::ResolvedSession {
+        auth_user_id: "owner".into(),
+        email: "owner@example.test".into(),
+        email_verified: true,
+        name: None,
+        picture_url: None,
+        session_id: "browser".into(),
+        issued_at_ms: None,
+        publication_session_id: None,
+        expires_at_ms: i64::MAX,
+        mfa_verified_at: None,
+        mfa_method: None,
+        mfa_enrolled: Some(false),
+        principal: None,
+        scopes: None,
     }
 }

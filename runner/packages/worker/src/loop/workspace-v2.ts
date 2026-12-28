@@ -217,7 +217,7 @@ if (action === 'kill') {
 `;
 
 export function workspaceToolsV2(clients: ReturnType<typeof workerClients>, ctx: ExecutionContext, id: string,
-  toolMs: number, sanitize?: (value: unknown) => Promise<unknown>) {
+  toolMs: number, sanitize?: (value: unknown) => Promise<unknown>, ensureSandbox?: (signal: AbortSignal) => Promise<void>) {
   const base = `/internal/sandboxes/${id}/exec`;
   const viewed = new Map<string, { hash: string; redacted: boolean }>();
   const jobs = new Map<string, number>();
@@ -392,11 +392,33 @@ export function workspaceToolsV2(clients: ReturnType<typeof workerClients>, ctx:
     paths.add(path);
     return path;
   }
-  return { tools: tools.map((tool) => ({ ...tool, source: 'Sandbox' })),
+  // Context editing promises a path even for small MCP results. Keep only
+  // sanitized text, bounded per claim, and materialize it before first use.
+  const pending = new Map<string, string>();
+  let buffered = 0;
+  let ready = !ensureSandbox;
+  let preparing: Promise<void> | undefined;
+  async function prepareWorkspace(signal: AbortSignal) {
+    await ensureSandbox?.(signal);
+    for (const [path, value] of pending) await store(path, value, signal);
+    pending.clear();
+    ready = true;
+  }
+  const prepare = (signal: AbortSignal) => preparing ??= prepareWorkspace(signal);
+  return { tools: tools.map((tool) => ({ ...tool, source: 'Sandbox', prepare })),
     storeResult: (id: string, value: string, signal: AbortSignal) => {
       const name = /^call [1-9]\d*$/.test(id) ? id.replace(' ', '-') : 'result-' + digest(id).slice(0, 24);
-      return store(resultRoot + '/' + name + '.txt', value, signal);
+      const path = resultRoot + '/' + name + '.txt';
+      if (ready) return store(path, value, signal);
+      const size = Buffer.byteLength(value);
+      if (buffered + size > 4 * 1024 * 1024) return Promise.reject(new StepStopped('result_storage_failed'));
+      buffered += size;
+      pending.set(path, value);
+      return Promise.resolve(path);
     },
-    storeInput: (value: string, signal: AbortSignal) => store('/workspace/.runbook-input.json', value, signal),
+    storeInput: async (value: string, signal: AbortSignal) => {
+      await prepare(signal);
+      return store('/workspace/.runbook-input.json', value, signal);
+    },
   };
 }

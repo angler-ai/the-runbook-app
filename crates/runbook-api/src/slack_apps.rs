@@ -121,12 +121,66 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
         .await
         .map_err(|_| UNAVAILABLE)?;
     let now = directory.current_time_ms().await.map_err(|_| UNAVAILABLE)?;
+    // Device logins request runbooks:read by default. Do not grant
+    // project administration or expose installation details to that scope.
+    if path == BASE && r.method == "GET" && !r.is_browser_session() {
+        use runbook_core::{
+            credentials::{Principal, Scope, authorize_directory_read},
+            identity::org_action_allowed,
+        };
+        let denied = (403, "auth.forbidden");
+        let Principal::Human { user_id } =
+            authorize_directory_read(&caller, &snapshot, now).map_err(|_| denied)?
+        else {
+            return Err(denied);
+        };
+        if caller.projects.is_some()
+            || !caller
+                .scopes
+                .iter()
+                .any(|s| matches!(s, Scope::RunbooksRead | Scope::ProjectAdmin))
+            || !snapshot
+                .users
+                .get(&user_id)
+                .is_some_and(|u| org_action_allowed(u.role, OrgAction::ManageSlackApps))
+        {
+            return Err(denied);
+        }
+        let apps = b
+            .slack_apps(&caller.org_id)
+            .list()
+            .await
+            .map_err(store_error)?;
+        let items = apps
+            .into_iter()
+            .map(|app| SlackAppSummary {
+                id: app.id.to_string(),
+                name: app.name,
+                slug: app.slug,
+                projects: app.projects,
+                enabled: !app.disabled,
+            })
+            .collect();
+        return Ok(Response::json(
+            200,
+            json!(SlackAppSummaries { items }),
+            &r.request_id,
+        ));
+    }
     let runbook_core::credentials::Principal::Human { user_id } =
         authorize_organization(&caller, &snapshot, now, OrgAction::ManageSlackApps)
             .map_err(|_| (403, "auth.forbidden"))?
     else {
         return Err((403, "auth.forbidden"));
     };
+    if !r.is_browser_session()
+        && matches!(
+            (r.method.as_str(), path),
+            ("POST", BASE | TEST) | ("PUT" | "DELETE", ITEM)
+        )
+    {
+        return Err((403, "auth.browser_session_required"));
+    }
     let actor = SlackAppActor {
         user: &user_id,
         session: r.is_session(),

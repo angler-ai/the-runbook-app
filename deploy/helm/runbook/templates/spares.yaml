@@ -1,0 +1,61 @@
+{{- if and .Values.runner.enabled (gt (int .Values.runner.sandbox.spareSlots) 0) }}
+{{- $name := printf "%s-spare" (include "runbook.fullname" .) }}
+{{- $class := printf "%s-%s" .Release.Namespace $name }}
+{{- /* No sandbox namespace, listener label, process role or workload identity. */}}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ $class }}
+value: -10
+globalDefault: false
+preemptionPolicy: Never
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: {runbook.dev/spare: {{ $name | quote }}}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: {{ .Values.runner.sandbox.spareSlots }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {runbook.dev/spare: {{ $name | quote }}}
+  template:
+    metadata:
+      labels: {runbook.dev/spare: {{ $name | quote }}}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      priorityClassName: {{ $class }}
+      runtimeClassName: {{ .Values.runner.sandbox.runtimeClass | quote }}
+      securityContext:
+        {{- include "runbook.podSecurity" . | nindent 8 }}
+      containers:
+        - name: idle
+          image: {{ .Values.global.images.sandbox | quote }}
+          command: ["/usr/bin/sleep", "infinity"]
+          securityContext:
+            {{- include "runbook.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 500m, memory: 2Gi, ephemeral-storage: 1Gi}
+            limits: {cpu: 500m, memory: 2Gi, ephemeral-storage: 1Gi}
+{{- end }}

@@ -1,10 +1,12 @@
 // UI-3: a step run's state (or a check's verdict) as a small chip on a
 // graph card and in the run page. Status tokens only, so it follows the
 // theme; the dot pulses only while running, and only without reduced motion.
+import { CircleSlash, SkipForward } from 'lucide-react';
 import { cn } from '../primitives/cn';
 import type { RunState } from './overlay';
 
 export const RUN_STATE_STYLE: Record<RunState, { chip: string; dot: string }> = {
+  not_run: { chip: 'bg-surface-raised text-fg-muted', dot: 'bg-fg-muted' },
   pending: { chip: 'bg-status-queued-bg text-status-queued-fg', dot: 'bg-status-queued-fg/60' },
   ready: { chip: 'bg-status-queued-bg text-status-queued-fg', dot: 'bg-status-queued-fg' },
   running: {
@@ -64,6 +66,7 @@ export function RunStateChip({
     );
   }
   const style = RUN_STATE_STYLE[state];
+  const Icon = state === 'skipped' ? SkipForward : state === 'not_run' ? CircleSlash : null;
   return (
     <span
       data-slot="run-state"
@@ -74,7 +77,11 @@ export function RunStateChip({
         className,
       )}
     >
-      <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', style.dot)} />
+      {Icon ? (
+        <Icon className="size-3 shrink-0" role="img" aria-label={label} />
+      ) : (
+        <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', style.dot)} />
+      )}
       {label}
     </span>
   );

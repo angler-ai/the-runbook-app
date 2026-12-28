@@ -41,7 +41,11 @@ export function DateControls({
   filters,
   search,
   onChange,
-}: Pick<ReportProps, 'search' | 'onChange'> & { filters: Pick<Filters, 'from' | 'to'> }) {
+  lastDay,
+}: Pick<ReportProps, 'search' | 'onChange'> & {
+  filters: Pick<Filters, 'from' | 'to'>;
+  lastDay?: { active: boolean; select: () => void };
+}) {
   const { from, to } = filters;
   const [custom, setCustom] = useState(Boolean(search.from));
   const [start, setStart] = useState(from);
@@ -53,14 +57,16 @@ export function DateControls({
         <select
           aria-label="Date range"
           className={selectClass}
-          value={custom ? 'custom' : (search.range ?? 30)}
+          value={custom ? 'custom' : lastDay?.active ? '24h' : (search.range ?? 30)}
           onChange={(e) => {
             const key = e.target.value;
             setCustom(key === 'custom');
+            if (key === '24h') return lastDay?.select();
             if (key !== 'custom')
               onChange({ ...search, from: undefined, to: undefined, range: parsePreset(key) });
           }}
         >
+          {lastDay && <option value="24h">Last 24 hours</option>}
           {Object.entries(presets).map(([key, title]) => (
             <option value={key} key={key}>
               {title}

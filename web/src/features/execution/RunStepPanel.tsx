@@ -128,7 +128,7 @@ function RunDetails({
       ) : null}
       <dl className="divide-y divide-border">
         <Fact label="Status">
-          <StatusPill status={section.status} />
+          <StatusPill status={run?.state ?? section.status} label={run?.stateLabel} />
           {run?.note ? <span className="ml-2 text-xs text-fg-muted">{run.note}</span> : null}
         </Fact>
         {section.failure_type ? (

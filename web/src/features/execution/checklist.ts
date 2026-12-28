@@ -6,15 +6,10 @@ import type { Outline, OutlineNode } from '../../ui/types';
 import { isUserId } from '../../ui/execution/names';
 import { fireTime, recipientsLabel } from '../home/model';
 import {
-  indexRecords,
-  iterationKeys,
-  iterationName,
-  keyedForeaches,
-  takenBranch,
+  resolveRunSteps,
+  type ResolvedStep,
   takenOverBy,
   type RunDocument,
-  type RunRecord,
-  type ScopeEntry,
   type Section as StepSection,
   type StepView,
 } from './overlay';
@@ -34,13 +29,6 @@ export function isLeafStep(kind?: string | null): boolean {
   return !kind || !STRUCTURAL_KINDS.has(kind);
 }
 
-function sameScope(a: readonly ScopeEntry[], b: readonly ScopeEntry[]): boolean {
-  return (
-    a.length === b.length &&
-    a.every((entry, i) => entry.container === b[i]?.container && entry.key === b[i]?.key)
-  );
-}
-
 export interface ChecklistProgress {
   done: number;
   total: number;
@@ -48,74 +36,18 @@ export interface ChecklistProgress {
   cancelled: number;
 }
 
-export function computeChecklistProgress(
-  doc: RunDocument,
-  outline: Outline | null,
-): ChecklistProgress {
-  const records = indexRecords(doc, keyedForeaches(outline));
-  let done = 0;
-  let total = 0;
-  let skipped = 0;
-  let cancelled = 0;
-
-  if (outline && outline.steps.length > 0) {
-    const walk = (nodes: OutlineNode[], scope: ScopeEntry[]) => {
-      for (const node of nodes) {
-        if (node.kind === 'set' || node.kind === 'end') {
-          continue;
-        }
-        if (node.kind === 'parallel' || node.kind === 'group') {
-          walk(node.children ?? [], scope);
-          for (const branch of node.branches ?? []) {
-            walk(branch.children, scope);
-          }
-        } else if (node.kind === 'switch') {
-          const rec = records.find((r) => r.nodeId === node.id && sameScope(r.scope, scope));
-          const taken = takenBranch(node, rec, records, scope);
-          if (taken) {
-            walk(taken.children, scope);
-          }
-        } else if (node.kind === 'foreach' || node.kind === 'loop') {
-          const keys = iterationKeys(records, node.id, scope);
-          if (keys.length > 0) {
-            for (const key of keys) {
-              walk(node.children ?? [], [...scope, { container: node.id, key }]);
-            }
-          } else {
-            walk(node.children ?? [], scope);
-          }
-        } else {
-          // Leaf step
-          total += 1;
-          const rec = records.find((r) => r.nodeId === node.id && sameScope(r.scope, scope));
-          const status = rec?.section.status;
-          if (status === 'succeeded') {
-            done += 1;
-          } else if (status === 'skipped') {
-            skipped += 1;
-          } else if (status === 'cancelled') {
-            cancelled += 1;
-          }
-        }
-      }
-    };
-    walk(outline.steps, []);
-    walk(outline.finally ?? [], []);
-  } else {
-    for (const section of doc.sections) {
-      if (!isLeafStep(section.kind)) continue;
-      total += 1;
-      if (section.status === 'succeeded') {
-        done += 1;
-      } else if (section.status === 'skipped') {
-        skipped += 1;
-      } else if (section.status === 'cancelled') {
-        cancelled += 1;
-      }
+export function computeChecklistProgress(items: ChecklistStepItem[]): ChecklistProgress {
+  const progress = { done: 0, total: 0, skipped: 0, cancelled: 0 };
+  for (const { status } of items) {
+    if (status === 'skipped') {
+      progress.skipped++;
+      continue;
     }
+    progress.total++;
+    if (status === 'succeeded') progress.done++;
+    if (status === 'cancelled') progress.cancelled++;
   }
-
-  return { done, total, skipped, cancelled };
+  return progress;
 }
 
 export function waitingOnLabel(
@@ -148,8 +80,7 @@ export function waitingOnLabel(
   // 2. Wait steps (signals or timers)
   if (step?.kind === 'wait' || section?.kind === 'wait' || node?.kind === 'wait') {
     const signal =
-      step?.wait?.signal ??
-      (node?.wait?.kind === 'signal' ? node.wait.signal : undefined);
+      step?.wait?.signal ?? (node?.wait?.kind === 'signal' ? node.wait.signal : undefined);
     if (signal) {
       return `Waiting for ${signal}`;
     }
@@ -241,7 +172,7 @@ export interface ChecklistStepItem {
   path: string;
   title: string;
   kind?: string;
-  status: string;
+  status: ResolvedStep['status'];
   verdict?: 'pass' | 'warn' | 'fail' | null;
   actor?: StepSection['actor'];
   assignee?: string;
@@ -252,6 +183,7 @@ export interface ChecklistStepItem {
 }
 
 export type ChecklistSection =
+  | { kind: 'empty'; title: string; label: string }
   | {
       kind: 'single';
       title: string;
@@ -284,160 +216,69 @@ export type ChecklistSection =
       items: ChecklistStepItem[];
     };
 
-function makeStepItem(
-  node: OutlineNode | undefined,
-  record: RunRecord | undefined,
-  defaultPath: string,
-): ChecklistStepItem {
+function makeStepItem(item: ResolvedStep, labels: string[] = []): ChecklistStepItem {
+  const { record, node, path, status } = item;
   const section = record?.section;
-  const step = record?.step;
-  const path = section?.path ?? defaultPath;
   const id = node?.id ?? section?.step_run_id ?? path;
-  const title = section?.title || node?.title || id;
-  const kind = section?.kind || node?.kind;
-  const status = section?.status ?? 'pending';
-
   return {
     id,
     stepRunId: section?.step_run_id ?? id,
     path,
-    title,
-    kind,
+    title: [...labels, item.title].join(' · '),
+    kind: section?.kind ?? node?.kind,
     status,
     verdict: section?.verdict,
     actor: section?.actor,
-    assignee: (node?.assignee ?? section?.assignee?.to) ?? undefined,
+    assignee: node?.assignee ?? section?.assignee?.to ?? undefined,
     completedAtMs: section?.completed_at_ms,
     section,
-    step,
+    step: record?.step,
     node,
   };
+}
+
+function leaves(items: ResolvedStep[], labels: string[] = []): ChecklistStepItem[] {
+  return items.flatMap((item) => {
+    if (item.untaken || item.empty) return [];
+    if (isLeafStep(item.node?.kind ?? item.record?.section.kind))
+      return [makeStepItem(item, labels)];
+    if (item.iterations)
+      return item.iterations.flatMap((it) => leaves(it.children, [...labels, it.label]));
+    return leaves(item.children, labels);
+  });
 }
 
 export function buildChecklistSections(
   doc: RunDocument,
   outline: Outline | null,
 ): ChecklistSection[] {
-  const records = indexRecords(doc, keyedForeaches(outline));
   const sections: ChecklistSection[] = [];
-
-  if (outline && outline.steps.length > 0) {
-    const processTopNode = (node: OutlineNode) => {
-      if (node.kind === 'set' || node.kind === 'end') {
-        return;
-      }
-      const record = records.find((r) => r.nodeId === node.id && sameScope(r.scope, []));
-      const title = record?.section.title || node.title || node.id;
-
-      if (node.kind === 'parallel') {
-        const items = (node.children ?? [])
-          .filter((c) => isLeafStep(c.kind))
-          .map((child) => {
-            const childRec = records.find((r) => r.nodeId === child.id && sameScope(r.scope, []));
-            return makeStepItem(child, childRec, child.path);
-          });
-        sections.push({
-          kind: 'parallel',
-          title,
-          badge: 'Any order',
-          items,
-        });
-      } else if (node.kind === 'foreach') {
-        const keys = iterationKeys(records, node.id, []);
-        const items = keys.map((key) => {
-          const label =
-            iterationName(key, record?.step?.iterations?.labels, Boolean(node.foreach?.key)) ??
-            `Item ${Number(key) + 1}`;
-          const steps = (node.children ?? [])
-            .filter((c) => isLeafStep(c.kind))
-            .map((child) => {
-              const childRec = records.find(
-                (r) =>
-                  r.nodeId === child.id &&
-                  sameScope(r.scope, [{ container: node.id, key }]),
-              );
-              return makeStepItem(child, childRec, child.path);
-            });
-          return { key, label, steps };
-        });
-        sections.push({
-          kind: 'foreach',
-          title,
-          items,
-        });
-      } else if (node.kind === 'switch') {
-        const taken = takenBranch(node, record, records, []);
-        if (taken) {
-          const items = taken.children
-            .filter((c) => isLeafStep(c.kind))
-            .map((child) => {
-              const childRec = records.find((r) => r.nodeId === child.id && sameScope(r.scope, []));
-              return makeStepItem(child, childRec, child.path);
-            });
-          sections.push({
-            kind: 'switch',
-            title,
-            branchLabel: taken.label,
-            items,
-          });
-        }
-      } else if (node.kind === 'group') {
-        const items = (node.children ?? [])
-          .filter((c) => isLeafStep(c.kind))
-          .map((child) => {
-            const childRec = records.find((r) => r.nodeId === child.id && sameScope(r.scope, []));
-            return makeStepItem(child, childRec, child.path);
-          });
-        sections.push({
-          kind: 'group',
-          title,
-          items,
-        });
-      } else {
-        // Single leaf step
-        const item = makeStepItem(node, record, node.path);
-        sections.push({
-          kind: 'single',
-          title,
-          item,
-        });
-      }
-    };
-
-    for (const node of outline.steps) {
-      processTopNode(node);
-    }
-    for (const node of outline.finally ?? []) {
-      processTopNode(node);
-    }
-  } else {
-    // No outline: derive sections from doc.sections
-    const stepsById = new Map(doc.header.steps.map((s) => [s.id, s]));
-    for (const section of doc.sections) {
-      if (!isLeafStep(section.kind)) continue;
-      const step = stepsById.get(section.step_run_id);
-      const item: ChecklistStepItem = {
-        id: section.step_run_id,
-        stepRunId: section.step_run_id,
-        path: section.path,
-        title: section.title || section.path,
-        kind: section.kind ?? 'task',
-        status: section.status,
-        verdict: section.verdict,
-        actor: section.actor,
-        assignee: section.assignee?.to ?? undefined,
-        completedAtMs: section.completed_at_ms,
-        section,
-        step,
-      };
+  for (const item of resolveRunSteps(outline, doc)) {
+    const { title, node, iterations } = item;
+    if (isLeafStep(node?.kind ?? item.record?.section.kind)) {
+      sections.push({ kind: 'single', title, item: makeStepItem(item) });
+    } else if (iterations) {
       sections.push({
-        kind: 'single',
-        title: item.title,
-        item,
+        kind: 'foreach',
+        title,
+        items: iterations.map((it) => ({
+          key: it.key,
+          label: it.label,
+          steps: leaves(it.children),
+        })),
       });
+    } else if (item.emptyBody) {
+      sections.push({ kind: 'empty', title, label: item.emptyBody });
+    } else {
+      const items = leaves(item.children);
+      if (!items.length) continue;
+      if (node?.kind === 'parallel')
+        sections.push({ kind: 'parallel', title, badge: 'Any order', items });
+      else if (node?.kind === 'switch')
+        sections.push({ kind: 'switch', title, branchLabel: item.branchLabel, items });
+      else sections.push({ kind: 'group', title, items });
     }
   }
-
   return sections;
 }
 

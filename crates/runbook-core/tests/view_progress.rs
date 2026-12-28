@@ -51,7 +51,7 @@ fn progress_counts_finished_top_level_steps_only() {
     set(&mut state, "go", StepStatus::Skipped);
     assert_eq!(
         progress_of(&state),
-        ExecutionProgressView { done: 3, total: 4 }
+        ExecutionProgressView { done: 2, total: 3 }
     );
 }
 

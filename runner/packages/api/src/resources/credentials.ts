@@ -130,6 +130,16 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         if (failure?.error?.code === 'credential.revoked') {
           throw new HttpError(409, 'credential.revoked', 'The credential is revoked. Re-create it to use it again.');
         }
+        if (failure?.error?.code === 'credential.test_read_required') {
+          throw new HttpError(422, 'credential.test_unavailable',
+            'This connection cannot be tested because its rules allow no read request for this probe. ' +
+            'Add a test with method GET or HEAD and a fixed read-only path on the first host.');
+        }
+        if (failure?.error?.code === 'credential.test_body_auth') {
+          throw new HttpError(422, 'credential.test_unavailable',
+            'This connection requires a JSON body and cannot be tested with a read request. ' +
+            'Use a separate connection with header authentication and a GET or HEAD test.');
+        }
         if (failure?.error?.code === 'credential.test_unavailable') {
           throw new HttpError(422, 'credential.test_unavailable', 'A secret without hosts cannot be tested.');
         }

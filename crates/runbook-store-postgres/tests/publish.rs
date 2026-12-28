@@ -552,10 +552,28 @@ async fn slack_publication_refuses_unknown_app() {
     with_factory(async |f| {
         let text = SLACK_SOURCE;
         let store = create(f, 1, "help", text.into()).await;
+        use runbook_core::authoring::{AuthoringFactory, AuthoringStore, SlackAppIssue::*};
+        let catalog =
+            runbook_store_postgres::PostgresAuthoring::new(f.config.clone()).scoped(scope(1));
+        assert_eq!(catalog.slack_issue("help", false).await?, Some(Unavailable));
         assert_eq!(
             publish_draft(&store, &store, &rb(1), 1, prepared("help", text, 1)).await,
             Err(StoreError::InvalidBatch("slack_app.unavailable"))
         );
+        let c = f.admin.client();
+        c.execute(INSERT_APP, &[&scope(1).org_id.as_str()])
+            .await
+            .unwrap();
+        assert_eq!(catalog.slack_issue("help", false).await?, None);
+        assert_eq!(catalog.slack_issue("help", true).await?, Some(FollowUpsOff));
+        c.batch_execute("UPDATE runbook.slack_app SET disabled=true")
+            .await
+            .unwrap();
+        assert_eq!(catalog.slack_issue("help", true).await?, Some(Disabled));
+        c.batch_execute("UPDATE runbook.slack_app SET projects=ARRAY[]::text[]")
+            .await
+            .unwrap();
+        assert_eq!(catalog.slack_issue("help", true).await?, Some(Unavailable));
         Ok(())
     })
     .await;

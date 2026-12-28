@@ -488,3 +488,39 @@ fn metrics_repeats_filters_and_preserves_the_page_cursor() {
         }
     }
 }
+
+#[test]
+fn run_metrics_use_the_server_window_without_dates() {
+    let body = json!({"bucket":"run","end_ms":123456789,"metrics":[]});
+    let (o, seen) = run(
+        vec![Reply::json(200, body.clone())],
+        &[
+            "metrics",
+            "summary",
+            "parity",
+            "--project",
+            "default",
+            "--bucket",
+            "run",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(json_out(&o), body);
+    assert_eq!(
+        line(&seen[0]),
+        "GET /v1/projects/default/runbooks/parity/metrics?bucket=run"
+    );
+}
+
+#[test]
+fn slack_list_returns_public_app_summaries() {
+    let body = json!({"items":[{"name":"Alerts","slug":"alerts","projects":null,"enabled":true}]});
+    let (o, seen) = run(
+        vec![orgs(), Reply::json(200, body.clone())],
+        &["org", "slack-app", "list", "--json"],
+        None,
+    );
+    assert_eq!(json_out(&o), body);
+    assert_eq!(line(&seen[1]), format!("GET /v1/orgs/{ORG}/slack-apps"));
+}

@@ -65,9 +65,9 @@ import { RunChecklistView } from './RunChecklistView';
 import { RUN_VIEW_LABELS, RUN_VIEWS, type RunView } from './views';
 import { failingStep } from '../home/model';
 import { StepLanding } from './StepLanding';
-import { indexRecords } from './overlay';
+import { flattenRunSteps, hasEnded, indexRecords, resolveRunSteps } from './overlay';
+import { StatusPill } from '../../ui/status';
 
-const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 const APP_TITLE = 'The Runbook';
 
 /** Focus a step's heading (its section's focus target), without a second scroll. */
@@ -238,9 +238,7 @@ function RunPage({
   const names = useDirectoryNames();
   const { projects } = useOrgContext();
 
-  const terminal = doc
-    ? TERMINAL.has(doc.header.status) || doc.header.phase === 'completed'
-    : false;
+  const terminal = doc ? hasEnded(doc.header) : false;
   const live = useLiveExecution(executionId, Boolean(doc) && !terminal);
   const control = useExecutionControl(executionId);
 
@@ -278,12 +276,7 @@ function RunPage({
   }, [doc, deepLinkedStep]);
   const target = selected ?? linked?.section.step_run_id;
   const selectedStepId = target ?? currentStepId;
-  const outline = useRunOutline(
-    view !== 'steps' || doc?.header.steps.some((s) => s.status === 'skipped')
-      ? doc?.header
-      : undefined,
-    compiler,
-  );
+  const outline = useRunOutline(doc?.header, compiler);
   const tree = outline.kind === 'ready' ? outline.outline : null;
   useEffect(() => {
     if (selected && !request && view === 'steps')
@@ -636,8 +629,35 @@ function RunPage({
         }
       />
     ) : null;
+  // Outline-only rows have local anchors, never API actions or log requests.
+  const rows =
+    view === 'steps'
+      ? flattenRunSteps(resolveRunSteps(tree, doc))
+          .filter((item) => !item.empty)
+          .map((item) => {
+            const section = item.record?.section;
+            return {
+              step_run_id: section?.step_run_id ?? 'outline-' + item.path,
+              path: item.path,
+              title: item.title,
+              status:
+                section && section.status !== 'pending'
+                  ? sectionDisplayStatus(section)
+                  : item.status,
+              verdict: section?.verdict,
+              followup: section?.followup,
+              needsAction: Boolean(
+                section &&
+                ACTIVE_STEP.has(section.status) &&
+                !isContainerSection(section) &&
+                item.record?.step,
+              ),
+              record: item.record,
+            };
+          })
+      : [];
   const stepsView =
-    doc.sections.length === 0 ? (
+    rows.length === 0 || (header.status === 'queued' && !doc.sections.length) ? (
       // Nothing has run yet: say why instead of "Steps 0" over an empty
       // panel (walkthrough #8). A queued run waits for a concurrency slot.
       <EmptyState
@@ -657,7 +677,7 @@ function RunPage({
         }
       />
     ) : (
-      <FramedCard title="Steps" count={doc.sections.length}>
+      <FramedCard title="Steps" count={rows.length}>
         <SplitPane
           leftWidth="md:w-52"
           // Desktop: the rail pins below the sticky top bar (h-14) while the
@@ -671,21 +691,7 @@ function RunPage({
           left={
             <StepRail
               className="md:max-h-[calc(100dvh-8rem)]"
-              steps={doc.sections.map((section) => {
-                const step = stepsById.get(section.step_run_id);
-                return {
-                  step_run_id: section.step_run_id,
-                  title: section.title,
-                  path: section.path,
-                  status: sectionDisplayStatus(section),
-                  verdict: section.verdict,
-                  needsAction:
-                    ACTIVE_STEP.has(section.status) &&
-                    !isContainerSection(section) &&
-                    Boolean(step),
-                  followup: section.followup,
-                };
-              })}
+              steps={rows}
               selectedStepRunId={selectedStepId}
               onSelect={(id) => {
                 setRequest(0);
@@ -698,7 +704,22 @@ function RunPage({
           }
           right={
             <div className="divide-y divide-border [&>div]:py-4 [&>div:first-child]:pt-0 [&>div:last-child]:pb-0">
-              {doc.sections.map(renderSection)}
+              {rows.map(({ step_run_id: id, record, title, status }) =>
+                record && record.section.status !== 'pending' ? (
+                  renderSection(record.section, record.order)
+                ) : (
+                  <div
+                    key={id}
+                    id={id}
+                    className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
+                  >
+                    <h3 id={stepHeadingId(id)} tabIndex={-1} className="wrap-anywhere">
+                      {title}
+                    </h3>
+                    <StatusPill status={status} />
+                  </div>
+                ),
+              )}
             </div>
           }
         />

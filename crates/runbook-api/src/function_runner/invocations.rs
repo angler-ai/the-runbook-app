@@ -391,6 +391,9 @@ pub(crate) async fn handle<B: Backends>(
                 .report_invocation(
                     &claim,
                     InvocationOutcome {
+                        exit_code: r.body["function"]["exit_code"]
+                            .as_u64()
+                            .and_then(|v| u8::try_from(v).ok()),
                         outputs,
                         failure,
                         retryable,
@@ -408,6 +411,7 @@ pub(crate) async fn handle<B: Backends>(
                 .report_invocation(
                     &claim,
                     InvocationOutcome {
+                        exit_code: None,
                         outputs: None,
                         failure: Some("claim_released".into()),
                         retryable: true,
@@ -451,6 +455,7 @@ async fn invocation_artifact<B: Backends>(
             .report_invocation(
                 claim,
                 InvocationOutcome {
+                    exit_code: None,
                     outputs: None,
                     failure: Some((*reason).into()),
                     retryable: false,

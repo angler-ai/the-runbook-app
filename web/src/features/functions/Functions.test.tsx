@@ -139,6 +139,9 @@ function open(path: string, { available = true, writer = true, items = [function
       HttpResponse.json({ ...functionVersion, source: source + '# first version' }),
     ),
     http.get(libraryUrl + '/greet/usage', () => HttpResponse.json({ items: [] })),
+    http.get(libraryUrl + '/greet/runs', () =>
+      HttpResponse.json({ items: [], metrics: [], truncated: false }),
+    ),
   );
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   render(<App router={router} />);
@@ -341,6 +344,40 @@ test('distinguishes a missing native group, offline worker and incompatible runn
   expect(functionAvailability({ ...status, runners }, fixture.project.id).reason).toMatch(
     /Upgrade/,
   );
+});
+
+test('names the step and connection that block publication', async () => {
+  server.use(
+    http.post('*/v1/runbooks/rb_greet/publish-review', () =>
+      HttpResponse.json({
+        diagnostics: [],
+        functions: [],
+        blockers: [
+          {
+            code: 'function.binding_unavailable',
+            step_id: 'greet',
+            connection: 'catalog',
+            message: 'Step greet needs connection catalog.',
+          },
+        ],
+      }),
+    ),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <PublishReview
+        runbook="rb_greet"
+        etag='"r4"'
+        revision={4}
+        canConfirm
+        onClose={vi.fn()}
+        onReload={vi.fn()}
+        onPublished={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('Step greet needs connection catalog.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Publish reviewed version' })).toBeDisabled();
 });
 
 test('refreshes a stale publish review and confirms the new token', async () => {
@@ -1067,4 +1104,75 @@ test.each([
     readContract((editor as HTMLTextAreaElement).value, 'python')?.contract.connections,
   ).toEqual(['pagerduty-events']);
   expect(screen.getByRole('button', { name: 'Save version' })).toBeEnabled();
+});
+
+test('shows recorded attempts and opens the right logs without turning missing measurements into zeros', async () => {
+  const router = open(root + '/greet?runRange=24h&runVersion=2&runStatus=failed&runbook=ops');
+  const row = {
+    id: 'sr_one-4',
+    source: 'runbook',
+    at_ms: 1234,
+    version: 2,
+    status: 'failed',
+    attempt: 1,
+    runbook: 'ops',
+    runbook_id: 'rb_ops',
+    step: 'notify',
+    step_run_id: 'sr_one',
+    execution_id: 'exe_one',
+    duration_ms: null,
+    exit_code: null,
+  };
+  const requests: URLSearchParams[] = [];
+  server.use(
+    http.get(libraryUrl + '/greet/runs', ({ request }) => {
+      requests.push(new URL(request.url).searchParams);
+      return HttpResponse.json({
+        items: [row],
+        metrics: [
+          {
+            version: 2,
+            runs: 1,
+            failure_rate: 1,
+            median_ms: null,
+            slowest_ms: null,
+            exit_codes: { unknown: 1 },
+          },
+        ],
+        next_cursor: null,
+        truncated: false,
+      });
+    }),
+    http.get(libraryUrl + '/greet/runs/sr_one-4', () =>
+      HttpResponse.json({
+        run: row,
+        inputs: { sample: 123 },
+        outputs: {},
+        logs: ['Request failed'],
+      }),
+    ),
+  );
+  const table = await screen.findByRole('table', { name: 'Recent runs' });
+  expect(within(table).getAllByText('Not recorded')).toHaveLength(2);
+  expect(within(table).getByRole('link', { name: 'notify' })).toHaveAttribute(
+    'href',
+    '/x/exe_one?step=sr_one',
+  );
+  expect(Object.fromEntries(requests[0]!)).toMatchObject({
+    range: '24h',
+    version: '2',
+    status: 'failed',
+    runbook: 'ops',
+  });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Time range' }), {
+    target: { value: '30d' },
+  });
+  await waitFor(() => expect(router.state.location.searchStr).toContain('runRange=30d'));
+  fireEvent.click(
+    within(await screen.findByRole('table', { name: 'Recent runs' })).getByRole('button', {
+      name: /Open run/,
+    }),
+  );
+  expect(await screen.findByText('Request failed')).toBeVisible();
+  expect(screen.getByText(/"sample": 123/)).toBeVisible();
 });

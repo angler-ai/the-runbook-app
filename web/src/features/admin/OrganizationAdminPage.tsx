@@ -42,6 +42,7 @@ import {
 } from './hooks';
 import { InviteMemberDialog } from './InviteMemberDialog';
 import { CreateTeamDialog } from './CreateTeamDialog';
+import { ServiceTokenTrigger, tokenProject, useTokenCatalogs } from './ServiceTokenTrigger';
 import { CreateServiceTokenDialog } from './CreateServiceTokenDialog';
 import { CreateGitSyncTokenDialog } from './CreateGitSyncTokenDialog';
 import {
@@ -212,6 +213,13 @@ export function OrganizationAdminPage({
   const invitations = (invitationsQuery.data ?? []).filter((i) => i.state === 'pending');
   const teams = teamsQuery.data ?? [];
   const serviceTokens = serviceTokensQuery.data ?? [];
+  const tokenCatalogs = useTokenCatalogs(
+    tab === 'tokens' &&
+      hasTokensManageScope &&
+      me.data?.credential.scopes?.includes('runbooks:read')
+      ? serviceTokens
+      : [],
+  );
   const gitSyncTokens = gitSyncTokensQuery.data ?? [];
   // A service token needs issuance proof whenever the organization requires
   // MFA for any role. Token managers are owners or admins, whom every
@@ -790,6 +798,9 @@ export function OrganizationAdminPage({
                         Role
                       </th>
                       <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
+                        Trigger
+                      </th>
+                      <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
                         Scopes
                       </th>
                       <th role="columnheader" scope="col" className="px-4 py-2.5 font-semibold">
@@ -820,12 +831,25 @@ export function OrganizationAdminPage({
                           </div>
                         </td>
                         <td role="cell" data-label="Project" className="px-4 py-3 text-fg">
-                          {projectNames(token.projects) ?? 'All projects'}
+                          {token.project_id
+                            ? projectName(token.project_id)
+                            : (projectNames(token.projects) ?? 'All projects')}
                         </td>
                         <td role="cell" data-label="Role" className="px-4 py-3">
                           <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
                             {token.role ?? 'default'}
                           </span>
+                        </td>
+                        <td role="cell" data-label="Trigger" className="px-4 py-3 text-fg-muted">
+                          {token.trigger ? (
+                            <ServiceTokenTrigger
+                              binding={token.trigger}
+                              projectId={tokenProject(token)}
+                              catalog={tokenCatalogs.get(tokenProject(token) ?? '')}
+                            />
+                          ) : (
+                            'No trigger restriction'
+                          )}
                         </td>
                         <td role="cell" data-label="Scopes" className="px-4 py-3">
                           <div className="flex flex-wrap gap-1 max-w-xs">
@@ -862,7 +886,7 @@ export function OrganizationAdminPage({
                     ))}
                     {serviceTokens.length === 0 ? (
                       <tr role="row">
-                        <td role="cell" colSpan={7} className="px-4 py-6 text-center text-fg-muted">
+                        <td role="cell" colSpan={8} className="px-4 py-6 text-center text-fg-muted">
                           No service tokens configured.
                         </td>
                       </tr>

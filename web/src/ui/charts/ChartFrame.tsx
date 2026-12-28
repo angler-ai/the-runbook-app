@@ -16,7 +16,11 @@ export interface ChartProps {
   label?: string;
   rows: ChartRow[];
   series: ChartSeries[];
+  /** Continuous time coordinates in percent, including gaps between runs. */
+  timeline?: { positions: number[]; ticks: string[]; labels: string[] };
   monthly?: boolean;
+  /** Non-calendar categories already carry their axis labels. */
+  category?: string;
   format?: (n: number) => string;
   exportAction?: ReactNode;
 }
@@ -38,7 +42,9 @@ export function ChartFrame({
   label,
   rows,
   series,
+  timeline,
   monthly = false,
+  category,
   format = (n) => n.toLocaleString(),
   exportAction,
 }: ChartProps & {
@@ -60,6 +66,12 @@ export function ChartFrame({
   const first = rows.findIndex((row) => row.values.length);
   if (first < 0) return <p className="text-sm text-fg-muted">No data for this period.</p>;
   const step = 100 / rows.length;
+  const edge = (index: number) => {
+    if (!timeline) return index * step;
+    if (index === 0) return 0;
+    if (index === rows.length) return 100;
+    return (timeline.positions[index - 1]! + timeline.positions[index]!) / 2;
+  };
   const active = rows.findIndex((row) => row.date === activeDate && row.values.length > 0);
   const current = rows[active];
   const count = Math.min(rows.length, Math.max(1, Math.floor(width / (monthly ? 68 : 48))));
@@ -100,11 +112,11 @@ export function ChartFrame({
                 <button
                   type="button"
                   key={date}
-                  style={{ left: index * step + '%', width: step + '%' }}
+                  style={{ left: edge(index) + '%', width: edge(index + 1) - edge(index) + '%' }}
                   className="absolute inset-y-0 min-w-0 focus-visible:outline-2 focus-visible:outline-accent"
                   tabIndex={index === first ? 0 : -1}
                   aria-label={
-                    date +
+                    (timeline?.labels[index] ?? date) +
                     ', ' +
                     series.map(({ label }, i) => label + ' ' + format(values[i]!)).join(', ')
                   }
@@ -141,7 +153,7 @@ export function ChartFrame({
                 (active < rows.length / 2 ? 'right-0' : 'left-0')
               }
             >
-              <strong>{current.date}</strong>
+              <strong>{timeline?.labels[active] ?? current.date}</strong>
               {series.map(({ label }, i) => (
                 <div className="flex justify-between gap-3" key={i}>
                   <span className="truncate">{label}</span> {format(current.values[i]!)}
@@ -151,14 +163,21 @@ export function ChartFrame({
           )}
           <div
             className={
-              count === rows.length ? 'mt-2 flex justify-around' : 'mt-2 flex justify-between'
+              !timeline && count === rows.length
+                ? 'mt-2 flex justify-around'
+                : 'mt-2 flex justify-between'
             }
           >
-            {ticks.map((i) => (
-              <span className={count === rows.length ? 'flex-1 text-center' : undefined} key={i}>
-                {axisDate(rows[i]!.date, monthly)}
-              </span>
-            ))}
+            {timeline
+              ? timeline.ticks.map((tick, i) => <span key={i}>{tick}</span>)
+              : ticks.map((i) => (
+                  <span
+                    className={count === rows.length ? 'flex-1 text-center' : undefined}
+                    key={i}
+                  >
+                    {category ? rows[i]!.date : axisDate(rows[i]!.date, monthly)}
+                  </span>
+                ))}
           </div>
         </div>
       </div>
@@ -172,7 +191,7 @@ export function ChartFrame({
               searchable={false}
               filters={exportAction}
               className="mt-3"
-              columns={['Date', ...series.map((s) => s.label)]}
+              columns={[category ?? 'Date', ...series.map((s) => s.label)]}
               rows={rows
                 .filter((row) => row.values.length)
                 .map(({ date, values }) => ({

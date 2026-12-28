@@ -20,18 +20,13 @@ name: Release
 # APPLE_TEAM_ID, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
 # APPLE_NOTARY_KEY_P8_BASE64 (an App Store Connect API key for notarytool).
 #
-# Three jobs (review #9): `build` and `macos` hold no write permission and
-# push nothing (`build` checks the tag is a release on main, builds the image
-# into an OCI archive and the assets; `macos` builds the macOS CLI on a
-# GitHub-hosted macOS runner, free for a public repository); `publish` only
-# pushes what they made, by digest, attests it, creates the release and then
-# moves X.Y / latest.
+# Only publish has write access. Validate the tag first, build on native
+# Linux runners and merge OCI archives offline. Linux binaries embed those
+# merged digests, so build them afterwards on the same native platforms.
+# macOS signing and the protected publishing job are independent of buildx.
 #
-# Like the other workflows, it runs on the default self-hosted runner while
-# the repository is private and on GitHub's runners once it is public.
-# `publish` holds the write tokens: on a persistent self-hosted runner it
-# shares a machine with `build` (and anything else that runner runs), so
-# move it to an ephemeral or separate runner, or to GitHub's runners once
+# While the repository is private, isolate the self-hosted publish runner
+# from other jobs. Publication switches to GitHub-hosted runners once
 # the repository is public. Turn on a tag ruleset for v* (who may create,
 # move or delete release tags) and a protected `publish` environment. A
 # self-hosted runner needs docker with buildx, skopeo, gh and git. GitHub
@@ -56,29 +51,17 @@ env:
   FUNCTION_IMAGE: ghcr.io/angler-ai/runbook-function
 
 jobs:
-  build:
-    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
-    # The arm64 image builds under QEMU: about 75 minutes on a GitHub runner.
-    timeout-minutes: 180
-    # Read only: a private repository's checkout needs contents: read.
+  check:
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
       TAG: ${{ github.ref_name }}
     outputs:
       version: ${{ steps.release.outputs.version }}
-      digest: ${{ steps.image.outputs.digest }}
-      runner_digest: ${{ steps.runner_images.outputs.runner_digest }}
-      sandbox_digest: ${{ steps.runner_images.outputs.sandbox_digest }}
-      python312_digest: ${{ steps.function_images.outputs.python312 }}
-      python313_digest: ${{ steps.function_images.outputs.python313 }}
-      node24_digest: ${{ steps.function_images.outputs.node24 }}
-      node26_digest: ${{ steps.function_images.outputs.node26 }}
       extra_tags: ${{ steps.release.outputs.extra_tags }}
+      floor: ${{ steps.release.outputs.floor }}
     steps:
-      # Third-party actions are on major tags: pin each to a verified full
-      # commit SHA before the first real release (decisions UPD1-12 lists
-      # them; no SHA is guessed here).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # the notes compare with the previous tag; the ancestry check needs main
@@ -103,38 +86,43 @@ jobs:
             node scripts/release/release.mjs image-tags "$TAG" "$IMAGE" "$RUNNER_TEMP/published" | grep -v ":$version\$" || true
             echo EOF
           } >> "$GITHUB_OUTPUT"
-          echo "FLOOR_POSTGRES=$(node scripts/release/release.mjs floor postgres)" >> "$GITHUB_ENV"
-      # A self-hosted runner may not have rustup yet (as in ci.yml).
-      - name: Install rustup if the runner lacks it
-        run: |
-          if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Toolchain (rust-toolchain.toml)
-        run: |
-          rustup toolchain install
+          echo "floor=$(node scripts/release/release.mjs floor postgres)" >> "$GITHUB_OUTPUT"
 
-      # The image, both architectures, into an OCI archive: nothing is pushed here.
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+  images:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.8.1'
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/${{ matrix.arch }}
           push: false
           outputs: type=oci,dest=${{ runner.temp }}/image.tar
-          # The same cache id as binaries.sh below: a different one changes
-          # the cargo build steps, and the binaries step builds both
-          # architectures again from nothing (v0.1.0's first run timed out).
           build-args: |
             RUNBOOK_CACHE_ID=release
-          tags: ${{ env.IMAGE }}:${{ steps.release.outputs.version }}
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
           labels: |
-            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.version=${{ env.VERSION }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            ai.angler.runbook.rollback-floor=${{ env.FLOOR_POSTGRES }}
+            ai.angler.runbook.rollback-floor=${{ needs.check.outputs.floor }}
       - name: Validate all four function profiles in the built core image
         run: |
           if ! command -v skopeo >/dev/null 2>&1; then
@@ -142,13 +130,7 @@ jobs:
             sudo apt-get install -y skopeo
           fi
           deploy/smoke/function_validation.sh "$RUNNER_TEMP/image.tar"
-      - name: The image digest
-        id: image
-        run: echo "digest=$(node scripts/release/release.mjs oci-digest "$RUNNER_TEMP/image.tar")" >> "$GITHUB_OUTPUT"
-
       - name: Build the runner and sandbox OCI archives
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
         run: |
           for kind in runner sandbox; do
             if [ "$kind" = runner ]; then
@@ -158,13 +140,76 @@ jobs:
               ref="$SANDBOX_IMAGE"
               dockerfile=runner/sandbox.Dockerfile
             fi
-            docker buildx build --platform linux/amd64,linux/arm64 \
+            docker buildx build --platform linux/${{ matrix.arch }} \
               --file "$dockerfile" --tag "$ref:$VERSION" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --provenance=mode=max --output "type=oci,dest=$RUNNER_TEMP/$kind.tar" .
           done
+      - name: Build function runtime OCI archives
+        run: |
+          for kind in python312 python313 node24 node26; do
+            docker buildx build --platform linux/${{ matrix.arch }} \
+              --file "runner/function-$kind.Dockerfile" --tag "$FUNCTION_IMAGE-$kind:$VERSION" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --sbom=true --provenance=mode=max --output "type=oci,dest=$RUNNER_TEMP/function-$kind.tar" .
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/image.tar
+            ${{ runner.temp }}/runner.tar
+            ${{ runner.temp }}/sandbox.tar
+            ${{ runner.temp }}/function-*.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    needs: [check, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.check.outputs.version }}
+    outputs:
+      version: ${{ needs.check.outputs.version }}
+      digest: ${{ steps.image.outputs.digest }}
+      runner_digest: ${{ steps.runner_images.outputs.runner_digest }}
+      sandbox_digest: ${{ steps.runner_images.outputs.sandbox_digest }}
+      python312_digest: ${{ steps.function_images.outputs.python312 }}
+      python313_digest: ${{ steps.function_images.outputs.python313 }}
+      node24_digest: ${{ steps.function_images.outputs.node24 }}
+      node26_digest: ${{ steps.function_images.outputs.node26 }}
+      extra_tags: ${{ needs.check.outputs.extra_tags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # the notes compare with the previous tag; the ancestry check needs main
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.8.1'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/native
+      - name: Combine native images and attestations before computing digests
+        run: |
+          for kind in image runner sandbox function-{python312,python313,node24,node26}; do
+            python3 scripts/release/merge-oci.py "$RUNNER_TEMP/native/native-amd64/$kind.tar" \
+              "$RUNNER_TEMP/native/native-arm64/$kind.tar" "$RUNNER_TEMP/$kind.tar"
+          done
+      - name: The image digest
+        id: image
+        run: echo "digest=$(node scripts/release/release.mjs oci-digest "$RUNNER_TEMP/image.tar")" >> "$GITHUB_OUTPUT"
+
       - name: The runner and sandbox image digests
         id: runner_images
         run: |
@@ -172,38 +217,12 @@ jobs:
             digest=$(node scripts/release/release.mjs oci-digest "$RUNNER_TEMP/$kind.tar")
             echo "${kind}_digest=$digest" >> "$GITHUB_OUTPUT"
           done
-      - name: Build function runtime OCI archives and digest catalog
+      - name: Function image digest catalog
         id: function_images
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
         run: |
           mkdir -p dist
-          for kind in python312 python313 node24 node26; do
-            docker buildx build --platform linux/amd64,linux/arm64 \
-              --file "runner/function-$kind.Dockerfile" --tag "$FUNCTION_IMAGE-$kind:$VERSION" \
-              --label "org.opencontainers.image.version=$VERSION" \
-              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --sbom=true --provenance=mode=max --output "type=oci,dest=$RUNNER_TEMP/function-$kind.tar" .
-          done
           node runner/scripts/function-image-catalog.mjs "$VERSION" "$RUNNER_TEMP" "$FUNCTION_IMAGE" dist/function-images.json >> "$GITHUB_OUTPUT"
-      - name: CLI and server binaries (per platform, from the build cache)
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-          CORE_DIGEST: ${{ steps.image.outputs.digest }}
-          RUNNER_DIGEST: ${{ steps.runner_images.outputs.runner_digest }}
-          SANDBOX_DIGEST: ${{ steps.runner_images.outputs.sandbox_digest }}
-          RUNBOOK_CACHE_ID: release
-        run: |
-          export RUNBOOK_RELEASE_IMAGES="$(jq -cn \
-            --arg version "$VERSION" --arg core "$IMAGE@$CORE_DIGEST" \
-            --arg runner "$RUNNER_IMAGE@$RUNNER_DIGEST" --arg sandbox "$SANDBOX_IMAGE@$SANDBOX_DIGEST" \
-            --slurpfile functions dist/function-images.json \
-            '{version:$version,core:$core,runner:$runner,sandbox:$sandbox,functions:$functions[0]}')"
-          scripts/release/binaries.sh "$VERSION" dist
       - name: Notes, install.sh and the skill zip
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
         run: |
           mkdir -p notes
           node scripts/release/release.mjs notes "$TAG" > notes/notes.md
@@ -231,6 +250,50 @@ jobs:
             ${{ runner.temp }}/runner.tar
             ${{ runner.temp }}/sandbox.tar
             ${{ runner.temp }}/function-*.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.8.1'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: CLI and server binaries (per native platform)
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          CORE_DIGEST: ${{ needs.build.outputs.digest }}
+          RUNNER_DIGEST: ${{ needs.build.outputs.runner_digest }}
+          SANDBOX_DIGEST: ${{ needs.build.outputs.sandbox_digest }}
+          RUNBOOK_CACHE_ID: release
+        run: |
+          export RUNBOOK_RELEASE_IMAGES="$(jq -cn \
+            --arg version "$VERSION" --arg core "$IMAGE@$CORE_DIGEST" \
+            --arg runner "$RUNNER_IMAGE@$RUNNER_DIGEST" --arg sandbox "$SANDBOX_IMAGE@$SANDBOX_DIGEST" \
+            --slurpfile functions "$RUNNER_TEMP/release/dist/function-images.json" \
+            '{version:$version,core:$core,runner:$runner,sandbox:$sandbox,functions:$functions[0]}')"
+          scripts/release/binaries.sh "$VERSION" dist "linux/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
           if-no-files-found: error
           retention-days: 3
 
@@ -350,7 +413,7 @@ jobs:
           retention-days: 3
 
   publish:
-    needs: [build, macos]
+    needs: [build, linux, macos]
     # A protected environment (required reviewers, tags v* only), set up in
     # the repository's settings.
     environment: publish
@@ -392,6 +455,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: macos
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-amd64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-arm64
           path: dist
       # Every asset is in dist now: SHA256SUMS covers all of them (the same
       # format as release.mjs checksums: sorted, two spaces).

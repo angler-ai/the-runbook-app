@@ -18,6 +18,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../ui/primitives/select';
+import { useRunbooks } from '../../api/hooks';
+import { useTriggerSigning, triggerSecurityError } from '../runbook/TriggerSecurity';
+import { ServiceTokenTrigger, tokenProject } from './ServiceTokenTrigger';
 import { useOrgContext } from '../context/OrgContext';
 import {
   friendlyAdminError,
@@ -65,10 +68,34 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
     'executions:start',
   ]);
   const [expiryDays, setExpiryDays] = useState(90);
+  // An empty selection after a project change must never widen a token's scopes.
+  const [runbook, setRunbook] = useState('unbound');
+  const restricted = runbook !== 'unbound';
   const [trigger, setTrigger] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [createdSecret, setCreatedSecret] = useState<TokenSecretView | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const catalog = useRunbooks(open ? project : undefined);
+  const published = catalog.data?.filter((book) => !book.archived && book.latest_version != null);
+  const triggers = useTriggerSigning(
+    project,
+    runbook,
+    open && restricted && !!runbook && !createdSecret,
+  );
+  const validBinding =
+    !restricted ||
+    (!catalog.isError &&
+      published?.some((book) => book.runbook_id === runbook) &&
+      !triggers.isError &&
+      !triggers.isFetching &&
+      triggers.data?.has(trigger));
+
+  function chooseRunbook(id: string) {
+    setRunbook(id);
+    setTrigger('');
+    setError(null);
+  }
 
   function reset() {
     setName('');
@@ -76,8 +103,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
     setRole('editor');
     setSelectedScopes(['runbooks:read', 'executions:read', 'executions:start']);
     setExpiryDays(90);
-    setTrigger('');
-    setError(null);
+    chooseRunbook('unbound');
     setCreatedSecret(null);
     setCopied(false);
   }
@@ -112,12 +138,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
       setError('Please select a project for this service token.');
       return;
     }
-    const target = trigger.trim();
-    const [triggerRunbook, triggerId, ...rest] = target.split('/');
-    if (target && (!triggerRunbook || !triggerId || rest.length > 0)) {
-      setError('Name the trigger as runbook/trigger, for example deploy-check/on_deploy.');
-      return;
-    }
+    if (!validBinding) return;
     setError(null);
 
     const expires_at_ms = expiryDays > 0 ? Date.now() + expiryDays * 24 * 60 * 60 * 1000 : null;
@@ -128,9 +149,9 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
         project,
         role,
         // A trigger-bound token may do nothing else.
-        scopes: target ? ['executions:start'] : selectedScopes,
+        scopes: restricted ? ['executions:start'] : selectedScopes,
         expires_at_ms,
-        ...(target ? { trigger: { runbook: triggerRunbook!, trigger: triggerId! } } : {}),
+        ...(restricted ? { trigger: { runbook, trigger } } : {}),
       });
       setCreatedSecret(result);
     } catch (err) {
@@ -149,8 +170,19 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid gap-4 py-2">
-            <div className="grid gap-1.5">
+          <div className="grid min-w-0 gap-4 py-2">
+            {createdSecret.token.trigger && (
+              <div className="grid min-w-0 gap-1.5 text-sm">
+                Webhook trigger
+                <ServiceTokenTrigger
+                  binding={createdSecret.token.trigger}
+                  projectId={tokenProject(createdSecret.token) ?? project}
+                  catalog={catalog}
+                  keepDialogOpen
+                />
+              </div>
+            )}
+            <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="service-token-secret">Token secret</Label>
               <div className="flex items-center gap-2">
                 <Input
@@ -197,8 +229,8 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="grid gap-4 py-2">
-          <div className="grid gap-1.5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="grid min-w-0 gap-4 py-2">
+          <div className="grid min-w-0 gap-1.5">
             <Label htmlFor="service-token-name">Token name</Label>
             <Input
               id="service-token-name"
@@ -209,10 +241,16 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid gap-1.5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="service-token-project">Project</Label>
-              <Select value={project} onValueChange={setProject}>
+              <Select
+                value={project}
+                onValueChange={(value) => {
+                  setProject(value);
+                  if (restricted) chooseRunbook('');
+                }}
+              >
                 <SelectTrigger id="service-token-project">
                   <SelectValue placeholder="Select project" />
                 </SelectTrigger>
@@ -226,7 +264,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
               </Select>
             </div>
 
-            <div className="grid gap-1.5">
+            <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="service-token-role">Project role</Label>
               <Select value={role} onValueChange={(v) => setRole(v as ProjectRole)}>
                 <SelectTrigger id="service-token-role">
@@ -242,7 +280,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
             </div>
           </div>
 
-          <div className="grid gap-1.5">
+          <div className="grid min-w-0 gap-1.5">
             <Label htmlFor="service-token-expiry">Expiration</Label>
             <Select value={String(expiryDays)} onValueChange={(val) => setExpiryDays(Number(val))}>
               <SelectTrigger id="service-token-expiry">
@@ -258,19 +296,72 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
             </Select>
           </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="service-token-trigger">Only start one webhook trigger (optional)</Label>
-            <Input
-              id="service-token-trigger"
-              value={trigger}
-              onChange={(e) => setTrigger(e.target.value)}
-              placeholder="runbook/trigger"
-              aria-describedby="service-token-trigger-hint"
-            />
-            <p id="service-token-trigger-hint" className="text-2xs text-fg-muted">
-              The token can then only start that trigger of the project&apos;s published runbook,
-              with executions:start and no other scope.
+          <div className="grid min-w-0 gap-1.5">
+            <Label htmlFor="service-token-runbook">Limit to a runbook trigger (optional)</Label>
+            <Select value={runbook} onValueChange={chooseRunbook}>
+              <SelectTrigger
+                id="service-token-runbook"
+                aria-describedby="service-token-trigger-hint"
+              >
+                <SelectValue placeholder="Choose a runbook" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="unbound">No trigger restriction</SelectItem>
+                {published?.map((book) => (
+                  <SelectItem key={book.runbook_id} value={book.runbook_id}>
+                    {book.slug}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p id="service-token-trigger-hint" className="text-xs text-fg-muted">
+              A restricted token can only start one webhook trigger on a published runbook.
             </p>
+            {catalog.isError ? (
+              <p role="alert" className="text-xs text-danger-text">
+                Could not load runbooks for this project.
+              </p>
+            ) : catalog.isPending ? (
+              <p role="status" className="text-xs text-fg-muted">
+                Loading runbooks…
+              </p>
+            ) : !published?.length ? (
+              <p role="status" className="text-xs text-fg-muted">
+                Publish a runbook with a webhook trigger to restrict a token.
+              </p>
+            ) : null}
+            {restricted &&
+              runbook &&
+              (triggers.isError ? (
+                <p role="alert" className="text-xs text-danger-text">
+                  Could not load webhook triggers. {triggerSecurityError(triggers.error)}
+                </p>
+              ) : triggers.isPending ? (
+                <p role="status" className="text-xs text-fg-muted">
+                  Loading webhook triggers…
+                </p>
+              ) : !triggers.data.size ? (
+                <p role="status" className="text-xs text-fg-muted">
+                  This runbook has no webhook triggers. Publish a version with a webhook trigger or
+                  choose another runbook.
+                </p>
+              ) : (
+                <>
+                  <Label htmlFor="service-token-trigger">Webhook trigger</Label>
+                  <Select value={trigger} onValueChange={setTrigger}>
+                    <SelectTrigger id="service-token-trigger">
+                      <SelectValue placeholder="Choose a trigger" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Array.from(triggers.data.keys(), (id) => (
+                        <SelectItem key={id} value={id}>
+                          {id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </>
+              ))}
           </div>
 
           <div className="grid gap-2 border-t border-border pt-3">
@@ -283,12 +374,12 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
                     <Checkbox
                       id={scopeId}
                       checked={
-                        trigger.trim()
+                        restricted
                           ? scope.id === 'executions:start'
                           : selectedScopes.includes(scope.id)
                       }
                       onCheckedChange={() => toggleScope(scope.id)}
-                      disabled={createMutation.isPending || trigger.trim() !== ''}
+                      disabled={createMutation.isPending || restricted}
                     />
                     <label htmlFor={scopeId} className="grid gap-0.5 cursor-pointer">
                       <span className="font-mono font-medium">{scope.label}</span>
@@ -315,7 +406,7 @@ export function CreateServiceTokenDialog({ open, onOpenChange }: CreateServiceTo
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={createMutation.isPending}>
+            <Button type="submit" disabled={createMutation.isPending || !validBinding}>
               {createMutation.isPending ? 'Creating...' : 'Create token'}
             </Button>
           </DialogFooter>

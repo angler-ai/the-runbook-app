@@ -585,6 +585,20 @@ pub const FUNCTION_ROUTES: &[PublicRoute] = &[
     },
     PublicRoute {
         method: "GET",
+        path: "/v1/projects/{p}/functions/{name}/runs",
+        request: None,
+        response: Some("FunctionRunPage"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: "/v1/projects/{p}/functions/{name}/runs/{run}",
+        request: None,
+        response: Some("FunctionRunDetail"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
         path: "/v1/projects/{p}/functions/{name}/usage",
         request: None,
         response: None,

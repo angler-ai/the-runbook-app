@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
-import { canonicalGroups, hosts, httpsUrl, invalid, record, string } from './common.ts';
+import { canonicalGroups, hosts, httpsUrl, invalid, readTestRequired, record, string } from './common.ts';
 import type { CredentialTypeImpl } from './index.ts';
 import { mcpBearer } from './mcp-bearer.ts';
 
@@ -58,7 +58,7 @@ export const googleIdentity: CredentialTypeImpl = {
   testRequest(binding) {
     if (typeof binding.url === 'string') return mcpBearer.testRequest(binding, {});
     const test = binding.test as { method: 'GET' | 'HEAD'; path: string } | undefined;
-    if (!test) throw invalid('a read probe must be configured');
+    if (!test) throw readTestRequired();
     return { method: test.method, url: `https://${(binding.hosts as string[])[0]}${test.path}` };
   },
 };

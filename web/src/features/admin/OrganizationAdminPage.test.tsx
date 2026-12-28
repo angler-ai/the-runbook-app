@@ -71,6 +71,7 @@ const sampleTokens = [
     id: 'tok_svc_1',
     kind: 'service',
     name: 'Deployer Daemon',
+    trigger: { runbook_id: 'rb_1', trigger: 'on_alert' },
     role: 'admin',
     projects: ['prj_1'],
     scopes: ['runbooks:read', 'executions:start'],
@@ -122,6 +123,9 @@ function setupHandlers(me = meOwner) {
     http.get('*/v1/orgs/:org/invitations', () =>
       HttpResponse.json({ items: sampleInvitations, next_cursor: null }),
     ),
+    http.get('*/v1/projects/prj_1/runbooks', () =>
+      HttpResponse.json({ items: [{ runbook_id: 'rb_1', slug: 'alerts', latest_version: 2 }] }),
+    ),
     http.get('*/v1/tokens', () => HttpResponse.json({ items: sampleTokens, next_cursor: null })),
   );
 }
@@ -133,7 +137,9 @@ function renderPage() {
   return render(
     <QueryClientProvider client={queryClient}>
       <OrgProvider>
-        <OrganizationAdminPage />
+        <TestRouter>
+          <OrganizationAdminPage />
+        </TestRouter>
       </OrgProvider>
     </QueryClientProvider>,
   );
@@ -364,6 +370,10 @@ describe('OrganizationAdminPage', () => {
 
     expect(await screen.findByText('Deployer Daemon')).toBeInTheDocument();
     expect(await screen.findByText('Production')).toHaveAttribute('title', 'prj_1');
+    expect(await screen.findByRole('link', { name: 'alerts/on_alert' })).toHaveAttribute(
+      'href',
+      '/p/prod/runbooks/rb_1',
+    );
     expect(screen.queryByText('Alice CLI')).not.toBeInTheDocument(); // Personal tokens filtered out
 
     const revokeBtn = screen.getByRole('button', { name: /revoke deployer daemon/i });
@@ -377,11 +387,84 @@ describe('OrganizationAdminPage', () => {
     await waitFor(() => expect(revokedTokenId).toBe('tok_svc_1'));
   });
 
+  it('shares paginated catalogs across tokens and explains archived, missing and inaccessible targets', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    const calls: string[] = [];
+    const tokens = ['rb_1', 'rb_1', 'rb_old', 'rb_gone', 'rb_private', null].map((id, i) => ({
+      ...sampleTokens[0],
+      id: 'tok_' + i,
+      name: 'Pipeline ' + i,
+      project_id: i === 4 ? 'prj_2' : i === 5 ? 'prj_3' : 'prj_1',
+      projects: [],
+      trigger: id ? { runbook_id: id, trigger: 'start_' + i } : null,
+    }));
+    server.use(
+      http.get('*/v1/orgs/:org/projects', () =>
+        HttpResponse.json({
+          items: [
+            { id: 'prj_1', slug: 'prod', title: 'Production' },
+            { id: 'prj_2', slug: 'private', title: 'Private' },
+            { id: 'prj_3', slug: 'dev', title: 'Development' },
+          ],
+        }),
+      ),
+      http.get('*/v1/tokens', () => HttpResponse.json({ items: tokens })),
+      http.get('*/v1/projects/:p/runbooks', ({ params, request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        calls.push(String(params.p) + '/' + (cursor ?? 'first'));
+        if (params.p === 'prj_2') return HttpResponse.json({ code: 'forbidden' }, { status: 403 });
+        return HttpResponse.json(
+          cursor
+            ? { items: [{ runbook_id: 'rb_1', slug: 'alerts' }] }
+            : {
+                items: [{ runbook_id: 'rb_old', slug: 'legacy', archived: true }],
+                next_cursor: 'second',
+              },
+        );
+      }),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
+    expect(await screen.findByRole('link', { name: 'alerts/start_0' })).toHaveAttribute(
+      'href',
+      '/p/prod/runbooks/rb_1',
+    );
+    expect(screen.getByRole('link', { name: 'alerts/start_1' })).toBeVisible();
+    expect(screen.getByRole('row', { name: /Pipeline 2/ })).toHaveTextContent(
+      /legacy\/start_2.*archived/i,
+    );
+    const missing = screen.getByRole('row', { name: /Pipeline 3/ });
+    expect(missing).toHaveTextContent(/rb_gone\/start_3.*deleted/i);
+    expect(within(missing).queryByRole('link')).toBeNull();
+    const denied = screen.getByRole('row', { name: /Pipeline 4/ });
+    expect(denied).toHaveTextContent(/rb_private\/start_4.*no access/i);
+    expect(within(denied).queryByRole('link')).toBeNull();
+    expect(screen.getByText('No trigger restriction')).toBeVisible();
+    expect(calls.sort()).toEqual(['prj_1/first', 'prj_1/second', 'prj_2/first']);
+  });
+
   it('creates a service token limited to one webhook trigger', async () => {
     tokenStore.set('trb_pat_owner');
     setupHandlers(meOwner);
     const bodies: Record<string, unknown>[] = [];
     server.use(
+      http.get('*/v1/projects/prj_1/runbooks', () =>
+        HttpResponse.json({
+          items: [
+            { runbook_id: 'rb_1', slug: 'alerts', latest_version: 2 },
+            { runbook_id: 'rb_2', slug: 'scheduled', latest_version: 1 },
+            { runbook_id: 'rb_3', slug: 'draft', latest_version: null },
+          ],
+        }),
+      ),
+      http.get('*/v1/projects/prj_1/runbooks/rb_1/triggers', () =>
+        HttpResponse.json({ items: [{ id: 'on_alert' }, { id: 'on_deploy' }] }),
+      ),
+      http.get('*/v1/projects/prj_1/runbooks/rb_2/triggers', () =>
+        HttpResponse.json({ items: [] }),
+      ),
       http.post('*/v1/tokens', async ({ request }) => {
         bodies.push((await request.json()) as Record<string, unknown>);
         return HttpResponse.json(
@@ -409,20 +492,73 @@ describe('OrganizationAdminPage', () => {
     await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
     await user.click(await screen.findByRole('button', { name: /new service token/i }));
     await user.type(await screen.findByLabelText(/token name/i), 'Alerts');
-    const trigger = screen.getByLabelText(/only start one webhook trigger/i);
-    await user.type(trigger, 'alerts');
-    await user.click(screen.getByRole('button', { name: /^create token$/i }));
-    expect(await screen.findByText(/runbook\/trigger/)).toBeInTheDocument();
+    const runbook = await screen.findByRole('combobox', { name: /runbook/i });
+    await user.click(runbook);
+    expect(screen.queryByRole('option', { name: 'draft' })).toBeNull();
+    await user.click(await screen.findByRole('option', { name: 'alerts' }));
+    await user.click(await screen.findByRole('combobox', { name: 'Webhook trigger' }));
+    await user.click(await screen.findByRole('option', { name: 'on_deploy' }));
+    await user.click(runbook);
+    await user.click(screen.getByRole('option', { name: 'scheduled' }));
+    expect(await screen.findByText(/no webhook triggers/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /^create token$/i })).toBeDisabled();
     expect(bodies).toEqual([]);
-    await user.type(trigger, '/on_alert');
+    await user.click(runbook);
+    await user.click(screen.getByRole('option', { name: 'alerts' }));
+    expect(screen.getByRole('button', { name: /^create token$/i })).toBeDisabled();
+    await user.click(await screen.findByRole('combobox', { name: 'Webhook trigger' }));
+    await user.click(await screen.findByRole('option', { name: 'on_alert' }));
     expect(screen.getByRole('checkbox', { name: /runbooks:read/ })).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: /^create token$/i }));
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toMatchObject({
       kind: 'service',
       scopes: ['executions:start'],
-      trigger: { runbook: 'alerts', trigger: 'on_alert' },
+      trigger: { runbook: 'rb_1', trigger: 'on_alert' },
     });
+    const dialog = await screen.findByRole('dialog', { name: 'Service token created' });
+    const target = within(dialog).getByRole('link', { name: 'alerts/on_alert' });
+    expect(target).toHaveAttribute('href', '/p/prod/runbooks/rb_1');
+    expect(target).toHaveAttribute('target', '_blank');
+  });
+
+  it('keeps a restricted token blocked after switching projects until a new choice is made', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    server.use(
+      http.get('*/v1/orgs/:org/projects', () =>
+        HttpResponse.json({
+          items: [
+            { id: 'prj_1', org_id: 'org_1', slug: 'prod', title: 'Production' },
+            { id: 'prj_2', org_id: 'org_1', slug: 'dev', title: 'Development' },
+          ],
+        }),
+      ),
+      http.get('*/v1/projects/prj_1/runbooks', () =>
+        HttpResponse.json({ items: [{ runbook_id: 'rb_1', slug: 'alerts', latest_version: 1 }] }),
+      ),
+      http.get('*/v1/projects/prj_1/runbooks/rb_1/triggers', () =>
+        HttpResponse.json({ code: 'forbidden' }, { status: 403 }),
+      ),
+      http.get('*/v1/projects/prj_2/runbooks', () => HttpResponse.json({ items: [] })),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /service tokens/i }));
+    await user.click(await screen.findByRole('button', { name: /new service token/i }));
+    const book = await screen.findByRole('combobox', { name: /runbook/i });
+    await user.click(book);
+    await user.click(await screen.findByRole('option', { name: 'alerts' }));
+    expect(await screen.findByText(/could not load webhook triggers/i)).toBeVisible();
+    const submit = screen.getByRole('button', { name: /^create token$/i });
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByRole('combobox', { name: 'Project' }));
+    await user.click(await screen.findByRole('option', { name: 'Development' }));
+    expect(await screen.findByText(/publish a runbook with a webhook trigger/i)).toBeVisible();
+    expect(submit).toBeDisabled();
+    await user.click(book);
+    await user.click(screen.getByRole('option', { name: 'No trigger restriction' }));
+    expect(submit).toBeEnabled();
   });
 
   it('shows refusal message on members and teams tabs when signed in with token lacking project:admin, passing axe check', async () => {

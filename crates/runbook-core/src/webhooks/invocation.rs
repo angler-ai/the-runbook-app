@@ -71,6 +71,8 @@ pub struct InvocationClaim {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InvocationOutcome {
+    #[serde(skip)]
+    pub exit_code: Option<u8>,
     pub outputs: Option<Data>,
     pub failure: Option<String>,
     pub retryable: bool,

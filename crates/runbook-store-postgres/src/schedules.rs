@@ -256,6 +256,29 @@ pub(crate) async fn slack_users(
     Ok(out)
 }
 
+pub(crate) async fn slack_issue(
+    c: &Client,
+    scope: &TenantScope,
+    app: &str,
+    follow_ups: bool,
+) -> Result<Option<runbook_core::authoring::SlackAppIssue>, StoreError> {
+    use runbook_core::authoring::SlackAppIssue;
+    let row = c
+        .query_opt(
+            "SELECT disabled,follow_ups FROM runbook.slack_app
+        WHERE org_id=$1 AND slug=$2 AND (projects IS NULL OR $3=ANY(projects))",
+            &[&scope.org_id.as_str(), &app, &scope.project_id.as_str()],
+        )
+        .await
+        .map_err(db)?;
+    Ok(match row {
+        None => Some(SlackAppIssue::Unavailable),
+        Some(row) if row.get::<_, bool>(0) => Some(SlackAppIssue::Disabled),
+        Some(row) if follow_ups && !row.get::<_, bool>(1) => Some(SlackAppIssue::FollowUpsOff),
+        _ => None,
+    })
+}
+
 pub(crate) async fn check_slack(
     c: &Client,
     scope: &TenantScope,
@@ -264,21 +287,10 @@ pub(crate) async fn check_slack(
 ) -> Result<(), StoreError> {
     lock_slack(c, &scope.org_id).await?;
     for route in routes {
-        let allowed = c
-            .query_opt(
-                "SELECT 1 FROM runbook.slack_app
-             WHERE org_id=$1 AND slug=$2 AND NOT disabled
-             AND (projects IS NULL OR $3=ANY(projects)) AND (NOT $4 OR follow_ups)",
-                &[
-                    &scope.org_id.as_str(),
-                    &route.app,
-                    &scope.project_id.as_str(),
-                    &route.follow_ups,
-                ],
-            )
-            .await
-            .map_err(db)?;
-        if allowed.is_none() {
+        if slack_issue(c, scope, &route.app, route.follow_ups)
+            .await?
+            .is_some()
+        {
             return Err(StoreError::InvalidBatch("slack_app.unavailable"));
         }
     }

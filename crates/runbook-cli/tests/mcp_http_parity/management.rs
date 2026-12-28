@@ -59,6 +59,9 @@ async fn seed(s: &Stack) -> Vec<String> {
             *actor = ActorKind::Agent;
         }
         r.scopes.extend(Scope::RUNNER);
+        if i == 3 {
+            r.scopes.retain(|scope| *scope == Scope::RunbooksRead);
+        }
         if i == 2 {
             r.scopes.clear();
         }
@@ -160,9 +163,10 @@ fn management_caller_matrix() {
             .build()
             .unwrap();
         let tokens = runtime.block_on(seed(s));
-        let [human, agent, limited, _] = tokens.as_slice() else {
+        let [human, agent, limited, catalog_only] = tokens.as_slice() else {
             panic!()
         };
+        check_function_run_denials(s, catalog_only);
         let me = ok(s, human, HttpCall::get("/v1/me"));
         let other = ok(s, agent, HttpCall::get("/v1/me"));
         assert_eq!(me["user"], other["user"]);
@@ -173,6 +177,24 @@ fn management_caller_matrix() {
         catalog(s, human, Caller::Human);
         catalog(s, agent, Caller::Agent);
         let org = me["org"]["id"].as_str().unwrap();
+        let mut summary = ok(
+            s,
+            catalog_only,
+            HttpCall::get(format!("/v1/orgs/{org}/slack-apps")),
+        );
+        let id = summary["items"][0]
+            .as_object_mut()
+            .and_then(|app| app.remove("id"));
+        assert!(
+            id.as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty()),
+            "a summary names the app's ID: {id:?}"
+        );
+        assert_eq!(
+            summary,
+            json!({"items":[{"name":"Parity","slug":"parity","projects":null,"enabled":false}]})
+        );
         let project =
             ok(s, human, HttpCall::get(format!("/v1/orgs/{org}/projects")))["items"][0]["id"]
                 .as_str()
@@ -391,6 +413,9 @@ fn management_caller_matrix() {
                 "user deactivate" => json!({"active":true}),
                 "project member add" => json!({"role":"viewer"}),
                 "function usage" => json!({"name":"fixture"}),
+                "function runs" | "function run" => {
+                    json!({"name":"fixture","run":"inv_hidden-1","version":"1"})
+                }
                 "sync push" => json!({"change":{"dry_run":true,"files":[]}}),
                 "skill push" => {
                     json!({"reference":"./skills/fixture","files":[{"path":"SKILL.md","content":"LS0tCm5hbWU6IGZpeHR1cmUKZGVzY3JpcHRpb246IEEgdGVzdCBmaXh0dXJlCi0tLQojIFRlc3QK"}]})
@@ -477,6 +502,8 @@ fn management_caller_matrix() {
                         | "sync review-item"
                         | "sync proposal"
                         | "function usage"
+                        | "function runs"
+                        | "function run"
                 );
                 let id = format!("tok_{SUFFIX}{}", 2 - results.len());
                 if probe {
@@ -513,8 +540,10 @@ fn management_caller_matrix() {
                 "run continue" => (409, "continuation.source_changed"),
                 "step reassign" => (409, "step.assignment_changed"),
                 "run record-result" => (409, "amendment.step_not_finished"),
-                "org slack-app create" => (422, "slack_app.credentials_required"),
-                "org slack-app test" => (503, "slack_app.sealing_unavailable"),
+                "org slack-app create"
+                | "org slack-app update"
+                | "org slack-app delete"
+                | "org slack-app test" => (403, "auth.browser_session_required"),
                 "sync propose" => (409, "git_sync.target_conflict"),
                 "sync cancel-proposal" => (412, "git_sync.etag_changed"),
                 "project test-slack" => (409, "slack.target_required"),
@@ -525,7 +554,9 @@ fn management_caller_matrix() {
                 | "sync review"
                 | "sync review-item"
                 | "sync proposal"
-                | "function usage" => (404, "resource.not_found"),
+                | "function usage"
+                | "function runs"
+                | "function run" => (404, "resource.not_found"),
                 "org git-publish-policy" => (403, "git_sync.browser_required"),
                 "function test" | "function receipts resolve" => {
                     (403, "auth.browser_session_required")
@@ -534,7 +565,6 @@ fn management_caller_matrix() {
                 "run comment add" | "run test" | "invitation create" | "user create"
                 | "skill push" => (201, ""),
                 "run comment delete"
-                | "org slack-app delete"
                 | "token revoke"
                 | "invitation revoke"
                 | "team member remove"
@@ -636,6 +666,58 @@ fn runner(s: &Stack, token: &str, org: &str, url: &str) -> String {
     install.to_owned()
 }
 
+// A credential that can browse the function library but cannot read
+// executions must be refused before the server even resolves the name.
+fn check_function_run_denials(s: &Stack, token: &str) {
+    let home = tempfile::tempdir().unwrap();
+    let mut stdio = StdioServer::start(&s.host, token);
+    let mut http = Http {
+        url: format!("{}/mcp", s.host),
+        token: token.into(),
+        version: None,
+    };
+    for (command, tool_name) in [("runs", "list_function_runs"), ("run", "get_function_run")] {
+        let mut args = json!({"project":"default","name":"hidden"});
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_runbook"));
+        cli.args([
+            "--host",
+            &s.host,
+            "function",
+            command,
+            "hidden",
+            "--project",
+            "default",
+            "--json",
+        ]);
+        if command == "run" {
+            args["run"] = json!("sr_hidden-1");
+            cli.arg("sr_hidden-1");
+        }
+        let result = cli
+            .env_remove("RUNBOOK_HOST")
+            .env("RUNBOOK_TOKEN", token)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(output.contains("auth.scope_missing"), "{output}");
+        for transport in [&mut stdio as &mut dyn Transport, &mut http] {
+            let result = transport.send(&tool(1, tool_name, args.clone())).unwrap();
+            assert_eq!(result["result"]["isError"], true, "{result}");
+            assert!(
+                result.to_string().contains("auth.scope_missing"),
+                "{result}"
+            );
+        }
+    }
+}
+
 fn metrics_args() -> Value {
     json!({"from":"2026-12-01","to":"2026-12-08","bucket":"day","tz":"UTC",
            "version":[1,2],"status":["succeeded","failed"]})
@@ -654,6 +736,12 @@ fn check_metrics(t: &mut dyn Transport) {
     args["project"] = json!("default");
     args["runbook"] = json!("parity");
     args["action"] = json!("summary");
+    let runs = read(
+        4,
+        &json!({"project":"default","runbook":"parity","action":"summary","bucket":"run"}),
+    );
+    assert_eq!(runs["bucket"], "run");
+    assert!(runs["end_ms"].is_number());
     let summary = read(1, &args);
     let metric = &summary["metrics"][0];
     assert_eq!(metric["count"], 101);

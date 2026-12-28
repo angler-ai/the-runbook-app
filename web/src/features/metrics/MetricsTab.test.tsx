@@ -382,3 +382,58 @@ test('distinguishes units and types in accessible names even for the same step a
     await user.keyboard('{Escape}');
   }
 });
+
+test('last 24 hours plots 144 observations by time with sparse ticks and keyboard access', async () => {
+  const end = Date.parse('2026-03-02T00:00Z');
+  const points = Array.from({ length: 144 }, (_, i) => ({
+    date,
+    count: 1,
+    run: {
+      at_ms: end - (144 - i) * 600000,
+      value: i,
+      execution_id: 'exe_' + i,
+      step_run_id: 'sr_' + i,
+      version: 1,
+    },
+  }));
+  let url: URL | undefined;
+  server.use(
+    http.get(path, ({ request }) => {
+      url = new URL(request.url);
+      return HttpResponse.json({
+        bucket: 'run',
+        end_ms: end,
+        metrics: [{ ...metric, count: 144, points }],
+      });
+    }),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TestRouter>
+        <main>
+          <MetricsTab
+            project="prj_1"
+            runbook="rb_1"
+            search={{ range: '24h', tz: 'UTC' }}
+            onChange={() => {}}
+          />
+        </main>
+      </TestRouter>
+    </QueryClientProvider>,
+  );
+  const card = await screen.findByRole('region', { name: /Change/ });
+  expect(url!.searchParams.get('bucket')).toBe('run');
+  expect(url!.searchParams.has('from')).toBe(false);
+  const dots = card.querySelectorAll('circle');
+  expect(dots).toHaveLength(144);
+  expect(parseFloat(dots[72]!.getAttribute('cx')!)).toBeCloseTo(50);
+  expect(within(card).getAllByText(/^\d\d:\d\d$/)).toHaveLength(5);
+  const user = userEvent.setup();
+  const buttons = within(card).getAllByRole('button');
+  buttons[0]!.focus();
+  await user.keyboard('{ArrowRight}');
+  expect(buttons[1]).toHaveFocus();
+  expect(within(card).getByRole('tooltip')).toHaveTextContent('1 kg');
+  await user.click(within(card).getByText('Show data'));
+  expect(await within(card).findByRole('table')).toHaveTextContent('exe_0');
+});

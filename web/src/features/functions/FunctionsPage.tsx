@@ -1,3 +1,4 @@
+import { FunctionRuns } from './FunctionRuns';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { nativeSelectClasses } from '../../ui/primitives/input';
 import { FunctionWebhookUsage } from '../webhooks/FunctionWebhooks';
@@ -636,7 +637,13 @@ function FunctionDraft({
               project={project}
               sampleKey={JSON.stringify([access.userId, project, originalName ?? language])}
               schema={parsed?.contract.inputs ?? {}}
-              draft={{ source, path, runtime, environment: environment || undefined, connections }}
+              draft={{
+                source,
+                path: originalName ? `functions/${originalName}.${extension(language)}` : path,
+                runtime,
+                environment: environment || undefined,
+                connections,
+              }}
               reason={testReason}
               reasonHref={
                 testReason === available.reason || access.policy.data?.policy.enabled === false
@@ -648,6 +655,19 @@ function FunctionDraft({
           )}
         </FramedCard>
       </div>
+      {originalName && (
+        <FunctionRuns
+          project={project}
+          projectRef={projectRef}
+          name={originalName}
+          versions={
+            versions.data?.pages.flatMap((page) =>
+              page.items.map((v) => v.entry.version.version),
+            ) ?? []
+          }
+          runbooks={runbooks.data ?? []}
+        />
+      )}
       {originalName ? (
         <FunctionWebhookUsage p={project} project={projectRef} name={originalName} />
       ) : null}

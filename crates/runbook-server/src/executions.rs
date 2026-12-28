@@ -201,12 +201,20 @@ impl ExecutionBackend for PostgresExecutionBackend {
             .project_agents(&scope.org_id, &scope.project_id)
             .await
             .map_err(|_| Error::new(503, "directory.unavailable"))?;
-        commit.record.draft_test = Some(runbook_engine::DraftTest {
+        let test = runbook_engine::DraftTest {
             root: d.id,
             revision: d.revision,
             expires_at_ms: i64::MAX,
             agents,
-        });
+        };
+        let compiled = runbook_spec::restore(&seal.snapshot)
+            .map_err(|_| Error::new(503, "execution.snapshot_invalid"))?;
+        if let Some(problem) = test.write_host(compiled.ir()) {
+            let mut e = Error::new(422, "test.write_connection");
+            e.diagnostics.push(problem);
+            return Err(e);
+        }
+        commit.record.draft_test = Some(test);
         let directory = PostgresDirectory::new(self.config.clone());
         let outcome = commit_start_with_policy(&store, &directory, scope, commit)
             .await
@@ -774,6 +782,7 @@ fn initial_view(
             .parent
             .as_ref()
             .map(runbook_core::execution_document::parent_view),
+        unstarted_steps: vec![],
         progress: None,
         cost: None,
     }
@@ -797,6 +806,7 @@ fn current_view(
 ) -> Result<ExecutionView, Error> {
     let mut view = initial_view(&state.id, record, admission);
     if state.sequence == 0 {
+        runbook_core::execution_document::apply_amendment_facts(state, &mut view);
         return Ok(view);
     }
     view.status = runbook_engine::reported_status(state);

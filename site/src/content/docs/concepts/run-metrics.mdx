@@ -1,6 +1,6 @@
 ---
 title: Run metrics
-description: Read step outputs across runs, inspect the values behind a chart and export daily or monthly results.
+description: Read step outputs across runs, inspect the values behind a chart and export individual values and daily or monthly summaries.
 sidebar:
   order: 10
 ---
@@ -18,7 +18,15 @@ and answer text out of metrics.
 
 ## Choose the runs to compare
 
-Start with the last 30 days or choose a date range. **Group by** switches
+Choose **Last 24 hours** to plot each recorded value at its own time.
+A check that runs every ten minutes can show all 144 observations.
+Use the arrow keys to inspect adjacent values. Select a point to open
+its run or expand **Show data** for the exact values and CSV export.
+The most recent 500 values per metric are shown in chronological order.
+If more matched, the chart shows the full count. Filter by status or
+version or use the daily values pages to read older observations.
+
+For longer periods, start with the last 30 days or choose a date range. **Group by** switches
 between days and months. The dates and time zone beside the filters show
 where each day starts and ends.
 
@@ -32,6 +40,12 @@ The URL keeps your filter choices.
 
 If two charts have the same title, check the step ID and output name
 below it. A change in type or unit starts a separate chart.
+
+In **Last 24 hours**, dots mark individual observations. A line connects
+successive numeric values. Boolean and enum charts place each dot at the
+observed option. Hover or use the arrow keys for the exact time and value.
+
+For daily and monthly summaries, the chart depends on the output type.
 
 - **Numbers, integers and durations** show the average as a line. The shaded
   area spans the minimum and maximum. **Latest** is the last individual
@@ -49,20 +63,36 @@ appears as a value.
 
 ## Inspect and export values
 
-Select a point or bar to see individual values, newest first. With a keyboard,
+In **Last 24 hours**, select a dot to open that run. In daily or monthly
+charts, select a point or bar to see individual values, newest first. With a keyboard,
 Tab to the chart, use the left and right arrows, then press Enter. Follow a
 run ID to open the run. Metrics outlive the 30-day run detail, so older links
 can expire.
 
-Choose **Show data** for the table. Select a date to open its values, or
-choose **Export CSV** to download the chart totals and statistics for the
-filtered period. The CSV gives durations in milliseconds, so the same
+Choose **Show data** for the table. Select a date in a daily or monthly
+summary to open its values. **Export CSV** downloads the displayed
+observations for the last 24 hours or the summaries for calendar ranges. The CSV gives durations in milliseconds, so the same
 72 seconds appears as `72000` in a column marked `(ms)`.
 
 ## Read metrics from the CLI or MCP
 
 Use the same project access and `executions:read` scope as listing runs.
-Pass the runbook slug or ID and an inclusive date range. Dates use UTC
+For the rolling 24 hours, omit both dates and use the run bucket.
+
+```sh
+runbook metrics summary deploy --project ops --bucket run --json
+```
+
+The API accepts `bucket=run` on the summary endpoint. In MCP use
+`get_runbook_metrics` with `action: summary` and `bucket: run`.
+Each `points[].run` contains the value, `at_ms`, version and run and
+step-run IDs. The window ends just before the server's `end_ms`.
+Time zones affect the displayed dates, including across daylight saving
+changes. `count` includes values beyond the latest 500. The existing
+50,000-row limit across metrics still applies. MCP responses over 256 KiB
+need narrower filters or the CLI.
+
+For calendar summaries pass the runbook slug or ID and an inclusive date range. Dates use UTC
 unless you set `--tz`. Choose `day` or `month` for the bucket.
 
 ```sh

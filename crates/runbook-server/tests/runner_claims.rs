@@ -1159,6 +1159,11 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         assert!(missing.body["review_token"].is_null());
         assert!(missing.body["blockers"].as_array().unwrap().iter().any(|blocker| blocker["code"] == "spec.function_runner_unavailable"));
 
+        let missing_connection = missing.body["blockers"].as_array().unwrap().iter()
+            .find(|b| b["connection"] == "inspect").unwrap();
+        assert_eq!(missing_connection["code"], "function.binding_unavailable");
+        assert_eq!(missing_connection["step_id"], "check");
+        assert!(missing_connection["message"].as_str().unwrap().contains("inspect"));
         beat(1,"a","retired").await;
         let retired = f.request("POST",&prepare,Some(&f.token),&[("if-match",&etag)],json!({})).await;
         assert!(retired.body["review_token"].is_null());
@@ -1202,6 +1207,25 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             browser("POST", &confirm, json!({"review_token":token}), false, n).await
         };
         beat(1,"a","available").await;
+        if runbook_server::v06_formats_enabled() {
+            let mut preview=source.clone();
+            preview["metadata"]["id"]=json!("preview");
+            preview["spec"]["triggers"]=json!({"slack":[{"id":"ask","app":"help","on":["direct_message"],"channels":"any","inputs":{"request_id":"${{ message.text }}"},"reply":"Received"}]});
+            preview["spec"]["steps"]=json!([{"id":"group","steps":[source["spec"]["steps"][1],source["spec"]["steps"][0]]},{"id":"decide","approval":{"prompt":"Proceed?","options":["ship","hold"],"approvers":{"users":[f.user]}}}]);
+            let book=f.call("POST",&format!("/v1/projects/{}/runbooks", f.project),&f.token,json!({"source":preview.to_string()})).await;
+            assert_eq!(book.status,201,"{}",book.body);
+            let rb=book.body["runbook_id"].as_str().unwrap();
+            let etag=&book.headers["etag"];
+            let start=browser_at("POST",&format!("/v1/runbooks/{rb}/test-runs"),json!({}),false,530,etag).await;
+            assert_eq!(start.status,201,"{}",start.body);
+            let exe=start.body["id"].as_str().unwrap();
+            let mut drain=runbook_server::drain::Drainer::new(f.config.clone(),Default::default());
+            drain.drain_once().await.unwrap();
+            for suffix in ["","/document"] {
+                let r=f.call("GET",&format!("/v1/executions/{exe}{suffix}"),&f.token,Value::Null).await;
+                assert_eq!(r.status,200,"{suffix} {}",r.body);
+            }
+        }
         let reviewed = browser_review().await;
         assert!(reviewed.body["review_token"].is_string(),"{}",reviewed.body);
         let same_family = confirm_with(&reviewed.body["review_token"], 929).await;
@@ -1533,6 +1557,70 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
             }
             f.call("POST", &format!("/v1/step-runs/{step}/report"), &reg.claim, body).await
         };
+        let runs = format!("/v1/projects/{}/functions/measure/runs",f.project);
+        let mut ids=vec![];
+        for n in 0..2 {
+            let run=f.start(&f.token,"push-check").await;
+            let step = find_step(execution(f,&run).await,"measure");
+            let claimed=native_claim(&step,"library").await;
+            assert_eq!(claimed.status,200,"{}",claimed.body);
+            let report = f.call("POST",&format!("/v1/step-runs/{step}/report"),&reg.claim,
+                json!({"step_run_id":step,"claim":claimed.body,"status":if n==0 {"succeeded"}else{"failed"},
+                "outputs":{},"logs":["password=hunter2"],"function":{"protocol_version":1,"exit_code":n}})).await;
+            assert_eq!(report.status,200,"{}",report.body);
+            ids.push(run);
+        }
+        let page=f.call("GET",&format!("{runs}?limit=1&range=24h&runbook=push-check&version=1"),&f.token,Value::Null).await;
+        assert_eq!(page.status,200,"{}",page.body);
+        let row=&page.body["items"][0];
+        assert_eq!(row["execution_id"],ids[1]);
+        assert_eq!(row["exit_code"],1);
+        assert!(row["duration_ms"].is_number());
+        assert_eq!(page.body["metrics"][0]["runs"],2);
+        assert_eq!(page.body["metrics"][0]["failure_rate"],0.5);
+        let cursor=page.body["next_cursor"].as_str().unwrap();
+        let older=f.call("GET",&format!("{runs}?cursor={cursor}"),&f.token,Value::Null).await;
+        assert_eq!(older.body["items"][0]["exit_code"],0,"{}",older.body);
+        let detail_path=format!("{runs}/{}",row["id"].as_str().unwrap());
+        let detail=f.call("GET",&detail_path,&f.token,Value::Null).await;
+        assert_eq!(detail.body["inputs"],json!({}),"{}",detail.body);
+        assert!(!detail.body.to_string().contains("hunter2"));
+        assert_eq!(detail.body["logs"].as_array().unwrap().len(),1);
+        // The same step inside a loop and a foreach is still this function's run.
+        let sql=f.sql().await;
+        for (from,to) in [("measure","again#2.measure"),("again#2.measure","each[\\\"a\\\"].measure"),("each[\\\"a\\\"].measure","measure")] {
+            let changed=sql.client().execute("UPDATE runbook.execution SET projection=replace(projection,$2,$3) WHERE execution_id=$1",
+                &[&ids[1],&format!("\"path\":\"{from}\""),&format!("\"path\":\"{to}\"")]).await.unwrap();
+            assert_eq!(changed,1);
+            let nested=f.call("GET",&format!("{runs}?limit=1"),&f.token,Value::Null).await;
+            assert_eq!(nested.body["items"][0]["execution_id"],ids[1],"{to}: {}",nested.body);
+            assert_eq!(nested.body["items"][0]["step"],to.replace("\\\"","\""));
+        }
+        let catalog=f.pat(&f.user,runbook_core::credentials::ActorKind::Human,&[runbook_core::credentials::Scope::RunbooksRead]).await;
+        for path in [&runs,&detail_path] {
+            let denied=f.call("GET",path,&catalog,Value::Null).await;
+            assert_eq!(denied.status,403);
+            assert!(!denied.body.to_string().contains("push-check"));
+        }
+        let bad_filter=f.call("GET",&format!("{runs}?limit=101"),&f.token,Value::Null).await;
+        assert_eq!(bad_filter.status,400);
+        let old_run=f.start(&f.token,"push-check").await;
+        let old_step=find_step(execution(f,&old_run).await,"measure");
+        let old_claim=native_claim(&old_step,"old-runner").await;
+        let old_report=f.call("POST",&format!("/v1/step-runs/{old_step}/report"),&reg.claim,
+            json!({"step_run_id":old_step,"claim":old_claim.body,"status":"succeeded","outputs":{},
+                "logs":[],"evidence":[],"function":{"protocol_version":1}})).await;
+        assert_eq!(old_report.status,200,"{}",old_report.body);
+        let successes=f.call("GET",&format!("{runs}?status=succeeded"),&f.token,Value::Null).await;
+        assert_eq!(successes.body["items"][0]["exit_code"],Value::Null);
+        assert_eq!(successes.body["metrics"][0]["exit_codes"],json!({"0":1,"unknown":1}));
+        use runbook_core::retention::RunStore;
+        store.delete_execution(&ids[1].parse().unwrap(),"remove function evidence").await.unwrap();
+        let expired=f.call("GET",&detail_path,&f.token,Value::Null).await;
+        assert_eq!(expired.status,410,"{}",expired.body);
+        assert_eq!(expired.code(),"execution.history_expired");
+        let after=f.call("GET",&format!("{runs}?status=failed"),&f.token,Value::Null).await;
+        assert_eq!(after.body["metrics"],json!([]));
         let choose = async |exe: &str, option: &str| {
             for (node, function) in [("measure", true), ("investigate", false)] {
                 let sr = find_step(execution(f, exe).await, node);
@@ -2112,6 +2200,28 @@ console.log(JSON.stringify({outputs:{message_ref:ref}}));
         auth.execute("INSERT INTO auth.session(id,user_id,token,expires_at,updated_at) VALUES ('function-review-session','author','fixture-session', now()+interval '1 minute',now())",
             &[]).await.unwrap();
 
+        // Standalone tests have no execution. Their owner alone can read
+        // the result, and even the owner cannot recover discarded inputs.
+        let private=test(json!({"path":"functions/measure.ts","source":script,"runtime":"node@26",
+            "environment":"tools","inputs":{},"connections":{}}), 1202).await;
+        assert_eq!(private.status,202,"{}",private.body);
+        let draft_id=private.body["id"].as_str().unwrap();
+        let draft_path=format!("{runs}/{draft_id}");
+        let queued=browser("GET",&draft_path,Value::Null,false,1203).await;
+        assert_eq!(queued.body["inputs"],json!({}),"{}",queued.body);
+        assert_eq!(queued.body["run"]["status"],"queued","{}",queued.body);
+        assert_eq!(browser("GET",&draft_path,Value::Null,false,929).await.status,404);
+        assert_eq!(f.call("GET",&draft_path,&f.token,Value::Null).await.status,404);
+        let claim=f.call("POST",&format!("/v1/step-runs/{draft_id}/claim"),&reg.claim,json!({"session_id":"draft2","actor":{"kind":"agent","agent_name":"worker"},"function_protocol_version":1})).await;
+        assert_eq!(claim.status,200,"{}",claim.body);
+        let done=f.call("POST",&format!("/v1/step-runs/{draft_id}/report"),&reg.claim,json!({"claim":claim.body,"step_run_id":draft_id,"status":"succeeded","outputs":{},"logs":[],"evidence":[],"function":{"protocol_version":1,"exit_code":0}})).await;
+        assert_eq!(done.status,200,"{}",done.body);
+        let result=browser("GET",&draft_path,Value::Null,false,1204).await;
+        assert_eq!(result.body["run"]["source"],"draft","{}",result.body);
+        assert_eq!(result.body["run"]["exit_code"],0);
+        assert!(result.body["inputs"].is_null());
+        assert_eq!(result.body["outputs"],json!({}));
+
         draft["connections"]["inspect"] = json!("d".repeat(64));
         let queued = test(draft.clone(), 926).await;
         assert_eq!(queued.status, 202, "{}", queued.body);
@@ -2487,6 +2597,28 @@ async fn webhook_review_requires_current_head_same_principal_and_fresh_mfa() {
         let history = format!("/v1/projects/{}/function-invocations/{id}", f.project);
         let finished = f.call("GET", &history, &f.token, Value::Null).await;
         assert_eq!(finished.body["status"], "succeeded", "{}", finished.body);
+        let runs = format!("/v1/projects/{}/functions/page-oncall/runs", f.project);
+        let page = f.call("GET", &runs, &f.token, Value::Null).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let row = &page.body["items"][0];
+        assert_eq!(row["source"],"webhook");
+        assert_eq!(row["execution_id"],execution_id);
+        assert_eq!(row["runbook"],"webhook-source");
+        let filtered=f.call("GET",&format!("{runs}?runbook=webhook-source"),&f.token,Value::Null).await;
+        assert_eq!(filtered.body["items"],page.body["items"]);
+        assert!(row["duration_ms"].is_number());
+        assert_eq!(row["status"],"succeeded");
+        assert_eq!(row["exit_code"],Value::Null);
+        assert_eq!(page.body["metrics"][0]["runs"],1);
+        let detail = f.call("GET",&format!("{runs}/{}",row["id"].as_str().unwrap()),&f.token,Value::Null).await;
+        assert_eq!(detail.body["outputs"]["action"],"checked","{}",detail.body);
+        assert_eq!(detail.body["inputs"]["event"]["execution_id"],execution_id);
+        use runbook_core::credentials::ActorKind;
+        let viewer=f.pat(&f.user,ActorKind::Agent,&[Scope::RunbooksRead, Scope::ExecutionsRead]).await;
+        let hidden=f.call("GET",&runs,&viewer,Value::Null).await;
+        assert_eq!(hidden.body["items"],json!([]),"{}",hidden.body);
+        assert_eq!(hidden.body["metrics"],json!([]));
+        assert_eq!(f.call("GET",&format!("{runs}/{}",row["id"].as_str().unwrap()),&viewer,Value::Null).await.status,404);
         let delivery = finished.body["delivery"]["id"].as_str().unwrap();
         let original = &finished.body["delivery"]["event_id"];
         let target_id = applied.body["id"].as_str().unwrap();
@@ -2719,5 +2851,39 @@ async fn heartbeat_restrictions_only_remove_capability_and_surface_limits() {
         assert_eq!(status().await["runners"][0]["function_error"],"bindings_100");
         beat(json!({})).await;
         assert!(status().await["runners"][0].get("function_error").is_none());
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "private PostgreSQL and release switch"]
+async fn draft_test_rejects_write_host_before_committing() {
+    if !runbook_server::v06_formats_enabled() {
+        return;
+    }
+    with_fixture(async |f| {
+        let reg = f.register_runner(URL).await;
+        f.allow_project(&reg).await;
+        let mut entry = agent(f, &reg, "v1", 1.0);
+        entry["ceiling"]["hosts"] = json!([{"host":"query.example.org","label":"write"}]);
+        entry["ceiling"]["credentials"] = json!([]);
+        sync(f, &reg, entry).await;
+        let source = json!({
+            "apiVersion":"therunbook.app/v1","kind":"Runbook","metadata":{"id":"query","title":"Query"},
+            "spec":{"steps":[{"id":"group","steps":[
+                {"id":"inspect","actor":"agent","agent":{"name":"deploy-checker","max_cost_usd":0.5}}
+            ]}]}
+        });
+        let book = f.call("POST", &format!("/v1/projects/{}/runbooks", f.project),
+            &f.token, json!({"source":source.to_string()})).await;
+        let rb = book.body["runbook_id"].as_str().unwrap();
+        let r = f.request("POST", &format!("/v1/runbooks/{rb}/test-runs"), Some(&f.token),
+            &[("if-match", &book.headers["etag"]), ("idempotency-key", "preview")], json!({})).await;
+        assert_eq!(r.status, 422, "{}", r.body);
+        assert_eq!(r.code(), "test.write_connection");
+        let detail = r.body["detail"].as_str().unwrap();
+        assert!(detail.contains("deploy-checker") && detail.contains("query.example.org"));
+        let count = f.sql().await.client()
+            .query_one("SELECT count(*) FROM runbook.draft_test", &[]).await.unwrap();
+        assert_eq!(count.get::<_, i64>(0), 0);
     }).await;
 }

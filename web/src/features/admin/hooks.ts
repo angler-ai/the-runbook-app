@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../api/client';
 import { fetchAllPages, signedIn } from '../../api/hooks';
+import { queryKeys } from '../../api/query-keys';
 import type { components } from '../../api/schema';
 import { securityCodeMessage } from '../mfa/messages';
 
@@ -317,9 +318,8 @@ export function useCreateProject(orgId: string | undefined) {
       });
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['projects', orgId ?? ''] });
-    },
+    // Wait for the refreshed list: the dialog opens the new project next.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.projects(orgId ?? '') }),
   });
 }
 
@@ -461,9 +461,7 @@ export function useSetProjectArchived(orgId: string | undefined) {
       });
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['projects', orgId ?? ''] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.projects(orgId ?? '') }),
   });
 }
 
@@ -472,6 +470,8 @@ export function useSlackApps(org: string, enabled = true) {
     queryKey: ['slack-apps', org],
     enabled,
     queryFn: async () =>
-      (await api.GET('/v1/orgs/{org}/slack-apps', { params: { path: { org } } })).data!.items,
+      (
+        await api.GET('/v1/orgs/{org}/slack-apps', { params: { path: { org } } })
+      ).data!.items.filter((app) => 'disabled' in app),
   });
 }

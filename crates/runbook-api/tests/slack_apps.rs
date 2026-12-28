@@ -55,20 +55,25 @@ fn app_lifecycle_and_manifest() {
     let r = router(false);
     let owner = run(r.backends.seed());
     r.backends.sealing.set(true);
+    let browser = fake_backends::owner_browser(&r.backends);
     let call = |method: &str, suffix: &str, data: Value| {
-        let result = run(r.handle(request(
-            method,
-            &format!("{PATH}{suffix}"),
-            Some(&owner),
-            data,
-        )));
+        let result = {
+            let mut req = request(method, &format!("{PATH}{suffix}"), None, data);
+            req.credential = Some(runbook_api::Credential::Session(browser.clone()));
+            run(r.handle(req))
+        };
         let printed = format!("{result:?}");
         assert!(!printed.contains("xoxb-test-private") && !printed.contains("private-signing"));
         result
     };
     let created = call("POST", "", body());
     assert_eq!(created.status, 201, "{}", created.body);
+    let summary = run(r.handle(request("GET", PATH, Some(&owner), Value::Null)));
     let id = created.body["id"].as_str().unwrap();
+    assert_eq!(
+        summary.body,
+        json!({"items":[{"id":id,"name":"Help","slug":"help","projects":null,"enabled":true}]})
+    );
     assert!(id.starts_with("sla_"));
     let path = format!("/{id}");
     assert_eq!(created.body["team_id"], "T1");
@@ -137,15 +142,13 @@ fn app_lifecycle_and_manifest() {
 #[test]
 fn no_provider_error_or_inaccessible_runbook_in_responses() {
     let r = router(false);
-    let owner = run(r.backends.seed());
+    run(r.backends.seed());
     r.backends.sealing.set(true);
+    let browser = fake_backends::owner_browser(&r.backends);
     let call = |method: &str, suffix: &str, data: Value| {
-        run(r.handle(request(
-            method,
-            &format!("{PATH}{suffix}"),
-            Some(&owner),
-            data,
-        )))
+        let mut req = request(method, &format!("{PATH}{suffix}"), None, data);
+        req.credential = Some(runbook_api::Credential::Session(browser.clone()));
+        run(r.handle(req))
     };
     r.backends.slack.borrow_mut().auth_error =
         Some("xoxb-test-private private-signing person@example.org".into());
@@ -181,4 +184,33 @@ fn no_provider_error_or_inaccessible_runbook_in_responses() {
     assert_eq!(response.body["code"], "slack_app.in_use");
     assert_eq!(response.body["runbooks"], json!(["visible"]));
     assert!(!format!("{response:?}").contains("confidential"));
+}
+
+#[test]
+fn human_admin_login_can_read_summaries_only() {
+    use runbook_core::credentials::Scope;
+    let r = router(false);
+    let owner = run(r.backends.seed());
+    let mut record = run(runbook_api::bearer_record(&owner, &r.backends.credentials)).unwrap();
+    let read = |record| {
+        let mut q = request("GET", PATH, None, Value::Null);
+        q.credential = Some(runbook_api::Credential::ResolvedBearer(
+            owner.clone(),
+            Box::new(record),
+        ));
+        run(r.handle(q))
+    };
+    assert_eq!(
+        run(r.handle(request("POST", PATH, Some(&owner), body()))).body["code"],
+        "auth.browser_session_required"
+    );
+    record.scopes = [Scope::RunbooksRead].into();
+    assert_eq!(read(record.clone()).status, 200);
+    record.projects = Some([format!("prj_{:026}", 1).parse().unwrap()].into());
+    assert_eq!(read(record.clone()).status, 403);
+    record.projects = None;
+    if let CredentialPrincipal::User { actor, .. } = &mut record.principal {
+        *actor = ActorKind::Agent;
+    }
+    assert_eq!(read(record).status, 403);
 }

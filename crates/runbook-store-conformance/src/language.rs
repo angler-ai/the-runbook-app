@@ -783,6 +783,7 @@ fn header(state: &runbook_engine::ExecutionState) -> runbook_model::ExecutionVie
         notifications_not_delivered: vec![],
         superseded_by: None,
         parent: None,
+        unstarted_steps: vec![],
         progress: None,
         cost: None,
     }

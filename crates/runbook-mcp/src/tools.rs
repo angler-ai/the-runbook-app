@@ -124,9 +124,9 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "list_runbooks",
-            "List the runbooks of a project (rb_ ID, slug, origin). CLI: runbook list --project <p> --json.",
+            "List active runbooks (rb_ ID, slug, origin). Set include_archived to also see archived runbooks. Follow next_cursor even on empty pages. CLI: runbook list --project <p> --json.",
             true,
-            json!({"project": project(), "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": s("Pagination cursor from next_cursor")}),
+            json!({"project": project(), "include_archived":{"type":"boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": s("Pagination cursor from next_cursor")}),
             &["project"],
         ),
         tool(
@@ -861,7 +861,10 @@ async fn list_projects<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res
 
 async fn list_runbooks<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<Outcome> {
     let limit = a.u64("limit").map(|l| l as u32);
-    let page = ops::list_runbooks(b, a.str("project"), limit, a.opt("cursor")).await?;
+    let page = ops::visible_runbooks(
+        ops::list_runbooks(b, a.str("project"), limit, a.opt("cursor")).await?,
+        a.value("include_archived") == true,
+    );
     Ok(
         Outcome::new(json!({"items": page["items"], "next_cursor": page["next_cursor"]})).next(
             Value::Null,

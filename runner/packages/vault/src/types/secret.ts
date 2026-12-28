@@ -10,7 +10,7 @@
 // puts the value; without one, Test sends no value at all.
 import { VaultError } from '../errors.ts';
 import type { CredentialTypeImpl } from './index.ts';
-import { canonicalGroups, type Groups, hosts, invalid, record } from './common.ts';
+import { canonicalGroups, checkManagedTest, type Groups, hosts, invalid, record } from './common.ts';
 
 interface TestRequestSpec {
   method: 'GET' | 'HEAD';
@@ -51,6 +51,7 @@ export const secret: CredentialTypeImpl = {
     if (!bound || bound.method !== asked.method || bound.path !== asked.path) {
       throw new VaultError(409, 'vault.binding_mismatch', 'the credential destination changed; enter the secret again');
     }
+    checkManagedTest(binding, config, bound);
     const first = (binding.hosts as string[])[0];
     if (!first) throw new VaultError(422, 'credential.test_unavailable', 'a secret without hosts cannot be tested');
     return { method: bound.method, url: `https://${first}${bound.path}` };

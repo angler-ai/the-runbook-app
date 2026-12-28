@@ -66,6 +66,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             parameters.extend([json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":100}}),json!({"name":"cursor","in":"query","schema":{"type":"string"},"description":"Opaque scope/filter-bound cursor; mismatches return 400 request.invalid_cursor."})]);
         }
         if route.method == "GET" && route.path == "/v1/projects/{p}/runbooks" {
+            op["description"] = json!(
+                "Includes active and archived runbooks. The CLI and MCP hide archived rows by default and retain the page cursor."
+            );
             parameters.push(json!({"name":"calls","in":"query","schema":{"type":"string"},"description":"Latest published version directly calls this project runbook slug. Follow next_cursor even on empty pages."}));
             parameters.extend([json!({"name":"q","in":"query","schema":{"type":"string"},"description":"UI-1: case-insensitive substring over title, slug, description and tags; each field is matched within its first 2,000 characters (UI-1b). Empty means absent. Bound into the cursor. A filtered page may be shorter than limit, even empty, while next_cursor is set: follow next_cursor until it is null; a short page is not the end of the list."}),json!({"name":"tag","in":"query","schema":{"type":"string"},"description":"UI-1: comma-separated tags the runbook must all carry (exact match after trimming). Write a comma inside a tag as \\, and a backslash as \\\\. Empty means absent. Bound into the cursor."})]);
         }
@@ -78,6 +81,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
             }
         }
         if route.method == "POST" && route.path.ends_with("/versions") {
+            op["description"] = json!(
+                "Publish the draft. On slack_app.unavailable, detail explains disabled apps and follow-up settings without disclosing inaccessible apps."
+            );
             parameters.push(json!({"name":"expected_base","in":"query","schema":{"type":"integer","minimum":0,"maximum":4294967295_u64},"description":"Latest numbered version reviewed by the publisher. Zero requires no numbered version. A mismatch returns 412."}));
         }
         if route.method == "GET" && route.path.ends_with("/versions") {
@@ -150,7 +156,10 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             });
             continue;
         }
-        let query_strings: &[&str] = if route.path.ends_with("/function-receipts") {
+        let runs = route.path.ends_with("/runs");
+        let query_strings: &[&str] = if runs {
+            &["status", "version", "runbook", "cursor"]
+        } else if route.path.ends_with("/function-receipts") {
             &["cursor", "receipt", "execution_id", "step_run_id", "state"]
         } else if route.path.ends_with("/publish-proposals") {
             &["cursor", "status"]
@@ -162,7 +171,11 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
                 "in":"query","name":name,"schema":{"type":"string"}
             })
         }));
-        if route.path.ends_with("/function-receipts")
+        if runs {
+            parameters.push(json!({"in":"query","name":"range","schema":{"type":"string","enum":["24h","7d","30d"],"default":"7d"}}));
+        }
+        if runs
+            || route.path.ends_with("/function-receipts")
             || route.path.ends_with("/versions")
             || route.path.ends_with("/publish-proposals")
         {
@@ -347,7 +360,9 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             "operationId":format!("{}_{}", route.method.to_ascii_lowercase(),
                 route.path.trim_start_matches('/').replace(['/', '{', '}'], "_")),
             "description":if draft_test {
-                "Human editors can seal a saved revision for seven days. Steps that need write access are blocked before dispatch."
+                "Human editors can seal a saved revision for seven days. An agent with a reachable host labelled write returns 422 test.write_connection before start. Other steps needing write access are blocked before dispatch."
+            } else if reviewing {
+                "A function.binding_unavailable blocker names the step_id and connection and includes a message."
             } else if confirming {
                 "Revalidates the sealed review. A browser checks sensitive MFA. Authorized headless callers publish or open a proposal according to the project policy."
             } else if decision {
@@ -363,6 +378,18 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             "parameters":parameters,
             "responses":responses,
         });
+        if runs || route.path.ends_with("/runs/{run}") {
+            op["x-required-scopes"] = json!(["runbooks:read", "executions:read"]);
+            op["description"] = json!(
+                "Only visible attempts, newest first. Webhooks also require webhooks:manage. Standalone drafts are private to the testing browser user. Filter by runbook slug or ID and version number or draft. Metrics cover up to 10,000 matching attempts."
+            );
+            op["responses"]["200"] = typed(
+                route.response.unwrap(),
+                "Visible function runs and metrics or one attempt.",
+            );
+            op["responses"]["410"] =
+                problem_response("Run data expired.", &["execution.history_expired"]);
+        }
         let string = json!({"type":"string"});
         let boolean = json!({"type":"boolean"});
         let object = |required: &[&str], properties: Value| {

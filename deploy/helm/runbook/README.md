@@ -112,3 +112,20 @@ cover ready runner steps, due URL webhooks, email and analytics work. Take the
 maximum across replicas for these database-wide values. Counts saturate at
 100,000. The oldest age is in seconds. Scrapes cache the queue sample for
 15 seconds and omit unavailable gauges on query failure or timeout.
+
+## Optional capacity for faster sandbox starts
+
+Set `runner.sandbox.spareSlots=2` to reserve space for two small sandboxes.
+The default is zero. Each idle pod requests 500m CPU, 2 GiB memory and
+1 GiB ephemeral storage continuously. Autopilot charges for admitted
+resources (including any upward adjustments). On node-based clusters,
+spares can keep extra nodes running. Set the count back to zero to stop.
+
+These sleeping pods use the pinned sandbox image and runtime in the runner
+namespace, outside sandbox admission and quota. They have no credentials,
+service account token, process role or network grants. Enforce NetworkPolicy
+and avoid overlapping allow rules. Priority −10 and zero termination grace
+let real sandboxes preempt them. A custom sandbox priority class must allow
+preemption and have a value above −10. Replacement pods can trigger scale-up
+in the background. This does not increase runner concurrency or guarantee
+placement for larger requests.

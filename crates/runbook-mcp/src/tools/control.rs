@@ -41,8 +41,8 @@ const HANDOFFS: &[(&str, &str, &str)] = &[
     ),
     (
         "create_slack_app",
-        "org slack-app create --file <private.json>",
-        "/settings/organization",
+        "org slack-app list",
+        "/settings/organization?tab=slack-apps",
     ),
     ("create_execution_credential", "run token", "/settings"),
     ("create_runner_bootstrap", "runner bootstrap", "/runner"),
@@ -110,7 +110,7 @@ pub(super) fn definitions() -> Vec<Value> {
             for (key, _) in r.fields() {
                 let public = public_field(key);
                 props[public] = match (name, public) {
-                    ("get_runbook_metrics", "bucket") => json!({"enum":["day","month"]}),
+                    ("get_runbook_metrics", "bucket") => json!({"enum":["day","month","run"]}),
                     ("get_runbook_metrics", "version") => {
                         json!({"type":"array","items":{"type":"integer","minimum":1,"maximum":u32::MAX}})
                     }
@@ -131,7 +131,7 @@ pub(super) fn definitions() -> Vec<Value> {
         }
         let help = match name {
             "get_runbook_metrics" => {
-                "Summarize marked outputs for a runbook slug or ID. Dates are inclusive (YYYY-MM-DD, default tz UTC). For values, pass the summary key and point date. Pass next as before with the same filters."
+                "Summarize marked outputs for a runbook slug or ID. Summary bucket run returns the latest 500 observations per metric over the last 24 hours in point.run, omit from/to. Day and month require inclusive from/to dates (YYYY-MM-DD, default tz UTC). For values, pass the summary key and point date. Pass next as before with the same filters."
             }
             "org_analytics" => {
                 "Organization usage by date. Series needs bucket, breakdown needs by. Pass next_cursor as before for runs."
@@ -140,9 +140,6 @@ pub(super) fn definitions() -> Vec<Value> {
                 "Add or edit with body. Edit/delete need comment_id and revision. With everyday actions enabled, agents can change only comments by the same sponsor’s agents."
             }
             "change_schedule" => "Pause or resume a published schedule by runbook and trigger IDs.",
-            "update_slack_app" => {
-                "Replace public settings in change (name, slug, api_app_id, projects, follow_ups, disabled, redact_contacts)."
-            }
             "get_execution_evidence" => {
                 required.push("evidence_id");
                 route.help
@@ -163,6 +160,7 @@ pub(super) fn definitions() -> Vec<Value> {
         let mut def = tool(
             name,
             match *name {
+                "create_slack_app" => "Ask an organization admin to add the app in the browser.",
                 "detach_runbook" => {
                     "Ask a project admin to check Git review requirements before detaching in the CLI."
                 }
@@ -207,7 +205,9 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
             b,
             cli,
             path,
-            if name == "detach_runbook" {
+            if name == "create_slack_app" {
+                "Ask an organization admin to add the app in the browser. Never paste credentials here."
+            } else if name == "detach_runbook" {
                 "Ask a project admin to review Git publication requirements before detaching."
             } else {
                 "A person must handle credentials privately. Never paste them here."
@@ -219,6 +219,19 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
         .find(|r| r.tool == name && selected.is_none_or(|s| action(r) == s))
         .ok_or_else(|| BackendError::Usage("unknown action".into()))?;
     let mut args = a.0.clone();
+    if route.slack_browser_only() {
+        if a.0.get("change").is_some() {
+            return Err(BackendError::Usage(
+                "Edit Slack apps only in the browser.".into(),
+            ));
+        }
+        return Ok(handoff(
+            b,
+            "org slack-app list",
+            "/settings/organization?tab=slack-apps",
+            route.help,
+        ));
+    }
     if route.method.is_empty() {
         return Ok(handoff(b, route.command, &route.expand(&args)?, route.help));
     }
@@ -240,24 +253,6 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
     }
     if route.required.contains(&"file") {
         let change = a.object("change");
-        if name == "update_slack_app"
-            && change.as_object().unwrap().keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "id" | "slug"
-                        | "api_app_id"
-                        | "name"
-                        | "projects"
-                        | "redact_contacts"
-                        | "follow_ups"
-                        | "disabled"
-                )
-            })
-        {
-            return Err(BackendError::Usage(
-                "Only public Slack app settings are accepted.".into(),
-            ));
-        }
         args["file"] = change;
     }
     let key = if route.writes() {
@@ -286,6 +281,12 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
     }
     let reply = b.call(request).await.map_err(|err| {
         if let BackendError::Problem { status, code, .. } = &err {
+            if matches!(
+                code.as_str(),
+                "test.write_connection" | "function.binding_unavailable" | "slack_app.unavailable"
+            ) {
+                return err;
+            }
             let msg = route
                 .failure(*status, code, &args, &b.web_origin().unwrap_or_default())
                 .unwrap_or_else(|| match *status {
@@ -379,6 +380,7 @@ fn strip(value: &mut Value, private_links: bool) {
 // must be reviewed before it can reach a model, especially on creation.
 fn metadata(name: &str, value: &mut Value) {
     let fields = match name {
+        "list_slack_apps" => "name slug projects enabled",
         "create_invitation" | "list_invitations" | "revoke_invitation" => {
             "id email role projects project state invited_by created_at_ms expires_at_ms name"
         }

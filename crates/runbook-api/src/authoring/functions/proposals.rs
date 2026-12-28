@@ -581,6 +581,12 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             .await;
         if matches!(
             answer,
+            Err(StoreError::InvalidBatch("slack_app.unavailable"))
+        ) {
+            return Err(slack_unavailable(r, &store, &candidates).await);
+        }
+        if matches!(
+            answer,
             Err(StoreError::InvalidBatch("slack_trigger.overlap"))
         ) {
             return Err(slack_overlap(r, &store, &candidates, &record, &directory, now).await);

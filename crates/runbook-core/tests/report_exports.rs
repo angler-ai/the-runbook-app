@@ -53,6 +53,7 @@ fn header(state: &ExecutionState) -> ExecutionView {
         notifications_not_delivered: vec![],
         superseded_by: None,
         parent: None,
+        unstarted_steps: vec![],
         progress: None,
         cost: None,
     }
@@ -95,7 +96,7 @@ fn flagship_junit_has_every_step_and_names_people() {
     assert_eq!(xml.matches("<testsuite ").count(), 1);
     assert_eq!(
         xml.matches("<testcase ").count(),
-        document.sections.len(),
+        document.sections.len() + document.header.unstarted_steps.len(),
         "{xml}"
     );
     for section in &document.sections {

@@ -1,3 +1,4 @@
+import { sandboxStart } from '../sandbox-start.ts';
 import { traceFetch } from '../telemetry.ts';
 import { FUNCTION_PROTOCOL } from '../contracts/function.ts';
 import { DECISION_CONTRACT } from '../contracts/core.ts';
@@ -14,7 +15,7 @@ export class InternalError extends Error {
   readonly level: string | undefined;
   readonly code: string | undefined;
   readonly budgetDetail: string | undefined;
-  /** runner-api's message for a refusal (4xx): printable, at most 500 characters. */
+  /** Printable API refusal or an exact match for a fixed sandbox startup message. */
   readonly reason: string | undefined;
   constructor(status: number, level?: string, code?: string, budgetDetail?: string, reason?: string,
     service?: Process) {
@@ -62,8 +63,10 @@ export function workerClients(config: Config, fetcher = fetch, functionSupport =
         });
       const budgetDetail = process === 'sandbox-ctl' && response.status === 402 && printable(detail, 240) ? detail : undefined;
       const message = result?.error?.message;
+      const startReason = process === 'sandbox-ctl' && route === '/internal/sandboxes' && code === 'sandbox.unavailable'
+        ? Object.values(sandboxStart).find((safe) => safe === message) : undefined;
       const reason = process === 'api' && response.status >= 400 && response.status < 500 && printable(message, 500)
-        ? message : undefined;
+        ? message : startReason;
       throw new InternalError(response.status,
         typeof level === 'string' && /^[a-z][a-z0-9_:.-]{0,30}$/.test(level) ? level : undefined,
         typeof code === 'string' && /^[a-z][a-z0-9_.-]{0,63}$/.test(code) ? code : undefined, budgetDetail, reason, process);

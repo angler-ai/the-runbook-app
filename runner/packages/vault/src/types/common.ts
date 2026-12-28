@@ -1,4 +1,5 @@
 // Config parsing helpers for credential types. Errors name the field, never its value.
+import { allowsManagedTest } from '@runbook/runner-shared/request-policy';
 import { VaultError } from '../errors.ts';
 
 export type Groups = 'all' | string[];
@@ -67,3 +68,15 @@ export function groupAllowed(groups: Groups, groupId: string): boolean {
   return groups === 'all' || groups.includes(groupId);
 }
 
+export const readTestRequired = () =>
+  new VaultError(422, 'credential.test_read_required', 'Configure a fixed GET or HEAD connection test.');
+
+export function hasTestPath(config: unknown): boolean {
+  return typeof (record(config).test as { path?: unknown } | undefined)?.path === 'string';
+}
+
+export function checkManagedTest(binding: Record<string, unknown>, config: unknown, test: { method: string; path: string }) {
+  if (binding.request_policy !== undefined && !allowsManagedTest(binding.request_policy, test.method, test.path, hasTestPath(config))) {
+    throw readTestRequired();
+  }
+}

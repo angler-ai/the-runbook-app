@@ -1,6 +1,6 @@
 import { loadRedaction } from '@runbook/runner-shared/redact';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { stepRedactionRoute } from '../src/redact-route.ts';
 import { MaterialStore } from '../src/material.ts';
 
@@ -27,4 +27,38 @@ it('only accepts bounded transcript chunks for the authenticated worker’s live
   } finally {
     store.clear();
   }
+});
+
+it('fences pre-sandbox transcripts by gateway, model release, worker, generation and claim lifetime', async () => {
+  const { sandboxRoute } = await import('../src/egress/route.ts');
+  const claims = { kind: 'capability', exp: Math.floor(Date.now() / 1000) + 300, sub: 'step',
+    runner_id: 'runner', claim_id: 'held', generation: 1 } as GrantClaims;
+  const store = new MaterialStore();
+  const verifier = { verifyCapability: async () => claims };
+  const gateway = sandboxRoute({ role: 'gateway', listen: { host: '127.0.0.1', port: 0 },
+    urls: { api: 'https://api.example' }, inboundTokens: {}, outboundTokens: {} }, verifier, store, '127.0.0.1');
+  const route = stepRedactionRoute(verifier, store, { stream: () => { throw new Error(); },
+    redact: (text, secrets) => secrets?.includes(text) ? 'masked' : text }, undefined, Date.now, gateway.hasSandbox);
+  const prepare = (runnerId = 'runner') => gateway.routes.find((r) => r.path === '/internal/claims/prepare')!.handle({
+    caller: 'worker', params: {}, runnerId, body: { capability: 'capability', releases: ['model'] },
+  });
+  const send = (session?: string) => route.handle({ caller: 'worker', params: {}, runnerId: 'runner',
+    body: { capability: 'capability', step_run_id: 'step', role: 'tool', value: 'fixture', session } });
+  vi.stubGlobal('fetch', async () => Response.json({ layers: [{}, {}, {}], destructive: false, credentialLabels: {} }));
+  try {
+    await expect(prepare()).rejects.toMatchObject({ status: 403 });
+    store.put({ release_id: 'model', step_run_id: 'step', claim_id: 'held', generation: 1,
+      runner_id: 'runner', credential_id: 'key', delivery: 'model', binding: {}, material: { fields: { key: 'fixture' } },
+      expires_at: new Date(claims.exp * 1000).toISOString() });
+    await expect(prepare('other')).rejects.toMatchObject({ status: 403 });
+    const { session } = (await prepare()).body as { session: string };
+    await expect(send()).rejects.toMatchObject({ status: 403 });
+    await expect(send('wrong')).rejects.toMatchObject({ status: 403 });
+    await expect(send(session)).resolves.toEqual({ body: { value: 'masked' } });
+    claims.generation++;
+    await expect(send(session)).rejects.toMatchObject({ status: 403 });
+    claims.generation--;
+    store.endClaim(claims);
+    await expect(send(session)).rejects.toMatchObject({ status: 403 });
+  } finally { vi.unstubAllGlobals(); gateway.close(); store.clear(); }
 });

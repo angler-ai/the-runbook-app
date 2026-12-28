@@ -485,8 +485,16 @@ fn shared_interactivity_url_is_bound_to_the_right_app() {
     b.sealing.set(true);
     b.slack.borrow_mut().app = Some(app());
     b.slack.borrow_mut().users_info = Some(json!({"user":{"profile":{}}}));
-    let saved=run(r.handle(fake_backends::request("POST","/v1/orgs/org_00000000000000000000000001/slack-apps",Some(&owner),
-        json!({"name":"Help","slug":"help","api_app_id":"A1","bot_token":"xoxb-org","signing_secret":SECRET}))));
+    let mut req = fake_backends::request(
+        "POST",
+        "/v1/orgs/org_00000000000000000000000001/slack-apps",
+        Some(&owner),
+        json!({"name":"Help","slug":"help","api_app_id":"A1","bot_token":"xoxb-org","signing_secret":SECRET}),
+    );
+    req.credential = Some(runbook_api::Credential::Session(
+        fake_backends::owner_browser(b),
+    ));
+    let saved = run(r.handle(req));
     let id = saved.body["id"].as_str().unwrap();
     let send = |payload: &Value, secret: &str| {
         let mut req = slack_request(payload, "1", secret);

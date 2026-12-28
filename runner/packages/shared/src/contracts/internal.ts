@@ -264,6 +264,8 @@ export interface MaterialPush {
   credential_id: string;
   delivery: Delivery;
   credential_type?: string;
+  /** Vault-only test releases distinguish an explicit root path from the legacy default. */
+  explicit_test_path?: true;
   /** The credential's destination binding (canonical form; see binding.ts). */
   binding: Record<string, unknown>;
   material: ReleaseMaterial;

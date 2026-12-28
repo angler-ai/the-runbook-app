@@ -53,7 +53,7 @@ const PAGE: &[&str] = &["cursor", "limit"];
 pub static ROUTES:&[Route]=&[
     route("spec check","","POST","/v1/validate","Validate a local spec on the server, optionally resolving project references.",&["file"],&["project"]),
     route("run archive","get_archived_run","GET","/v1/executions/{execution_id}/archive","Read an archived run.",&[],&[]),
-    route("run document","get_run_document","GET","/v1/executions/{execution_id}/document","Read the execution document.",&[],&[]),
+    route("run document","get_run_document","GET","/v1/executions/{execution_id}/document","Read the execution document. Header unstarted_steps contains display-only steps without IDs.",&[],&[]),
     route("run rerun-form","get_rerun_form","GET","/v1/executions/{execution_id}/rerun-form","Read inputs for rerunning an execution.",&[],&["version"]),
     route("run continuation","preview_continuation","GET","/v1/executions/{execution_id}/continuation","Preview repeated work and get the source sequence.",&[],&[]),
     route("run continue","continue_execution","POST","/v1/executions/{execution_id}/continue","Continue from the previewed source sequence.",&["source_sequence"],&[]),
@@ -63,27 +63,29 @@ pub static ROUTES:&[Route]=&[
     route("run comment delete","change_run_comment","DELETE","/v1/executions/{execution_id}/comments/{comment_id}","Delete a comment at its current revision.",&["revision"],&[]),
     route("step reassign","reassign_step","POST","/v1/step-runs/{step_run_id}/reassign","Reassign a step at its current revision. Agents need everyday actions enabled and cannot reassign approvals.",&["to","revision"],&["reason"]),
     route("run record-result","record_late_result","POST","/v1/step-runs/{step_run_id}/overrides","Amend a timed-out step without running it again. Human project admins.",&["reason","outputs"],&["summary","verdict"]),
-    route("run test","test_runbook_draft","POST","/v1/runbooks/{runbook}/test-runs","Test a draft revision. Agents need everyday actions enabled. Functions require the browser.",&["revision"],&["inputs","fields"]),
+    route("run test","test_runbook_draft","POST","/v1/runbooks/{runbook}/test-runs","Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.",&["revision"],&["inputs","fields"]),
     route("org analytics summary","org_analytics","GET","/v1/orgs/{org}/analytics/summary","Summarize usage between dates (YYYY-MM-DD).", &["from","to"],FILTERS),
     route("org agent-actions","get_agent_actions","GET","/v1/orgs/{org}/agent-actions","Read whether sponsored agents can perform everyday actions. Only an owner can change this in the browser.",&[],&[]),
     route("org analytics series","org_analytics","GET","/v1/orgs/{org}/analytics/series","Group usage by day or month.",&["from","to","bucket"],&["tz","split","project","runbook","status","start_kind","runner_group","agent","model"]),
     route("org analytics breakdown","org_analytics","GET","/v1/orgs/{org}/analytics/breakdown","Group usage by dimension.",&["from","to","by"],&["tz","sort","order","limit","project","runbook","status","start_kind","runner_group","agent","model"]),
     route("org analytics runs","org_analytics","GET","/v1/orgs/{org}/analytics/runs","Read matching runs. Continue with before.",&["from","to"],&["tz","bucket","split","by","key","date","before","project","runbook","status","start_kind","runner_group","agent","model"]),
-    route("org slack-app list","list_slack_apps","GET","/v1/orgs/{org}/slack-apps","List Slack apps without credentials.",&[],&[]),
+    route("org slack-app list","list_slack_apps","GET","/v1/orgs/{org}/slack-apps","List Slack app names, slugs, allowed projects and enabled state as a signed-in organization admin.",&[],&[]),
     route("org slack-app get","get_slack_app","GET","/v1/orgs/{org}/slack-apps/{app_id}","Read Slack app settings.",&[],&[]),
     route("org slack-app manifest","get_slack_manifest","GET","/v1/orgs/{org}/slack-apps/{app_id}/manifest","Read a Slack app manifest.",&[],&[]),
     route("org slack-app preview","preview_slack_manifest","POST","/v1/orgs/{org}/slack-apps/manifest","Prepare a Slack manifest for a new app.",&["name","follow_ups"],&[]),
-    route("org slack-app create","","POST","/v1/orgs/{org}/slack-apps","Create from a private SlackAppRequest JSON file including credentials.",&["file"],&[]),
-    route("org slack-app update","update_slack_app","PUT","/v1/orgs/{org}/slack-apps/{app_id}","Replace Slack app settings. Keep slug and api_app_id unchanged.",&["file"],&[]),
-    route("org slack-app delete","delete_slack_app","DELETE","/v1/orgs/{org}/slack-apps/{app_id}","Remove an unused Slack app.",&[],&[]),
-    route("org slack-app test","test_slack_app","POST","/v1/orgs/{org}/slack-apps/{app_id}/test","Verify the installed bot and scopes.",&[],&[]),
-    route("metrics summary","get_runbook_metrics","GET","/v1/projects/{project}/runbooks/{runbook}/metrics","Summarize marked outputs by day or month.",&["from","to","bucket"],&["tz","status","version"]),
+    route("org slack-app create","","POST","/v1/orgs/{org}/slack-apps","Open Organization settings to manage Slack apps in the browser.",&["file"],&[]),
+    route("org slack-app update","update_slack_app","PUT","/v1/orgs/{org}/slack-apps/{app_id}","Open Organization settings to manage Slack apps in the browser.",&["file"],&[]),
+    route("org slack-app delete","delete_slack_app","DELETE","/v1/orgs/{org}/slack-apps/{app_id}","Open Organization settings to manage Slack apps in the browser.",&[],&[]),
+    route("org slack-app test","test_slack_app","POST","/v1/orgs/{org}/slack-apps/{app_id}/test","Open Organization settings to manage Slack apps in the browser.",&[],&[]),
+    route("metrics summary","get_runbook_metrics","GET","/v1/projects/{project}/runbooks/{runbook}/metrics","Use --bucket run for the last 24 hours (latest 500 per metric), or day/month with --from and --to.",&["bucket"],&["from","to","tz","status","version"]),
     route("metrics values","get_runbook_metrics","GET","/v1/projects/{project}/runbooks/{runbook}/metrics/values","Read the runs behind a metric point. Pass next as before to continue.",&["from","to","bucket","key","date"],&["tz","status","version","before"]),
     route("schedule list","list_schedules","GET","/v1/projects/{project}/schedules","Read published triggers and recent history.",&[],&["runbook"]),
     route("schedule pause","change_schedule","PUT","/v1/projects/{project}/schedules","Pause a published schedule by runbook ID and trigger ID.",&["runbook","trigger"],&[]),
     route("schedule resume","change_schedule","PUT","/v1/projects/{project}/schedules","Resume a published schedule.",&["runbook","trigger"],&[]),
     route("function policy","get_function_policy","GET","/v1/projects/{project}/function-policy","Read function policy as a human project admin.",&[],&[]),
     route("function receipts list","list_function_receipts","GET","/v1/projects/{project}/function-receipts","Read receipts. Pass next_cursor as cursor for more.",&[],&["receipt","execution_id","step_run_id","state","cursor","limit"]),
+    route("function runs","list_function_runs","GET","/v1/projects/{project}/functions/{name}/runs","List visible attempts with per-version metrics. Range 24h, 7d or 30d. Use a version number or draft and pass next_cursor as cursor.",&[],&["range","status","version","runbook","cursor","limit"]),
+    route("function run","get_function_run","GET","/v1/projects/{project}/functions/{name}/runs/{run}","Read one visible attempt, its input, output and logs using an ID from list_function_runs.",&[],&[]),
     route("function receipts get","get_invocation_receipt","GET","/v1/projects/{project}/function-invocations/{invocation}/receipt","Read a webhook invocation receipt.",&[],&[]),
     route("sync reviews","list_git_reviews","GET","/v1/projects/{project}/git/reviews","List Git reviews. Pass next_cursor as cursor for more.",&[],PAGE),
     route("sync review","get_git_review","GET","/v1/projects/{project}/git/reviews/{batch}","Read a Git review batch.",&[],&[]),
@@ -157,12 +159,20 @@ impl Route {
             .map(|k| (k, true))
             .chain(self.optional.iter().copied().map(|k| (k, false)))
             .chain(self.writes().then_some(("idempotency_key", false)))
+            // Browser handoffs do not accept a request body or credentials.
+            .filter(|_| !self.slack_browser_only())
     }
     pub fn expand(&self, a: &Value) -> Result<String, BackendError> {
         let mut path = self.path.to_owned();
         for key in self.segments() {
             let value = a[key].as_str().unwrap_or_default();
-            let value = if self.path.starts_with("/v1/runners/") {
+            let value = if key == "name"
+                && matches!(self.tool, "list_function_runs" | "get_function_run")
+                && !matches!(value, "." | "..")
+                && runbook_core::function_store::valid_identity(value)
+            {
+                value
+            } else if self.path.starts_with("/v1/runners/") {
                 ops::runner_segment(value)?
             } else {
                 ops::check_segment(key, value)?
@@ -170,6 +180,15 @@ impl Route {
             path = path.replace(&format!("{{{key}}}"), value);
         }
         Ok(path)
+    }
+    pub fn slack_browser_only(&self) -> bool {
+        matches!(
+            self.command,
+            "org slack-app create"
+                | "org slack-app update"
+                | "org slack-app delete"
+                | "org slack-app test"
+        )
     }
     pub fn request(&self, a: &Value, key: Option<String>) -> Result<HttpCall, BackendError> {
         if self.command == "metrics summary"

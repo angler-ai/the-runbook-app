@@ -103,6 +103,20 @@ fn cookie_scheme_sits_beside_bearer_on_human_routes() {
             let bearer = op["security"]
                 .as_array()
                 .is_some_and(|s| s.iter().any(|r| r.get("bearerAuth").is_some()));
+            if matches!(
+                (method.as_str(), path.as_str()),
+                (
+                    "post",
+                    "/v1/orgs/{org}/slack-apps" | "/v1/orgs/{org}/slack-apps/{id}/test"
+                ) | ("put" | "delete", "/v1/orgs/{org}/slack-apps/{id}")
+            ) {
+                assert_eq!(
+                    op["security"],
+                    serde_json::json!([{"cookieAuth":[]}]),
+                    "{method} {path}"
+                );
+                continue;
+            }
             // Device approval, personal security and MFA writes need a browser session.
             let session_only = matches!(
                 path.as_str(),

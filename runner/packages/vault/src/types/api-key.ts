@@ -7,7 +7,7 @@
 import { bodyAuthPlacement, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import { VaultError } from '../errors.ts';
 import type { CredentialTypeImpl } from './index.ts';
-import { canonicalGroups, type Groups, headerName, hosts, invalid, record, string } from './common.ts';
+import { canonicalGroups, checkManagedTest, type Groups, headerName, hosts, invalid, record, string } from './common.ts';
 
 interface TestRequestSpec {
   method: 'GET' | 'HEAD';
@@ -60,7 +60,7 @@ export const apiKey: CredentialTypeImpl = {
     };
   },
   testRequest(binding, config) {
-    if (binding.auth_placement !== undefined) throw invalid('JSON body authentication requires a reviewed function request');
+    if (binding.auth_placement !== undefined) throw new VaultError(422, 'credential.test_body_auth', 'JSON body authentication has no bodyless read test.');
     // Only the bound test request is ever sent; a config that asks for
     // another one (the binding was not recomputed from it) is refused.
     const bound = binding.test as TestRequestSpec | undefined;
@@ -68,6 +68,7 @@ export const apiKey: CredentialTypeImpl = {
     if (!bound || bound.method !== asked.method || bound.path !== asked.path) {
       throw new VaultError(409, 'vault.binding_mismatch', 'the credential destination changed; enter the secret again');
     }
+    checkManagedTest(binding, config, bound);
     const first = (binding.hosts as string[])[0];
     return { method: bound.method, url: `https://${first}${bound.path}` };
   },

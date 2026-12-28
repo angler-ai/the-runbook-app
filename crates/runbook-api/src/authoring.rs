@@ -450,6 +450,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 _ => vec![],
             };
             match store.commit_authoring(s.revision, replay, command).await {
+                Err(StoreError::InvalidBatch("slack_app.unavailable")) => {
+                    return Err(slack_unavailable(r, &store, &candidates).await);
+                }
                 Err(StoreError::InvalidBatch("slack_trigger.overlap")) => {
                     return Err(slack_overlap(r, &store, &candidates, &record, &s, now).await);
                 }
@@ -597,6 +600,30 @@ fn slack_candidate(
         .and_then(|spec| runbook_spec::normalize(&spec))
         .ok()?;
     (!ir.triggers.slack.is_empty()).then(|| (id.clone(), ir.triggers.slack))
+}
+async fn slack_unavailable(
+    r: &Request,
+    store: &impl AuthoringStore,
+    candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],
+) -> Error {
+    let mut problem = error(r, 409, "slack_app.unavailable");
+    problem.body["detail"] = json!("Slack app not found or not available to this project.");
+    for trigger in candidates.iter().flat_map(|(_, triggers)| triggers) {
+        let Ok(Some(issue)) = store.slack_issue(&trigger.app, trigger.follow_ups).await else {
+            continue;
+        };
+        let reason = match issue {
+            SlackAppIssue::Unavailable => "was not found or is not available to this project",
+            SlackAppIssue::Disabled => "is disabled",
+            SlackAppIssue::FollowUpsOff => "has follow-ups turned off",
+        };
+        problem.body["detail"] = json!(format!(
+            "Slack app {} {reason} (trigger {}).",
+            trigger.app, trigger.id
+        ));
+        break;
+    }
+    problem
 }
 async fn slack_overlap(
     r: &Request,

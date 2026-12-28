@@ -3,6 +3,8 @@ import type { CoreClient } from './core-client.ts';
 
 export interface AgentTool {
   parallel?: boolean;
+  /** Claim-bounded provisioning before the tool's own execution timeout. */
+  prepare?(signal: AbortSignal): Promise<void>;
   timeoutMs?(args: Record<string, unknown>): number;
   source?: string;
   name: string;

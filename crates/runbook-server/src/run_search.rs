@@ -22,7 +22,12 @@ pub async fn search(
     let mut schema_checked = false;
     if let Some(name) = query.runbook {
         let id = if let Ok(id) = name.parse::<RunbookId>() {
-            id
+            store
+                .read_runbook(&id)
+                .await
+                .map_err(error)?
+                .ok_or_else(|| Error::new(404, "resource.not_found"))?
+                .runbook_id
         } else {
             authoring
                 .catalog_runbooks()
@@ -33,10 +38,16 @@ pub async fn search(
                 .map(|r| r.runbook_id)
                 .ok_or_else(|| Error::new(404, "resource.not_found"))?
         };
-        query.filters.runbook_id = Some(id.clone());
-        let version = store.resolve_version(&id, None).await.map_err(error)?;
+        query.filters.runbook_id = Some(id);
+    }
+    // Draft-only runbooks have no published schema. Ordinary history
+    // searches only need the scoped ID and already exclude private tests.
+    if let Some(id) = &query.filters.runbook_id
+        && !query.filters.fields.is_empty()
+    {
+        let version = store.resolve_version(id, None).await.map_err(error)?;
         let version = store
-            .version_record(&id, &version.runbook_version_id)
+            .version_record(id, &version.runbook_version_id)
             .await
             .map_err(error)?
             .ok_or_else(|| Error::new(404, "runbook.version_not_found"))?;

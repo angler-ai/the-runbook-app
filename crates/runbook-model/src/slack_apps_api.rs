@@ -69,3 +69,16 @@ pub struct SlackConnectionTest {
     pub events_received: bool,
     pub missing_scopes: Vec<String>,
 }
+
+#[derive(Serialize, JsonSchema)]
+pub struct SlackAppSummary {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub projects: Option<Vec<ProjectId>>,
+    pub enabled: bool,
+}
+#[derive(Serialize, JsonSchema)]
+pub struct SlackAppSummaries {
+    pub items: Vec<SlackAppSummary>,
+}

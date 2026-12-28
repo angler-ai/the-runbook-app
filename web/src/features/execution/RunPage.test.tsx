@@ -882,7 +882,7 @@ describe('the Document view', () => {
     const folded = article.querySelectorAll('[data-slot="doc-folded"]');
     expect([...folded].map((f) => f.textContent)).toEqual([
       'Skipped: Build and sign the release artifacts',
-      'Did not run: Risk gate, Canary, Roll out per region, Post-deploy checks, Announce, shipped',
+      'Not run: Risk gate, Canary, Roll out per region, Post-deploy checks, Announce, shipped',
     ]);
     // Logs stay collapsed until asked for.
     expect(within(article).getAllByRole('button', { name: /show log/i }).length).toBeGreaterThan(0);
@@ -1088,14 +1088,14 @@ describe('the Document view', () => {
 it('shows the nested failure and counts skipped steps separately', async () => {
   const doc = waitingOnApproval();
   doc.header.status = 'failed';
-  doc.header.progress = { done: 6, total: 6 };
+  doc.header.progress = { done: 1, total: 1 };
   Object.assign(doc.sections[0]!, { status: 'failed', kind: 'parallel' });
   Object.assign(doc.sections[1]!, { status: 'failed', kind: 'task', summary: 'No response' });
   for (const node of outline.steps.slice(1, 6)) {
     doc.header.steps.find((step) => step.path === node.id)!.status = 'skipped';
   }
   renderRun(`/x/${RUN_ID}?view=steps`, () => doc);
-  expect(await screen.findByText('1 of 6 steps, 5 skipped')).toBeVisible();
+  expect(await screen.findByText('1 of 1 step, 5 skipped')).toBeVisible();
   await userEvent
     .setup()
     .click(screen.getByRole('link', { name: `Failed at ${doc.sections[1]!.title}: No response` }));

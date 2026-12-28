@@ -523,10 +523,24 @@ impl PostgresExecutionStore {
             .iter()
             .map(encode)
             .collect::<Result<Vec<_>, _>>()?;
+        let exits: Vec<Option<i16>> = batch
+            .events
+            .iter()
+            .map(|e| match &e.event {
+                runbook_engine::Event::StepReported { step_run_id, .. }
+                | runbook_engine::Event::FunctionTransientReported { step_run_id, .. } => batch
+                    .claims
+                    .iter()
+                    .find(|w| &w.step_run_id == step_run_id)
+                    .and_then(|w| w.function_exit_code)
+                    .map(i16::from),
+                _ => None,
+            })
+            .collect();
         c.execute(
-            "INSERT INTO runbook.execution_event (execution_id, seq, body) \
-             SELECT $1, * FROM unnest($2::bigint[], $3::text[])",
-            &[&id, &seqs, &bodies],
+            "INSERT INTO runbook.execution_event (execution_id, seq, body, function_exit_code) \
+             SELECT $1, * FROM unnest($2::bigint[], $3::text[], $4::smallint[])",
+            &[&id, &seqs, &bodies, &exits],
         )
         .await
         .map_err(db)?;

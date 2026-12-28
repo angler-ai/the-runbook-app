@@ -3,6 +3,7 @@ import { traceFetch } from '@runbook/runner-shared/telemetry';
 // there (and deleted there), never returned to a caller (design §7.5).
 import type { ClaimFence, GatewayTestRequest, GatewayTestResponse, MaterialPush, McpDiscoveryRequest } from '@runbook/runner-shared/contracts/internal';
 import { BODY_AUTH_CAPABILITY } from '@runbook/runner-shared/request-policy';
+import { readTestRequired } from './types/common.ts';
 import { VaultError } from './errors.ts';
 
 export interface GatewayOptions {
@@ -119,6 +120,7 @@ export class GatewayClient {
   async test(request: GatewayTestRequest): Promise<GatewayTestResponse> {
     const res = await this.call('POST', '/internal/test', request);
     const text = await res.text();
+    if (res.status === 422) throw readTestRequired();
     if (!res.ok) throw new VaultError(502, 'test.gateway_unavailable', 'the gateway could not run the test');
     let parsed: { outcome?: unknown; status?: unknown };
     try {

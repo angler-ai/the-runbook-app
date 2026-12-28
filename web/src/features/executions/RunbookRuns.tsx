@@ -91,7 +91,7 @@ export function RunbookRuns({
 
   if (search.isLoading) {
     return (
-      <div className="grid gap-3">
+      <div className="grid min-w-0 grid-cols-1 gap-3">
         {filterBar}
         <div aria-busy="true" className="grid gap-2">
           <p role="status" className="sr-only">
@@ -104,9 +104,10 @@ export function RunbookRuns({
   }
   if (search.isError) {
     return (
-      <div className="grid gap-3">
+      <div className="grid min-w-0 grid-cols-1 gap-3">
         {filterBar}
         <ErrorState
+          className="w-full justify-self-center"
           message="Runs could not be loaded."
           code={search.error instanceof ApiError ? search.error.code : undefined}
           requestId={
@@ -120,7 +121,7 @@ export function RunbookRuns({
   if (entries.length === 0) {
     const filtered = filters.statuses.length > 0 || filters.tags.length > 0;
     return (
-      <div className="grid gap-3">
+      <div className="grid min-w-0 grid-cols-1 gap-3">
         {filterBar}
         <EmptyState
           icon={PlayCircle}

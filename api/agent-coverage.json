@@ -548,10 +548,10 @@
   },
   {
     "operation": "post_v1_orgs__org__slack-apps",
-    "cli": "runbook org slack-app create --file --json",
+    "cli": null,
     "mcp": null,
-    "reason": "secret: A person supplies the Slack bot token and signing secret locally.",
-    "caller": "person"
+    "reason": "people_only: Organization admins manage Slack apps in the browser.",
+    "caller": "browser"
   },
   {
     "operation": "post_v1_orgs__org__slack-apps_manifest",
@@ -561,9 +561,10 @@
   },
   {
     "operation": "delete_v1_orgs__org__slack-apps__id_",
-    "cli": "runbook org slack-app delete --json",
-    "mcp": "delete_slack_app",
-    "caller": "person"
+    "cli": null,
+    "mcp": null,
+    "caller": "browser",
+    "reason": "people_only: Organization admins manage Slack apps in the browser."
   },
   {
     "operation": "get_v1_orgs__org__slack-apps__id_",
@@ -573,9 +574,10 @@
   },
   {
     "operation": "put_v1_orgs__org__slack-apps__id_",
-    "cli": "runbook org slack-app update --file --json",
-    "mcp": "update_slack_app",
-    "caller": "person"
+    "cli": null,
+    "mcp": null,
+    "caller": "browser",
+    "reason": "people_only: Organization admins manage Slack apps in the browser."
   },
   {
     "operation": "get_v1_orgs__org__slack-apps__id__manifest",
@@ -585,9 +587,10 @@
   },
   {
     "operation": "post_v1_orgs__org__slack-apps__id__test",
-    "cli": "runbook org slack-app test --json",
-    "mcp": "test_slack_app",
-    "caller": "person"
+    "cli": null,
+    "mcp": null,
+    "caller": "browser",
+    "reason": "people_only: Organization admins manage Slack apps in the browser."
   },
   {
     "operation": "get_v1_orgs__org__teams",
@@ -666,7 +669,7 @@
   },
   {
     "operation": "get_v1_projects__project__runbooks__runbook__metrics",
-    "cli": "runbook metrics summary <runbook> --project <project> --from <from> --to <to> --bucket <bucket> --json",
+    "cli": "runbook metrics summary <runbook> --project <project> --bucket run --json",
     "mcp": "get_runbook_metrics",
     "caller": "any"
   },
@@ -776,6 +779,18 @@
     "operation": "get_v1_projects__p__functions__name_",
     "cli": "runbook function get",
     "mcp": "get_function",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__functions__name__runs",
+    "cli": "runbook function runs",
+    "mcp": "list_function_runs",
+    "caller": "any"
+  },
+  {
+    "operation": "get_v1_projects__p__functions__name__runs__run_",
+    "cli": "runbook function run",
+    "mcp": "get_function_run",
     "caller": "any"
   },
   {
@@ -939,7 +954,7 @@
   },
   {
     "operation": "get_v1_projects__p__runbooks",
-    "cli": "runbook list",
+    "cli": "runbook list --project <project> --include-archived --json",
     "mcp": "list_runbooks",
     "caller": "any"
   },

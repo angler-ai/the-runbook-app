@@ -125,11 +125,11 @@ impl PostgresExecutionStore {
                 excluded_connections: draft.excluded_connections.clone(), claim: None, outcome: None,
             };
             let row = c.query_one("INSERT INTO runbook.function_draft_test
-                (org_id,project_id,id,actor_id,policy_revision,group_id,requested_at_ms,expires_at_ms,allocation_ms,payload,result)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,expires_at_ms",
+                (org_id,project_id,id,actor_id,policy_revision,group_id,requested_at_ms,expires_at_ms,allocation_ms,payload,result,function_name)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,expires_at_ms",
                 &[&scope.org_id.as_str(),&scope.project_id.as_str(),&draft.id,&draft.actor.as_str(),
                 &crate::rows::int(draft.policy_revision)?,&draft.execution.group_id,&now,&draft.expires_at_ms,
-                &draft.allocation_ms,&encode(&draft)?,&encode(&next)?]).await.map_err(db)?;
+                &draft.allocation_ms,&encode(&draft)?,&encode(&next)?,&draft.function_name]).await.map_err(db)?;
             Ok(view(&row, next, now))
         }).await
     }

@@ -557,6 +557,7 @@ pub(crate) fn prepare_claim_step<S: SessionStore>(
     }
     work.settle()?;
     let write = ClaimWrite {
+        function_exit_code: None,
         execution_id: work.runtime.state.id.clone(),
         step_run_id: step_run_id.clone(),
         expected_generation: expected,

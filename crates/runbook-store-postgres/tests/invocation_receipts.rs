@@ -543,7 +543,7 @@ async fn invocation_fanout_is_durable_and_cannot_be_claimed_by_url_delivery() {
         store
             .report_invocation(
                 &claim,
-                InvocationOutcome {
+                InvocationOutcome {exit_code:None,
                     outputs: Some(Default::default()),
                     failure: None,
                     retryable: false,

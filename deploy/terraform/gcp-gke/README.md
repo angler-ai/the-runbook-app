@@ -352,7 +352,7 @@ subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
 
-image              = "ghcr.io/angler-ai/runbook:0.7.0"
+image              = "ghcr.io/angler-ai/runbook:0.7.1"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # Optional; leave empty "" if uploads are disabled
 
@@ -433,7 +433,7 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}
-          image: ghcr.io/angler-ai/runbook:0.7.0
+          image: ghcr.io/angler-ai/runbook:0.7.1
           args: ["bootstrap", "--owner-email", "admin@example.com"]
           envFrom:
             - secretRef:
@@ -482,7 +482,7 @@ Build the container image using the root `Dockerfile` and push to Google Artifac
 REGION="us-central1"
 PROJECT="my-gcp-project"
 REPO="runbook"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.7.0"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/$REPO/server:0.7.1"
 
 # Create Artifact Registry repository if not exists:
 gcloud artifacts repositories create "$REPO" \
@@ -555,7 +555,7 @@ waits for that Job to succeed before it updates the Deployment, and the new
 pods check the schema before they can become ready.
 
 Pin `image` to an exact release, such as
-`ghcr.io/angler-ai/runbook:0.7.0`, optionally with its `@sha256:` digest.
+`ghcr.io/angler-ai/runbook:0.7.1`, optionally with its `@sha256:` digest.
 Terraform refuses `latest` and other moving tags.
 
 Before an upgrade:
@@ -891,3 +891,20 @@ terraform import 'google_project_iam_custom_role.runner_google_access_token[0]' 
 IAM allows undeletion for seven days. After that, wait until IAM releases the
 role ID, which can take up to 44 days from deletion. Review the plan before
 applying. [Google Cloud custom role lifecycle](https://docs.cloud.google.com/iam/docs/creating-custom-roles#deleting_custom_roles)
+
+## Optional capacity for faster sandbox starts
+
+Set `spare_sandboxes = 2` to reserve space for two small sandboxes.
+The default is zero. Each idle pod requests 500m CPU, 2 GiB memory and
+1 GiB ephemeral storage continuously. Autopilot charges for admitted
+resources (including any upward adjustments). On node-based clusters,
+spares can keep extra nodes running. Set the count back to zero to stop.
+
+These sleeping pods use the pinned sandbox image and runtime in the runner
+namespace, outside sandbox admission and quota. They have no credentials,
+service account token, process role or network grants. Enforce NetworkPolicy
+and avoid overlapping allow rules. Priority −10 and zero termination grace
+let real sandboxes preempt them. A custom sandbox priority class must allow
+preemption and have a value above −10. Replacement pods can trigger scale-up
+in the background. This does not increase runner concurrency or guarantee
+placement for larger requests.

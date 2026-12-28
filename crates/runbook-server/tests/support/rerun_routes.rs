@@ -551,3 +551,56 @@ async fn draft_seal_is_private_and_open_tests_expire_without_an_archive() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "private PostgreSQL and release switch"]
+async fn unpublished_draft_opens_and_has_no_public_runs() {
+    if !runbook_server::v06_formats_enabled() {
+        return;
+    }
+    with_fixture(async |f, _| {
+        let rb = f.create("preview").await;
+        let draft = format!("/v1/runbooks/{rb}/draft");
+        let get =
+            async |path: &str| call(&f.app, &f.token, "GET", path, Value::Null, None, None).await;
+        let saved = call(
+            &f.app,
+            &f.token,
+            "PATCH",
+            &draft,
+            json!({"source":with_region("preview","Preview","")}),
+            None,
+            get(&draft).await.etag.as_deref(),
+        )
+        .await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        let start = call(
+            &f.app,
+            &f.token,
+            "POST",
+            &format!("/v1/runbooks/{rb}/test-runs"),
+            json!({}),
+            Some("test"),
+            saved.etag.as_deref(),
+        )
+        .await;
+        assert_eq!(start.status, 201, "{}", start.body);
+        let id = start.body["id"].as_str().unwrap();
+        let mut drain = runbook_server::drain::Drainer::new(f.config.clone(), Default::default());
+        drain.drain_once().await.unwrap();
+        for suffix in ["", "/document"] {
+            let r = get(&format!("/v1/executions/{id}{suffix}")).await;
+            assert_eq!(r.status, 200, "{suffix} {}", r.body);
+        }
+        for name in [rb.as_str(), "preview"] {
+            let r = get(&format!(
+                "/v1/projects/{}/executions?runbook={name}",
+                f.project
+            ))
+            .await;
+            assert_eq!(r.status, 200, "{}", r.body);
+            assert_eq!(r.body["items"], json!([]));
+        }
+    })
+    .await;
+}

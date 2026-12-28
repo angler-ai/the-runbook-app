@@ -31,7 +31,9 @@ export function useSlackTemplate(enabled: boolean, projectId: string) {
     enabled: !!org,
     retry: false,
     queryFn: async () =>
-      (await api.GET('/v1/orgs/{org}/slack-apps', { params: { path: { org: org! } } })).data!.items,
+      (
+        await api.GET('/v1/orgs/{org}/slack-apps', { params: { path: { org: org! } } })
+      ).data!.items.filter((app) => 'follow_ups' in app),
   });
   const runner = useRunnerStatus(org);
   const agents = useRunnerQuery<Items<Agent>>(

@@ -4,7 +4,8 @@ import {
   type AnalyticsSearch,
 } from '../analytics/filters';
 
-export type MetricSearch = Pick<AnalyticsSearch, 'from' | 'to' | 'tz' | 'range' | 'bucket'> & {
+export type MetricSearch = Pick<AnalyticsSearch, 'from' | 'to' | 'tz' | 'bucket'> & {
+  range?: AnalyticsSearch['range'] | '24h';
   status?: string;
   versions?: string;
 };
@@ -26,7 +27,7 @@ export function validateMetricSearch(raw: Record<string, unknown>): MetricSearch
   ];
   return {
     ...(from && to ? { from, to } : {}),
-    ...(range ? { range } : {}),
+    ...(raw.range === '24h' ? { range: '24h' } : range ? { range } : {}),
     ...(tz ? { tz } : {}),
     ...(bucket ? { bucket } : {}),
     ...(statuses?.length ? { status: statuses.join(',') } : {}),
@@ -36,7 +37,7 @@ export function validateMetricSearch(raw: Record<string, unknown>): MetricSearch
 
 export function metricFilters({ from, to, tz, range, bucket, status, versions }: MetricSearch) {
   return {
-    ...analyticsFilters({ from, to, tz, range }),
+    ...analyticsFilters({ from, to, tz, range: range === '24h' ? undefined : range }),
     bucket: bucket ?? 'day',
     status: status ? finished.filter((s) => status.split(',').includes(s)) : undefined,
     version: versions?.split(',').map(Number),

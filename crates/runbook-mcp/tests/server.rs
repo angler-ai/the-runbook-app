@@ -1214,3 +1214,50 @@ fn review_only_stops_for_an_ordinary_draft() {
     assert_eq!(control(&result)["status"], "reviewed");
     assert_eq!(backend.calls.len(), 2);
 }
+
+#[test]
+fn list_runbooks_keeps_the_cursor_on_an_archived_only_page() {
+    let page = json!({"items":[{"slug":"old","archived":true}],"next_cursor":"more"});
+    let mut b = Fake::new(vec![ok(page.clone()), ok(page.clone())]);
+    let result = call_tool(&mut b, "list_runbooks", &json!({"project":"ops"}));
+    assert_eq!(control(&result)["items"], json!([]));
+    assert_eq!(control(&result)["next_cursor"], "more");
+    let all = call_tool(
+        &mut b,
+        "list_runbooks",
+        &json!({"project":"ops","include_archived":true}),
+    );
+    assert_eq!(control(&all)["items"], page["items"]);
+}
+
+#[test]
+fn draft_host_refusal_keeps_the_agent_and_host() {
+    let message = "Agent inspector has host query.example.org labelled write.";
+    let mut b = Fake::new(vec![Err(BackendError::problem(
+        422,
+        "test.write_connection",
+        message,
+    ))]);
+    let result = call_tool(
+        &mut b,
+        "test_runbook_draft",
+        &json!({"runbook":RB,"revision":1}),
+    );
+    assert!(is_error(&result));
+    assert!(text(&result).contains(message), "{result}");
+}
+
+#[test]
+fn execution_reads_preserve_display_steps_as_untrusted_data() {
+    let missing =
+        json!([{"path":"later","title":"Unopened title","status":"not_run","before_section":0}]);
+    let view = json!({"id":EXE,"status":"failed","steps":[],"unstarted_steps":missing});
+    let doc = json!({"header":view,"sections":[]});
+    let mut b = Fake::new(vec![ok(view), ok(doc.clone()), ok(doc)]);
+    for name in ["get_execution", "get_run_document", "get_execution_report"] {
+        let result = call_tool(&mut b, name, &json!({"execution_id":EXE}));
+        assert!(!is_error(&result), "{result}");
+        assert!(text(&result).contains("not_run"), "{result}");
+        assert!(!control(&result).to_string().contains("Unopened title"));
+    }
+}

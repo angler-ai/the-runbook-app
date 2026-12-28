@@ -190,6 +190,20 @@ pub const MANIFEST: &[Route] = &[
     ),
     api(
         "GET",
+        "/v1/projects/{p}/functions/{name}/runs",
+        Area::Authoring,
+        Kind::Public,
+        Mfa::Standard("Requires execution and function access"),
+    ),
+    api(
+        "GET",
+        "/v1/projects/{p}/functions/{name}/runs/{run}",
+        Area::Authoring,
+        Kind::Public,
+        Mfa::Standard("Requires execution and function access"),
+    ),
+    api(
+        "GET",
         "/v1/projects/{p}/functions/{name}/usage",
         Area::Authoring,
         Kind::Public,

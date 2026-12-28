@@ -256,6 +256,14 @@ pub trait Backends: Clone {
     ) -> impl Future<Output = Result<(), StoreError>> {
         std::future::ready(Err(StoreError::NotFound))
     }
+    fn function_runs(
+        &self,
+        _scope: &TenantScope,
+        _query: runbook_model::function_runs::FunctionRunQuery,
+    ) -> impl Future<Output = Result<Vec<runbook_model::function_runs::FunctionRunDetail>, StoreError>>
+    {
+        std::future::ready(Err(StoreError::Backend("function.runs_unavailable")))
+    }
     fn queue_function_test(
         &self,
         _scope: &TenantScope,

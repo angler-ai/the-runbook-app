@@ -116,8 +116,9 @@ export function LiveIndicator({ status, terminal }: { status: LiveStatus; termin
 
 function Progress({ done, total, skipped }: { done: number; total: number; skipped: number }) {
   const label =
-    `${Math.min(done, total)} of ${total} steps` + (skipped ? `, ${skipped} skipped` : '');
-  const percent = total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0;
+    `${Math.min(done, total)} of ${total} ${total === 1 ? 'step' : 'steps'}` +
+    (skipped ? `, ${skipped} skipped` : '');
+  const percent = total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 100;
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <span
@@ -345,7 +346,7 @@ export function RunDetails({
           <div className="mt-3 border-t border-border pt-2">
             <Progress
               skipped={skipped}
-              done={Math.max(0, header.progress.done - skipped)}
+              done={header.progress.done}
               total={header.progress.total}
             />
           </div>
