@@ -410,6 +410,26 @@ run "runner" {
       validations.splice(position, 1,
         { ...validations[position], expression: validations[position].expression.replace(/ && !has\(object\.spec\.priorityClassName\)$/, '') },
         { expression: sandboxCheck, message });
+      // 0.7.0 mounts an in-memory secrets volume in every sandbox. The policy
+      // admits exactly that volume and keeps the others on disk.
+      const secrets = validations.findIndex(({ expression }) => expression.includes("v.name == 'tmp' && quantity("));
+      assert.notEqual(secrets, -1);
+      validations.splice(secrets, 0, { ...validations[secrets], expression: validations[secrets].expression
+        .replaceAll("'tmp'", "'secrets'").replace("'/tmp'", "'/run/secrets'").replace("'256Mi'", "'2Mi'") });
+      const onDisk = "(!has(v.emptyDir.medium) || v.emptyDir.medium == '')";
+      let resized = 0;
+      for (const validation of validations) {
+        const { expression } = validation;
+        if (!/\(size\(object\.spec\.volumes\) == |size\(c\.volumeMounts\) == (?:3 |\(c\.image)/.test(expression)) continue;
+        if (expression.startsWith('!')) continue;
+        validation.expression = expression
+          .replace(/(size\((?:object\.spec\.volumes|c\.volumeMounts)\) == )3 /, '$14 ')
+          .replace('? 3 : 4)', '? 4 : 5)')
+          .replace(onDisk, `(v.name == 'secrets' ? has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' : ${onDisk})`);
+        assert.notEqual(validation.expression, expression);
+        resized++;
+      }
+      assert.equal(resized, 2);
     }
     // New local checks have no cluster resources of their own.
     delete actual[index]['terraform_data.core_migration'];

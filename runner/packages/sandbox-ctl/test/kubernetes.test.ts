@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,6 +26,19 @@ describe('Kubernetes sandbox template', () => {
     expect(pod.spec.containers[0]!.volumeMounts).toContainEqual({ name: 'secrets', mountPath: '/run/secrets' });
     expect(pod.spec.containers[0]!.resources.requests).toEqual(pod.spec.containers[0]!.resources.limits);
     expect(pod.metadata.annotations['runbook.dev/claim-id']).toBe('claim');
+  });
+  it('matches the volumes the GKE admission policy allows', () => {
+    const source = readFileSync(new URL('../../../../deploy/terraform/gcp-gke/runner-sandboxes.tf', import.meta.url), 'utf8');
+    const line = /sandbox_mounts\s*=\s*\{(.*?)\}/s.exec(source)![1]!;
+    const allowed = [...line.matchAll(/(\w+)\s*=\s*\["([^"]+)",\s*"([^"]+)"\]/g)].map(([, name, path, size]) => ({ name, path, size }));
+    const pod = podTemplate('pod', 'rb-test', claims, 'registry.example/sandbox@sha256:' + 'a'.repeat(64), 'small', 4300);
+    const mounts = pod.spec.containers[0]!.volumeMounts;
+    const created = pod.spec.volumes.map(({ name, emptyDir }) => ({
+      name, path: mounts.find((mount) => mount.name === name)!.mountPath, size: emptyDir.sizeLimit,
+    }));
+    const byName = (a: { name?: string }, b: { name?: string }) => a.name!.localeCompare(b.name!);
+    expect(created.sort(byName)).toEqual(allowed.sort(byName));
+    expect(source).toContain(`? ${created.length} : ${created.length + 1})`);
   });
   it('uses an explicitly configured RuntimeClass', () => {
     expect(podTemplate('probe', id, claims, image, 'small', 4300,

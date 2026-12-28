@@ -379,21 +379,20 @@ test('Helm admission and GKE agree on shared sandbox resources and the template 
     encoding: 'utf8',
   }));
   const pod = makePod('standard');
-  const gkeMounts = Object.fromEntries([...gkeChecks.matchAll(/(workspace|tmp|results) = \["([^"]+)", "([^"]+)"\]/g)]
+  const gkeMounts = Object.fromEntries([...gkeChecks.matchAll(/(workspace|tmp|results|secrets)\s*=\s*\["([^"]+)", "([^"]+)"\]/g)]
     .map(([, name, path, size]) => [name, { path, size }]));
   const container = pod.spec.containers[0];
   assert.deepEqual(container.command, ['/usr/bin/sleep', 'infinity']);
-  assert.deepEqual(pod.spec.volumes.map((v) => v.name).sort(), [...Object.keys(gkeMounts), 'secrets'].sort());
+  assert.deepEqual(pod.spec.volumes.map((v) => v.name).sort(), Object.keys(gkeMounts).sort());
   for (const [name, { path, size }] of Object.entries(gkeMounts)) {
     assert.ok(container.volumeMounts.some((mount) => mount.name === name && mount.mountPath === path));
     assert.equal(pod.spec.volumes.find((v) => v.name === name).emptyDir.sizeLimit, size);
     assert.ok(helmChecks.includes(`'${name}':'${size}'`) && helmChecks.includes(`'${path}'`), name);
   }
-  // The live backend uses this tmpfs for credential files. GKE's legacy policy
-  // still describes the three-volume template from before this scratch mount.
+  // Credential files live in this tmpfs, so both policies must require memory.
   assert.deepEqual(pod.spec.volumes.find((v) => v.name === 'secrets').emptyDir, { medium: 'Memory', sizeLimit: '2Mi' });
   assert.match(helmChecks, /'secrets':'2Mi'/);
-  assert.doesNotMatch(gkeChecks, /\/run\/secrets/);
+  assert.match(gkeChecks, /v\.name == 'secrets'/);
   for (const field of ['runAsUser', 'runAsGroup', 'fsGroup', 'activeDeadlineSeconds', 'capabilities.drop',
     'ephemeralContainers', 'automountServiceAccountToken', 'readOnlyRootFilesystem']) {
     assert.ok(gkeChecks.includes(field), field);
