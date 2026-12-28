@@ -91,7 +91,7 @@ locals {
   sandbox_limits        = { for k, range in local.sandbox_requests : k => range[1] }
   sandbox_mins          = { for k, range in local.sandbox_requests : k => range[0] }
   custom_sandbox_images = length(setsubtract(toset(var.runner_sandbox_images), toset([var.runner_sandbox_image]))) != 0
-  sandbox_mounts        = { workspace = ["/workspace", "512Mi"], tmp = ["/tmp", "256Mi"], results = ["/runbook-results", "256Mi"] }
+  sandbox_mounts        = { workspace = ["/workspace", "512Mi"], tmp = ["/tmp", "256Mi"], results = ["/runbook-results", "256Mi"], secrets = ["/run/secrets", "2Mi"] }
   sandbox_container_checks = [
     "c.name == 'sandbox' && params != null && has(params.data) && params.data.exists(k, params.data[k] == c.image) && c.imagePullPolicy == 'IfNotPresent'",
     local.custom_sandbox_images ?
@@ -111,8 +111,8 @@ locals {
     "(!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type == 'RuntimeDefault') && (!has(c.securityContext.appArmorProfile) || c.securityContext.appArmorProfile.type == 'RuntimeDefault')",
     "('requests' in dyn(c.resources)) && ('limits' in dyn(c.resources)) && size(dyn(c.resources).requests) == 3 && size(dyn(c.resources).limits) == 3 && !('claims' in dyn(c.resources))",
     local.custom_sandbox_images ?
-    "size(c.volumeMounts) == (c.image == '${var.runner_sandbox_image}' ? 3 : 4) && c.volumeMounts.all(m, (m.name == 'trusted' ? c.image != '${var.runner_sandbox_image}' && m.mountPath == '/runbook-trusted' && m.readOnly : (!has(m.readOnly) || !m.readOnly)) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None')) && (c.image == '${var.runner_sandbox_image}' || c.volumeMounts.exists(m, m.name == 'trusted'))" :
-    "size(c.volumeMounts) == 3 && c.volumeMounts.all(m, (!has(m.readOnly) || !m.readOnly) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None'))",
+    "size(c.volumeMounts) == (c.image == '${var.runner_sandbox_image}' ? 4 : 5) && c.volumeMounts.all(m, (m.name == 'trusted' ? c.image != '${var.runner_sandbox_image}' && m.mountPath == '/runbook-trusted' && m.readOnly : (!has(m.readOnly) || !m.readOnly)) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None')) && (c.image == '${var.runner_sandbox_image}' || c.volumeMounts.exists(m, m.name == 'trusted'))" :
+    "size(c.volumeMounts) == 4 && c.volumeMounts.all(m, (!has(m.readOnly) || !m.readOnly) && !has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None'))",
   ]
   function_pod             = "(has(object.metadata.labels) && 'runbook.dev/function' in object.metadata.labels && object.metadata.labels['runbook.dev/function'] == 'true')"
   function_mount_checks    = "!has(m.subPath) && !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None')"
@@ -168,8 +168,8 @@ locals {
       "size(object.spec.containers) == 1 && (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) : (has(object.spec.initContainers) && size(object.spec.initContainers) == 1)) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)" :
       "size(object.spec.containers) == 1 && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)",
       local.custom_sandbox_images ?
-      "size(object.spec.volumes) == (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? 3 : 4) && object.spec.volumes.all(v, has(v.emptyDir) && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath)) && (object.spec.containers[0].image == '${var.runner_sandbox_image}' || object.spec.volumes.exists(v, v.name == 'trusted' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('32Mi')) == 0))" :
-      "size(object.spec.volumes) == 3 && object.spec.volumes.all(v, has(v.emptyDir) && (!has(v.emptyDir.medium) || v.emptyDir.medium == '') && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath))",
+      "size(object.spec.volumes) == (object.spec.containers[0].image == '${var.runner_sandbox_image}' ? 4 : 5) && object.spec.volumes.all(v, has(v.emptyDir) && (v.name == 'secrets' ? has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' : (!has(v.emptyDir.medium) || v.emptyDir.medium == '')) && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath)) && (object.spec.containers[0].image == '${var.runner_sandbox_image}' || object.spec.volumes.exists(v, v.name == 'trusted' && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('32Mi')) == 0))" :
+      "size(object.spec.volumes) == 4 && object.spec.volumes.all(v, has(v.emptyDir) && (v.name == 'secrets' ? has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' : (!has(v.emptyDir.medium) || v.emptyDir.medium == '')) && ('sizeLimit' in dyn(v.emptyDir)) && !has(v.hostPath))",
       ], [
       for expr in local.sandbox_container_checks : "object.spec.containers.all(c, ${expr})"
       ], [
