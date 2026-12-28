@@ -146,7 +146,7 @@ export function ThemeToggle({ className }: { className?: string }) {
             'flex flex-1 flex-col items-center gap-1.5 rounded-md border px-2 py-2.5 text-2xs transition-colors duration-[120ms]',
             preference === value
               ? 'border-accent bg-accent-subtle text-accent-strong'
-              : 'border-border-input text-fg-muted hover:bg-hover hover:text-fg',
+              : 'border-edge text-fg-muted hover:bg-hover hover:text-fg',
           )}
         >
           <Icon className="size-4" aria-hidden="true" />

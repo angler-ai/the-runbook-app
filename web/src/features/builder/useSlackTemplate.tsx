@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import { useMe, useMeta } from '../../api/hooks';
-import { Input } from '../../ui/primitives/input';
+import { Input, nativeSelectClasses } from '../../ui/primitives/input';
 import { useRunnerQuery, useRunnerStatus, type Items } from '../runner/api';
 import { Field, groupServes } from '../runner/presentation';
 import { isSlackOptions } from './templates';
@@ -97,7 +97,6 @@ export function useSlackTemplate(enabled: boolean, projectId: string) {
   };
   const validApp = RUNBOOK_ID.test(options.app);
   const valid = isSlackOptions(options);
-  const select = 'min-w-0 rounded-md border border-border bg-surface p-2 text-sm text-fg';
   const choices = names.map((name) => <option key={name}>{name}</option>);
   const changeApp = (value: string) => {
     setSlug(value);
@@ -121,7 +120,7 @@ export function useSlackTemplate(enabled: boolean, projectId: string) {
         ) : (
           <Field label="Slack app">
             <select
-              className={select}
+              className={nativeSelectClasses}
               value={options.app}
               onChange={(e) => changeApp(e.target.value)}
             >
@@ -136,7 +135,7 @@ export function useSlackTemplate(enabled: boolean, projectId: string) {
         <div className="grid min-w-0 gap-2 sm:grid-cols-2">
           <Field label="Triage and quick answers">
             <select
-              className={select}
+              className={nativeSelectClasses}
               value={options.quick}
               onChange={(e) => setQuick(e.target.value)}
             >
@@ -145,7 +144,7 @@ export function useSlackTemplate(enabled: boolean, projectId: string) {
           </Field>
           <Field label="Escalated answers">
             <select
-              className={select}
+              className={nativeSelectClasses}
               value={options.deep}
               onChange={(e) => setDeep(e.target.value)}
             >

@@ -12,6 +12,7 @@ import { api, ApiError, newActionId, type Schemas } from '../../api/client';
 import { queryKeys } from '../../api/query-keys';
 import { PageHeader } from '../../ui/layout';
 import { Button } from '../../ui/primitives/button';
+import { fieldClasses } from '../../ui/primitives/input';
 import { useGitStatus } from './hooks';
 
 type Decision = Schemas['GitReviewDecisionRequest'];
@@ -229,7 +230,7 @@ function Review({ project, batch }: { project: string; batch: string }) {
                     onChange={(event) => setReason(event.target.value)}
                     maxLength={500}
                     rows={3}
-                    className="rounded-md border border-border bg-surface px-3 py-2 text-fg"
+                    className={fieldClasses + ' py-2'}
                   />
                 </label>
                 <div className="flex flex-wrap gap-2">

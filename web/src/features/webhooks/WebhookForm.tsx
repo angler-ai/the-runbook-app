@@ -207,7 +207,6 @@ export function WebhookForm({
                     else next.delete(runbook.runbook_id);
                     setRunbookIds(next);
                   }}
-                  className="size-4 rounded border-border text-accent focus:ring-accent"
                 />
                 <span>
                   {runbook.title ?? runbook.slug}{' '}
@@ -241,7 +240,6 @@ export function WebhookForm({
           checked={enabled}
           onChange={(e) => setEnabled(e.target.checked)}
           disabled={pending}
-          className="size-4 rounded border-border text-accent focus:ring-accent"
         />
         <Label htmlFor="webhook-enabled" className="text-xs cursor-pointer">
           Enabled

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { api, ApiError, type Schemas } from '../../api/client';
 import { Button } from '../../ui/primitives/button';
+import { fieldClasses, nativeSelectClasses } from '../../ui/primitives/input';
 import { actionId, runAction } from './actions';
 import { useInvalidateExecution } from './hooks';
 import type { NameOf } from '../../ui/execution/names';
@@ -59,7 +60,7 @@ export function Reassign({
             <label>
               Assign to
               <select
-                className="block w-full rounded border p-2"
+                className={nativeSelectClasses}
                 value={to}
                 onChange={(e) => setTo(e.target.value)}
               >
@@ -74,7 +75,7 @@ export function Reassign({
             <label>
               Reason (optional)
               <input
-                className="block w-full rounded border p-2"
+                className={fieldClasses + ' h-11 sm:h-[34px]'}
                 value={reason}
                 maxLength={1000}
                 onChange={(e) => setReason(e.target.value)}

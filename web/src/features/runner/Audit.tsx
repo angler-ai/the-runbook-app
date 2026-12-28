@@ -4,6 +4,7 @@ import { DataTable } from '../../ui/lists/DataTable';
 import { StatusPill } from '../../ui/status/StatusPill';
 import { resourceName } from './presentation';
 import { Button } from '../../ui/primitives/button';
+import { Input } from '../../ui/primitives/input';
 import {
   supportsRunner06,
   runnerError,
@@ -105,8 +106,7 @@ export function Audit({ status }: { status: RunnerStatus }) {
         {['actor', 'resource', 'from', 'until'].map((key, i) => (
           <label key={key} className="grid gap-1 text-sm">
             {['Actor ID', 'Resource type or ID', 'From', 'Before'][i]}
-            <input
-              className="rounded border border-border bg-surface p-2"
+            <Input
               name={key}
               type={i < 2 ? 'text' : 'datetime-local'}
             />

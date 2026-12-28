@@ -25,7 +25,6 @@ export const buttonVariants = cva(
         inline: 'h-auto p-0',
       },
     },
-    compoundVariants: [{ variant: 'secondary', size: 'icon', className: 'border-border-input' }],
     defaultVariants: { variant: 'primary', size: 'default' },
   },
 );

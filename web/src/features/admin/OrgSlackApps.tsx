@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { api, ApiError, type Schemas } from '../../api/client';
 import { Button } from '../../ui/primitives/button';
-import { Input } from '../../ui/primitives/input';
+import { cn } from '../../ui/primitives/cn';
+import { fieldClasses, Input } from '../../ui/primitives/input';
 import {
   Dialog,
   DialogContent,
@@ -100,7 +101,7 @@ function Manifest({ value }: { value: unknown }) {
         <textarea
           readOnly
           rows={6}
-          className="mt-1 w-full rounded-md border border-border bg-surface-raised p-2 font-mono text-xs"
+          className={cn(fieldClasses, 'mt-1 bg-surface-raised py-2 font-mono text-xs')}
           value={text}
           onFocus={(e) => e.currentTarget.select()}
         />

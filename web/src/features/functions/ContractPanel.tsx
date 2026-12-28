@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { stringify } from 'yaml';
-import { Button, Input } from '../../ui/primitives';
+import { Button, cn, fieldClasses, Input } from '../../ui/primitives';
 import { selectClasses } from '../runner/runnerForms';
 import {
   declarationTypes,
@@ -220,7 +220,7 @@ function ContractForm({
       <label className="grid gap-1 text-sm">
         Connections (one per line)
         <textarea
-          className="rounded-md border border-border bg-surface p-2 font-mono text-xs"
+          className={cn(fieldClasses, 'min-h-20 py-2 font-mono text-xs')}
           value={connections}
           onChange={(event) => setConnections(event.target.value)}
         />
