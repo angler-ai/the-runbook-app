@@ -1,3 +1,4 @@
+import { sandboxStart } from '@runbook/runner-shared/sandbox-start';
 import type { FunctionRuntime } from '@runbook/runner-shared/contracts/function';
 import { functionOutput, functionPacket, type FunctionSandboxTemplate } from './function.ts';
 import type { CredentialFile } from '@runbook/runner-shared/credential-source';
@@ -19,6 +20,11 @@ const gone = () => new HttpError(410, 'sandbox.gone', 'sandbox pod is gone');
 const timedOut = () => new HttpError(408, 'sandbox.exec_timeout', 'sandbox execution timed out');
 type Annotations = ReturnType<typeof sandboxAnnotations>;
 
+interface ContainerStatus {
+  name: string;
+  state?: { running?: { startedAt?: string }; terminated?: { finishedAt?: string }; waiting?: { reason?: string } };
+}
+
 interface KubernetesPod {
   metadata: {
     name: string; uid: string; annotations?: Record<string, string>; deletionTimestamp?: string;
@@ -26,9 +32,28 @@ interface KubernetesPod {
   spec?: { runtimeClassName?: string; containers?: {
     name: string; resources?: { requests?: Record<string, string> };
   }[] };
-  status?: { phase?: string; reason?: string; startTime?: string; containerStatuses?: {
-    name: string; state?: { running?: { startedAt?: string }; terminated?: { finishedAt?: string } };
-  }[] };
+  status?: { phase?: string; reason?: string; startTime?: string; containerStatuses?: ContainerStatus[];
+    initContainerStatuses?: ContainerStatus[];
+    conditions?: { type: string; status: string; reason?: string; message?: string }[] };
+}
+
+function pendingReason(status: KubernetesPod['status']) {
+  const containers = [...(status?.initContainerStatuses ?? []), ...(status?.containerStatuses ?? [])];
+  if (containers.some((item) => ['ErrImagePull', 'ImagePullBackOff', 'InvalidImageName', 'ErrImageNeverPull']
+    .includes(item.state?.waiting?.reason ?? ''))) return sandboxStart.pull;
+  if (status?.conditions?.some((c) => c.type === 'PodScheduled' && c.status === 'False' &&
+    c.reason === 'Unschedulable' && /Insufficient |too many pods/i.test(c.message ?? ''))) return sandboxStart.capacity;
+  return sandboxStart.timeout;
+}
+
+function createFailure(error: unknown) {
+  if (error instanceof KubernetesApiError && [403, 422].includes(error.status)) {
+    const detail = error.detail ?? '';
+    if (/exceeded quota|insufficient quota/i.test(detail)) return sandboxStart.capacity;
+    if (/admission|denied request|violates PodSecurity/i.test(detail)) return sandboxStart.policy;
+    return sandboxStart.refused;
+  }
+  return sandboxStart.unavailable;
 }
 
 interface Identity { name: string; uid: string; annotations: Annotations }
@@ -99,6 +124,7 @@ export class KubernetesSandboxBackend {
     const waiting = signal ? AbortSignal.any([deadline, signal]) : deadline;
     const name = `${this.options.namePrefix ?? ''}rb-${randomUUID()}`;
     const customImage = image !== this.image;
+    let pending: KubernetesPod['status'];
     const template = podTemplate(name, id, claims, image, size, timeoutMs, { ...this.options, trustedImage: this.image }, fn);
     try {
       const created = await this.api.json<KubernetesPod>('POST', '', template, undefined, waiting);
@@ -108,6 +134,7 @@ export class KubernetesSandboxBackend {
       let startedAt: number | undefined;
       for (;;) {
         const pod = await this.checked(identity, waiting);
+        pending = pod.status;
         const container = pod.status?.containerStatuses?.find(({ name }) => name === SANDBOX_CONTAINER);
         const running = pod.status?.phase === 'Running' && container?.state?.running;
         const podStartedAt = Date.parse(pod.status?.startTime ?? '');
@@ -132,8 +159,10 @@ export class KubernetesSandboxBackend {
         await sleep(500, undefined, { signal: waiting });
       }
     } catch (error) {
+      const failure = deadline.aborted ? pendingReason(pending) : createFailure(error);
       await this.destroy(id, network).catch(() => undefined);
-      throw error instanceof HttpError ? error : unavailable();
+      if (error instanceof HttpError && !deadline.aborted) throw error;
+      throw new HttpError(503, 'sandbox.unavailable', failure);
     }
   }
 

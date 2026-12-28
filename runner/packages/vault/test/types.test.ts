@@ -48,7 +48,10 @@ describe('credential types', () => {
           body: { nested: { 'key/slot': { $credential: true }, other: 4 } } },
       ] },
     };
-    expect(credentialBinding('api-key', config, 'all')).toEqual({ ...config, groups: 'all' });
+    const binding = credentialBinding('api-key', config, 'all');
+    expect(binding).toEqual({ ...config, groups: 'all' });
+    expect(() => typeImpl('api-key').testRequest(binding, config))
+      .toThrow(expect.objectContaining({ status: 422, code: 'credential.test_body_auth' }));
     expect(() => credentialBinding('api-key', { ...config, auth_placement: {
       ...config.auth_placement, response_fields: { '/ok': { type: 'string', max_length: 4097 } },
     } }, 'all')).toThrow('invalid JSON body authentication placement');
@@ -265,4 +268,22 @@ describe.skipIf(!hasTestDatabase)('credential types in the database', () => {
     expect(res.json.error.code).toBe('vault.binding_mismatch');
     expect(gateway.pushes).toHaveLength(pushes);
   });
+});
+
+it.each(['api-key', 'secret'])('requires a usable read test before releasing a managed %s', (type) => {
+  const config = { hosts: ['api.example'], header_name: 'authorization', header_format: 'Bearer {}',
+    request_policy: { version: 1, max_requests: 1, routes: [
+      { id: 'update', method: 'POST', path: '/update', effect: 'write', body: { enabled: true } },
+    ] } };
+  const request = (input: object) => typeImpl(type).testRequest(credentialBinding(type, input, 'all'), input);
+  for (const invalid of [config, { ...config, test: {} }, { ...config, test: { path: '/foo/../update' } },
+    { ...config, test: { path: '/danger' }, request_policy: { ...config.request_policy, routes: [
+      { id: 'unsafe', method: 'GET', path: '/danger', effect: 'write' },
+    ] } }]) {
+    expect(() => request(invalid)).toThrow(expect.objectContaining({ status: 422, code: 'credential.test_read_required' }));
+  }
+  expect(request({ ...config, test: { path: '/' } })).toEqual({ method: 'GET', url: 'https://api.example/' });
+  expect(request({ ...config, request_policy: { ...config.request_policy, routes: [
+    { id: 'root', method: 'GET', path: '/', effect: 'read' },
+  ] } })).toEqual({ method: 'GET', url: 'https://api.example/' });
 });

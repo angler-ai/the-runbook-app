@@ -2,6 +2,87 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.7.1
+
+Released 2026-12-28.
+
+Keeps agents running when a sandbox drops its connection, starts agents
+faster and shows every run of a function. If you run agents on 0.7.0,
+upgrade soon. GKE users must also apply the updated Terraform module.
+
+### Fixes to read first
+
+- **Gateway.** A sandbox that drops its connection while the gateway checks
+  a host no longer stops the gateway. Before, one dropped connection failed
+  every agent step running at that moment with `redaction_failed`.
+- **GKE on 0.7.0.** The Terraform module's admission policy refused agent
+  sandboxes because it omitted the new secrets volume. Update and apply
+  the module.
+
+### Faster agents
+
+- Native agents can answer without waiting for a sandbox. Workspace tools
+  start one on demand. Setup scripts, large input files and keyed writes
+  still need one up front. Sandbox failures now explain cluster refusals,
+  capacity shortages, image pull problems and timeouts.
+- For faster starts when nodes are full, set Terraform `spare_sandboxes`
+  or Helm `runner.sandbox.spareSlots`. Both default to zero. Each idle
+  slot reserves 500m CPU, 2 GiB memory and 1 GiB ephemeral storage and
+  can increase your bill.
+
+### Functions, runs and metrics
+
+- **Function runs.** Open a project function to compare runs, failure
+  rates, median and slowest durations and exit codes by version. Filter the
+  history by time, status, version or runbook and open an attempt for its
+  input, output and logs. The CLI and MCP expose the same history subject to
+  your permissions. Old runs and runners that omit the exit code show
+  **Not recorded**.
+- **Metrics → Last 24 hours** plots individual values at their recorded
+  times. The newest 500 values per metric fit in one chart. Use
+  `--bucket run` in the CLI or `bucket: run` in MCP and the API.
+- The run page distinguishes skipped steps from work that is still pending.
+  Skipped steps no longer count toward progress. Checklist includes nested
+  parallel steps, and steps a failed or cancelled run never reached say
+  **Not run**. Reports, the CLI and MCP use the same rule. The API lists
+  steps without a step-run ID in `unstarted_steps` in runbook order.
+
+### Setup and publishing
+
+- Publish review identifies the step and missing connection. Slack trigger
+  errors distinguish disabled apps and disabled follow-ups while keeping
+  inaccessible apps private.
+- Private draft runs reopen even when the saved agent settings include
+  decimal cost limits. The Runs tab shows an empty history until a public
+  run starts. Draft tests now identify write-labelled agent hosts before
+  starting.
+- **Test connection** can now use a reviewed GET or HEAD probe even if
+  the connection allows only writes during runs. For example, a Slack
+  connection can test `/api/auth.test` without granting agents access to
+  it. If no read probe is available, the runner explains how to add one.
+  For generic secrets without request rules, `{}` in the path or query
+  sends the encoded value. Without a marker, the probe checks reachability
+  only.
+- When creating a service token, choose a published runbook and one of its
+  webhook triggers. The service token table shows each token’s restriction.
+- Signed-in organization admins can list Slack apps with
+  `runbook org slack-app list` or MCP `list_slack_apps`. Create, edit, test
+  and delete apps in the browser. Personal tokens can no longer make those
+  changes. The empty Slack apps page links to the setup guide.
+- `runbook list` and MCP `list_runbooks` hide archived rows by default.
+  Use `--include-archived` or `include_archived: true` to include them.
+  The HTTP catalog still includes archived runbooks.
+
+### Upgrading to 0.7.1
+
+- Migration 0091 adds indexes and nullable function metadata. It indexes
+  every stored run and new runs wait while it does. Expect about a second
+  per 100,000 runs, longer if inputs are large. Run data keeps its existing
+  retention and access rules.
+- JUnit reports now count steps a run never reached as skipped.
+- Release builds use native ARM64 and AMD64 Linux runners. The published
+  multi-platform image tags stay the same.
+
 ## 0.7.0
 
 Released 2026-12-28.

@@ -19,6 +19,7 @@ pub fn parse(r: &Request) -> Result<MetricsQuery, ExecutionApiError> {
             "from" => q.from = v.clone(),
             "to" => q.to = v.clone(),
             "tz" if runbook_spec::cron::time_zone(v).is_some() => q.tz = v.clone(),
+            "bucket" if !values && v == "run" => q.bucket = v.clone(),
             "bucket" if matches!(v.as_str(), "day" | "month") => q.bucket = v.clone(),
             "version" => {
                 for n in v.split('\0') {
@@ -40,6 +41,11 @@ pub fn parse(r: &Request) -> Result<MetricsQuery, ExecutionApiError> {
             "before" if values => q.before = Some(v.clone()),
             _ => return Err(bad()),
         }
+    }
+    if q.bucket == "run" {
+        return (!r.query.contains_key("from") && !r.query.contains_key("to"))
+            .then_some(q)
+            .ok_or_else(bad);
     }
     if !q.valid_dates() || q.bucket.is_empty() || (values && (q.key.is_none() || q.date.is_none()))
     {

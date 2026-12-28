@@ -224,6 +224,12 @@ function StartRunForm({
           error.errors.map((e) => ({ path: e.path, code: e.code, message: e.message })),
           'Some values do not match this version. Check the marked fields.',
         );
+      } else if (
+        test &&
+        error instanceof ApiError &&
+        (error.code === 'test.write_connection' || error.code === 'function.binding_unavailable')
+      ) {
+        setFormError(error.message);
       } else if (test && error instanceof ApiError) {
         if (
           error.status === 412 ||

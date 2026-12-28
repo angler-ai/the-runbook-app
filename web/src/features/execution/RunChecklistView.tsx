@@ -34,6 +34,7 @@ import {
 type Icon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' }>;
 
 const STATUS_ICON: Record<string, { icon: Icon; className: string; words: string }> = {
+  not_run: { icon: CircleSlash, className: 'text-fg-muted', words: 'Not run' },
   pending: { icon: Clock, className: 'text-fg-muted', words: 'Pending' },
   ready: { icon: CircleDot, className: 'text-status-queued-fg', words: 'Ready' },
   running: { icon: Play, className: 'text-status-running-fg', words: 'Running' },
@@ -70,12 +71,13 @@ function StatusGlyph({
   const Glyph = entry.icon;
   return (
     <span
+      role="img"
+      aria-label={entry.words}
       data-status={status}
       data-verdict={verdict ?? undefined}
       className="inline-flex items-center"
     >
       <Glyph className={cn('size-4 shrink-0', entry.className, className)} aria-hidden="true" />
-      <span className="sr-only">{entry.words}: </span>
     </span>
   );
 }
@@ -119,12 +121,12 @@ function ChecklistRow({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <StatusGlyph status={item.status} verdict={item.verdict} />
           <span
             className={cn(
-              'text-sm font-medium leading-snug break-words',
-              isDone ? 'text-fg' : 'text-fg',
+              'text-sm font-medium leading-snug wrap-anywhere',
+              item.status === 'not_run' ? 'text-fg-muted' : 'text-fg',
               (isSkipped || isCancelled) && 'text-fg-muted line-through decoration-fg-muted/50',
             )}
           >
@@ -167,9 +169,11 @@ function ChecklistRow({
           ) : isCancelled ? (
             <span className="text-status-cancelled-fg">Cancelled</span>
           ) : isFailed ? (
-            <span className="text-status-failed-fg font-medium">Failed</span>
+            <span className="text-status-failed-fg font-medium">
+              {STATUS_ICON[item.status]?.words}
+            </span>
           ) : (
-            <span>Pending</span>
+            <span>{STATUS_ICON[item.status]?.words}</span>
           )}
         </div>
       </div>
@@ -215,13 +219,15 @@ export function RunChecklistView({
   runPaused,
 }: RunChecklistViewProps) {
   const header = doc.header;
-  const progress = computeChecklistProgress(doc, outline);
+  const sections = buildChecklistSections(doc, outline);
+  const allLeafItems = extractLeafItems(sections);
+  const progress = computeChecklistProgress(allLeafItems);
   const percent =
     progress.total > 0
       ? Math.round((Math.min(progress.done, progress.total) / progress.total) * 100)
-      : 0;
-  const sections = buildChecklistSections(doc, outline);
-  const allLeafItems = extractLeafItems(sections);
+      : header.status === 'succeeded'
+        ? 100
+        : 0;
   const nextUpItems = allLeafItems.filter(
     (item) => item.status === 'ready' || item.status === 'waiting' || item.status === 'claimed',
   );
@@ -258,7 +264,7 @@ export function RunChecklistView({
           className="rounded-md border border-border bg-surface-raised p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <span className="text-sm font-semibold text-fg">
                 {progress.done} of {progress.total} done
               </span>
@@ -340,6 +346,14 @@ export function RunChecklistView({
       <section data-slot="checklist-sections" aria-label="Run sections" className="space-y-6">
         <h3 className="sr-only">Run sections</h3>
         {sections.map((section, sIdx) => {
+          if (section.kind === 'empty') {
+            return (
+              <div key={sIdx} className="flex flex-wrap items-center gap-2 text-sm">
+                <h4 className="font-semibold">{section.title}</h4>
+                <span className="text-fg-muted">{section.label}</span>
+              </div>
+            );
+          }
           if (section.kind === 'single') {
             return (
               <div key={section.item.path} data-slot="checklist-section" data-kind="single">
@@ -366,7 +380,7 @@ export function RunChecklistView({
                 className="rounded-lg border border-border bg-surface-raised/40 p-4 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-fg">{section.title}</h4>
+                  <h4 className="text-sm font-semibold text-fg wrap-anywhere">{section.title}</h4>
                   <span
                     data-slot="any-order-badge"
                     className="rounded bg-surface-raised border border-border/60 px-2 py-0.5 text-xs font-medium text-fg-muted"
@@ -401,7 +415,7 @@ export function RunChecklistView({
                 data-kind="foreach"
                 className="rounded-lg border border-border bg-surface-raised/40 p-4 space-y-4"
               >
-                <h4 className="text-sm font-semibold text-fg">{section.title}</h4>
+                <h4 className="text-sm font-semibold text-fg wrap-anywhere">{section.title}</h4>
                 {section.items.map((it) => (
                   <div key={it.key} className="space-y-2">
                     <p className="text-xs font-medium text-fg-muted">{it.label}</p>
@@ -435,7 +449,7 @@ export function RunChecklistView({
                 className="rounded-lg border border-border bg-surface-raised/40 p-4 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-fg">{section.title}</h4>
+                  <h4 className="text-sm font-semibold text-fg wrap-anywhere">{section.title}</h4>
                   {section.branchLabel ? (
                     <span className="font-mono text-2xs text-fg-muted">{section.branchLabel}</span>
                   ) : null}
@@ -467,7 +481,7 @@ export function RunChecklistView({
                 data-kind="group"
                 className="rounded-lg border border-border bg-surface-raised/40 p-4 space-y-3"
               >
-                <h4 className="text-sm font-semibold text-fg">{section.title}</h4>
+                <h4 className="text-sm font-semibold text-fg wrap-anywhere">{section.title}</h4>
                 <div className="space-y-2">
                   {section.items.map((item) => (
                     <ChecklistRow

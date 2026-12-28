@@ -1350,13 +1350,13 @@ export interface paths {
         };
         /**
          * Organization Slack apps
-         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         * @description Organization owners and admins only. Human logins with unrestricted runbooks:read or project:admin get name, slug, allowed projects (null means all), and enabled. Browser sessions receive the full public settings. Credentials are never returned.
          */
         get: operations["get_v1_orgs__org__slack-apps"];
         put?: never;
         /**
          * Organization Slack apps
-         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         * @description Organization administrators in a browser session only. Credentials are write-only.
          */
         post: operations["post_v1_orgs__org__slack-apps"];
         delete?: never;
@@ -1399,13 +1399,13 @@ export interface paths {
         get: operations["get_v1_orgs__org__slack-apps__id_"];
         /**
          * Organization Slack apps
-         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         * @description Organization administrators in a browser session only. Credentials are write-only.
          */
         put: operations["put_v1_orgs__org__slack-apps__id_"];
         post?: never;
         /**
          * Organization Slack apps
-         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         * @description Organization administrators in a browser session only. Credentials are write-only.
          */
         delete: operations["delete_v1_orgs__org__slack-apps__id_"];
         options?: never;
@@ -1444,7 +1444,7 @@ export interface paths {
         put?: never;
         /**
          * Organization Slack apps
-         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         * @description Organization administrators in a browser session only. Credentials are write-only.
          */
         post: operations["post_v1_orgs__org__slack-apps__id__test"];
         delete?: never;
@@ -1631,7 +1631,7 @@ export interface paths {
         };
         /**
          * Read run metrics
-         * @description Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.
+         * @description Same authorization as listing runs. Day and month require inclusive from and to dates in the supplied time zone. For summary bucket=run omit both dates. Each point.run is one observation in the 24 hours before end_ms, oldest first, newest 500 per metric. Count includes omitted observations. At most 50,000 rows across metrics. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.
          */
         get: operations["get_v1_projects__project__runbooks__runbook__metrics"];
         put?: never;
@@ -1651,7 +1651,7 @@ export interface paths {
         };
         /**
          * List metric values
-         * @description Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.
+         * @description Same authorization as listing runs. Day and month require inclusive from and to dates in the supplied time zone. For summary bucket=run omit both dates. Each point.run is one observation in the 24 hours before end_ms, oldest first, newest 500 per metric. Count includes omitted observations. At most 50,000 rows across metrics. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.
          */
         get: operations["get_v1_projects__project__runbooks__runbook__metrics_values"];
         put?: never;
@@ -1916,6 +1916,40 @@ export interface paths {
         };
         /** @description Function operation. */
         get: operations["get_v1_projects__p__functions__name_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/functions/{name}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Only visible attempts, newest first. Webhooks also require webhooks:manage. Standalone drafts are private to the testing browser user. Filter by runbook slug or ID and version number or draft. Metrics cover up to 10,000 matching attempts. */
+        get: operations["get_v1_projects__p__functions__name__runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{p}/functions/{name}/runs/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Only visible attempts, newest first. Webhooks also require webhooks:manage. Standalone drafts are private to the testing browser user. Filter by runbook slug or ID and version number or draft. Metrics cover up to 10,000 matching attempts. */
+        get: operations["get_v1_projects__p__functions__name__runs__run_"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2311,7 +2345,7 @@ export interface paths {
         };
         /**
          * Public authoring and catalog operation
-         * @description Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.
+         * @description Includes active and archived runbooks. The CLI and MCP hide archived rows by default and retain the page cursor.
          */
         get: operations["get_v1_projects__p__runbooks"];
         put?: never;
@@ -3085,7 +3119,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Function operation. */
+        /** @description A function.binding_unavailable blocker names the step_id and connection and includes a message. */
         post: operations["post_v1_runbooks__rb__publish-review"];
         delete?: never;
         options?: never;
@@ -3119,7 +3153,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Human editors can seal a saved revision for seven days. Steps that need write access are blocked before dispatch. */
+        /** @description Human editors can seal a saved revision for seven days. An agent with a reachable host labelled write returns 422 test.write_connection before start. Other steps needing write access are blocked before dispatch. */
         post: operations["post_v1_runbooks__rb__test-runs"];
         delete?: never;
         options?: never;
@@ -3142,7 +3176,7 @@ export interface paths {
         put?: never;
         /**
          * Public authoring and catalog operation
-         * @description Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.
+         * @description Publish the draft. On slack_app.unavailable, detail explains disabled apps and follow-up settings without disclosing inaccessible apps.
          */
         post: operations["post_v1_runbooks__rb__versions"];
         delete?: never;
@@ -5357,12 +5391,12 @@ export interface components {
         ExecutionProgressView: {
             /**
              * Format: uint32
-             * @description Top-level steps that reached a terminal status (skipped included).
+             * @description Top-level steps that reached a terminal status (excluding skipped).
              */
             done: number;
             /**
              * Format: uint32
-             * @description Top-level steps the run's version declares.
+             * @description Top-level steps excluding skipped work.
              */
             total: number;
         };
@@ -5460,6 +5494,11 @@ export interface components {
             terminal_reason?: string | null;
             test_root_id?: components["schemas"]["ExecutionId"] | null;
             title: string;
+            /**
+             * @description Display-only outline entries with no step run. Interleave with
+             *     steps (or document sections) at each before_section index.
+             */
+            unstarted_steps?: components["schemas"]["UnstartedStep"][];
             /**
              * @description The run's API address.
              * @default
@@ -5607,6 +5646,54 @@ export interface components {
             withdraw_invocations: boolean;
             /** @default false */
             withdrawn: boolean;
+        };
+        FunctionRun: {
+            /** Format: int64 */
+            at_ms: number;
+            /** Format: int64 */
+            attempt: number;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            execution_id?: components["schemas"]["ExecutionId"] | null;
+            /** Format: int16 */
+            exit_code?: number | null;
+            id: string;
+            runbook?: string | null;
+            runbook_id?: string | null;
+            source: string;
+            status: string;
+            step?: string | null;
+            step_run_id?: components["schemas"]["StepRunId"] | null;
+            /** Format: int64 */
+            version?: number | null;
+        };
+        FunctionRunDetail: {
+            inputs: unknown;
+            logs: string[];
+            logs_truncated: boolean;
+            outputs: unknown;
+            run: components["schemas"]["FunctionRun"];
+        };
+        FunctionRunMetrics: {
+            exit_codes: {
+                [key: string]: number;
+            };
+            /** Format: double */
+            failure_rate?: number | null;
+            /** Format: double */
+            median_ms?: number | null;
+            /** Format: uint */
+            runs: number;
+            /** Format: int64 */
+            slowest_ms?: number | null;
+            /** Format: int64 */
+            version?: number | null;
+        };
+        FunctionRunPage: {
+            items: components["schemas"]["FunctionRun"][];
+            metrics: components["schemas"]["FunctionRunMetrics"][];
+            next_cursor?: string | null;
+            truncated: boolean;
         };
         /** @description Exact images registered by a trusted native runner for function claims. */
         FunctionRunnerCapability: {
@@ -6311,7 +6398,7 @@ export interface components {
             unit: string | null;
         };
         /** @enum {string} */
-        MetricBucket: "day" | "month";
+        MetricBucket: "day" | "month" | "run";
         MetricEntry: {
             /** Format: int64 */
             at_ms: number;
@@ -6340,6 +6427,8 @@ export interface components {
             options?: {
                 [key: string]: number;
             } | null;
+            /** @description Individual observation for bucket=run. Equal timestamps remain distinct. */
+            run?: components["schemas"]["MetricEntry"] | null;
             /** Format: int64 */
             true_count?: number | null;
         };
@@ -6749,6 +6838,11 @@ export interface components {
         };
         RunMetrics: {
             bucket: components["schemas"]["MetricBucket"];
+            /**
+             * Format: int64
+             * @description Exclusive server clock boundary for the rolling 24-hour view.
+             */
+            end_ms?: number | null;
             metrics: components["schemas"]["Metric"][];
         };
         RunSearchEntry: {
@@ -7273,6 +7367,16 @@ export interface components {
             projects?: components["schemas"]["ProjectId"][] | null;
             redact_contacts?: boolean | null;
             signing_secret?: string | null;
+            slug: string;
+        };
+        SlackAppSummaries: {
+            items: components["schemas"]["SlackAppSummary"][];
+        };
+        SlackAppSummary: {
+            enabled: boolean;
+            id: string;
+            name: string;
+            projects?: components["schemas"]["ProjectId"][] | null;
             slug: string;
         };
         SlackConnectionTest: {
@@ -8106,6 +8210,18 @@ export interface components {
             project_id: components["schemas"]["ProjectId"];
             project_slug: string;
             step_run_id: components["schemas"]["StepRunId"];
+            title: string;
+        };
+        /** @enum {string} */
+        UnstartedStatus: "pending" | "skipped" | "not_run";
+        UnstartedStep: {
+            /**
+             * Format: uint
+             * @description Number of opened steps preceding this entry in runbook order.
+             */
+            before_section: number;
+            path: string;
+            status: components["schemas"]["UnstartedStatus"];
             title: string;
         };
         /**
@@ -16091,7 +16207,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SlackAppList"];
+                    "application/json": components["schemas"]["SlackAppList"] | components["schemas"]["SlackAppSummaries"];
                 };
             };
             /** @description Slack app already exists or is in use. */
@@ -17999,10 +18115,10 @@ export interface operations {
     get_v1_projects__project__runbooks__runbook__metrics: {
         parameters: {
             query: {
-                from: string;
-                to: string;
+                from?: string;
+                to?: string;
                 tz?: string;
-                bucket: "day" | "month";
+                bucket: "day" | "month" | "run";
                 version?: number[];
                 status?: ("succeeded" | "failed" | "cancelled")[];
             };
@@ -20052,6 +20168,276 @@ export interface operations {
             };
             /** @description Function request rejected. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_projects__p__functions__name__runs: {
+        parameters: {
+            query?: {
+                status?: string;
+                version?: string;
+                runbook?: string;
+                cursor?: string;
+                range?: "24h" | "7d" | "30d";
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                p: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible function runs and metrics or one attempt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FunctionRunPage"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Run data expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_projects__p__functions__name__runs__run_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                p: string;
+                name: string;
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible function runs and metrics or one attempt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FunctionRunDetail"];
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Run data expired. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };

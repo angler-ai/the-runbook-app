@@ -498,3 +498,18 @@ it.skipIf(!hasTestDatabase)('keeps revocation pending on vault failure and skips
   expect(revoke).toHaveBeenCalledTimes(2);
  }finally{await h.close()}
 });
+
+it('explains how to configure a read probe without relaying a raw vault error', async () => {
+  const pool = { query: async () => ({ rowCount: 1 }) } as unknown as Parameters<typeof credentialResources>[0];
+  const handle = credentialResources(pool, { role: 'api', listen: { host: '', port: 0 },
+    urls: { vault: 'https://vault.example' }, inboundTokens: {}, outboundTokens: {} });
+  vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'credential.test_read_required', message: 'private' } }, { status: 422 }));
+  try {
+    const target = '/runner/v1/credentials/c/test';
+    await expect(handle({ method: 'POST', target, body: undefined, assertion: { rawBody: Buffer.from('{}'), token: 'fixture' },
+      claims: { iss: 'core', aud: 'runner:install', jti: 'once', iat: 0, exp: 60, org_id: 'org', user_id: 'user',
+        org_role: 'admin', principal: 'human', project_roles: {}, scopes: ['runner:admin'], htm: 'POST', htu: target, bh: '' } },
+    target.split('/'))).rejects.toMatchObject({ status: 422, code: 'credential.test_unavailable',
+      message: expect.stringMatching(/rules allow no read request.*test.*GET.*HEAD.*path/i) });
+  } finally { vi.unstubAllGlobals(); }
+});

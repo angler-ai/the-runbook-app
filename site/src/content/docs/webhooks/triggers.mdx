@@ -83,9 +83,14 @@ runbook token create --kind service --project <prj_…> --scope executions:start
   --name alerts --trigger <runbook>/<trigger>
 ```
 
-In the app, fill in **Only start one webhook trigger** when you create a
-service token. The token must have `executions:start` alone and a role that
-may run. It can't read runs, start the runbook any other way, or call any
+In **Organization settings → Service Tokens**, choose **New service token**.
+Select the project and a role that can start runs. Under **Limit to a runbook
+trigger**, select a published runbook, then choose its **Webhook trigger**.
+Only the latest published version’s webhook triggers appear. If the list is
+empty, publish a version with a webhook trigger or choose another runbook.
+Check the **Trigger** column after creating the token.
+
+The form limits the token to `executions:start`. It can't read runs, start the runbook any other way, or call any
 other route. A trigger the published version doesn't declare is
 `422 tokens.trigger_not_found`.
 

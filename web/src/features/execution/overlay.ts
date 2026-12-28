@@ -1,9 +1,7 @@
 // UI-3: the run page's model. Pure functions from a run's document (its
 // header's step views and its sections, in runbook order) and the
-// runbook's outline to (1) the graph overlay, one entry per outline node,
-// and (2) the Document view's nested sections. Both walk the outline the
-// same way, so the graph and the document agree on what ran, what was
-// skipped, which branch was taken and which iteration is which.
+// runbook's outline. All four tabs use resolveRunSteps to classify
+// missing records, skipped groups, branches and iterations.
 //
 // Step paths (crates/runbook-core execution_document::path_of): a step's
 // id, prefixed for each iteration it runs in: `rollout[us-east].deploy`
@@ -228,6 +226,7 @@ export function takenBranch(
 
 const STATE_LABELS: Record<RunState, string> = {
   pending: 'Pending',
+  not_run: 'Not run',
   ready: 'Ready',
   running: 'Running',
   waiting: 'Waiting',
@@ -277,16 +276,149 @@ export function takenOverBy(section: Section | undefined, nameOf: NameOf): strin
 
 export type Selection = Readonly<Record<string, string>>;
 
-interface Ctx {
-  scope: ScopeEntry[];
-  /** The iteration this subtree belongs to has not started. */
-  unstarted: boolean;
-  untaken: boolean;
-  lane?: 'catch' | 'finally';
-  /** A container above was skipped (its `if`, or an actor): its title. */
+export function hasEnded(header: RunDocument['header']): boolean {
+  return header.phase === 'completed' || TERMINAL_RUN.has(header.status);
+}
+
+export type DisplayStatus = Section['status'] | 'not_run';
+
+interface StepContext {
   skippedWith?: string;
-  /** The foreach or loop above finished without one iteration. */
   empty?: 'No items' | 'No iterations';
+  untaken?: string;
+  lane?: 'catch' | 'finally';
+}
+
+export interface ResolvedStep extends StepContext {
+  node?: OutlineNode;
+  record?: RunRecord;
+  path: string;
+  title: string;
+  status: DisplayStatus;
+  children: ResolvedStep[];
+  branchLabel?: string;
+  defaultKey?: string;
+  iterations?: { key: string; label: string; name?: string; children: ResolvedStep[] }[];
+  emptyBody?: StepContext['empty'];
+}
+
+/** Only materialized steps have run IDs. Keep inferred states out of API
+ * records and action targets. A timeout ends the run as failed. */
+function displayStatus(
+  header: RunDocument['header'],
+  record: RunRecord | undefined,
+  ctx: StepContext,
+): DisplayStatus {
+  const status = record?.section.status ?? 'pending';
+  if (status !== 'pending') return status;
+  if (ctx.skippedWith || ctx.empty || ctx.untaken || header.status === 'succeeded')
+    return 'skipped';
+  return hasEnded(header) ? 'not_run' : 'pending';
+}
+
+/** Resolve every outline node in its own iteration scope once, for all four tabs. */
+export function resolveRunSteps(outline: Outline | null, doc: RunDocument): ResolvedStep[] {
+  const records = indexRecords(doc, keyedForeaches(outline));
+  // IDs are unique within an iteration. Ignore non-iteration path prefixes
+  // from older documents when matching a section to its declaration.
+  const byScope = new Map(
+    records.map((record) => [JSON.stringify([record.nodeId, record.scope]), record]),
+  );
+  const used = new Set<RunRecord>();
+  const walk = (list: OutlineNode[], scope: ScopeEntry[], ctx: StepContext): ResolvedStep[] =>
+    list.map((node) => {
+      const record = byScope.get(JSON.stringify([node.id, scope]));
+      if (record) used.add(record);
+      const status = displayStatus(doc.header, record, ctx);
+      const title = record?.section.title || node.title || node.id;
+      const prefix = scope
+        .map(
+          ({ container, key }) => container + (key.startsWith('#') ? key : '[' + key + ']') + '.',
+        )
+        .join('');
+      const item: ResolvedStep = {
+        ...ctx,
+        node,
+        record,
+        title,
+        path: record?.path ?? prefix + node.id,
+        status,
+        children: [],
+      };
+      const inner = status === 'skipped' && !ctx.skippedWith ? { ...ctx, skippedWith: title } : ctx;
+      if (node.kind === 'foreach' || node.kind === 'loop') {
+        const keys = iterationKeys(records, node.id, scope);
+        const foreach = node.kind === 'foreach';
+        const total = foreach
+          ? (record?.step?.iterations?.total ?? keys.length)
+          : (node.loop?.maxIterations ?? keys.length);
+        const noun = foreach ? (node.foreach?.as ?? 'item') : 'attempt';
+        if (keys.length) {
+          item.defaultKey = defaultIteration(records, node.id, scope);
+          item.iterations = keys.map((key, i) => {
+            const name = foreach
+              ? iterationName(key, record?.step?.iterations?.labels, Boolean(node.foreach?.key))
+              : undefined;
+            const count = `${i + 1} of ${total}`;
+            return {
+              key,
+              name,
+              label: `${capitalize(noun)} ${name ? `${name} (${count})` : count}`,
+              children: walk(node.children ?? [], [...scope, { container: node.id, key }], inner),
+            };
+          });
+        } else {
+          // Keep the template for the graph and document, without inventing an item.
+          if (
+            status === 'succeeded' ||
+            (status !== 'skipped' && record?.step?.iterations?.total === 0)
+          ) {
+            item.emptyBody = foreach ? 'No items' : 'No iterations';
+          }
+          item.children = walk(
+            node.children ?? [],
+            scope,
+            item.emptyBody ? { ...inner, empty: item.emptyBody } : inner,
+          );
+        }
+      } else {
+        item.children = walk(node.children ?? [], scope, inner);
+        const taken =
+          node.kind === 'switch' ? takenBranch(node, record, records, scope) : undefined;
+        item.branchLabel = taken?.label;
+        for (const branch of node.branches ?? []) {
+          const next = { ...inner };
+          if (taken && branch !== taken)
+            next.untaken = branch.kind === 'default' ? 'default' : branch.label;
+          if (branch.kind === 'catch' || branch.kind === 'finally') next.lane = branch.kind;
+          item.children.push(...walk(branch.children, scope, next));
+        }
+      }
+      return item;
+    });
+  const items = outline
+    ? [...walk(outline.steps, [], {}), ...walk(outline.finally, [], { lane: 'finally' })]
+    : [];
+  // Preserve actual sections when the outline is unavailable or differs.
+  for (const record of records) {
+    if (!used.has(record))
+      items.push({
+        record,
+        title: record.section.title || record.path,
+        path: record.path,
+        status: displayStatus(doc.header, record, {}),
+        children: [],
+      });
+  }
+  return items;
+}
+
+export function flattenRunSteps(items: ResolvedStep[]): ResolvedStep[] {
+  return items.flatMap((item) => [
+    item,
+    ...flattenRunSteps(item.children),
+    ...(item.iterations ?? []).flatMap((it) => flattenRunSteps(it.children)),
+  ]);
 }
 
 export interface RunOverlay extends GraphOverlay {
@@ -310,119 +442,55 @@ export function buildOverlay(
   doc: RunDocument,
   { selection = {}, names, now = Date.now() }: OverlayOptions,
 ): RunOverlay {
-  const keyed = keyedForeaches(outline);
-  const records = indexRecords(doc, keyed);
-  const terminal = TERMINAL_RUN.has(doc.header.status);
   const nodes = new Map<string, NodeOverlay>();
   const shown = new Map<string, RunRecord>();
   let currentId: string | undefined;
-
-  const visit = (list: OutlineNode[], ctx: Ctx) => {
-    for (const node of list) {
-      const record = ctx.unstarted
-        ? undefined
-        : records.find((r) => r.nodeId === node.id && sameScope(r.scope, ctx.scope));
+  const visit = (items: ResolvedStep[]) => {
+    for (const item of items) {
+      const { node, record, iterations } = item;
+      if (!node) continue;
       if (record) shown.set(node.id, record);
-      const overlay = nodeOverlay(record, ctx, terminal, names, now);
+      const overlay = nodeOverlay(item, names, now);
       if (record && !currentId && isOpenLeaf(record)) {
         currentId = node.id;
         overlay.current = true;
       }
-      // The engine skips only the step itself: what is inside it stays
-      // pending with no record, and is skipped with it.
-      const inner: Ctx =
-        record?.section.status === 'skipped' && !ctx.skippedWith
-          ? { ...ctx, skippedWith: titleOf(node, record) }
-          : ctx;
-
-      if ((node.kind === 'foreach' || node.kind === 'loop') && node.children?.length) {
-        const keys = ctx.unstarted ? [] : iterationKeys(records, node.id, ctx.scope);
-        // Finished without one iteration (an empty list, a `while` false at once).
-        const empty =
-          !!record &&
-          keys.length === 0 &&
-          (record.step?.iterations?.total === 0 || record.section.status === 'succeeded');
-        if (empty) {
-          const words = node.kind === 'foreach' ? 'No items' : 'No iterations';
-          overlay.note ??= words;
-        }
-        const picked =
-          selection[node.id] && keys.includes(selection[node.id] ?? '')
-            ? selection[node.id]
-            : ctx.unstarted
-              ? undefined
-              : defaultIteration(records, node.id, ctx.scope);
-        if (picked !== undefined && keys.length > 0) {
-          const index = Math.max(0, keys.indexOf(picked));
-          const total =
-            node.kind === 'foreach'
-              ? (record?.step?.iterations?.total ?? keys.length)
-              : (node.loop?.maxIterations ?? keys.length);
-          const noun = node.kind === 'foreach' ? (node.foreach?.as ?? 'item') : 'attempt';
-          overlay.iteration = {
-            label: `${noun} ${index + 1} of ${total}`,
-            ...(() => {
-              const name =
-                node.kind === 'foreach'
-                  ? iterationName(picked, record?.step?.iterations?.labels, keyed.has(node.id))
-                  : undefined;
-              return name ? { detail: name } : {};
-            })(),
-            index,
-            keys,
-          };
-        }
-        nodes.set(node.id, overlay);
-        visit(node.children, {
-          ...inner,
-          scope:
-            picked !== undefined ? [...ctx.scope, { container: node.id, key: picked }] : ctx.scope,
-          unstarted: ctx.unstarted || picked === undefined,
-          ...(empty && !inner.empty
-            ? { empty: node.kind === 'foreach' ? 'No items' : 'No iterations' }
-            : {}),
-        });
-        continue;
-      }
-
       nodes.set(node.id, overlay);
-      visit(node.children ?? [], inner);
-      if (node.kind === 'switch') {
-        const taken = takenBranch(node, record, records, ctx.scope);
-        for (const branch of node.branches ?? []) {
-          visit(branch.children, {
-            ...inner,
-            untaken: ctx.untaken || (!!taken && branch !== taken),
-          });
-        }
-      } else {
-        for (const branch of node.branches ?? []) {
-          const lane =
-            branch.kind === 'catch' ? 'catch' : branch.kind === 'finally' ? 'finally' : undefined;
-          visit(branch.children, lane ? { ...inner, lane } : inner);
-        }
-      }
+      if (item.emptyBody) overlay.note ??= item.emptyBody;
+      if (iterations) {
+        const picked =
+          iterations.find((it) => it.key === selection[node.id]) ??
+          iterations.find((it) => it.key === item.defaultKey) ??
+          iterations[iterations.length - 1]!;
+        const index = iterations.indexOf(picked);
+        const total =
+          node.kind === 'foreach'
+            ? (record?.step?.iterations?.total ?? iterations.length)
+            : (node.loop?.maxIterations ?? iterations.length);
+        const noun = node.kind === 'foreach' ? (node.foreach?.as ?? 'item') : 'attempt';
+        overlay.iteration = {
+          label: `${noun} ${index + 1} of ${total}`,
+          ...(picked.name ? { detail: picked.name } : {}),
+          index,
+          keys: iterations.map((it) => it.key),
+        };
+        visit(picked.children);
+      } else visit(item.children);
     }
   };
-
-  visit(outline.steps, { scope: [], unstarted: false, untaken: false });
-  visit(outline.finally, { scope: [], unstarted: false, untaken: false, lane: 'finally' });
+  visit(resolveRunSteps(outline, doc));
   return { nodes, records: shown, ...(currentId ? { currentId } : {}) };
 }
 
-function nodeOverlay(
-  record: RunRecord | undefined,
-  ctx: Ctx,
-  terminal: boolean,
-  names: Names,
-  now: number,
-): NodeOverlay {
+function nodeOverlay(item: ResolvedStep, names: Names, now: number): NodeOverlay {
+  const { record, status } = item;
   const section = record?.section;
-  const state: RunState = section ? runState(section) : 'pending';
+  const state: RunState =
+    status === 'not_run' ? status : runState({ status, kind: item.node?.kind ?? section?.kind });
   const overlay: NodeOverlay = {
     state,
     stateLabel: STATE_LABELS[state],
-    ran: state !== 'pending',
+    ran: !!section && section.status !== 'pending',
   };
   if (section?.title) overlay.title = section.title;
   if (section?.verdict) overlay.verdict = section.verdict;
@@ -459,43 +527,28 @@ function nodeOverlay(
     if (wait) overlay.badge = { kind: wait.kind, label: wait.label, title: `${title}` };
   }
 
-  // Dimmed: never ran, and will not (or not now).
   if (state === 'skipped') {
     overlay.dimmed = true;
-    overlay.note =
-      record?.step?.skip_reason === 'condition'
-        ? 'Skipped: condition false'
-        : actor
-          ? `Skipped by ${actor.label}`
-          : 'Skipped';
-  } else if (ctx.skippedWith && state === 'pending') {
-    overlay.state = 'skipped';
-    overlay.stateLabel = STATE_LABELS.skipped;
+    if (item.empty) {
+      overlay.stateLabel = item.empty;
+      overlay.note = item.empty === 'No items' ? 'The list was empty' : 'No iteration ran';
+    } else if (item.untaken) {
+      overlay.stateLabel = 'Not taken';
+      overlay.note = 'Branch not taken';
+    } else if (item.skippedWith) {
+      overlay.note = 'Skipped with ' + item.skippedWith;
+    } else {
+      overlay.note =
+        record?.step?.skip_reason === 'condition'
+          ? 'Skipped: condition false'
+          : actor
+            ? 'Skipped by ' + actor.label
+            : 'Skipped';
+    }
+  } else if (state === 'pending' && item.lane) {
     overlay.dimmed = true;
-    overlay.note = `Skipped with ${ctx.skippedWith}`;
-  } else if (ctx.empty && state === 'pending') {
-    overlay.dimmed = true;
-    overlay.stateLabel = ctx.empty;
-    overlay.note = ctx.empty === 'No items' ? 'The list was empty' : 'No iteration ran';
-  } else if (ctx.untaken && state === 'pending') {
-    overlay.dimmed = true;
-    overlay.stateLabel = 'Not taken';
-    overlay.note = 'Branch not taken';
-  } else if (ctx.lane && state === 'pending') {
-    overlay.dimmed = true;
-    overlay.stateLabel = terminal ? 'Did not run' : 'Not run';
-    overlay.note =
-      ctx.lane === 'catch'
-        ? terminal
-          ? 'Nothing failed'
-          : 'Runs if something fails'
-        : terminal
-          ? 'Did not run'
-          : 'Runs at the end';
-  } else if (terminal && state === 'pending') {
-    overlay.dimmed = true;
-    overlay.stateLabel = 'Not reached';
-  } else if (state === 'cancelled' && !record?.section.actor) {
+    overlay.note = item.lane === 'catch' ? 'Runs if something fails' : 'Runs at the end';
+  } else if (state === 'not_run' || (state === 'cancelled' && !section?.actor)) {
     overlay.dimmed = true;
   }
   return overlay;
@@ -520,171 +573,55 @@ export type DocItem =
       depth: number;
     };
 
-function foldReason(
-  record: RunRecord | undefined,
-  ctx: { untaken: boolean; lane?: string; skipped?: boolean; empty?: boolean },
-  terminal: boolean,
-): Extract<DocItem, { kind: 'folded' }>['reason'] | null {
-  const status = record?.section.status ?? 'pending';
-  // A condition skip folds; a step an actor skipped shows, with who and why
-  // (as the Markdown export prints it).
-  if (status === 'skipped') return record?.step?.skip_reason === 'condition' ? 'skipped' : null;
-  if (status !== 'pending') return null;
-  if (ctx.skipped) return 'skipped';
-  if (ctx.empty) return 'empty';
-  if (ctx.untaken) return 'untaken';
-  if (ctx.lane || terminal) return 'unreached';
-  return 'upcoming';
+function foldReason(item: ResolvedStep): Extract<DocItem, { kind: 'folded' }>['reason'] | null {
+  if (item.status === 'pending') return 'upcoming';
+  if (item.status === 'not_run') return 'unreached';
+  if (item.status !== 'skipped') return null;
+  if (item.empty) return 'empty';
+  if (item.untaken) return 'untaken';
+  // Keep an actor's explanation visible.
+  if (item.record?.section.status === 'skipped' && item.record.step?.skip_reason !== 'condition')
+    return null;
+  return 'skipped';
 }
 
-function fold(items: DocItem[], item: Extract<DocItem, { kind: 'folded' }>) {
-  const last = items[items.length - 1];
-  if (last?.kind === 'folded' && last.reason === item.reason && last.branch === item.branch) {
-    last.titles.push(...item.titles);
-  } else {
-    items.push(item);
-  }
-}
-
-function titleOf(node: OutlineNode, record: RunRecord | undefined): string {
-  return record?.section.title || node.title || node.id;
-}
-
-/**
- * The document's sections, nested as the runbook is (groups, parallel,
- * switches, foreach and loop iterations), with skipped, untaken and
- * not-yet-reached steps folded into one line each. Without an outline,
- * every section in document order, indented by iteration depth.
- */
 export function documentItems(outline: Outline | null, doc: RunDocument): DocItem[] {
-  const records = indexRecords(doc, keyedForeaches(outline));
-  if (!outline) {
-    return records.map((record) => ({
-      kind: 'step',
-      record,
-      depth: record.scope.length,
-      children: [],
-    }));
-  }
-  const terminal = TERMINAL_RUN.has(doc.header.status);
-  const used = new Set<RunRecord>();
-
-  const walk = (
-    list: OutlineNode[],
-    ctx: {
-      scope: ScopeEntry[];
-      untaken: boolean;
-      lane?: string;
-      branch?: string;
-      skipped?: boolean;
-      empty?: boolean;
-    },
-    depth: number,
-  ): DocItem[] => {
+  const walk = (list: ResolvedStep[], depth: number): DocItem[] => {
     const items: DocItem[] = [];
-    for (const node of list) {
-      const record = records.find((r) => r.nodeId === node.id && sameScope(r.scope, ctx.scope));
-      if (record) used.add(record);
-      const reason = foldReason(record, ctx, terminal);
+    for (const item of list) {
+      const { record, node, iterations } = item;
+      const reason = foldReason(item);
       if (reason) {
-        // The steps inside a folded step fold with it.
-        const inside = new Set<string>();
-        const collect = (n: OutlineNode) => {
-          for (const c of [
-            ...(n.children ?? []),
-            ...(n.branches ?? []).flatMap((b) => b.children),
-          ]) {
-            inside.add(c.id);
-            collect(c);
-          }
-        };
-        collect(node);
-        for (const r of records) {
-          if (inside.has(r.nodeId) && startsWith(r.scope, ctx.scope)) used.add(r);
-        }
-        fold(items, {
-          kind: 'folded',
-          reason,
-          titles: [titleOf(node, record)],
-          ...(reason === 'untaken' && ctx.branch ? { branch: ctx.branch } : {}),
-          depth,
+        const branch = item.untaken;
+        const last = items[items.length - 1];
+        if (node && last?.kind === 'folded' && last.reason === reason && last.branch === branch) {
+          last.titles.push(item.title);
+        } else items.push({ kind: 'folded', reason, titles: [item.title], branch, depth });
+      } else if (record) {
+        const children: DocItem[] = iterations
+          ? iterations.map((it) => ({
+              kind: 'iteration',
+              key: it.key,
+              label: it.label,
+              depth: depth + 1,
+              children: walk(it.children, depth + 2),
+            }))
+          : walk(item.children, depth + 1);
+        items.push({
+          kind: 'step',
+          record,
+          node,
+          depth: node ? depth : record.scope.length,
+          children,
         });
-        continue;
       }
-      if (!record) continue;
-      const children: DocItem[] = [];
-      // Inside a step an actor skipped, nothing ran: it folds as skipped.
-      const inner = record.section.status === 'skipped' ? { ...ctx, skipped: true } : ctx;
-      if ((node.kind === 'foreach' || node.kind === 'loop') && node.children?.length) {
-        const keys = iterationKeys(records, node.id, ctx.scope);
-        if (keys.length === 0 && record.section.status !== 'skipped') {
-          const finished =
-            record.step?.iterations?.total === 0 || record.section.status === 'succeeded';
-          if (finished) children.push(...walk(node.children, { ...ctx, empty: true }, depth + 1));
-        }
-        const total =
-          node.kind === 'foreach'
-            ? (record.step?.iterations?.total ?? keys.length)
-            : (node.loop?.maxIterations ?? keys.length);
-        keys.forEach((key, i) => {
-          const noun = node.kind === 'foreach' ? (node.foreach?.as ?? 'Item') : 'Attempt';
-          const name =
-            node.kind === 'foreach'
-              ? iterationName(key, record.step?.iterations?.labels, node.foreach?.key != null)
-              : undefined;
-          const label = name
-            ? `${capitalize(noun)} ${name} (${i + 1} of ${total})`
-            : `${capitalize(noun)} ${i + 1} of ${total}`;
-          children.push({
-            kind: 'iteration',
-            key,
-            label,
-            depth: depth + 1,
-            children: walk(
-              node.children ?? [],
-              { ...ctx, scope: [...ctx.scope, { container: node.id, key }] },
-              depth + 2,
-            ),
-          });
-        });
-      } else {
-        children.push(...walk(node.children ?? [], inner, depth + 1));
-        if (node.kind === 'switch') {
-          const taken = takenBranch(node, record, records, ctx.scope);
-          for (const branch of node.branches ?? []) {
-            const untaken = !!taken && branch !== taken;
-            const sub = walk(
-              branch.children,
-              {
-                ...inner,
-                untaken: ctx.untaken || untaken,
-                branch: branch.kind === 'default' ? 'default' : branch.label,
-              },
-              depth + 1,
-            );
-            children.push(...sub);
-          }
-        } else {
-          for (const branch of node.branches ?? []) {
-            const lane = branch.kind ?? branch.label;
-            children.push(...walk(branch.children, { ...inner, lane }, depth + 1));
-          }
-        }
-      }
-      items.push({ kind: 'step', record, node, depth, children });
     }
     return items;
   };
-
-  const items = [
-    ...walk(outline.steps, { scope: [], untaken: false }, 0),
-    ...walk(outline.finally, { scope: [], untaken: false, lane: 'finally' }, 0),
-  ];
-  // Anything the outline did not place (a mismatch) still shows, last.
-  for (const record of records) {
-    if (!used.has(record)) items.push({ kind: 'step', record, depth: 0, children: [] });
-  }
-  return items;
+  const steps = resolveRunSteps(outline, doc);
+  const end = steps.findIndex((item) => item.lane === 'finally');
+  if (end === -1) return walk(steps, 0);
+  return [...walk(steps.slice(0, end), 0), ...walk(steps.slice(end), 0)];
 }
 
 function capitalize(text: string): string {

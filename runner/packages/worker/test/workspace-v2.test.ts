@@ -25,3 +25,20 @@ it('redacts only the selected view text before numbering the returned lines', as
   expect(request).toHaveBeenCalledTimes(1);
   expect(sanitize).toHaveBeenCalledExactlyOnceWith('selected\nline');
 });
+
+it('flushes sanitized archives once before parallel workspace reads, within a bounded buffer', async () => {
+  const events: string[] = [];
+  const request = async (_service: string, _path: string, options: { body: { stdin?: string; argv: string[] } }) => {
+    events.push(options.body.stdin ?? options.body.argv.at(-1)!);
+    return { exit_code: 0, stdout: '', stderr: '' };
+  };
+  const workspace = workspaceToolsV2({ request } as unknown as ReturnType<typeof workerClients>,
+    { capability: () => 'fixture' } as ExecutionContext, 'sandbox', 60_000, undefined, async () => { events.push('start'); });
+  const signal = new AbortController().signal;
+  const path = await workspace.storeResult('call 1', 'masked', signal);
+  await expect(workspace.storeResult('call 2', 'x'.repeat(4 * 1024 * 1024), signal)).rejects.toThrow('result_storage_failed');
+  expect(events).toEqual([]);
+  await Promise.all(workspace.tools.filter((t) => t.parallel).map((t) => t.prepare!(signal)));
+  expect(path).toBe('/runbook-results/call-1.txt');
+  expect(events).toEqual(['start', 'masked', path]);
+});

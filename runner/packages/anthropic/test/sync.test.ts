@@ -153,7 +153,7 @@ it('edit_during_session_keeps_pinned_version', async () => {
 
 it('profile_override_uses_agent_with_overrides', async () => {
   const { fake, platform, api } = await setup();
-  const deep = { name: 'deep', model: 'claude-opus-5-5', effort: 'high' as const };
+  const deep = { name: 'deep', model: 'claude-opus-5-6', effort: 'high' as const };
   const step = makeStep({ profile: deep });
   const mapping = await syncAgent(platform, api, step, TOOLS);
   // The Managed Agents version is built with the agent's default profile.
@@ -161,14 +161,14 @@ it('profile_override_uses_agent_with_overrides', async () => {
 
   const ref = sessionAgentRef(step, mapping);
   expect(ref).toEqual({ type: 'agent_with_overrides', id: mapping.ma_agent_id, version: 1,
-    model: { id: 'claude-opus-5-5', effort: 'high' } });
+    model: { id: 'claude-opus-5-6', effort: 'high' } });
   expect(sessionAgentRef(makeStep(), mapping)).toEqual({ type: 'agent', id: mapping.ma_agent_id, version: 1 });
 
   const client = platform.client();
   const env = await client.beta.environments.create({ name: 'env', config: { type: 'self_hosted' } });
   await client.beta.sessions.create({ agent: ref, environment_id: env.id });
   const sent = fake.requests.filter((r) => r.method === 'POST' && r.path === '/v1/sessions').at(-1)!;
-  expect(sent.body).toMatchObject({ agent: { type: 'agent_with_overrides', version: 1, model: { id: 'claude-opus-5-5' } } });
+  expect(sent.body).toMatchObject({ agent: { type: 'agent_with_overrides', version: 1, model: { id: 'claude-opus-5-6' } } });
   expect(agentUpdates(fake)).toHaveLength(0);
 });
 

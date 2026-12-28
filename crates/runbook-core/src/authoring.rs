@@ -123,7 +123,23 @@ pub struct RunnerAgents {
     pub default_agent: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackAppIssue {
+    Unavailable,
+    Disabled,
+    FollowUpsOff,
+}
+
 pub trait AuthoringStore {
+    /// Best-effort explanation after the atomic publication check failed.
+    fn slack_issue(
+        &self,
+        _app: &str,
+        _follow_ups: bool,
+    ) -> impl Future<Output = Result<Option<SlackAppIssue>, StoreError>> {
+        std::future::ready(Ok(None))
+    }
+
     type Catalog: CatalogStore + BlobStore;
     /// Only for enriching an already refused publication. The store enforces
     /// exclusivity in the transaction, independent of this display lookup.

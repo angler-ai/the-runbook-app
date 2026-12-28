@@ -491,3 +491,92 @@ fn function_invocation_list_get_and_capability_fallback() {
         format!("GET /v1/projects/ops/function-invocations/{INV}")
     );
 }
+
+#[test]
+fn function_runs_preserve_filters_and_refuse_hidden_detail() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, server) = serve(vec![
+        Reply::json(200, json!({"items":[],"metrics":[]})),
+        Reply::json(404, json!({"code":"resource.not_found"})),
+    ]);
+    let list = cli(
+        &host,
+        home.path(),
+        &[
+            "function",
+            "runs",
+            "notify",
+            "--project",
+            "ops",
+            "--range",
+            "24h",
+            "--version",
+            "2",
+            "--status",
+            "failed",
+            "--json",
+        ],
+        &token(),
+        None,
+    );
+    assert!(list.status.success(), "{}", err(&list));
+    let get = cli(
+        &host,
+        home.path(),
+        &[
+            "function",
+            "run",
+            "notify",
+            "inv_hidden-1",
+            "--project",
+            "ops",
+            "--json",
+        ],
+        &token(),
+        None,
+    );
+    assert!(!get.status.success());
+    let seen = server.join().unwrap();
+    assert_eq!(
+        line(&seen[0]),
+        "GET /v1/projects/ops/functions/notify/runs?range=24h&status=failed&version=2"
+    );
+    assert_eq!(
+        line(&seen[1]),
+        "GET /v1/projects/ops/functions/notify/runs/inv_hidden-1"
+    );
+}
+
+#[test]
+fn function_runs_label_missing_measurements_only_for_human_readers() {
+    let home = tempfile::tempdir().unwrap();
+    let row = json!({"exit_code":null,"duration_ms":null});
+    let page = json!({"items":[row,{"exit_code":0,"duration_ms":0}],"metrics":[{"median_ms":null,"slowest_ms":null}]});
+    let (host, server) = serve(vec![
+        Reply::json(200, page.clone()),
+        Reply::json(200, page.clone()),
+        Reply::json(200, json!({"run":row,"outputs":{"exit_code":null}})),
+    ]);
+    let mut args = vec!["function", "runs", "notify", "--project", "ops"];
+    let list = cli(&host, home.path(), &args, &token(), None);
+    args.push("--json");
+    let machine = cli(&host, home.path(), &args, &token(), None);
+    let detail = cli(
+        &host,
+        home.path(),
+        &[
+            "function",
+            "run",
+            "notify",
+            "sr_attempt-1",
+            "--project",
+            "ops",
+        ],
+        &token(),
+        None,
+    );
+    server.join().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&out(&machine)).unwrap(), page);
+    assert_eq!(out(&list).matches("Not recorded").count(), 4);
+    assert_eq!(out(&detail).matches("Not recorded").count(), 2);
+}

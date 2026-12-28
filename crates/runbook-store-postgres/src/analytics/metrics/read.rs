@@ -5,8 +5,8 @@ use super::*;
 // without a live owner. Apply every filter before grouping or selecting latest.
 const VISIBLE: &str = r#"SELECT * FROM runbook.run_metric m
  WHERE role='value' AND org_id=$1 AND project_id=$2 AND runbook_id=$3
- AND at_ms >= (extract(epoch FROM ($4::text::date::timestamp AT TIME ZONE $6))*1000)::bigint
- AND at_ms < (extract(epoch FROM (($5::text::date+1)::timestamp AT TIME ZONE $6))*1000)::bigint
+ AND at_ms >= CASE WHEN $9::text='run' THEN $4::text::bigint ELSE (extract(epoch FROM ($4::text::date::timestamp AT TIME ZONE $6))*1000)::bigint END
+ AND at_ms < CASE WHEN $9='run' THEN $5::text::bigint ELSE (extract(epoch FROM (($5::text::date+1)::timestamp AT TIME ZONE $6))*1000)::bigint END
  AND (cardinality($7::text[])=0 OR status=ANY($7))
  AND (cardinality($8::bigint[])=0 OR version=ANY($8))
  AND (SELECT true FROM runbook.draft_test t WHERE t.execution_id=m.execution_id COLLATE "default") IS NULL"#;
@@ -35,6 +35,21 @@ SELECT k.series,coalesce(d.step_id,l.step_id),coalesce(d.output,l.output),d.titl
  LEFT JOIN LATERAL (SELECT * FROM visible WHERE series=k.series ORDER BY at_ms DESC,execution_id DESC,step_run_id DESC LIMIT 1) l ON true
  LEFT JOIN points p ON p.series=k.series
  ORDER BY k.series,p.day LIMIT 50001"#;
+// Limit after filtering and before the outer sort. A busy series cannot
+// displace quieter metrics. Break timestamp ties just like the values page.
+const RUNS: &str = r#"
+, ranked AS (
+ SELECT *,row_number() OVER (PARTITION BY series ORDER BY at_ms DESC,execution_id DESC,step_run_id DESC) AS pos,
+ count(*) OVER (PARTITION BY series) AS total FROM visible
+), defs AS (
+ SELECT * FROM runbook.run_metric WHERE role='definition' AND org_id=$1 AND project_id=$2 AND runbook_id=$3
+)
+SELECT coalesce(d.series,p.series),coalesce(d.step_id,p.step_id),coalesce(d.output,p.output),d.title,coalesce(d.unit,p.unit),
+ coalesce(d.kind,p.kind),d.options,p.value::text,p.at_ms,p.execution_id,
+ (to_timestamp(p.at_ms/1000.0::float8) AT TIME ZONE $6)::date::text,p.total,p.version,p.step_run_id
+ FROM defs d FULL JOIN (SELECT * FROM ranked WHERE pos<=500) p USING(series)
+ WHERE p.series IS NOT NULL OR d.version=$10
+ ORDER BY 1,p.pos DESC LIMIT 50001"#;
 const PAGE: &str = r#"
  SELECT execution_id,step_run_id,version,value::text,at_ms FROM visible
  WHERE series=$10 AND at_ms >= (extract(epoch FROM ($11::text::date::timestamp AT TIME ZONE $6))*1000)::bigint
@@ -66,17 +81,23 @@ async fn read(
     c: &Client,
     scope: &TenantScope,
     book: &str,
-    q: MetricsQuery,
+    mut q: MetricsQuery,
 ) -> Result<Value, StoreError> {
     let org = scope.org_id.as_str();
     let project = scope.project_id.as_str();
     let by_id = book.parse::<RunbookId>().is_ok();
-    let record=c.query_opt("SELECT r.runbook_id,(SELECT max(number) FROM runbook.runbook_version v WHERE v.runbook_id=r.runbook_id)
+    let record=c.query_opt("SELECT r.runbook_id,(SELECT max(number) FROM runbook.runbook_version v WHERE v.runbook_id=r.runbook_id),floor(extract(epoch FROM statement_timestamp())*1000)::bigint
  FROM runbook.runbook r JOIN runbook.organization USING(org_id)
  WHERE org_id=$1 AND project_id=$2 AND CASE WHEN $4 THEN r.runbook_id=$3 ELSE r.slug=$3 END",
  &[&org,&project,&book,&by_id]).await.map_err(db)?.ok_or(StoreError::NotFound)?;
     let id = record.get::<_, &str>(0);
     let latest = record.get::<_, Option<i32>>(1).map(i64::from);
+    let end_ms = record.get::<_, i64>(2);
+    let runs = q.bucket == "run";
+    if runs {
+        q.from = (end_ms - 86_400_000).to_string();
+        q.to = end_ms.to_string();
+    }
     let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
         &org, &project, &id, &q.from, &q.to, &q.tz, &q.status, &q.version, &q.bucket,
     ];
@@ -100,7 +121,7 @@ async fn read(
         PAGE
     } else {
         args.push(&latest);
-        SUMMARY
+        if runs { RUNS } else { SUMMARY }
     };
     let rows = c
         .query(
@@ -139,11 +160,23 @@ async fn read(
             Value::Null
         };
         let m=metrics.entry(key.clone()).or_insert_with(||json!({"key":key,"step_id":r.get::<_,&str>(1),"output":output,
- "title":r.get::<_,Option<&str>>(3).unwrap_or(output),"unit":r.get::<_,Option<&str>>(4),"type":kind,"options":r.get::<_,Option<Vec<String>>>(6),"latest":latest,"count":0,"points":[]}));
+ "title":r.get::<_,Option<&str>>(3).unwrap_or(output),"unit":r.get::<_,Option<&str>>(4),"type":kind,"options":r.get::<_,Option<Vec<String>>>(6),"latest":latest.clone(),"count":0,"points":[]}));
         let Some(date) = r.get::<_, Option<&str>>(10) else {
             continue;
         };
         let n = r.get::<_, i64>(11);
+        if runs {
+            m["count"] = json!(n);
+            let mut entry = latest.clone();
+            entry["version"] = json!(r.get::<_, i64>(12));
+            entry["step_run_id"] = json!(r.get::<_, &str>(13));
+            m["latest"] = latest;
+            m["points"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"date":date,"count":1,"run":entry}));
+            continue;
+        }
         m["count"] = json!(m["count"].as_i64().unwrap() + n);
         let mut point = json!({"date":date,"count":n});
         match kind {
@@ -169,5 +202,9 @@ async fn read(
         }
         m["points"].as_array_mut().unwrap().push(point);
     }
-    Ok(json!({"bucket":q.bucket,"metrics":metrics.into_values().collect::<Vec<_>>()}))
+    let mut result = json!({"bucket":q.bucket,"metrics":metrics.into_values().collect::<Vec<_>>()});
+    if runs {
+        result["end_ms"] = json!(end_ms);
+    }
+    Ok(result)
 }

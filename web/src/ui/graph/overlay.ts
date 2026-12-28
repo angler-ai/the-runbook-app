@@ -5,6 +5,7 @@
 
 /** A step run's state as a card shows it (claimed reads as running). */
 export type RunState =
+  | 'not_run'
   | 'pending'
   | 'ready'
   | 'running'

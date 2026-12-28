@@ -141,7 +141,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       if (live.has(id) || creating.has(id)) throw new HttpError(409, 'sandbox.exists', 'sandbox already exists');
       const creation = new AbortController();
       creating.set(id, creation);
-      const signal = options.kubernetes && request?.signal
+      const signal = request?.signal
         ? AbortSignal.any([creation.signal, request.signal]) : creation.signal;
       let network: SandboxNetwork | undefined;
       let listenerRequested = false;

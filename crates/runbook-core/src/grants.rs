@@ -1064,6 +1064,7 @@ pub async fn report_function<S: SessionStore>(
     request: &runbook_model::ReportRequest,
     replay: Option<&Replay>,
     transient: bool,
+    exit_code: Option<u8>,
     receipt: Option<(
         &impl crate::operation_receipts::OperationReceiptStore,
         crate::operation_receipts::OperationReceipt,
@@ -1085,7 +1086,7 @@ pub async fn report_function<S: SessionStore>(
         // A fallback report must leave the run eligible for operator recovery.
         return Err(ActorError::rejected("receipt.outcome_unknown"));
     }
-    let write = crate::claims::prepare_report_step(
+    let mut write = crate::claims::prepare_report_step(
         &mut work,
         principal,
         request,
@@ -1093,6 +1094,7 @@ pub async fn report_function<S: SessionStore>(
         false,
         transient,
     )?;
+    write.function_exit_code = exit_code;
     let outcome = if let Some((store, receipt)) = receipt {
         let owner = receipt_owner(&write);
         let batch = work.into_replay_commit(vec![write], replay, &operation, &())?;

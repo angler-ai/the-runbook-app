@@ -2,14 +2,24 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { queryKeys } from '../../api/query-keys';
 import { tokenStore } from '../../api/token-store';
 import { expectNoAxeViolations } from '../../test/axe';
 import { server } from '../../test/msw/server';
 import { OrgProvider } from '../context/OrgContext';
 import { CreateProjectDialog } from './CreateProjectDialog';
 
-afterEach(() => tokenStore.clear());
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('@tanstack/react-router', async (original) => ({
+  ...(await original<object>()),
+  useNavigate: () => navigate,
+}));
+
+afterEach(() => {
+  tokenStore.clear();
+  navigate.mockReset();
+});
 
 const meAdmin = {
   user: { id: 'usr_admin', name: 'Admin Alice' },
@@ -85,5 +95,41 @@ describe('CreateProjectDialog', () => {
         slug: 'payments-platform',
       }),
     );
+  });
+
+  it('knows the new project before opening its page', async () => {
+    tokenStore.set('trb_pat_admin');
+    setupHandlers();
+    const created: { id: string; org_id: string; title: string; slug: string }[] = [];
+    server.use(
+      http.get('*/v1/orgs/:org/projects', () =>
+        HttpResponse.json({ items: created, next_cursor: null }),
+      ),
+      http.post('*/v1/orgs/:org/projects', async ({ request }) => {
+        const body = (await request.json()) as { title: string; slug: string };
+        created.push({ id: 'prj_new', org_id: 'org_1', ...body });
+        return HttpResponse.json(created[0]);
+      }),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    let listOnOpen: unknown;
+    navigate.mockImplementation(() => {
+      listOnOpen = queryClient.getQueryData(queryKeys.projects('org_1'));
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OrgProvider>
+          <CreateProjectDialog open={true} onOpenChange={() => {}} />
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/project title/i), 'Customer Ops');
+    await user.click(screen.getByRole('button', { name: /create project/i }));
+
+    await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+    expect(listOnOpen).toEqual(created);
   });
 });

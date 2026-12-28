@@ -97,6 +97,36 @@ async fn check_repair_and_expiry(
     q.date = Some("2025-03-09".into());
     let page: MetricValues = serde_json::from_value(read(q).await?).unwrap();
     assert_eq!(page.values.len(), 1);
+    c.batch_execute("INSERT INTO runbook.run_metric(role,org_id,project_id,runbook_id,execution_id,step_run_id,step_id,output,series,kind,unit,version,status,at_ms,value)
+ SELECT 'value',org_id,project_id,runbook_id,'run'||i,'sr_'||i,step_id,output,series,kind,unit,version,'succeeded',
+ (extract(epoch FROM now())*1000)::bigint - 1000 - i*600000,to_jsonb(i)
+ FROM runbook.run_metric CROSS JOIN generate_series(0,144)i WHERE role='definition'").await.unwrap();
+    let runs = MetricsQuery {
+        bucket: "run".into(),
+        tz: "America/Los_Angeles".into(),
+        ..Default::default()
+    };
+    let result = read(runs.clone()).await?;
+    let response: RunMetrics = serde_json::from_value(result.clone()).unwrap();
+    assert_eq!(response.metrics[0].points.len(), 144);
+    assert_eq!(result["metrics"][0]["points"][0]["run"]["value"], 143);
+    assert_eq!(result["metrics"][0]["latest"]["value"], 0);
+    c.batch_execute("INSERT INTO runbook.run_metric(role,org_id,project_id,runbook_id,execution_id,step_run_id,step_id,output,series,kind,unit,version,status,at_ms,value)
+ SELECT 'value',org_id,project_id,runbook_id,'tie'||i,'sr_'||i,step_id,output,series,kind,unit,version,'failed',
+ (extract(epoch FROM now())*1000)::bigint - 100,to_jsonb(i)
+ FROM runbook.run_metric CROSS JOIN generate_series(1,501)i WHERE role='definition'").await.unwrap();
+    let result = read(MetricsQuery {
+        status: vec!["failed".into()],
+        ..runs
+    })
+    .await?;
+    let metric = &result["metrics"][0];
+    assert_eq!(metric["count"], 501);
+    assert_eq!(metric["points"].as_array().unwrap().len(), 500);
+    assert_eq!(
+        metric["points"][499]["run"]["execution_id"],
+        metric["latest"]["execution_id"]
+    );
     Ok(())
 }
 

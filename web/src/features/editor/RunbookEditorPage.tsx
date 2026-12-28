@@ -594,6 +594,8 @@ function EditorSession({
     if (!(error instanceof ApiError)) {
       return { tone: 'alert', text: `${action} did not reach the server. Try again.` };
     }
+    if (error.code === 'slack_app.unavailable' || error.code === 'function.binding_unavailable')
+      return { tone: 'alert', text: error.message };
     if (error.code === 'runbook.git_managed') {
       return {
         tone: 'alert',

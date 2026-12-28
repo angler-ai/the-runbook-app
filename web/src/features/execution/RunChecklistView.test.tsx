@@ -537,15 +537,15 @@ function buildOnboardingDoc(customizer?: (sections: Section[], steps: Step[]) =>
 }
 
 describe('Checklist view (ONB-VIEW)', () => {
-  it('shows progress counts at the top, including skipped steps', async () => {
+  it('shows progress counts at the top, excluding skipped steps', async () => {
     const doc = buildOnboardingDoc();
     renderRun(`/x/${RUN_ID}?view=checklist`, () => doc);
 
-    // 4 of 9 done: kickoff, provision, sso, import_history = 4 succeeded out of 9 total leaf steps
-    expect(await screen.findByText('4 of 9 done')).toBeInTheDocument();
-    const progressbar = screen.getByRole('progressbar', { name: '4 of 9 done' });
+    // 4 of 8 done: kickoff, provision, sso, import_history = 4 succeeded out of 8 applicable leaf steps
+    expect(await screen.findByText('4 of 8 done')).toBeInTheDocument();
+    const progressbar = screen.getByRole('progressbar', { name: '4 of 8 done' });
     expect(progressbar).toHaveAttribute('aria-valuenow', '4');
-    expect(progressbar).toHaveAttribute('aria-valuemax', '9');
+    expect(progressbar).toHaveAttribute('aria-valuemax', '8');
 
     // 1 skipped step (welcome)
     expect(screen.getByText('1 skipped')).toBeInTheDocument();
@@ -783,4 +783,107 @@ describe('Checklist view (ONB-VIEW)', () => {
     await screen.findByRole('article', { name: /as a checklist/i });
     await expectNoAxeViolations(container);
   });
+});
+
+const pipeline: Outline = {
+  ...onboardingOutline,
+  steps: [
+    {
+      id: 'quick',
+      path: 'quick',
+      kind: 'group',
+      children: [
+        {
+          id: 'deliver',
+          path: 'deliver',
+          kind: 'parallel',
+          children: [
+            { id: 'post', path: 'post', kind: 'task' },
+            {
+              id: 'alerts',
+              path: 'alerts',
+              kind: 'foreach',
+              children: [{ id: 'notify', path: 'notify', kind: 'task' }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'deep',
+      path: 'deep',
+      kind: 'group',
+      children: [
+        {
+          id: 'nested',
+          path: 'nested',
+          kind: 'group',
+          children: [
+            {
+              id: 'jobs',
+              path: 'jobs',
+              kind: 'parallel',
+              children: [
+                { id: 'quality', path: 'quality', kind: 'task' },
+                {
+                  id: 'regions',
+                  path: 'regions',
+                  kind: 'foreach',
+                  children: [{ id: 'audit', path: 'audit', kind: 'task' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+function pipelineDoc(status: Doc['header']['status']) {
+  const doc = buildOnboardingDoc();
+  doc.header.status = status;
+  doc.header.phase = status === 'running' ? 'ordinary' : 'completed';
+  doc.sections = ['quick', 'deliver', 'post', 'alerts', 'deep'].map((path, i) => ({
+    ...baseSection,
+    title: path,
+    path,
+    step_run_id: 'sr_' + path,
+    kind: ['group', 'parallel', 'task', 'foreach', 'group'][i]!,
+    status: path === 'deep' ? 'skipped' : 'succeeded',
+    verdict: null,
+  }));
+  doc.header.steps = doc.sections.map((s) => ({
+    ...baseStep,
+    id: s.step_run_id,
+    path: s.path,
+    kind: s.kind,
+    status: s.status,
+    skip_reason: s.status === 'skipped' ? 'condition' : null,
+  }));
+  return doc;
+}
+
+it.each(['succeeded', 'running', 'failed'] as const)(
+  'shows parallel work and inherits skips through nested groups and foreach on a %s run',
+  async (status) => {
+    const doc = pipelineDoc(status);
+    renderRun(`/x/${RUN_ID}?view=checklist`, () => doc, { outline: pipeline });
+    const rows = within(await screen.findByRole('region', { name: 'Run sections' }));
+    await waitFor(() => expect(rows.getByText('quality')).toBeVisible());
+    expect(rows.getByText('audit')).toBeVisible();
+    expect(rows.getByText('post')).toBeVisible();
+    expect(rows.queryByText('notify')).toBeNull();
+    expect(rows.getAllByRole('img', { name: 'Skipped' })).toHaveLength(2);
+    expect(rows.queryByText('Pending')).toBeNull();
+    expect(screen.getByText('1 of 1 done')).toBeVisible();
+    expect(screen.getByText('2 skipped')).toBeVisible();
+  },
+);
+
+it('shows skipped descendants without step run IDs in Steps', async () => {
+  const doc = pipelineDoc('succeeded');
+  renderRun(`/x/${RUN_ID}?view=steps`, () => doc, { outline: pipeline });
+  expect(await screen.findByRole('button', { name: /quality.*skipped/i })).toBeVisible();
+  expect(screen.queryByText(/pending/i)).toBeNull();
 });

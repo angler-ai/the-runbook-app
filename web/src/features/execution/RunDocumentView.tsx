@@ -90,16 +90,15 @@ function StatusIcon({
     (verdict ? VERDICT_ICON[verdict] : undefined) ?? STATUS_ICON[status] ?? STATUS_ICON.pending!;
   const Glyph = entry.icon;
   return (
-    <>
-      <span
-        data-slot={slot}
-        data-icon={verdict ?? (STATUS_ICON[status] ? status : 'pending')}
-        className="contents"
-      >
-        <Glyph className={cn('size-4 shrink-0', entry.className, className)} aria-hidden="true" />
-      </span>
-      <span className="sr-only">{entry.words}: </span>
-    </>
+    <span
+      role="img"
+      aria-label={entry.words}
+      data-slot={slot}
+      data-icon={verdict ?? (STATUS_ICON[status] ? status : 'pending')}
+      className="contents"
+    >
+      <Glyph className={cn('size-4 shrink-0', entry.className, className)} aria-hidden="true" />
+    </span>
   );
 }
 
@@ -355,8 +354,8 @@ function StepBody({
 const FOLD_WORDS: Record<Extract<DocItem, { kind: 'folded' }>['reason'], string> = {
   skipped: 'Skipped',
   untaken: 'Not taken',
-  upcoming: 'Not started yet',
-  unreached: 'Did not run',
+  upcoming: 'Pending',
+  unreached: 'Not run',
   empty: 'No items',
 };
 
@@ -377,6 +376,12 @@ function Items({
     <>
       {items.map((item, i) => {
         if (item.kind === 'folded') {
+          const Icon =
+            item.reason === 'skipped'
+              ? SkipForward
+              : item.reason === 'upcoming'
+                ? Clock
+                : CircleSlash;
           return (
             <p
               key={`fold-${i}`}
@@ -384,11 +389,11 @@ function Items({
               data-reason={item.reason}
               className="flex items-baseline gap-2 py-1.5 text-sm text-fg-muted"
             >
-              {item.reason === 'skipped' ? (
-                <SkipForward className="size-3.5 shrink-0 translate-y-0.5" aria-hidden="true" />
-              ) : (
-                <CircleSlash className="size-3.5 shrink-0 translate-y-0.5" aria-hidden="true" />
-              )}
+              <Icon
+                className="size-3.5 shrink-0 translate-y-0.5"
+                role="img"
+                aria-label={FOLD_WORDS[item.reason]}
+              />
               <span>
                 <span className="font-medium">{FOLD_WORDS[item.reason]}</span>
                 {item.branch ? (
@@ -411,9 +416,7 @@ function Items({
         if (item.kind === 'iteration') {
           return (
             <div key={`it-${item.key}-${i}`} data-slot="doc-iteration" className="mt-3">
-              <p className="text-xs font-medium text-fg-muted">
-                {item.label}
-              </p>
+              <p className="text-xs font-medium text-fg-muted">{item.label}</p>
               <div className="mt-1 border-l border-border pl-4">
                 <Items
                   items={item.children}
@@ -486,6 +489,7 @@ function StepItem({
         >
           {section.title || item.record.path}
         </Heading>
+        {state === 'skipped' && <span className="text-sm text-fg-muted">Skipped</span>}
         {section.verdict ? (
           <RunStateChip state={state} label="" verdict={section.verdict} className="mt-0.5" />
         ) : null}

@@ -132,3 +132,14 @@ it('lists only the settings to add to an existing app', async () => {
     expect(screen.getByText(value)).toBeVisible();
   expect(screen.queryByText('Copy manifest')).toBeNull();
 });
+
+it('explains how to start when there are no Slack apps', async () => {
+  server.use(http.get(base, () => HttpResponse.json({ items: [] })));
+  open();
+  expect(await screen.findByRole('link', { name: /set up a Slack agent/i })).toHaveAttribute(
+    'href',
+    'https://docs.therunbook.app/agents/slack/',
+  );
+  expect(screen.getByText(/choose Add app/i)).toBeVisible();
+  expect(screen.queryByRole('table')).toBeNull();
+});

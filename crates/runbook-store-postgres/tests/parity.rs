@@ -85,3 +85,26 @@ credential_cases!(
     credential_usage_write_is_throttled,
     secret_format_and_hash_are_pinned,
 );
+
+/// PostgreSQL 14 to 16 abort a parallel query or index build that enters an
+/// exception block. Small test tables never trigger one, so check the labels.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
+async fn functions_with_exception_blocks_are_not_parallel_safe() {
+    with_factory(async |f| {
+        let rows = f
+            .admin
+            .client()
+            .query(
+                "SELECT proname::text FROM pg_proc WHERE pronamespace='runbook'::regnamespace
+                 AND proparallel='s' AND prosrc ~* '\\mexception\\s+when\\M'",
+                &[],
+            )
+            .await
+            .unwrap();
+        let names: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+        assert!(names.is_empty(), "{names:?}");
+        Ok(())
+    })
+    .await;
+}

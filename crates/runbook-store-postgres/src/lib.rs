@@ -16,6 +16,7 @@ mod claims;
 mod cli_signin;
 pub use cli_signin::CliSigninOwner;
 pub mod function_capacity;
+mod function_runs;
 mod function_tests;
 mod functions;
 mod operation_receipts;

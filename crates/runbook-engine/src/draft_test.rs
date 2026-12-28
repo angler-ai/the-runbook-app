@@ -7,9 +7,56 @@ pub struct DraftTest {
     pub root: ExecutionId,
     pub revision: u64,
     pub expires_at_ms: i64,
+    #[serde(deserialize_with = "read_agents")]
     pub agents: Vec<AgentDirectoryEntry>,
 }
+// Internally tagged events buffer numbers through deserialize_any. With
+// arbitrary_precision, a decimal (ceiling.max_cost_usd) arrives as a map.
+// Reconstitute JSON numbers before decoding the pinned directory entries.
+fn read_agents<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<AgentDirectoryEntry>, D::Error> {
+    serde_json::from_value(serde_json::Value::deserialize(d)?).map_err(serde::de::Error::custom)
+}
 impl DraftTest {
+    /// Check every declared task and approval, including nested bodies,
+    /// against the same pinned hosts and network limits as runtime refusal.
+    pub fn write_host(
+        &self,
+        ir: &runbook_spec::ir::NormalizedRunbook,
+    ) -> Option<runbook_model::Diagnostic> {
+        let mut nodes = vec![];
+        crate::tree::collect(&ir.steps, &mut nodes);
+        crate::tree::collect(&ir.finally, &mut nodes);
+        nodes.into_iter().find_map(|node| {
+            let (target, limits) = match &node.kind {
+                NodeKind::Task(t) if t.function.is_none() => (&t.agent_target, &t.agent_limits),
+                NodeKind::Approval(a) => (&a.agent_target, &a.agent_limits),
+                _ => return None,
+            };
+            let Some(AgentTarget::Runner { agent_id, group_id, .. }) = target else {
+                return None;
+            };
+            let agent = self.agents.iter().find(|a| {
+                &a.agent_id == agent_id && a.group_id.as_str() == group_id
+            })?;
+            let hosts = limits.as_ref().and_then(|l| l.network.as_ref());
+            let host = agent.ceiling.hosts.iter().find(|h| {
+                h.label == RunnerLabel::Write && hosts.is_none_or(|v| v.contains(&h.host))
+            })?;
+            Some(runbook_model::Diagnostic {
+                path: node.source_path.clone(),
+                code: "test.write_connection".into(),
+                message: format!(
+                    "Draft test blocked. Step {} uses agent {} with host {} labelled write. Limit the agent to read-only hosts before testing.",
+                    node.id, agent.name, host.host
+                ),
+                line: None,
+                column: None,
+            })
+        })
+    }
+
     pub fn pinned(&self, entry: &AgentDirectoryEntry) -> bool {
         self.agents.contains(entry)
     }

@@ -412,6 +412,8 @@ pub fn test_binding(binding: &ReviewedBinding) -> bool {
 /// Private draft lease payload. API result reads never serialize this record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DraftFunctionTest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_name: Option<String>,
     pub id: String,
     pub actor: runbook_model::UserId,
     /// Opaque auth session primary key, never the browser cookie or token.

@@ -39,10 +39,11 @@ pub fn openapi() -> Value {
     register!(requests; RunSearchPage, StepView, ExecutionView, ApprovalView, ResumeBrief, Problem, ClaimRef, DecisionRecord);
     register!(requests; MemoryEntryView, SaveMemoryRequest, MemoryReadRef, MemoryPatchRequest, MemoryPage, MemoryRevisionPage, ExecutionDocumentView);
     register!(requests; InboxPage);
+    register!(requests; function_runs::FunctionRunPage,function_runs::FunctionRunDetail);
     register!(requests; run_metrics::RunMetrics,run_metrics::MetricValues);
     register!(requests; analytics_api::FunctionCapacity, analytics_api::CostReportSettings, analytics_api::AnalyticsRuns, analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
     register!(requests; TriggerResponse);
-    register!(requests; SlackAppRequest,SlackAppRecord,SlackAppList,SlackManifestRequest,SlackManifestPreview,SlackConnectionTest);
+    register!(requests; SlackAppRequest,SlackAppRecord,SlackAppList,SlackAppSummaries,SlackManifestRequest,SlackManifestPreview,SlackConnectionTest);
     register!(requests; TriggerStatusList, ScheduleChange, MeView, VersionFormView, ConnectedAppPage, ConnectedAppView, EmailPreferencesView, EmailPreferencesRequest, UnsubscribeRequest, UnsubscribeView, ProjectSlackView, ProjectSlackRequest, UniversalSearchView, UpdateMeRequest, MeUser, PictureUpload, PictureView, UpdateProjectRequest, SyncRequest, SyncFile, SyncView, SyncRunbookView, SyncFileErrors, DetachView);
     register!(requests; StepLogPage);
     git_sync::schemas(&mut requests);
@@ -693,6 +694,18 @@ pub fn openapi() -> Value {
             operation["x-implementation"] = json!("implemented");
             operation["x-required-scopes"] = json!(["project:admin"]);
             parameters_for_slack(&mut operation, method, path);
+            if method == "get" && path.ends_with("/slack-apps") {
+                operation["description"] = json!(
+                    "Organization owners and admins only. Human logins with unrestricted runbooks:read or project:admin get name, slug, allowed projects (null means all), and enabled. Browser sessions receive the full public settings. Credentials are never returned."
+                );
+                operation["x-required-scopes"] = json!(["runbooks:read"]);
+                operation["responses"]["200"]["content"]["application/json"]["schema"] = json!({"anyOf":[{"$ref":"#/components/schemas/SlackAppList"},{"$ref":"#/components/schemas/SlackAppSummaries"}]});
+            } else if method != "get" && !path.ends_with("/manifest") {
+                operation["security"] = json!([{"cookieAuth":[]}]);
+                operation["description"] = json!(
+                    "Organization administrators in a browser session only. Credentials are write-only."
+                );
+            }
         }
         if path.starts_with("/v1/slack/apps/") {
             operation["summary"] = json!("Signed Slack app callback");

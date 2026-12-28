@@ -1,5 +1,7 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import type { components } from '../../api/schema';
+import { CircleSlash, SkipForward } from 'lucide-react';
+import { statusLabel } from '../status/StatusPill';
 import { cn } from '../primitives/cn';
 import { FollowupTags, type StepFollowupView, type TeamNameOf } from '../status/FollowupTags';
 import type { NameOf } from './names';
@@ -12,7 +14,7 @@ export interface StepRailItem {
   step_run_id: string;
   title: string;
   path?: string;
-  status: StepStatus | ExecutionStatus;
+  status: StepStatus | ExecutionStatus | 'not_run';
   verdict?: Verdict | null;
   needsAction?: boolean;
   followup?: StepFollowupView | null;
@@ -122,6 +124,12 @@ export function StepRail({
       >
         {steps.map((step, idx) => {
           const isSelected = selectedStepRunId === step.step_run_id;
+          const Icon =
+            step.status === 'skipped'
+              ? SkipForward
+              : step.status === 'not_run'
+                ? CircleSlash
+                : null;
           const dotColor = statusDotColors[step.status] ?? 'bg-status-queued-fg';
 
           return (
@@ -142,12 +150,18 @@ export function StepRail({
                   : 'text-fg-muted hover:text-fg hover:bg-surface-raised/60',
               )}
             >
-              {/* Status dot */}
-              <span
-                className={cn('mt-1.5 size-1.5 rounded-full shrink-0', dotColor)}
-                aria-hidden="true"
-              />
-
+              {Icon ? (
+                <Icon
+                  className="mt-0.5 size-3 shrink-0"
+                  role="img"
+                  aria-label={statusLabel(step.status)}
+                />
+              ) : (
+                <span
+                  className={cn('mt-1.5 size-1.5 rounded-full shrink-0', dotColor)}
+                  aria-hidden="true"
+                />
+              )}
               <div className="flex flex-col flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-1.5">
                   <span
@@ -173,7 +187,9 @@ export function StepRail({
                 </div>
 
                 <div className="flex items-center gap-2 text-xs text-fg-muted mt-0.5">
-                  <span className="capitalize">{step.status}</span>
+                  <span className="shrink-0 first-letter:uppercase">
+                    {statusLabel(step.status).toLowerCase()}
+                  </span>
                   {step.path && (
                     <>
                       <span>·</span>

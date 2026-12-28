@@ -62,6 +62,7 @@ pub fn batch() -> ExecutionCommit {
         }],
         derived_outbox: vec![],
         claims: vec![ClaimWrite {
+            function_exit_code: None,
             execution_id: p.execution_id.clone(),
             step_run_id: "sr_00000000000000000000000001".parse().unwrap(),
             expected_generation: 0,

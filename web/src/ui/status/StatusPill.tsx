@@ -17,11 +17,16 @@ import {
 
 export type StepStatus = components['schemas']['StepStatus'];
 export type ExecutionStatus = components['schemas']['ExecutionStatus'];
-export type AnyStatus = StepStatus | ExecutionStatus;
+export type AnyStatus = StepStatus | ExecutionStatus | 'not_run';
 
 interface StatusConfig {
   label: string;
-  icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
+  icon: ComponentType<{
+    className?: string;
+    role?: string;
+    'aria-label'?: string;
+    'aria-hidden'?: boolean;
+  }>;
   className: string;
 }
 
@@ -64,6 +69,7 @@ const statusConfigs: Record<AnyStatus, StatusConfig> = {
   },
 
   // Step statuses
+  not_run: { label: 'Not run', icon: CircleSlash, className: 'bg-surface-raised text-fg-muted' },
   pending: {
     label: 'Pending',
     icon: Clock,
@@ -115,6 +121,7 @@ export function StatusPill({ status, label, className }: StatusPillProps) {
 
   const Icon = config.icon;
   const displayLabel = label ?? config.label;
+  const namedIcon = status === 'skipped' || status === 'not_run';
 
   return (
     <span
@@ -126,8 +133,13 @@ export function StatusPill({ status, label, className }: StatusPillProps) {
         className,
       )}
     >
-      <Icon className="size-3 shrink-0" aria-hidden="true" />
-      <span>{displayLabel}</span>
+      <Icon
+        className="size-3 shrink-0"
+        role={namedIcon ? 'img' : undefined}
+        aria-label={namedIcon ? displayLabel : undefined}
+        aria-hidden={!namedIcon}
+      />
+      <span aria-hidden={namedIcon}>{displayLabel}</span>
     </span>
   );
 }

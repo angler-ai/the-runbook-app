@@ -481,6 +481,7 @@ mod tests {
             generation: 1.try_into().unwrap(),
         };
         let claim = ClaimWrite {
+            function_exit_code: None,
             execution_id: "exe_00000000000000000000000001".parse().unwrap(),
             step_run_id: "sr_00000000000000000000000001".parse().unwrap(),
             expected_generation: 0,

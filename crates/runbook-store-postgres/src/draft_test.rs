@@ -58,7 +58,11 @@ impl PostgresExecutionStore {
             if c.query_opt("SELECT 1 FROM runbook.draft_test WHERE execution_id=$1 AND root_id=$2 AND expires_at_ms=$3 AND expires_at_ms>$4 AND org_id=$5 AND project_id=$6 FOR SHARE",&[&parent.execution_id.as_str(),&test.root.as_str(),&test.expires_at_ms,&now,&org,&project]).await.map_err(db)?.is_none(){return Err(E::InvalidBatch("test.expired"));}
             None
         };
-        c.execute("INSERT INTO runbook.draft_test(execution_id,org_id,project_id,root_id,expires_at_ms,version_id,snapshot_digest,snapshot,source,pins) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",&[&id.as_str(),&org,&project,&test.root.as_str(),&test.expires_at_ms,&record.version_id.as_str(),&&record.snapshot_digest[..],&seal.map(|s|&s.snapshot),&seal.map(|s|&s.source),&seal.map(|s|encode(&s.pins)).transpose()?]).await.map_err(db)?;
+        let functions = seal
+            .map(|s| runbook_core::function_store::publication_functions(&s.source, &s.snapshot))
+            .transpose()?
+            .flatten();
+        c.execute("INSERT INTO runbook.draft_test(execution_id,org_id,project_id,root_id,expires_at_ms,version_id,snapshot_digest,snapshot,source,pins,function_pins) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",&[&id.as_str(),&org,&project,&test.root.as_str(),&test.expires_at_ms,&record.version_id.as_str(),&&record.snapshot_digest[..],&seal.map(|s|&s.snapshot),&seal.map(|s|&s.source),&seal.map(|s|encode(&s.pins)).transpose()?,&functions.as_ref().map(encode).transpose()?]).await.map_err(db)?;
         Ok(())
     }
     pub async fn expire_tests(&self, limit: usize) -> Result<usize, E> {

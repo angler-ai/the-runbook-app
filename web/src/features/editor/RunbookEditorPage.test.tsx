@@ -515,6 +515,20 @@ describe('runbook editor', () => {
     ).toBeVisible();
   });
 
+  it('shows the project-scoped Slack refusal from publication', async () => {
+    const detail = 'Slack app alerts has follow-ups turned off (trigger ask).';
+    server.use(
+      ...editorHandlers(state()),
+      http.post('*/v1/runbooks/:rb/versions', () =>
+        HttpResponse.json({ code: 'slack_app.unavailable', detail }, { status: 409 }),
+      ),
+    );
+    renderEditor(fakeCompiler(() => []));
+    await userEvent.click(await screen.findByRole('button', { name: 'Publish' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm publication' }));
+    expect(await screen.findByText(detail)).toBeVisible();
+  });
+
   it('shows a publication refusal’s diagnostics as the server’s', async () => {
     server.use(
       ...editorHandlers(state()),
@@ -876,6 +890,13 @@ it('explains function refusals and shows draft diagnostics in the editor', async
   const responses = [
     problem(403, 'auth.browser_session_required'),
     problem(422, 'function.admission_unavailable'),
+    HttpResponse.json(
+      {
+        code: 'test.write_connection',
+        detail: 'Agent inspector has host query.example.org labelled write.',
+      },
+      { status: 422 },
+    ),
     problem(422, 'test.invalid_draft', [unknownTeam]),
   ];
   server.use(
@@ -893,6 +914,8 @@ it('explains function refusals and shows draft diagnostics in the editor', async
   expect(await screen.findByText(/Sign in through your browser/)).toBeVisible();
   await user.click(start);
   expect(await screen.findByText(/No eligible runner/)).toBeVisible();
+  await user.click(start);
+  expect(await screen.findByText(/inspector.*query.example.org/)).toBeVisible();
   await user.click(start);
   expect(await screen.findByText(/Fix the draft problems/)).toBeVisible();
   expect(diagnostics()).toHaveTextContent('unknown team oncall');

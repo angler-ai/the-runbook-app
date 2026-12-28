@@ -42,13 +42,14 @@ fn render(
     names: Option<&BTreeMap<UserId, String>>,
     report: Option<&str>,
 ) -> String {
-    let tests = document.sections.len();
+    let tests = document.sections.len() + document.header.unstarted_steps.len();
     let failures = document.sections.iter().filter(|s| is_failure(s)).count();
-    let skipped = document
-        .sections
-        .iter()
-        .filter(|s| !is_failure(s) && is_skipped(s))
-        .count();
+    let skipped = document.header.unstarted_steps.len()
+        + document
+            .sections
+            .iter()
+            .filter(|s| !is_failure(s) && is_skipped(s))
+            .count();
 
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -61,7 +62,14 @@ fn render(
     let classname = runbook_classname(&document.header);
     let escaped_classname = xml_escape(classname);
 
-    for section in &document.sections {
+    for item in document.report_steps() {
+        let section = match item {
+            runbook_model::ReportStep::Opened(section) => section,
+            runbook_model::ReportStep::Unstarted(s) => {
+                out.push_str(&format!("    <testcase classname=\"{escaped_classname}\" name=\"{}\"><skipped message=\"{}\"/></testcase>\n",xml_escape(&s.path),s.status.label()));
+                continue;
+            }
+        };
         let name = if section.path.is_empty() {
             &section.title
         } else {

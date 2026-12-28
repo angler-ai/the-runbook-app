@@ -73,6 +73,7 @@ fn header(state: &ExecutionState) -> ExecutionView {
         notifications_not_delivered: vec![],
         superseded_by: None,
         parent: None,
+        unstarted_steps: vec![],
         progress: None,
         cost: None,
     }
@@ -113,4 +114,48 @@ fn runbook_order_keeps_every_materialized_step_once() {
     ids.sort();
     expected.sort();
     assert_eq!(ids, expected);
+}
+
+#[test]
+fn skipped_containers_and_unreached_steps_are_display_only() {
+    let trace = support::run_document(
+        r#"metadata: {id: skip, title: Skip}
+spec:
+  steps:
+    - id: both
+      if: "${{ false }}"
+      parallel:
+        - id: group
+          steps: [{id: error_rate, title: Measure}]
+    - id: last
+      title: Last
+"#,
+        &[],
+        Default::default(),
+    );
+    let mut state = trace.state;
+    state.status = runbook_model::ExecutionStatus::Failed;
+    let last = state
+        .steps
+        .iter_mut()
+        .find(|s| s.step_id == "last")
+        .unwrap();
+    last.id = None;
+    last.status = runbook_model::StepStatus::Pending;
+    let doc = build_document(&state, header(&state), |_| String::new());
+    assert_eq!(doc.sections.len(), 1);
+    let json = serde_json::to_value(&doc.header).unwrap();
+    let missing = json["unstarted_steps"].as_array().unwrap();
+    assert_eq!(missing.len(), 3);
+    assert!(missing.iter().all(|s| s.get("step_run_id").is_none()));
+    assert_eq!(missing[1]["path"], "error_rate");
+    assert_eq!(missing[1]["status"], "skipped");
+    assert_eq!(missing[2]["status"], "not_run");
+    let md = runbook_core::execution_document::render_markdown(&state, &doc);
+    assert!(md.contains("Status: Not run") && !md.contains("Status: pending"));
+    let pdf = runbook_report_pdf::render_pdf(&md);
+    let text = runbook_report_pdf::inspect::extract_text(&pdf);
+    assert!(text.contains("Status: Not run") && text.contains("Status: Skipped"));
+    let xml = runbook_core::report_junit::render_junit(&doc);
+    assert!(xml.contains("skipped=\"4\"") && xml.contains("message=\"Not run\""));
 }

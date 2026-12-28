@@ -610,10 +610,30 @@ function functionRoute<const Path extends string>(path: Path) {
 const functionDetailRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/functions/$function',
-  validateSearch: (search: Record<string, unknown>): { version?: number } => {
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    version?: number;
+    runRange?: '24h' | '7d' | '30d';
+    runVersion?: string;
+    runStatus?: string;
+    runbook?: string;
+  } => {
     const raw = search.version;
     const parsed = typeof raw === 'string' ? Number(raw) : typeof raw === 'number' ? raw : NaN;
-    return Number.isInteger(parsed) && parsed > 0 ? { version: parsed } : {};
+    return {
+      version: Number.isInteger(parsed) && parsed > 0 ? parsed : undefined,
+      runRange:
+        search.runRange === '24h' || search.runRange === '30d' || search.runRange === '7d'
+          ? search.runRange
+          : undefined,
+      runVersion:
+        search.runVersion === 'draft' || Number.isSafeInteger(Number(search.runVersion))
+          ? String(search.runVersion)
+          : undefined,
+      runStatus: typeof search.runStatus === 'string' ? search.runStatus : undefined,
+      runbook: typeof search.runbook === 'string' ? search.runbook : undefined,
+    };
   },
   component: lazyRouteComponent(
     () => import('../features/functions/FunctionsPage'),

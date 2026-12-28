@@ -14,6 +14,11 @@ import { HttpError } from '@runbook/runner-shared/http';
 import { bindingHash } from '@runbook/runner-shared/binding';
 import type { GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
 import { FUNCTION_LIMIT_DEFAULTS, type FunctionLimits } from '@runbook/runner-shared/contracts/function';
+import type { GatewayTestResponse } from '@runbook/runner-shared/contracts/internal';
+import { reviewDigest } from '@runbook/runner-shared/config-review';
+import { classifyTest } from '../../vault/src/releases.ts';
+import { credentialBinding, typeImpl } from '../../vault/src/types/index.ts';
+import { testConnectionRoute } from '../src/egress/test-connection.ts';
 import { MaterialStore } from '../src/material.ts';
 import { sandboxListener } from '../src/egress/listener.ts';
 import { describeEgressFailure, upstreamFailure } from '../src/egress/failure.ts';
@@ -863,4 +868,83 @@ test.each(['pagerduty_trigger', 'pagerduty_resolve', 'run_failed_page'])('mainta
 test('an upstream error cannot supply connection limit text', () => {
   const failure = upstreamFailure(new HttpError(413, 'egress.connection_limit', 'private'), new AbortController().signal);
   expect(describeEgressFailure(failure).message).not.toContain('private');
+});
+
+const slackConfig = {
+  hosts: ['slack.com'], header_name: 'authorization', header_format: 'Bearer {}',
+  secret_source: { type: 'gcp-secret-manager', resource: 'projects/example/secrets/slack-bot', version: 'latest' },
+  test: { method: 'GET', path: '/api/auth.test' },
+  request_policy: { version: 2, max_requests: 1, routes: [
+    { id: 'post', method: 'POST', effect: 'write', path: '/api/chat.postMessage',
+      parameters: { channel: { type: 'string', max_length: 11, enum: ['C0EXAMPLE'] }, text: { type: 'string', max_length: 4000 } },
+      body: { channel: { $parameter: 'channel' }, text: { $parameter: 'text' }, mrkdwn: true, unfurl_links: false, unfurl_media: false },
+      receipt: { provider_ref: ['/channel', '/ts'], require: { '/ok': true } } },
+  ] },
+};
+
+test('the pipeline-slack test is bound to the secret and to the reviewed proposal', () => {
+  const binding = (config: object) => bindingHash('api-key', credentialBinding('api-key', config, 'all'));
+  const review = (config: object) => reviewDigest({ id: 'proposal', kind: 'credential.change', target_id: credentialId,
+    expires_at: new Date(1000), diff: { type: 'api-key', label: 'write', config } });
+  for (const test of [{ method: 'HEAD', path: '/api/auth.test' }, { method: 'GET', path: '/api/other' }]) {
+    const changed = { ...slackConfig, test };
+    expect(binding(changed)).not.toEqual(binding(slackConfig));
+    expect(review(changed)).not.toEqual(review(slackConfig));
+  }
+});
+
+test.each([
+  [200, { ok: true }],
+  [401, { ok: false, error_class: 'unauthorized' }],
+  [0, { ok: false, error_class: 'unreachable' }],
+] as const)('pipeline-slack tests its reviewed read outside the write-only policy (%i)', async (status, expected) => {
+  const binding = credentialBinding('api-key', slackConfig, 'all');
+  const store = new MaterialStore();
+  store.put({ release_id: 'probe', step_run_id: 'test:probe', credential_id: credentialId, delivery: 'proxy',
+    binding, material: { fields: { key: 'fixture-token' } }, expires_at: new Date(Date.now() + 60_000).toISOString() });
+  const sent: Request[] = [];
+  const route = testConnectionRoute(store, async (url, init) => {
+    sent.push(new Request(url, init));
+    if (!status) throw new Error('network failure');
+    return new Response('private upstream body', { status });
+  });
+  try {
+    const request = typeImpl('api-key').testRequest(binding, slackConfig);
+    const result = await route.handle({ caller: 'vault', params: {}, body: { release_id: 'probe', request } });
+    expect(classifyTest(result.body as GatewayTestResponse)).toEqual(expected);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ url: 'https://slack.com/api/auth.test', method: 'GET', body: null, redirect: 'error' });
+    expect(Object.fromEntries(sent[0]!.headers)).toEqual({ authorization: 'Bearer fixture-token' });
+  } finally { store.clear(); }
+});
+
+test('pipeline-slack refuses the test path in a real function request', async () => {
+  const attempt = await fixture({ function: 'published', provider: 'slack', effect: 'write', connectionName: 'pipeline-slack',
+    providerBinding: credentialBinding('api-key', slackConfig, 'all') });
+  try {
+    const result = await attempt.sdk('/v1/request', { connection: 'pipeline-slack', method: 'GET',
+      url: 'https://slack.com/api/auth.test', headers: {}, body_base64: '' });
+    expect(result.status).toBe(403);
+    expect(attempt.send).not.toHaveBeenCalled();
+  } finally { attempt.close(); }
+});
+
+test('a managed probe accepts only its exact, bodyless read with no caller headers', async () => {
+  const store = new MaterialStore();
+  const send = vi.fn(async () => new Response());
+  const binding = credentialBinding('api-key', { ...slackConfig, hosts: ['slack.com', 'z.example'],
+    test: { method: 'HEAD', path: '/check?fixed=1' } }, 'all');
+  store.put({ release_id: 'probe', step_run_id: 'test:probe', credential_id: credentialId, delivery: 'proxy',
+    binding, material: { fields: { key: 'fixture-token' } }, expires_at: new Date(Date.now() + 60_000).toISOString() });
+  const probe = (overrides: object) => testConnectionRoute(store, send).handle({ caller: 'vault', params: {},
+    body: { release_id: 'probe', request: { method: 'HEAD', url: 'https://slack.com/check?fixed=1', ...overrides } } });
+  try {
+    for (const change of [{ method: 'GET' }, { method: 'POST' }, { body: 'payload' }, { headers: { accept: 'other' } },
+      { url: 'https://z.example/check?fixed=1' }, { url: 'https://slack.com/check?fixed=2' }, { url: 'https://slack.com/api/chat.postMessage' }]) {
+      await probe(change);
+    }
+    expect(send).not.toHaveBeenCalled();
+    await probe({});
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { store.clear(); }
 });

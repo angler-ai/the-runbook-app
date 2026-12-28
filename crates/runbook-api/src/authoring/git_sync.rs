@@ -372,7 +372,8 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
         )
         .await;
         if let Err(e) = &result
-            && e.body["code"] == "slack_trigger.overlap"
+            && (e.body["code"] == "slack_trigger.overlap"
+                || e.body["code"] == "slack_app.unavailable")
         {
             if path == DECISION {
                 let batch: GitBatchId = parse_id(r, &params["batch"])?;
@@ -390,6 +391,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                         }
                     }
                 }
+            }
+            if e.body["code"] == "slack_app.unavailable" {
+                return Err(slack_unavailable(r, &store, &candidates).await);
             }
             return Err(slack_overlap(r, &store, &candidates, &record, &snapshot, now).await);
         }

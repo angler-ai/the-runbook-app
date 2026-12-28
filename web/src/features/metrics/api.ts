@@ -6,14 +6,17 @@ export type RunMetrics = Schemas['RunMetrics'];
 export type Metric = Schemas['Metric'];
 export type Point = Schemas['MetricPoint'];
 type Values = Schemas['MetricValues'];
-type Path = operations['get_v1_projects__project__runbooks__runbook__metrics']['parameters']['path'];
+type Path =
+  operations['get_v1_projects__project__runbooks__runbook__metrics']['parameters']['path'];
 type ValuesQuery =
   operations['get_v1_projects__project__runbooks__runbook__metrics_values']['parameters']['query'];
 
 const route = '/v1/projects/{project}/runbooks/{runbook}/metrics';
 const valuesRoute = `${route}/values` as const;
 
-export function metricsQuery(path: Path, query: MetricFilters) {
+export function metricsQuery(path: Path, filters: MetricFilters, runs = false) {
+  const { tz, status, version } = filters;
+  const query = runs ? { tz, status, version, bucket: 'run' as const } : filters;
   return {
     queryKey: ['run-metrics', path, query],
     queryFn: async ({ signal }: { signal: AbortSignal }) =>

@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../ui/primitives/dialog';
+import { EmptyState } from '../../ui/layout/EmptyState';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { Rows } from '../runner/presentation';
 import { useSlackApps } from './hooks';
@@ -429,10 +430,12 @@ export function OrgSlackApps(props: Props) {
       title="Slack apps"
       action={<Button onClick={() => setAction({ kind: 'add' })}>Add app</Button>}
     >
-      <p className="p-4 text-sm text-fg-muted">
-        Each app connects one Slack workspace. Use its slug in runbook triggers. Open Manifest to
-        find the event and interaction URLs.
-      </p>
+      {apps.data?.length ? (
+        <p className="p-4 text-sm text-fg-muted">
+          Each app connects one Slack workspace. Use its slug in runbook triggers. Open Manifest to
+          find the event and interaction URLs.
+        </p>
+      ) : null}
       {result && (
         <p role="status" className="px-4 pb-3 text-sm">
           {result}
@@ -444,6 +447,20 @@ export function OrgSlackApps(props: Props) {
         </p>
       ) : apps.isPending ? (
         <p className="p-4">Loading…</p>
+      ) : apps.data.length === 0 ? (
+        <EmptyState
+          className="shadow-none ring-0"
+          title="Connect a Slack workspace"
+          description="A Slack app lets people mention an agent and get a reply from a runbook in the same thread. Choose Add app to connect an existing app or create one from a manifest."
+          action={
+            <a
+              className="text-sm font-medium text-accent hover:underline"
+              href="https://docs.therunbook.app/agents/slack/"
+            >
+              Set up a Slack agent
+            </a>
+          }
+        />
       ) : (
         <Rows
           framed

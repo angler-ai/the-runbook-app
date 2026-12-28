@@ -5,6 +5,7 @@ use runbook_api::{
     authoring::{AuthoringLimits, AuthoringService},
     backends::Backends,
 };
+use runbook_core::authoring::SlackAppIssue;
 use runbook_core::catalog::{CatalogStore, RunbookOrigin, RunbookRecord};
 use serde_json::json;
 
@@ -15,7 +16,16 @@ spec:
 ";
 
 fn publish_source(enabled: bool, source: &str) -> runbook_api::problem::Response {
+    publish_with_issue(enabled, source, None)
+}
+
+fn publish_with_issue(
+    enabled: bool,
+    source: &str,
+    issue: Option<SlackAppIssue>,
+) -> runbook_api::problem::Response {
     let f = Fake::new();
+    f.slack.borrow_mut().issue = issue;
     let owner = run(f.seed());
     let id = format!("rb_{:026}", 7);
     let draft = run(f.store.create_runbook(
@@ -53,6 +63,27 @@ fn publish_source(enabled: bool, source: &str) -> runbook_api::problem::Response
     r.if_match = Some(runbook_core::authoring::draft_etag(&draft));
     r.idempotency_key = Some("publish".into());
     run(api.handle(r))
+}
+
+#[test]
+fn slack_publish_explains_only_project_visible_causes() {
+    for (issue, message) in [
+        (
+            SlackAppIssue::Unavailable,
+            "was not found or is not available to this project",
+        ),
+        (SlackAppIssue::Disabled, "is disabled"),
+        (SlackAppIssue::FollowUpsOff, "has follow-ups turned off"),
+    ] {
+        let result = publish_with_issue(true, SLACK, Some(issue));
+        assert_eq!(result.status, 409);
+        assert_eq!(result.body["code"], "slack_app.unavailable");
+        assert_eq!(
+            result.body["detail"],
+            format!("Slack app help {message} (trigger ask).")
+        );
+        assert!(!format!("{result:?}").contains("confidential"));
+    }
 }
 
 #[test]

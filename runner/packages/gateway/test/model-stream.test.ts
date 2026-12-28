@@ -676,6 +676,7 @@ it.each([
   ['claude-haiku-5-5', 'cheap', undefined, { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: 'low' } }],
   ['claude-sonnet-5-5', 'default', undefined, { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
   ['claude-opus-5-5', 'deep', 'medium', { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
+  ['claude-opus-5-6', 'deep', 'medium', { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
   ['claude-opus-4-6', 'deep', undefined, { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: 'high' } }],
   ['claude-haiku-4-5-20251001', 'cheap', undefined, {}],
 ] as const)('sends supported thinking and effort on the %s wire', async (model, name, override, expected) => {

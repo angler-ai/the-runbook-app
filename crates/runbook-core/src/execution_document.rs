@@ -245,7 +245,98 @@ pub fn apply_amendment_facts(state: &ExecutionState, view: &mut ExecutionView) {
             Some(total)
         })
         .map(runbook_engine::RecordedCost::to_cost);
+    view.unstarted_steps = unstarted_steps(state);
     view.progress = Some(progress_of(state));
+}
+
+/// Only opened steps have IDs. Walk the sealed outline in each real
+/// iteration scope and keep a single body template when none opened.
+fn unstarted_steps(state: &ExecutionState) -> Vec<runbook_model::UnstartedStep> {
+    use runbook_engine::BranchChoice;
+    use runbook_model::{StepStatus as S, UnstartedStatus as U, UnstartedStep};
+    struct Outline<'a> {
+        records: HashMap<&'a str, &'a StepState>,
+        iterations: HashMap<&'a str, BTreeMap<u32, &'a str>>,
+        status: ExecutionStatus,
+        opened: usize,
+        missing: Vec<UnstartedStep>,
+    }
+    impl Outline<'_> {
+        fn walk(&mut self, nodes: &[Node], prefix: &str, skipped: bool) {
+            for node in nodes {
+                let path = format!("{prefix}{}", node.id);
+                let step = self.records.get(path.as_str()).copied();
+                let status = step.map_or(S::Pending, |s| s.status);
+                let skip = status == S::Skipped
+                    || (status == S::Pending
+                        && (skipped || self.status == ExecutionStatus::Succeeded));
+                if step.is_some_and(|s| s.id.is_some()) {
+                    self.opened += 1;
+                } else {
+                    self.missing.push(UnstartedStep {
+                        before_section: self.opened,
+                        path: path.clone(),
+                        title: node.title.clone().unwrap_or_else(|| node.id.clone()),
+                        status: if skip {
+                            U::Skipped
+                        } else if terminal(self.status) {
+                            U::NotRun
+                        } else {
+                            U::Pending
+                        },
+                    });
+                }
+                if matches!(node.kind, NodeKind::Foreach(_) | NodeKind::Loop(_)) {
+                    let children = bodies(node)[0];
+                    if let Some(iterations) = self.iterations.remove(path.as_str()) {
+                        for child_prefix in iterations.into_values() {
+                            self.walk(children, child_prefix, skip);
+                        }
+                    } else {
+                        let empty = status == S::Succeeded
+                            || step
+                                .and_then(|s| s.foreach.as_ref())
+                                .is_some_and(|f| f.keys.is_empty());
+                        self.walk(children, prefix, skip || empty);
+                    }
+                    continue;
+                }
+                let taken = step.and_then(|s| s.branch).map(|branch| match branch {
+                    BranchChoice::Case(index) => index as usize,
+                    BranchChoice::Default => match &node.kind {
+                        NodeKind::Switch(s) => s.cases.len(),
+                        _ => unreachable!(),
+                    },
+                });
+                for (index, children) in bodies(node).into_iter().enumerate() {
+                    self.walk(children, prefix, skip || taken.is_some_and(|i| i != index));
+                }
+            }
+        }
+    }
+    let mut outline = Outline {
+        records: HashMap::new(),
+        iterations: HashMap::new(),
+        status: state.status,
+        opened: 0,
+        missing: vec![],
+    };
+    for step in &state.steps {
+        outline.records.insert(&step.step_id, step);
+        if let Some(scope) = step.scope.last()
+            && let Some(prefix) = step.step_id.strip_suffix(&step.node_id)
+        {
+            outline
+                .iterations
+                .entry(&scope.parent)
+                .or_default()
+                .insert(scope.index, prefix);
+        }
+    }
+    let ir = state.compiled().ir();
+    outline.walk(&ir.steps, "", false);
+    outline.walk(&ir.finally, "", false);
+    outline.missing
 }
 
 /// UI-2: how many of the run's top-level steps (`spec.steps`) finished.
@@ -253,28 +344,28 @@ pub fn apply_amendment_facts(state: &ExecutionState, view: &mut ExecutionView) {
 /// finishes, not as its children do.
 pub fn progress_of(state: &ExecutionState) -> runbook_model::ExecutionProgressView {
     let top = &state.compiled().ir().steps;
-    let done = top
-        .iter()
-        .filter(|node| {
-            state.steps.iter().any(|step| {
-                step.scope.is_empty()
-                    && step.node_id == node.id
-                    && matches!(
-                        step.status,
-                        runbook_model::StepStatus::Succeeded
-                            | runbook_model::StepStatus::Failed
-                            | runbook_model::StepStatus::Skipped
-                            | runbook_model::StepStatus::Cancelled
-                            | runbook_model::StepStatus::TimedOut
-                            | runbook_model::StepStatus::Expired
-                    )
-            })
-        })
-        .count();
-    runbook_model::ExecutionProgressView {
-        done: u32::try_from(done).unwrap_or(u32::MAX),
-        total: u32::try_from(top.len()).unwrap_or(u32::MAX),
+    use runbook_model::StepStatus as S;
+    let mut progress = runbook_model::ExecutionProgressView { done: 0, total: 0 };
+    for node in top {
+        let status = state
+            .steps
+            .iter()
+            .find(|s| s.scope.is_empty() && s.node_id == node.id)
+            .map_or(S::Pending, |s| s.status);
+        if status == S::Skipped
+            || (status == S::Pending && state.status == ExecutionStatus::Succeeded)
+        {
+            continue;
+        }
+        progress.total += 1;
+        if matches!(
+            status,
+            S::Succeeded | S::Failed | S::Cancelled | S::TimedOut | S::Expired
+        ) {
+            progress.done += 1;
+        }
     }
+    progress
 }
 
 /// The runner agent a task or approval targets, as resolved at publish.
@@ -898,7 +989,19 @@ pub fn render_markdown_named(
     } else {
         out.push_str("_This run is in progress. The final report appears when it completes._\n\n");
     }
-    for section in &document.sections {
+    for item in document.report_steps() {
+        let section = match item {
+            runbook_model::ReportStep::Opened(section) => section,
+            runbook_model::ReportStep::Unstarted(s) => {
+                out.push_str(&format!(
+                    "## {} ({})\n\n- Status: {}\n\n",
+                    escape(&s.title),
+                    escape(&s.path),
+                    s.status.label()
+                ));
+                continue;
+            }
+        };
         out.push_str(&format!(
             "## {} ({})\n\n",
             escape(&section.title),

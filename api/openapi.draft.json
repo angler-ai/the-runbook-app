@@ -3696,13 +3696,13 @@
         "description": "UI-2: how far a run is through its top-level steps (`spec.steps`, not\n`finally`). A container counts once, when it finishes.",
         "properties": {
           "done": {
-            "description": "Top-level steps that reached a terminal status (skipped included).",
+            "description": "Top-level steps that reached a terminal status (excluding skipped).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
           "total": {
-            "description": "Top-level steps the run's version declares.",
+            "description": "Top-level steps excluding skipped work.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -4029,6 +4029,13 @@
           },
           "title": {
             "type": "string"
+          },
+          "unstarted_steps": {
+            "description": "Display-only outline entries with no step run. Interleave with\nsteps (or document sections) at each before_section index.",
+            "items": {
+              "$ref": "#/components/schemas/UnstartedStep"
+            },
+            "type": "array"
           },
           "url": {
             "default": "",
@@ -4552,6 +4559,203 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "FunctionRun": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "execution_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exit_code": {
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "runbook": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runbook_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "step_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepRunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at_ms",
+          "source",
+          "status",
+          "attempt"
+        ],
+        "type": "object"
+      },
+      "FunctionRunDetail": {
+        "properties": {
+          "inputs": true,
+          "logs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "logs_truncated": {
+            "type": "boolean"
+          },
+          "outputs": true,
+          "run": {
+            "$ref": "#/components/schemas/FunctionRun"
+          }
+        },
+        "required": [
+          "run",
+          "inputs",
+          "outputs",
+          "logs",
+          "logs_truncated"
+        ],
+        "type": "object"
+      },
+      "FunctionRunMetrics": {
+        "properties": {
+          "exit_codes": {
+            "additionalProperties": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "failure_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "median_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "runs": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slowest_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "version": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "runs",
+          "exit_codes"
+        ],
+        "type": "object"
+      },
+      "FunctionRunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FunctionRun"
+            },
+            "type": "array"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/FunctionRunMetrics"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "metrics",
+          "truncated"
+        ],
         "type": "object"
       },
       "FunctionRunnerCapability": {
@@ -6967,7 +7171,8 @@
       "MetricBucket": {
         "enum": [
           "day",
-          "month"
+          "month",
+          "run"
         ],
         "type": "string"
       },
@@ -7060,6 +7265,17 @@
               "object",
               "null"
             ]
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetricEntry"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Individual observation for bucket=run. Equal timestamps remain distinct."
           },
           "true_count": {
             "format": "int64",
@@ -8591,6 +8807,14 @@
         "properties": {
           "bucket": {
             "$ref": "#/components/schemas/MetricBucket"
+          },
+          "end_ms": {
+            "description": "Exclusive server clock boundary for the rolling 24-hour view.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "metrics": {
             "items": {
@@ -10129,6 +10353,52 @@
           "slug",
           "name",
           "api_app_id"
+        ],
+        "type": "object"
+      },
+      "SlackAppSummaries": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SlackAppSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SlackAppSummary": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "enabled"
         ],
         "type": "object"
       },
@@ -12559,6 +12829,40 @@
           "step_run_id",
           "path",
           "title"
+        ],
+        "type": "object"
+      },
+      "UnstartedStatus": {
+        "enum": [
+          "pending",
+          "skipped",
+          "not_run"
+        ],
+        "type": "string"
+      },
+      "UnstartedStep": {
+        "properties": {
+          "before_section": {
+            "description": "Number of opened steps preceding this entry in runbook order.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UnstartedStatus"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "before_section",
+          "path",
+          "title",
+          "status"
         ],
         "type": "object"
       },
@@ -26176,7 +26480,7 @@
     },
     "/v1/orgs/{org}/slack-apps": {
       "get": {
-        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "description": "Organization owners and admins only. Human logins with unrestricted runbooks:read or project:admin get name, slug, allowed projects (null means all), and enabled. Browser sessions receive the full public settings. Credentials are never returned.",
         "operationId": "get_v1_orgs__org__slack-apps",
         "parameters": [
           {
@@ -26193,7 +26497,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SlackAppList"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SlackAppList"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SlackAppSummaries"
+                    }
+                  ]
                 }
               }
             },
@@ -26238,11 +26549,11 @@
         "summary": "Organization Slack apps",
         "x-implementation": "implemented",
         "x-required-scopes": [
-          "project:admin"
+          "runbooks:read"
         ]
       },
       "post": {
-        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "description": "Organization administrators in a browser session only. Credentials are write-only.",
         "operationId": "post_v1_orgs__org__slack-apps",
         "parameters": [
           {
@@ -26304,9 +26615,6 @@
           }
         },
         "security": [
-          {
-            "bearerAuth": []
-          },
           {
             "cookieAuth": []
           }
@@ -26398,7 +26706,7 @@
     },
     "/v1/orgs/{org}/slack-apps/{id}": {
       "delete": {
-        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "description": "Organization administrators in a browser session only. Credentials are write-only.",
         "operationId": "delete_v1_orgs__org__slack-apps__id_",
         "parameters": [
           {
@@ -26451,9 +26759,6 @@
           }
         },
         "security": [
-          {
-            "bearerAuth": []
-          },
           {
             "cookieAuth": []
           }
@@ -26539,7 +26844,7 @@
         ]
       },
       "put": {
-        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "description": "Organization administrators in a browser session only. Credentials are write-only.",
         "operationId": "put_v1_orgs__org__slack-apps__id_",
         "parameters": [
           {
@@ -26609,9 +26914,6 @@
           }
         },
         "security": [
-          {
-            "bearerAuth": []
-          },
           {
             "cookieAuth": []
           }
@@ -26702,7 +27004,7 @@
     },
     "/v1/orgs/{org}/slack-apps/{id}/test": {
       "post": {
-        "description": "Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.",
+        "description": "Organization administrators in a browser session only. Credentials are write-only.",
         "operationId": "post_v1_orgs__org__slack-apps__id__test",
         "parameters": [
           {
@@ -26762,9 +27064,6 @@
           }
         },
         "security": [
-          {
-            "bearerAuth": []
-          },
           {
             "cookieAuth": []
           }
@@ -29018,7 +29317,7 @@
     },
     "/v1/projects/{project}/runbooks/{runbook}/metrics": {
       "get": {
-        "description": "Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.",
+        "description": "Same authorization as listing runs. Day and month require inclusive from and to dates in the supplied time zone. For summary bucket=run omit both dates. Each point.run is one observation in the 24 hours before end_ms, oldest first, newest 500 per metric. Count includes omitted observations. At most 50,000 rows across metrics. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.",
         "operationId": "get_v1_projects__project__runbooks__runbook__metrics",
         "parameters": [
           {
@@ -29040,7 +29339,7 @@
           {
             "in": "query",
             "name": "from",
-            "required": true,
+            "required": false,
             "schema": {
               "format": "date",
               "type": "string"
@@ -29049,7 +29348,7 @@
           {
             "in": "query",
             "name": "to",
-            "required": true,
+            "required": false,
             "schema": {
               "format": "date",
               "type": "string"
@@ -29071,7 +29370,8 @@
             "schema": {
               "enum": [
                 "day",
-                "month"
+                "month",
+                "run"
               ],
               "type": "string"
             }
@@ -29243,7 +29543,7 @@
     },
     "/v1/projects/{project}/runbooks/{runbook}/metrics/values": {
       "get": {
-        "description": "Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.",
+        "description": "Same authorization as listing runs. Day and month require inclusive from and to dates in the supplied time zone. For summary bucket=run omit both dates. Each point.run is one observation in the 24 hours before end_ms, oldest first, newest 500 per metric. Count includes omitted observations. At most 50,000 rows across metrics. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.",
         "operationId": "get_v1_projects__project__runbooks__runbook__metrics_values",
         "parameters": [
           {
@@ -32435,6 +32735,438 @@
         "x-implementation": "implemented",
         "x-required-scopes": [
           "runbooks:read"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions/{name}/runs": {
+      "get": {
+        "description": "Only visible attempts, newest first. Webhooks also require webhooks:manage. Standalone drafts are private to the testing browser user. Filter by runbook slug or ID and version number or draft. Metrics cover up to 10,000 matching attempts.",
+        "operationId": "get_v1_projects__p__functions__name__runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runbook",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "schema": {
+              "default": "7d",
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionRunPage"
+                }
+              }
+            },
+            "description": "Visible function runs and metrics or one attempt."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Run data expired.",
+            "x-error-codes": [
+              "execution.history_expired"
+            ]
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read",
+          "executions:read"
+        ]
+      }
+    },
+    "/v1/projects/{p}/functions/{name}/runs/{run}": {
+      "get": {
+        "description": "Only visible attempts, newest first. Webhooks also require webhooks:manage. Standalone drafts are private to the testing browser user. Filter by runbook slug or ID and version number or draft. Metrics cover up to 10,000 matching attempts.",
+        "operationId": "get_v1_projects__p__functions__name__runs__run_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "p",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionRunDetail"
+                }
+              }
+            },
+            "description": "Visible function runs and metrics or one attempt."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Run data expired.",
+            "x-error-codes": [
+              "execution.history_expired"
+            ]
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:read",
+          "executions:read"
         ]
       }
     },
@@ -36348,7 +37080,7 @@
     },
     "/v1/projects/{p}/runbooks": {
       "get": {
-        "description": "Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.",
+        "description": "Includes active and archived runbooks. The CLI and MCP hide archived rows by default and retain the page cursor.",
         "operationId": "get_v1_projects__p__runbooks",
         "parameters": [
           {
@@ -45190,7 +45922,7 @@
     },
     "/v1/runbooks/{rb}/publish-review": {
       "post": {
-        "description": "Function operation.",
+        "description": "A function.binding_unavailable blocker names the step_id and connection and includes a message.",
         "operationId": "post_v1_runbooks__rb__publish-review",
         "parameters": [
           {
@@ -45639,7 +46371,7 @@
     },
     "/v1/runbooks/{rb}/test-runs": {
       "post": {
-        "description": "Human editors can seal a saved revision for seven days. Steps that need write access are blocked before dispatch.",
+        "description": "Human editors can seal a saved revision for seven days. An agent with a reachable host labelled write returns 422 test.write_connection before start. Other steps needing write access are blocked before dispatch.",
         "operationId": "post_v1_runbooks__rb__test-runs",
         "parameters": [
           {
@@ -46076,7 +46808,7 @@
         ]
       },
       "post": {
-        "description": "Current PAT/service authorization intersects project role, scope and project allow-list. Mutating POST replay lasts 24h and includes If-Match; authorization precedes replay and replay precedes stale preconditions. Compilation and immutable blobs precede a short atomic catalog/replay transaction. Execution credentials cannot use authoring routes. Draft save accepts invalid YAML and returns diagnostics; publication requires validity and the fixed slug. Source size overflow returns 413 spec.source_limit. No UI-only handlers.",
+        "description": "Publish the draft. On slack_app.unavailable, detail explains disabled apps and follow-up settings without disclosing inaccessible apps.",
         "operationId": "post_v1_runbooks__rb__versions",
         "parameters": [
           {

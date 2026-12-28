@@ -88,6 +88,49 @@ it('metadata_probe_through_gateway_fails', async () => {
     listener.close();
   }
 });
+it('survives a client that resets its tunnel while the host is being checked', async () => {
+  const claims: GrantClaims = {
+    destructive: false, network: null, model_profile: null, max_tokens: null, timeout_ms: null, step_deadline_ms: null, connections: [],
+    iss: 'https://core.example', aud: 'runner:r', sub: 'step', kind: 'capability', claim_id: 'claim',
+    generation: 1, runner_id: 'r', group_id: 'g', project_id: 'p', agent_id: 'a', agent_version: 'v',
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 60, jti: 'capability',
+  };
+  let entered!: () => void;
+  let proceed!: () => void;
+  const checking = new Promise<void>((resolve) => { entered = resolve; });
+  const released = new Promise<void>((resolve) => { proceed = resolve; });
+  const uncaught = vi.fn();
+  // A socket error nobody handles ends the gateway and every step it serves.
+  const previous = process.listeners('uncaughtException');
+  process.removeAllListeners('uncaughtException');
+  process.on('uncaughtException', uncaught);
+  const listener = await sandboxListener({
+    claims, store: new MaterialStore(), layers: [rules, rules, rules], listenHost: '127.0.0.1', publicHost: '127.0.0.1',
+    policy: async () => {
+      entered();
+      await released;
+      return { layers: [rules, rules, rules], destructive: false, credentialLabels: {} };
+    },
+  });
+  try {
+    const address = new URL(listener.proxy_url);
+    const token = Buffer.from(`runbook:${listener.listener_secret}`).toString('base64');
+    const socket = connect(Number(address.port), address.hostname, () => {
+      socket.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\nProxy-Authorization: Basic ${token}\r\n\r\n`);
+    });
+    socket.on('error', () => undefined);
+    await checking;
+    socket.resetAndDestroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    proceed();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(uncaught).not.toHaveBeenCalled();
+  } finally {
+    listener.close();
+    process.removeAllListeners('uncaughtException');
+    for (const handler of previous) process.on('uncaughtException', handler);
+  }
+});
 it('response_echo_redacted', () => {
   expect(responseGuard(['secret'])(Buffer.from('echo secret')).toString()).toBe('echo [REDACTED]');
 });
@@ -204,4 +247,57 @@ it('a replacement gateway has no old listener and rejects the old listener secre
     replacement.close();
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  ['/', 'https://api.example/'],
+  ['/verify/{}', 'https://api.example/verify/a%2Fb%3F%26'],
+  ['/verify?token={}', 'https://api.example/verify?token=a%2Fb%3F%26'],
+])('tests a generic secret using only its bound read probe %s', async (path, expected) => {
+  const store = new MaterialStore();
+  const release_id = 'probe';
+  store.put({ release_id, step_run_id: 'test:probe', credential_id: 'secret', delivery: 'proxy',
+    binding: { hosts: [host], test: { method: 'GET', path }, secret_source: { kind: 'gcp-secret-manager' } },
+    material: { fields: { value: 'a/b?&' } }, expires_at: new Date(Date.now() + 60_000).toISOString() });
+  const sent: Request[] = [];
+  const route = testConnectionRoute(store, async (url, init) => {
+    sent.push(new Request(url, init));
+    return new Response('a/b?&');
+  });
+  try {
+    const probe = (method: string) => route.handle({ caller: 'vault', params: {},
+      body: { release_id, request: { method, url: 'https://api.example' + path } } });
+    await probe('POST');
+    expect(sent).toHaveLength(0);
+    expect(await probe('GET')).toEqual({ body: { outcome: 'response', status: 200 } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toBe(expected);
+    expect(sent[0]!.method).toBe('GET');
+    expect([...sent[0]!.headers]).toEqual([]);
+    expect(sent[0]!.redirect).toBe('error');
+  } finally { store.clear(); }
+});
+
+it('distinguishes an omitted test from an explicit root read during a vault upgrade', async () => {
+  const store = new MaterialStore();
+  const send = vi.fn(async () => new Response());
+  const route = testConnectionRoute(store, send);
+  const run = (explicit: boolean) => {
+    const release_id = explicit ? 'configured' : 'legacy';
+    store.put({ release_id, step_run_id: `test:${release_id}`, credential_id: 'secret', delivery: 'proxy',
+      ...(explicit && { explicit_test_path: true }),
+      binding: { hosts: [host], test: { method: 'GET', path: '/' }, header_name: 'authorization', header_format: 'Bearer {}',
+        request_policy: { version: 1, max_requests: 1, routes: [
+          { id: 'update', method: 'POST', path: '/update', effect: 'write', body: { enabled: true } },
+        ] } },
+      material: { fields: { value: 'test-value' } }, expires_at: new Date(Date.now() + 60_000).toISOString() });
+    return route.handle({ caller: 'vault', params: {},
+      body: { release_id, request: { method: 'GET', url: 'https://api.example/' } } });
+  };
+  try {
+    await expect(run(false)).rejects.toMatchObject({ status: 422, code: 'credential.test_read_required' });
+    expect(send).not.toHaveBeenCalled();
+    expect(await run(true)).toEqual({ body: { outcome: 'response', status: 200 } });
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { store.clear(); }
 });

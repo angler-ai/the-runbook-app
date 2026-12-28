@@ -1269,7 +1269,27 @@ fn handle_run_report(client: &ApiClient, args: RunReportArgs) -> Result<i32, Str
         println!("{title} ({status})");
 
         if let Some(sections) = resp.get("sections").and_then(|v| v.as_array()) {
-            for section in sections {
+            let mut missing = resp["header"]["unstarted_steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .peekable();
+            for index in 0..=sections.len() {
+                while let Some(step) = missing.next_if(|s| s["before_section"] == index) {
+                    let status = match step["status"].as_str() {
+                        Some("not_run") => "Not run",
+                        Some("skipped") => "Skipped",
+                        _ => "Pending",
+                    };
+                    println!(
+                        "  {}  {status}  {}",
+                        step["path"].as_str().unwrap_or_default(),
+                        step["title"].as_str().unwrap_or_default()
+                    );
+                }
+                let Some(section) = sections.get(index) else {
+                    break;
+                };
                 let path = section.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let status = section
                     .get("status")

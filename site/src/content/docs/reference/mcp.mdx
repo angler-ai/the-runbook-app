@@ -38,7 +38,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`create_runner_profile`](#create_runner_profile) | create model profile configuration. Requires runner:admin. |
 | [`create_runner_provider`](#create_runner_provider) | create model provider configuration. Requires runner:admin. Refer to a model-provider credential by ID. Ask a person to enter API keys. |
 | [`create_runner_vault`](#create_runner_vault) | Add a named Anthropic vault to a project (each holds up to 20 credentials; default is created on first use). Requires a human org admin with runner:admin. |
-| [`create_slack_app`](#create_slack_app) | Give a person the CLI command and page for private setup. |
+| [`create_slack_app`](#create_slack_app) | Ask an organization admin to add the app in the browser. |
 | [`create_team`](#create_team) | Create a team as an organization owner or admin. Sponsored agents need everyday actions enabled and an organization-wide credential. |
 | [`create_token`](#create_token) | Give a person the CLI command and page for private setup. |
 | [`create_user`](#create_user) | Create a user as an organization admin. |
@@ -51,7 +51,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`delete_runner_mcp_server`](#delete_runner_mcp_server) | delete upstream MCP server configuration. Requires runner:admin. On review-enabled runners a person must remove it in Runner settings. |
 | [`delete_runner_profile`](#delete_runner_profile) | delete model profile configuration. Requires runner:admin. On review-enabled runners a person must remove it in Runner settings. |
 | [`delete_runner_provider`](#delete_runner_provider) | delete model provider configuration. Requires runner:admin. On review-enabled runners a person must remove it in Runner settings. |
-| [`delete_slack_app`](#delete_slack_app) | Remove an unused Slack app. |
+| [`delete_slack_app`](#delete_slack_app) | Open Organization settings to manage Slack apps in the browser. |
 | [`delete_webhook`](#delete_webhook) | Delete a webhook subscription and its delivery log. Needs webhooks:manage. |
 | [`detach_runbook`](#detach_runbook) | Ask a project admin to check Git review requirements before detaching in the CLI. |
 | [`diff_runbook_versions`](#diff_runbook_versions) | Compare two published versions. |
@@ -66,6 +66,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`get_function`](#get_function) | Read a function and its source. Omit version to read the current head. Needs runbooks:read. |
 | [`get_function_invocation`](#get_function_invocation) | Read a webhook function invocation and its available attempt evidence. Needs webhooks:manage. |
 | [`get_function_policy`](#get_function_policy) | Read function policy as a human project admin. |
+| [`get_function_run`](#get_function_run) | Read one visible attempt, its input, output and logs using an ID from list_function_runs. |
 | [`get_function_usage`](#get_function_usage) | Find versions using a function. |
 | [`get_git_proposal`](#get_git_proposal) | Read a Git publication proposal. |
 | [`get_git_review`](#get_git_review) | Read a Git review batch. |
@@ -81,10 +82,10 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`get_publish_policy`](#get_publish_policy) | Read publication policy as a human project admin. |
 | [`get_publish_proposal`](#get_publish_proposal) | Read a publication proposal. |
 | [`get_rerun_form`](#get_rerun_form) | Read inputs for rerunning an execution. |
-| [`get_run_document`](#get_run_document) | Read the execution document. |
+| [`get_run_document`](#get_run_document) | Read the execution document. Header unstarted_steps contains display-only steps without IDs. |
 | [`get_run_form`](#get_run_form) | Read a published version's input form. |
 | [`get_runbook`](#get_runbook) | A runbook's catalog entry, the identity of its latest published version, that version's input schema (JSON Schema of start_execution inputs) and its step outline (IDs, titles and kinds only; no instructions). CLI: runbook get &#60;runbook&#62; --json. |
-| [`get_runbook_metrics`](#get_runbook_metrics) | Summarize marked outputs for a runbook slug or ID. Dates are inclusive (YYYY-MM-DD, default tz UTC). For values, pass the summary key and point date. Pass next as before with the same filters. |
+| [`get_runbook_metrics`](#get_runbook_metrics) | Summarize marked outputs for a runbook slug or ID. Summary bucket run returns the latest 500 observations per metric over the last 24 hours in point.run, omit from/to. Day and month require inclusive from/to dates (YYYY-MM-DD, default tz UTC). For values, pass the summary key and point date. Pass next as before with the same filters. |
 | [`get_runbook_source`](#get_runbook_source) | The draft source YAML of a runbook and its revision, for editing. Needs runbooks:read; not available to execution credentials. CLI: runbook pull &#60;runbook&#62;. |
 | [`get_runbook_version`](#get_runbook_version) | Read a published version's source by number, rbv_ ID or latest. |
 | [`get_runner_agent`](#get_runner_agent) | Show a runner agent. Requires runner:read. |
@@ -119,6 +120,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`list_execution_evidence`](#list_execution_evidence) | List an execution's evidence files with their step run, type, size and state. Needs executions:read. |
 | [`list_function_invocations`](#list_function_invocations) | List webhook function invocations and their delivery outcomes. Needs webhooks:manage. |
 | [`list_function_receipts`](#list_function_receipts) | Read receipts. Pass next_cursor as cursor for more. |
+| [`list_function_runs`](#list_function_runs) | List visible attempts with per-version metrics. Range 24h, 7d or 30d. Use a version number or draft and pass next_cursor as cursor. |
 | [`list_function_versions`](#list_function_versions) | List immutable function versions, newest first. Pass next_before as before to continue. Needs runbooks:read. |
 | [`list_functions`](#list_functions) | List the latest project function versions. Needs runbooks:read. |
 | [`list_git_reviews`](#list_git_reviews) | List Git reviews. Pass next_cursor as cursor for more. |
@@ -133,7 +135,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`list_run_comments`](#list_run_comments) | Read comments. Pass next_cursor as cursor for more. |
 | [`list_runbook_archives`](#list_runbook_archives) | List a runbook's daily archives (UTC days with their sizes). Downloading one is done with the CLI. |
 | [`list_runbook_versions`](#list_runbook_versions) | List every published version of a runbook (number, rbv_ ID, Git branch and commit). |
-| [`list_runbooks`](#list_runbooks) | List the runbooks of a project (rb_ ID, slug, origin). CLI: runbook list --project &#60;p&#62; --json. |
+| [`list_runbooks`](#list_runbooks) | List active runbooks (rb_ ID, slug, origin). Set include_archived to also see archived runbooks. Follow next_cursor even on empty pages. CLI: runbook list --project &#60;p&#62; --json. |
 | [`list_runner_agent_audit`](#list_runner_agent_audit) | List a runner agent's audit entries (every page). Requires runner:read and project admin. |
 | [`list_runner_agent_tool_calls`](#list_runner_agent_tool_calls) | List a runner agent's tool calls, optionally for one step run. Requires runner:read. |
 | [`list_runner_agent_versions`](#list_runner_agent_versions) | List a runner agent's configuration versions with the runs that used each. Requires runner:read. |
@@ -155,7 +157,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`list_runner_vaults`](#list_runner_vaults) | List a provider's Anthropic vaults: each project's own vaults, linked Claude Console vaults and the Console vaults that could be linked, with credential metadata and keys (never a secret). Requires runner:read and an org owner or admin. |
 | [`list_schedules`](#list_schedules) | Read published triggers and recent history. |
 | [`list_skills`](#list_skills) | List a project's skills: every version with its hash, files and the runbooks that use it (every page). Needs skills:read. |
-| [`list_slack_apps`](#list_slack_apps) | List Slack apps without credentials. |
+| [`list_slack_apps`](#list_slack_apps) | List Slack app names, slugs, allowed projects and enabled state as a signed-in organization admin. |
 | [`list_team_members`](#list_team_members) | List a team's members (every page). |
 | [`list_teams`](#list_teams) | List the organization's teams (every page). |
 | [`list_tokens`](#list_tokens) | Read token metadata. Pass next_cursor as cursor for more. |
@@ -218,9 +220,9 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`sync_runbooks`](#sync_runbooks) | Submit a SyncRequest including files, dry_run and prune. |
 | [`test_function`](#test_function) | Editors test unpublished code in the browser. |
 | [`test_project_slack`](#test_project_slack) | Send a Slack test notification. |
-| [`test_runbook_draft`](#test_runbook_draft) | Test a draft revision. Agents need everyday actions enabled. Functions require the browser. |
+| [`test_runbook_draft`](#test_runbook_draft) | Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser. |
 | [`test_runner_credential`](#test_runner_credential) | Test a configured credential. |
-| [`test_slack_app`](#test_slack_app) | Verify the installed bot and scopes. |
+| [`test_slack_app`](#test_slack_app) | Open Organization settings to manage Slack apps in the browser. |
 | [`test_webhook`](#test_webhook) | Send a webhook.test event to a subscription. Needs webhooks:manage. |
 | [`unlink_runner_vault`](#unlink_runner_vault) | Unlink a linked Console vault. Runbook forgets it; nothing at Anthropic changes. Requires a human org owner with runner:admin. |
 | [`update_checklist`](#update_checklist) | Set the step's checklist: the listed item titles are complete, the rest open. CLI: runbook step checklist &#60;sr&#62; --tick &#60;title&#62; --json. |
@@ -234,7 +236,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`update_runner_policy`](#update_runner_policy) | Update runner policy, budgets and project limits. Requires runner:admin. |
 | [`update_runner_profile`](#update_runner_profile) | update model profile configuration. Requires runner:admin. |
 | [`update_runner_provider`](#update_runner_provider) | update model provider configuration. Requires runner:admin. Refer to a model-provider credential by ID. Ask a person to enter API keys. |
-| [`update_slack_app`](#update_slack_app) | Replace public settings in change (name, slug, api_app_id, projects, follow_ups, disabled, redact_contacts). |
+| [`update_slack_app`](#update_slack_app) | Open Organization settings to manage Slack apps in the browser. |
 | [`update_user`](#update_user) | Deactivate or reactivate a user. |
 | [`update_webhook`](#update_webhook) | Change a webhook subscription; omitted fields are unchanged. Enabling resets its delivery health. Needs webhooks:manage. Creating one or rotating its secret is done with the CLI, which shows the secret to a person once. |
 | [`user_offboarding`](#user_offboarding) | Organization admins review offboarding in the browser. |
@@ -515,7 +517,7 @@ Add a named Anthropic vault to a project (each holds up to 20 credentials; defau
 
 ### `create_slack_app`
 
-Give a person the CLI command and page for private setup.
+Ask an organization admin to add the app in the browser.
 
 No arguments.
 
@@ -650,15 +652,11 @@ Hints: destructive.
 
 ### `delete_slack_app`
 
-Remove an unused Slack app.
+Open Organization settings to manage Slack apps in the browser.
 
 Hints: destructive.
 
-| Argument | Type | Required | Description |
-| --- | --- | --- | --- |
-| `app_id` | string | yes |  |
-| `idempotency_key` | string |  |  |
-| `org_id` | string |  |  |
+No arguments.
 
 ### `delete_webhook`
 
@@ -804,6 +802,18 @@ Hints: read-only.
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `project` | string | yes |  |
+
+### `get_function_run`
+
+Read one visible attempt, its input, output and logs using an ID from list_function_runs.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes |  |
+| `project` | string | yes |  |
+| `run` | string | yes |  |
 
 ### `get_function_usage`
 
@@ -966,7 +976,7 @@ Hints: read-only.
 
 ### `get_run_document`
 
-Read the execution document.
+Read the execution document. Header unstarted_steps contains display-only steps without IDs.
 
 Hints: read-only.
 
@@ -998,7 +1008,7 @@ Hints: read-only.
 
 ### `get_runbook_metrics`
 
-Summarize marked outputs for a runbook slug or ID. Dates are inclusive (YYYY-MM-DD, default tz UTC). For values, pass the summary key and point date. Pass next as before with the same filters.
+Summarize marked outputs for a runbook slug or ID. Summary bucket run returns the latest 500 observations per metric over the last 24 hours in point.run, omit from/to. Day and month require inclusive from/to dates (YYYY-MM-DD, default tz UTC). For values, pass the summary key and point date. Pass next as before with the same filters.
 
 Hints: read-only.
 
@@ -1006,14 +1016,14 @@ Hints: read-only.
 | --- | --- | --- | --- |
 | `action` | "summary" \| "values" | yes |  |
 | `before` | string |  |  |
-| `bucket` | "day" \| "month" | yes |  |
+| `bucket` | "day" \| "month" \| "run" | yes |  |
 | `date` | string |  |  |
-| `from` | string | yes |  |
+| `from` | string |  |  |
 | `key` | string |  |  |
 | `project` | string | yes |  |
 | `runbook` | string | yes |  |
 | `status` | array of "succeeded" \| "failed" \| "cancelled" |  |  |
-| `to` | string | yes |  |
+| `to` | string |  |  |
 | `tz` | string |  |  |
 | `version` | array of integer |  |  |
 
@@ -1396,6 +1406,23 @@ Hints: read-only.
 | `state` | string |  |  |
 | `step_run_id` | string |  |  |
 
+### `list_function_runs`
+
+List visible attempts with per-version metrics. Range 24h, 7d or 30d. Use a version number or draft and pass next_cursor as cursor.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cursor` | string |  |  |
+| `limit` | integer |  |  |
+| `name` | string | yes |  |
+| `project` | string | yes |  |
+| `range` | string |  |  |
+| `runbook` | string |  |  |
+| `status` | string |  |  |
+| `version` | string |  |  |
+
 ### `list_function_versions`
 
 List immutable function versions, newest first. Pass next_before as before to continue. Needs runbooks:read.
@@ -1550,13 +1577,14 @@ Hints: read-only.
 
 ### `list_runbooks`
 
-List the runbooks of a project (rb_ ID, slug, origin). CLI: runbook list --project &#60;p&#62; --json.
+List active runbooks (rb_ ID, slug, origin). Set include_archived to also see archived runbooks. Follow next_cursor even on empty pages. CLI: runbook list --project &#60;p&#62; --json.
 
 Hints: read-only.
 
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `cursor` | string |  | Pagination cursor from next_cursor |
+| `include_archived` | boolean |  |  |
 | `limit` | integer |  |  |
 | `project` | string | yes | Project ID or slug |
 
@@ -1786,7 +1814,7 @@ Hints: read-only.
 
 ### `list_slack_apps`
 
-List Slack apps without credentials.
+List Slack app names, slugs, allowed projects and enabled state as a signed-in organization admin.
 
 Hints: read-only.
 
@@ -2508,7 +2536,7 @@ Hints: destructive.
 
 ### `test_runbook_draft`
 
-Test a draft revision. Agents need everyday actions enabled. Functions require the browser.
+Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.
 
 Hints: destructive.
 
@@ -2534,15 +2562,11 @@ Hints: destructive.
 
 ### `test_slack_app`
 
-Verify the installed bot and scopes.
+Open Organization settings to manage Slack apps in the browser.
 
 Hints: destructive.
 
-| Argument | Type | Required | Description |
-| --- | --- | --- | --- |
-| `app_id` | string | yes |  |
-| `idempotency_key` | string |  |  |
-| `org_id` | string |  |  |
+No arguments.
 
 ### `test_webhook`
 
@@ -2683,16 +2707,11 @@ update model provider configuration. Requires runner:admin. Refer to a model-pro
 
 ### `update_slack_app`
 
-Replace public settings in change (name, slug, api_app_id, projects, follow_ups, disabled, redact_contacts).
+Open Organization settings to manage Slack apps in the browser.
 
 Hints: destructive.
 
-| Argument | Type | Required | Description |
-| --- | --- | --- | --- |
-| `app_id` | string | yes |  |
-| `change` | object | yes |  |
-| `idempotency_key` | string |  |  |
-| `org_id` | string |  |  |
+No arguments.
 
 ### `update_user`
 

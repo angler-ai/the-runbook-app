@@ -3,6 +3,7 @@ import { modelCachePricing } from '../src/model-pricing.ts';
 
 it.each([
   ['claude-opus-5-5', 4, 0.20],
+  ['claude-opus-5-6', 4, 0.20],
   ['claude-fable-5-2', 8, 0.20],
   ['claude-fable-5-1', 10, 0.25],
   ['claude-sonnet-5-5', 2, 0.10],

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+mod runs;
 pub(crate) fn recognizes(path: &str) -> bool {
     path.starts_with("/v1/function-invocations/")
         || crate::directory::match_path("/v1/projects/{p}/function-invocations", path).is_some()
@@ -210,6 +211,59 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         let functions = store
             .functions()
             .ok_or_else(|| error(r, 503, "function.storage_unavailable"))?;
+        if route.path.ends_with("/runs") || route.path.ends_with("/runs/{run}") {
+            authorize_scope(
+                r,
+                &credential,
+                &directory,
+                now,
+                &project,
+                Scope::ExecutionsRead,
+            )?;
+            let webhooks = authorize(
+                &credential,
+                &directory,
+                now,
+                &project,
+                Scope::WebhooksManage,
+            )
+            .is_ok();
+            let draft_actor = match &principal {
+                Principal::Human { user_id }
+                    if r.is_browser_session()
+                        && authorize(
+                            &credential,
+                            &directory,
+                            now,
+                            &project,
+                            Scope::RunbooksWrite,
+                        )
+                        .is_ok() =>
+                {
+                    Some(user_id.clone())
+                }
+                _ => None,
+            };
+            let current = head(r, functions, &params["name"]).await?;
+            return Box::pin(runs::read(
+                backends,
+                r,
+                &tenant,
+                now,
+                runbook_model::function_runs::FunctionRunQuery {
+                    function_id: current.entry.version.function_id,
+                    name: params["name"].clone(),
+                    webhooks,
+                    draft_actor,
+                    since: 0,
+                    version: None,
+                    runbook: None,
+                    status: None,
+                    id: params.get("run").cloned(),
+                },
+            ))
+            .await;
+        }
         let policy = functions
             .function_policy()
             .await
@@ -232,6 +286,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             let map = |e: crate::executions::ExecutionApiError| {
                 let mut problem = error(r, e.status, e.code);
                 if !e.diagnostics.is_empty() {
+                    if e.code == "test.write_connection" {
+                        problem.body["detail"] = json!(e.diagnostics[0].message);
+                    }
                     problem.body["errors"] = json!(e.diagnostics);
                 }
                 problem

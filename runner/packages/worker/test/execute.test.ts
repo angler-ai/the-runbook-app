@@ -6,7 +6,10 @@ import { expect, it, vi } from 'vitest';
 import { workerClients } from '../src/clients.ts';
 import { claimExecutor } from '../src/execute.ts';
 
-it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v2', 'setup-ok'], ['v2', 'setup-error'], ['v2', 'setup-timeout'], ['v2', 'compute-budget']])(
+it.each([
+  ['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v2', 'setup-ok'], ['v2', 'setup-error'],
+  ['v2', 'setup-timeout'], ['v2', 'compute-budget'], ['v2', 'parallel'], ['v2', 'denied'], ['v2', 'archive'], ['v2', 'cancel'],
+  ['v2', 'legacy'], ['v2', 'keyed'], ['v2', 'untrusted'], ['v2', 'large-input']])(
   'uses the profile key and protects reported output in %s (%s)', async (version, resultKind) => {
   const bearer = 't'.repeat(32);
   const config = loadConfig('worker', {
@@ -19,10 +22,14 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
   });
   const claims = { sub: 'step', runner_id: 'r', group_id: 'g', project_id: 'p', agent_id: 'a',
     claim_id: 'claim', generation: 1, connections: null, step_deadline_ms: null, model_profile: 'fast' } as GrantClaims;
+  if (resultKind === 'keyed') Object.assign(claims, { operation: { reference: 'write' } });
   const sandbox = sandboxIdForClaim(claims);
-  const hasSetup = resultKind.startsWith('setup-');
+  const hasSetup = resultKind === 'compute-budget' || resultKind.startsWith('setup-');
   const setupFail = hasSetup && resultKind !== 'setup-ok';
   const image = `registry.example/runner@sha256:${'a'.repeat(64)}`;
+  const starts: number[] = [];
+  const controller = new AbortController();
+  const lifecycle: string[] = [];
   const requests: unknown[] = [];
   const entries: string[] = [];
   const contextCalls: URL[] = [];
@@ -31,6 +38,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
     switch (new URL(request.url).pathname) {
       case '/v1/step-runs/step':
         return Response.json({ template: { instructions: 'Report the "result".\nVerify the evidence.' }, checklist: [],
+          ...(resultKind === 'large-input' && { parameters: { data: 'x'.repeat(30_000) } }),
           ...(resultKind === 'typed' && { output_schema: { type: 'object', properties: { ok: { type: 'string' } } } }),
         });
       case '/v1/step-runs/step/context/run':
@@ -41,7 +49,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
       case '/v1/step-runs/step/context/memory': {
         expect(request.headers.get('authorization')).toBe(`Bearer ${bearer}`);
         contextCalls.push(new URL(request.url));
-        return Response.json({ items: [{ body_markdown: 'released-value fixture-runbook tok_live_example' }] });
+        return Response.json({ items: [{ body_markdown: resultKind === 'archive' ? 'x'.repeat(5000) : 'released-value fixture-runbook tok_live_example' }] });
       }
       case '/internal/worker/step':
         expect(await request.json()).toMatchObject({ profile: claims.model_profile });
@@ -52,12 +60,28 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
       case '/internal/release':
         requests.push(await request.json());
         return Response.json({ release_id: 'key' });
+      case '/internal/claims/prepare':
+        if (resultKind === 'legacy') return new Response(null, { status: 404 });
+        expect(await request.json()).toEqual({ capability: 'capability', releases: ['key'] });
+        return Response.json({ session: 'session' });
       case '/internal/sandboxes':
+        starts.push(messages.length);
+        if (resultKind === 'untrusted') return Response.json({ error: { code: 'sandbox.unavailable',
+          message: 'token=private' } }, { status: 503 });
+        if (resultKind === 'denied') return Response.json({ error: { code: 'sandbox.unavailable',
+          message: 'The cluster refused the sandbox by policy.' } }, { status: 503 });
+        if (resultKind === 'cancel') {
+          controller.abort(new Error('lease lost'));
+          request.signal.throwIfAborted();
+        }
         expect(await request.json()).toMatchObject({ image: hasSetup ? image : 'image' });
         if (resultKind === 'compute-budget') return Response.json({ level: 'environment', budget: {
           scope: 'environment', key: 'env-1', period: 'month', cap: 2, detail: 'environment Example: monthly budget $2 reached',
         } }, { status: 402 });
         return Response.json({ sandbox_id: sandbox });
+      case `/internal/sandboxes/${sandbox}/exec`:
+        lifecycle.push('exec');
+        return Response.json({ exit_code: 0, stdout: '{"paths":[]}', stderr: '' });
       case `/internal/sandboxes/${sandbox}/setup`:
         expect(request.headers.get('x-runbook-capability')).toBe('capability');
         return Response.json({ exit_code: setupFail ? 1 : 0, timed_out: resultKind === 'setup-timeout',
@@ -68,6 +92,7 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
         return new Response(null, { status: 204 });
       }
       case '/internal/claims/redact': {
+        if (resultKind === 'untrusted' && starts.length) return new Response(null, { status: 403 });
         const { value } = await request.json() as { value: unknown };
         return Response.json({ value: JSON.parse(JSON.stringify(value).replaceAll('released-value', '[REDACTED]')) });
       }
@@ -82,10 +107,13 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
     messages.push(String(init?.body));
     if (version === 'v2') {
       const id = `call-${messages.length}`;
+      const work = ['parallel', 'denied', 'cancel', 'untrusted'].includes(resultKind) && messages.length === 1;
       const parts = [
+        ...(work ? [1, 2].map((i) => ({ type: 'tool-call', toolCallId: 'glob-' + i, toolName: 'glob',
+          input: JSON.stringify({ pattern: '*' + i }) })) : [
         { type: 'tool-call', toolCallId: id, toolName: messages.length === 1 ? 'search_memory' : 'submit_result',
           input: JSON.stringify(messages.length === 1 ? { q: 'baseline & incident' } :
-            { ...modelResult, evidence: [], unverified: [] }) },
+            { ...modelResult, evidence: [], unverified: [] }) }]),
         { type: 'finish', finishReason: { raw: 'tool_use', unified: 'tool-calls' },
           usage: { inputTokens: { total: 2 }, outputTokens: { total: 3 } } },
       ];
@@ -103,10 +131,46 @@ it.each([['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v
   vi.stubEnv('RUNNER_HARNESS', version);
   try {
     const execute = claimExecutor(config, clients, { verifyCapability: async () => claims }, 'image',
-      { redaction: await loadRedaction() });
-    const result = await execute({ stepRunId: 'step', claim: { id: 'claim', generation: 1 },
-      signal: new AbortController().signal, capability: () => 'capability', registerSandbox: () => undefined,
-      sandboxStarted: () => undefined });
+      { redaction: ['parallel', 'denied', 'cancel', 'archive', 'legacy', 'keyed', 'untrusted', 'large-input'].includes(resultKind)
+        ? { redact: (text) => text, stream: () => { throw new Error('unexpected stream'); } }
+        : await loadRedaction() });
+    const running = execute({ stepRunId: 'step', claim: { id: 'claim', generation: 1 },
+      signal: controller.signal, capability: () => 'capability', registerSandbox: () => lifecycle.push('register'),
+      sandboxStarted: () => lifecycle.push('ready') });
+    if (resultKind === 'cancel') {
+      await expect(running).rejects.toThrow('lease lost');
+      expect(starts).toEqual([1]);
+      expect(lifecycle).toEqual(['register']);
+      return;
+    }
+    const result = await running;
+    if (resultKind === 'untrusted') {
+      expect(result).toMatchObject({ status: 'failed', summary: 'The sandbox could not start.' });
+      expect(JSON.stringify([result, entries, messages])).not.toContain('token=private');
+      return;
+    }
+    if (['legacy', 'keyed', 'large-input'].includes(resultKind)) {
+      expect(result.status).toBe('succeeded');
+      expect(starts).toEqual([0]);
+      if (resultKind === 'large-input') expect(messages[0]).toContain('.runbook-input.json');
+      return;
+    }
+    if (resultKind === 'parallel' || resultKind === 'denied') {
+      expect(starts).toEqual([1]);
+      if (resultKind === 'denied') {
+        expect(result).toMatchObject({ status: 'failed', summary: 'The cluster refused the sandbox by policy.' });
+        expect(lifecycle).toEqual(['register']);
+      } else {
+        expect(result.status).toBe('succeeded');
+        expect(lifecycle).toEqual(['register', 'ready', 'exec', 'exec']);
+      }
+      return;
+    }
+    expect(starts).toEqual(hasSetup ? [0] : []);
+    if (resultKind === 'archive') {
+      expect(messages[1]).toContain('Saved result: /runbook-results/');
+      return;
+    }
     if (resultKind === 'compute-budget') {
       expect(result).toMatchObject({ status: 'failed', summary: 'environment Example: monthly budget $2 reached' });
       expect(model).not.toHaveBeenCalled();

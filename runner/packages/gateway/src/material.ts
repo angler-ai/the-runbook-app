@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
@@ -30,6 +31,8 @@ const RETIRED_GRACE_MS = 630_000;
 const MAX_RELEASE_TTL_MS = 630_000;
 
 interface Retired {
+  // Bound to the same gateway instance and lifetime as exact-value redaction.
+  session?: { id: string; attached: boolean };
   values: Set<string>;
   /** The subset that are secret fields (`secretFieldValues`). */
   secrets: Set<string>;
@@ -128,6 +131,31 @@ export class MaterialStore {
     this.ended.set(id, setTimeout(() => this.ended.delete(id), 630_000).unref());
     clearTimeout(this.retired.get(id)?.timer);
     this.retired.delete(id);
+  }
+
+  prepareRedaction(claims: GrantClaims, releases: unknown): string | undefined {
+    const live = this.forStep(claims);
+    if (!Array.isArray(releases) || !live.some((r) => r.delivery === 'model') ||
+        releases.length !== live.length || !live.every((r) => releases.includes(r.release_id))) return;
+    const id = sandboxIdForClaim(claims);
+    let entry = this.retired.get(id);
+    if (entry?.session) return;
+    if (!entry) this.retired.set(id, entry = { values: new Set(), secrets: new Set(), until: 0 });
+    entry.session = { id: randomUUID(), attached: false };
+    this.retain(id, entry, claims.exp * 1000);
+    return entry.session.id;
+  }
+
+  attachSandbox(id: string) {
+    const session = this.retired.get(id)?.session;
+    if (session) session.attached = true;
+  }
+
+  canRedact(claims: GrantClaims, session: unknown, listener: boolean): boolean {
+    if (session === undefined) return listener; // functions and older workers
+    const registered = this.retiredEntry(claims)?.session;
+    return Boolean(registered && registered.id === session && (registered.attached ? listener :
+      this.forStep(claims).some((r) => r.delivery === 'model')));
   }
 
   /** Every value output from this claim must be redacted against: live and retired releases. */

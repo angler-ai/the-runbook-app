@@ -10,8 +10,16 @@ fn signed_events_are_scoped_deduplicated_and_private() {
     let b = &r.backends;
     let owner = run(b.seed());
     b.sealing.set(true);
-    let saved=run(r.handle(request("POST","/v1/orgs/org_00000000000000000000000001/slack-apps",Some(&owner),
- json!({"name":"Help","slug":"help","api_app_id":"A1","bot_token":"xoxb-org","signing_secret":"secret","follow_ups":true}))));
+    let mut req = request(
+        "POST",
+        "/v1/orgs/org_00000000000000000000000001/slack-apps",
+        Some(&owner),
+        json!({"name":"Help","slug":"help","api_app_id":"A1","bot_token":"xoxb-org","signing_secret":"secret","follow_ups":true}),
+    );
+    req.credential = Some(runbook_api::Credential::Session(
+        fake_backends::owner_browser(b),
+    ));
+    let saved = run(r.handle(req));
     let path = format!(
         "/v1/slack/apps/{}/events",
         saved.body["id"].as_str().unwrap()

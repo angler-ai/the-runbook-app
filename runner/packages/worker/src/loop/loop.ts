@@ -98,6 +98,10 @@ export async function runAgent(options: AgentLoop): Promise<AgentResult> {
       let next: unknown = { error: 'invalid_response', instruction: 'Return a valid tool call or schema-valid outputs and all completed check titles.' };
       if (tool && isObject(action) && isObject(action.arguments)) {
         const args = action.arguments;
+        // A sandbox start has its own limit and can outlast a short idle limit.
+        idle.close();
+        await tool.prepare?.(signal);
+        idle.touch();
         const timer = deadline(limits.toolMs, 'tool_timeout');
         const toolSignal = AbortSignal.any([signal, timer.signal]);
         try {

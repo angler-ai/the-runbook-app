@@ -34,7 +34,7 @@ export function stepRedactionRoute(verifier: Pick<CapabilityVerifier, 'verifyCap
     method: 'POST', path: append ? '/internal/claims/transcript' : '/internal/claims/redact', callers: ['worker', 'anthropic'],
     maxBodyBytes: (append ? MAX_TRANSCRIPT_BYTES : MAX_CHUNK_BYTES) + 8192,
     async handle({ body, runnerId, request, caller }) {
-      const input = body as { capability?: unknown; step_run_id?: unknown; role?: unknown; value?: unknown } | null;
+      const input = body as { session?: unknown; capability?: unknown; step_run_id?: unknown; role?: unknown; value?: unknown } | null;
       const role = input?.role as TranscriptRole;
       if (typeof input?.capability !== 'string' || typeof input.step_run_id !== 'string' ||
           typeof input.role !== 'string' || !TRANSCRIPT_ROLES.includes(role) ||
@@ -49,7 +49,8 @@ export function stepRedactionRoute(verifier: Pick<CapabilityVerifier, 'verifyCap
       // The sole-runner fallback is the native worker's. An Anthropic session has no
       // sandbox at our gateway (Anthropic runs it, or the sandbox worker does).
       if ((runnerId ?? (caller === 'worker' ? soleRunner : undefined)) !== claims.runner_id ||
-          input.step_run_id !== claims.sub || !store.active(claims) || (caller !== 'anthropic' && !hasSandbox(id))) {
+          input.step_run_id !== claims.sub || !store.active(claims) ||
+          (caller !== 'anthropic' && !store.canRedact(claims, input.session, hasSandbox(id)))) {
         throw new HttpError(403, 'redaction.claim_ended', 'redaction claim unavailable');
       }
       const at = now();

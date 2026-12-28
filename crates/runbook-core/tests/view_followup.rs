@@ -89,6 +89,7 @@ fn header(state: &ExecutionState) -> ExecutionView {
         notifications_not_delivered: vec![],
         superseded_by: None,
         parent: None,
+        unstarted_steps: vec![],
         progress: None,
         cost: None,
     }

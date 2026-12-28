@@ -63,7 +63,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                 "Read run metrics"
             });
             op["description"] = json!(
-                "Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page."
+                "Same authorization as listing runs. Day and month require inclusive from and to dates in the supplied time zone. For summary bucket=run omit both dates. Each point.run is one observation in the 24 hours before end_ms, oldest first, newest 500 per metric. Count includes omitted observations. At most 50,000 rows across metrics. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page."
             );
             op["security"] = json!([{"bearerAuth":[]},{"cookieAuth":[]}]);
             let mut query = |name: &str, required: bool, schema: Value| {
@@ -73,13 +73,13 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
                     .push(json!({"name":name,"in":"query","required":required,"schema":schema}))
             };
             for date in ["from", "to"] {
-                query(date, true, json!({"type":"string","format":"date"}))
+                query(date, drill, json!({"type":"string","format":"date"}))
             }
             query("tz", false, json!({"type":"string","default":"UTC"}));
             query(
                 "bucket",
                 true,
-                json!({"type":"string","enum":["day","month"]}),
+                json!({"type":"string","enum":if drill {vec!["day","month"]} else {vec!["day","month","run"]}}),
             );
             query(
                 "version",

@@ -12,6 +12,7 @@ import { BucketControl, DateControls, selectClass } from '../analytics/Controls'
 import { bucketDates } from '../analytics/filters';
 import { metricsQuery, valuesQuery, type Metric } from './api';
 import { finished, metricFilters, type MetricSearch, type MetricFilters } from './filters';
+import { RunChart } from './RunChart';
 import { MetricChart, displayValue, metricLabel } from './MetricChart';
 
 interface Props {
@@ -29,7 +30,12 @@ function Controls({
   const { from, to, tz, status = [], version = [] } = filters;
   const { range, bucket } = search;
   const calendar = {
-    search: { from: search.from, to: search.to, range, bucket },
+    search: {
+      from: search.from,
+      to: search.to,
+      range: range === '24h' ? undefined : range,
+      bucket,
+    },
     onChange: (changes: Pick<MetricSearch, 'range' | 'from' | 'to' | 'bucket'>) =>
       onChange({ ...search, ...changes }),
   };
@@ -37,8 +43,23 @@ function Controls({
     onChange({ ...search, [key]: values.join(',') || undefined });
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <DateControls {...calendar} key={range ?? from + ':' + to} filters={filters} />
-      <BucketControl {...calendar} />
+      <DateControls
+        lastDay={{
+          active: range === '24h',
+          select: () =>
+            onChange({
+              ...search,
+              from: undefined,
+              to: undefined,
+              bucket: undefined,
+              range: '24h',
+            }),
+        }}
+        {...calendar}
+        key={range ?? from + ':' + to}
+        filters={filters}
+      />
+      {range !== '24h' && <BucketControl {...calendar} />}
       <div>
         <select
           aria-label="Run status"
@@ -120,7 +141,7 @@ function Controls({
         </Button>
       )}
       <span className="text-xs text-fg-muted sm:ml-auto">
-        {from} to {to} · {tz}
+        {range === '24h' ? 'Per run' : from + ' to ' + to} · {tz}
       </span>
     </div>
   );
@@ -228,7 +249,7 @@ function Values({
 
 export function MetricsTab({ project, runbook, search, onChange }: Props) {
   const filters = metricFilters(search);
-  const query = useQuery(metricsQuery({ project, runbook }, filters));
+  const query = useQuery(metricsQuery({ project, runbook }, filters, search.range === '24h'));
   const [selected, setSelected] = useState<Selection>();
   const monthly = query.data?.bucket === 'month';
   const dates = bucketDates(filters, monthly);
@@ -248,6 +269,16 @@ export function MetricsTab({ project, runbook, search, onChange }: Props) {
         <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
           {query.data.metrics.map((metric) => {
             const label = metricLabel(metric, query.data.metrics);
+            if (query.data.end_ms && metric.points.length)
+              return (
+                <RunChart
+                  key={metric.key}
+                  metric={metric}
+                  label={label}
+                  end={query.data.end_ms}
+                  tz={filters.tz}
+                />
+              );
             return (
               <MetricChart
                 key={metric.key}

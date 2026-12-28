@@ -175,6 +175,12 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .await;
             if matches!(
                 result,
+                Err(StoreError::InvalidBatch("slack_app.unavailable"))
+            ) {
+                return Err(slack_unavailable(r, store, &candidates).await);
+            }
+            if matches!(
+                result,
                 Err(StoreError::InvalidBatch("slack_trigger.overlap"))
             ) {
                 return Err(slack_overlap(r, store, &candidates, record, directory, now).await);
@@ -468,9 +474,16 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                         }
                         selected.insert(name.clone(), binding.clone());
                     }
-                    None => blockers
-                        .push(json!({"path":format!("{}/connections", node.source_path),
-                        "code":"function.binding_unavailable","connection": name})),
+                    None => blockers.push(json!({
+                        "path": format!("{}/connections", node.source_path),
+                        "code": "function.binding_unavailable",
+                        "connection": name,
+                        "step_id": node.id,
+                        "message": format!(
+                            "Step {} needs connection {name}. Check its name and share it with this project on the selected runner group.",
+                            node.id
+                        ),
+                    })),
                 }
             }
             collect_inline(step, &mut artifacts);
@@ -692,14 +705,20 @@ pub(super) fn blocked_review(r: &Request, blocked: &StoredResponse) -> Error {
             let code = blocker["code"].as_str()?;
             matches!(
                 code,
-                "spec.function_runner_unavailable" | "spec.function_image_retired"
+                "spec.function_runner_unavailable"
+                    | "spec.function_image_retired"
+                    | "function.binding_unavailable"
             )
             .then_some((blocker, code))
         })
     {
         let mut problem = error(r, 422, code);
         problem.body["detail"] = blocker["message"].clone();
-        problem.body["next_action"] = blocker["next_action"].clone();
+        for field in ["next_action", "step_id", "connection", "path"] {
+            if let Some(value) = blocker.get(field) {
+                problem.body[field] = value.clone();
+            }
+        }
         return problem;
     }
     stale(r)

@@ -109,7 +109,7 @@ async function body(req: IncomingMessage) {
 describe('Kubernetes sandbox against the API', () => {
   const accepted = () => ({ phase: 'Running', containerStatuses: [{ name: 'sandbox', state: { running: {} } }] });
   let pod: (ReturnType<typeof podTemplate> & { metadata: { uid: string } }) | undefined;
-  let phase: ReturnType<typeof accepted> | { phase: string; reason?: string };
+  let phase: Record<string, unknown>;
   let admitted: ReturnType<typeof podTemplate> | undefined;
   let upgradeCount: number;
   let execCommands: string[][];
@@ -143,7 +143,7 @@ describe('Kubernetes sandbox against the API', () => {
       let answer;
       if (req.method === 'POST') {
         admitted = await body(req);
-        if (path.searchParams.get('dryRun') === 'All') {
+        if (policyDenial || path.searchParams.get('dryRun') === 'All') {
           res.statusCode = policyDenial ? 422 : 201;
           res.end(JSON.stringify({ kind: 'Status', message: policyDenial }));
           return;
@@ -378,9 +378,33 @@ describe('Kubernetes sandbox against the API', () => {
     expect(deleteCount).toBe(1);
   });
 
-  it('fails a pending pod at the creation deadline and removes it', async () => {
+  it('removes an admitted pending pod when the worker disconnects during provisioning', async () => {
     phase = { phase: 'Pending' };
-    await expect(start()).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+    const stop = new AbortController();
+    const network = await backend.allocateNetwork(id);
+    const starting = backend.start(id, network, 'small', async () => listener, 90_000, grant, stop.signal);
+    await expect.poll(() => Boolean(pod), { interval: 5 }).toBe(true);
+    stop.abort();
+    await expect(starting).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+    expect(deleteCount).toBe(1);
+    expect(await backend.inventory()).toEqual(new Set());
+  });
+
+  it('reports admission refusal without returning the Kubernetes response', async () => {
+    policyDenial = 'ValidatingAdmissionPolicy denied request: private-token';
+    await expect(start()).rejects.toMatchObject({ code: 'sandbox.unavailable', message: 'The cluster refused the sandbox by policy.' });
+    expect(deleteCount).toBe(0);
+  });
+
+  it.each([
+    [{}, 'Timed out waiting for the sandbox to start.'],
+    [{ conditions: [{ type: 'PodScheduled', status: 'False', reason: 'Unschedulable', message: 'Insufficient cpu: private' }] },
+      'The cluster has no capacity for the sandbox.'],
+    [{ containerStatuses: [{ name: 'sandbox', state: { waiting: { reason: 'ImagePullBackOff', message: 'private' } } }] },
+      'The cluster could not pull the sandbox image.'],
+  ] as const)('explains a pending pod at the deadline and removes it (%s)', async (status, message) => {
+    phase = { phase: 'Pending', ...status };
+    await expect(start()).rejects.toMatchObject({ code: 'sandbox.unavailable', message });
     expect(deleteCount).toBe(1);
   });
 

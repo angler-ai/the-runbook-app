@@ -333,6 +333,11 @@ pub(super) async fn test<B: Backends>(
     .expect("zero is a valid timestamp");
     let expires_at_ms = now.saturating_add(120_000).min(session.expires_at_ms);
     let draft = function_admission::DraftFunctionTest {
+        function_name: request
+            .path
+            .as_deref()
+            .and_then(runbook_spec::functions::function_path)
+            .map(|(_, name, _)| name.to_owned()),
         id,
         actor: user_id.clone(),
         session_id: session.session_id.clone(),

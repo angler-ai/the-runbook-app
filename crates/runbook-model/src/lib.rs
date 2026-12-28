@@ -7,6 +7,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 pub mod document;
 pub mod function;
+pub mod function_runs;
 pub mod inbox;
 pub mod memory;
 pub use document::*;
@@ -642,9 +643,9 @@ pub struct StepWaitView {
 /// `finally`). A container counts once, when it finishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionProgressView {
-    /// Top-level steps that reached a terminal status (skipped included).
+    /// Top-level steps that reached a terminal status (excluding skipped).
     pub done: u32,
-    /// Top-level steps the run's version declares.
+    /// Top-level steps excluding skipped work.
     pub total: u32,
 }
 
@@ -736,6 +737,10 @@ pub struct ExecutionView {
     pub inputs: Data,
     pub fields: Data,
     pub tags: Vec<String>,
+    /// Display-only outline entries with no step run. Interleave with
+    /// steps (or document sections) at each before_section index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unstarted_steps: Vec<UnstartedStep>,
     pub steps: Vec<StepView>,
     pub amended: bool,
     pub amendments: Vec<Amendment>,

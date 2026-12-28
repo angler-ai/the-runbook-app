@@ -229,6 +229,7 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
           throw new Error();
         }
         listeners.set(id, Object.assign(entry, { listener }));
+        store.attachSandbox(id);
         return { status: 201, body: created(listener, variables) };
       } catch {
         throw new HttpError(503, 'egress.unavailable', 'sandbox listener unavailable');
@@ -268,6 +269,22 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
   }];
 
   routes.push({
+    method: 'POST', path: '/internal/claims/prepare', callers: ['worker'],
+    async handle({ body, runnerId }) {
+      const input = body as { capability?: unknown; releases?: unknown } | undefined;
+      const denied = () => new HttpError(403, 'redaction.claim_ended', 'redaction claim unavailable');
+      if (typeof input?.capability !== 'string') throw denied();
+      const claims = await verifier.verifyCapability(input.capability);
+      const runner = runnerId ?? (config.runnerIds?.length === 1 ? config.runnerIds[0] : undefined);
+      const context = gatewayClaim(claims);
+      if (runner !== claims.runner_id || context.function || (context.keyed && !context.readOnly) ||
+          !store.active(claims) || listeners.has(sandboxIdForClaim(claims))) throw denied();
+      await policy(input.capability);
+      const session = store.prepareRedaction(claims, input.releases);
+      if (!session) throw denied();
+      return { body: { session } };
+    },
+  }, {
     method: 'POST', path: '/internal/claims/record-receipt', callers: ['worker'],
     async handle({ body, runnerId }) {
       const input = body as { capability?: unknown; exchange_id?: unknown; provider_ref?: unknown } | null;

@@ -1,9 +1,9 @@
 import type { GatewayTestRequest, GatewayTestResponse, MaterialPush } from '@runbook/runner-shared/contracts/internal';
+import { allowsManagedTest } from '@runbook/runner-shared/request-policy';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import { materialValues, type MaterialStore } from '../material.ts';
 import { pinnedFetch } from './fetch.ts';
 import { connectUpstream, UpstreamAccessBlocked } from '../mcp/upstream.ts';
-import { RequestPolicies } from './request-policy.ts';
 import { injectHeader } from './inject.ts';
 
 function requestFor(release: MaterialPush, request: GatewayTestRequest['request']) {
@@ -12,7 +12,7 @@ function requestFor(release: MaterialPush, request: GatewayTestRequest['request'
   const method = request.method;
   if (!['GET', 'HEAD', 'POST'].includes(method) || url.username || url.password || url.hash) throw new Error('invalid destination');
   if (release.delivery === 'mcp') {
-    if (method !== 'POST' || request.url !== binding.url || url.protocol !== 'https:') throw new Error('invalid destination');
+    if (method !== 'POST' || JSON.parse(request.body ?? 'null')?.method !== 'initialize' || request.url !== binding.url || url.protocol !== 'https:') throw new Error('invalid destination');
   } else if (release.delivery === 'model') {
     const path = binding.provider === 'anthropic' ? '/v1/models' : '/models';
     if (method !== 'GET' || request.url !== `${binding.endpoint}${path}` ||
@@ -23,7 +23,12 @@ function requestFor(release: MaterialPush, request: GatewayTestRequest['request'
   } else if (release.delivery === 'proxy') {
     const host = Array.isArray(binding.hosts) ? binding.hosts[0] : undefined;
     const test = binding.test as { method?: string; path?: string } | undefined;
-    if (!host || !test || method !== test.method || request.url !== `https://${host}${test.path}`) throw new Error('invalid destination');
+    if ((method !== 'GET' && method !== 'HEAD') || typeof host !== 'string' || !host ||
+        !test || method !== test.method || typeof test.path !== 'string' || !test.path.startsWith('/') ||
+        request.body !== undefined || request.headers !== undefined || binding.auth_placement !== undefined ||
+        request.url !== `https://${host}${test.path}` || url.origin !== new URL(`https://${host}`).origin) {
+      throw new Error('invalid destination');
+    }
   } else {
     throw new Error('invalid destination');
   }
@@ -39,10 +44,19 @@ export function testConnectionRoute(store: MaterialStore, send = pinnedFetch): R
       if (!release || release.step_run_id !== `test:${release.release_id}` || !input?.request) {
         throw new HttpError(404, 'material.unavailable', 'test release unavailable');
       }
+      if (release.delivery === 'proxy' && release.binding.request_policy !== undefined) {
+        const test = release.binding.test as { method: string; path: string } | undefined;
+        // Older vaults also bound a missing test to /. Every other path was explicit.
+        // Google identity probes must always match a fixed read route.
+        const explicit = release.credential_type !== 'google-identity' && (test?.path !== '/' || release.explicit_test_path === true);
+        if (!test || !allowsManagedTest(release.binding.request_policy, test.method, test.path, explicit)) {
+          throw new HttpError(422, 'credential.test_read_required', 'Configure a fixed GET or HEAD connection test.');
+        }
+      }
       let result: GatewayTestResponse;
       try {
         const request = input.request;
-        const url = requestFor(release, request);
+        let url = requestFor(release, request);
         const oauth = release.material.mcp_oauth;
         if (oauth) {
           const upstream = await connectUpstream(url.href, 'streamable-http', async () => ({
@@ -62,18 +76,17 @@ export function testConnectionRoute(store: MaterialStore, send = pinnedFetch): R
           const value = request.headers?.[name];
           if (typeof value === 'string') headers.set(name, value);
         }
-        if (release.delivery === 'proxy' && release.binding.request_policy !== undefined) {
-          const prepared = new RequestPolicies().prepare(release.credential_id, release.binding.request_policy, {
-            host: url.hostname, target: url.pathname + url.search, method: request.method, headers,
-            body: Buffer.from(request.body ?? ''),
-          });
-          if (prepared.route.effect !== 'read' || prepared.target !== url.pathname + url.search || prepared.body.length) {
-            throw new Error('test route unavailable');
-          }
-        }
         const fields = materialValues(release.material);
         if (fields.length !== 1 || !fields[0]) throw new Error('test material unavailable');
-        injectHeader(headers, release.binding, fields[0]);
+        // As on the proxy, unmanaged generic secrets have no auth header.
+        // Substitute only the literal marker in the already verified binding.
+        if (release.delivery === 'proxy' && release.material.fields.value && release.binding.request_policy === undefined) {
+          const target = new URL(request.url.replace('{}', () => encodeURIComponent(fields[0]!)));
+          if (target.origin !== url.origin) throw new Error('invalid destination');
+          url = target;
+        } else {
+          injectHeader(headers, release.binding, fields[0]);
+        }
         const response = await send(url, {
           headers, method: request.method,
           ...(request.method === 'POST' && typeof request.body === 'string' && { body: request.body }),

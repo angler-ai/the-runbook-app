@@ -326,3 +326,23 @@ fn report_pdf_goes_to_a_file_or_a_pipe() {
             .contains("application/pdf")
     );
 }
+
+#[test]
+fn human_report_inserts_unopened_steps_in_outline_order() {
+    let home = tempfile::tempdir().unwrap();
+    let report = json!({
+        "header":{"title":"Deploy","status":"failed","unstarted_steps":[
+            {"before_section":0,"path":"optional","title":"Optional","status":"skipped"},
+            {"before_section":1,"path":"verify","title":"Verify","status":"not_run"}
+        ]},
+        "sections":[{"path":"push","title":"Push","status":"failed"}]
+    });
+    let (host, server) = serve(vec![Reply::json(200, report)]);
+    let o = cli(&host, home.path(), &["run", "report", EXE], &token(), None);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        out(&o).trim(),
+        "Deploy (failed)\n  optional  Skipped  Optional\n  push  failed  Push\n  verify  Not run  Verify"
+    );
+    server.join().unwrap();
+}

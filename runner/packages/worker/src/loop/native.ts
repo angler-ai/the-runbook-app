@@ -416,6 +416,7 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
         usedReferences.add(reference);
         workingCalls++;
         progress.post(`Starting ${toolName} ${JSON.stringify(call.input)}`);
+        await definition.tool.prepare?.(signal);
         const timer = deadline(definition.tool.timeoutMs?.(input) ?? limits.toolMs, 'tool_timeout');
         const toolSignal = AbortSignal.any([signal, timer.signal]);
         try {

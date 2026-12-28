@@ -37,10 +37,14 @@ impl MetricsQuery {
 pub enum MetricBucket {
     Day,
     Month,
+    Run,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct RunMetrics {
     pub bucket: MetricBucket,
+    /// Exclusive server clock boundary for the rolling 24-hour view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<i64>,
     pub metrics: Vec<Metric>,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -80,6 +84,9 @@ pub struct Metric {
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct MetricPoint {
+    /// Individual observation for bucket=run. Equal timestamps remain distinct.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<MetricEntry>,
     pub date: String,
     pub count: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

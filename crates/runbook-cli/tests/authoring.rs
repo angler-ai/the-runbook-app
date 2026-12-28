@@ -662,3 +662,25 @@ fn run_start_interprets_literals_against_the_pinned_published_version() {
     );
     assert_eq!(body_of(&seen[3])["fields"], json!({"enabled":true}));
 }
+
+#[test]
+fn list_hides_archived_without_losing_the_page_cursor() {
+    let home = tmp();
+    let data = json!({"items":[{"archived":true,"slug":"old"}],"next_cursor":"more"});
+    let (host, server) = serve(vec![reply(200, data.clone()), reply(200, data.clone())]);
+    for include in [false, true] {
+        let mut args = vec!["list", "--project", "ops", "--json"];
+        if include {
+            args.push("--include-archived");
+        }
+        let o = cli(&host, home.path(), &args, &[("RUNBOOK_TOKEN", PAT)]);
+        assert!(o.status.success(), "{}", err(&o));
+        let page: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(page["next_cursor"], "more");
+        assert_eq!(
+            page["items"].as_array().unwrap().len(),
+            usize::from(include)
+        );
+    }
+    server.join().unwrap();
+}

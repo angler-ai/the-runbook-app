@@ -225,3 +225,52 @@ pub struct CommentPage {
     pub can_moderate: bool,
     pub can_post: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UnstartedStep {
+    /// Number of opened steps preceding this entry in runbook order.
+    pub before_section: usize,
+    pub path: String,
+    pub title: String,
+    pub status: UnstartedStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnstartedStatus {
+    Pending,
+    Skipped,
+    NotRun,
+}
+impl UnstartedStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Skipped => "Skipped",
+            Self::NotRun => "Not run",
+        }
+    }
+}
+
+pub enum ReportStep<'a> {
+    Opened(&'a StepSection),
+    Unstarted(&'a UnstartedStep),
+}
+impl ExecutionDocumentView {
+    pub fn report_steps(&self) -> impl Iterator<Item = ReportStep<'_>> {
+        let mut missing = self.header.unstarted_steps.iter().peekable();
+        let mut sections = self.sections.iter().enumerate().peekable();
+        std::iter::from_fn(move || {
+            if missing
+                .peek()
+                .is_some_and(|s| sections.peek().is_none_or(|(i, _)| s.before_section <= *i))
+            {
+                missing.next().map(ReportStep::Unstarted)
+            } else {
+                sections
+                    .next()
+                    .map(|(_, section)| ReportStep::Opened(section))
+            }
+        })
+    }
+}

@@ -247,6 +247,7 @@ impl PostgresWebhooks {
             .await
             .map_err(db)?;
             let outcome = InvocationOutcome {
+                exit_code: None,
                 outputs: None,
                 failure: Some(reason.into()),
                 retryable: false,
@@ -377,9 +378,9 @@ async fn finish_invocation(
     .await
     .map_err(db)?;
     let (org, project) = tenant(&invocation.scope);
-    c.execute("INSERT INTO runbook.function_invocation_attempt(invocation_id,generation,body,org_id,project_id) VALUES ($1,$2,$3,$4,$5)
-         ON CONFLICT (invocation_id,generation) DO UPDATE SET body=EXCLUDED.body",
-        &[&invocation.id,&int(generation)?,&encode(outcome)?,&org,&project]).await.map_err(db)?;
+    c.execute("INSERT INTO runbook.function_invocation_attempt(invocation_id,generation,body,org_id,project_id,exit_code) VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (invocation_id,generation) DO UPDATE SET body=EXCLUDED.body,exit_code=EXCLUDED.exit_code",
+        &[&invocation.id,&int(generation)?,&encode(outcome)?,&org,&project,&outcome.exit_code.map(i16::from)]).await.map_err(db)?;
     c.execute("UPDATE runbook.function_invocation SET claim_id=NULL,runner_id=NULL,lease_until_ms=NULL,attempt_deadline_ms=NULL WHERE invocation_id=$1",
         &[&invocation.id]).await.map_err(db)?;
     if !valid_target(subscription, invocation) {
@@ -506,6 +507,7 @@ pub(super) async fn cancel_subscription_invocations(
         .await
         .map_err(db)?;
     let outcome = InvocationOutcome {
+        exit_code: None,
         outputs: None,
         failure: Some("subscription_disabled".into()),
         retryable: false,
@@ -635,7 +637,7 @@ impl PostgresWebhooks {
                 };
                 let mut generation=uint(row.get(4))?;
                 let started: Option<i64> = if lease.is_some() { row.get(0) } else { None };
-                let mut outcome=InvocationOutcome {
+                let mut outcome=InvocationOutcome {exit_code:None,
                     outputs:None,
                     failure:Some(reason.into()),retryable:enabled && !retired,
                     logs:Vec::new(),compute:None,report_digest:None,

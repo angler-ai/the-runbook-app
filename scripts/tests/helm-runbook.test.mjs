@@ -393,6 +393,7 @@ test('Helm admission and GKE agree on shared sandbox resources and the template 
   assert.deepEqual(pod.spec.volumes.find((v) => v.name === 'secrets').emptyDir, { medium: 'Memory', sizeLimit: '2Mi' });
   assert.match(helmChecks, /'secrets':'2Mi'/);
   assert.match(gkeChecks, /v\.name == 'secrets'/);
+  assert.equal(gkeMounts.secrets.path, '/run/secrets');
   for (const field of ['runAsUser', 'runAsGroup', 'fsGroup', 'activeDeadlineSeconds', 'capabilities.drop',
     'ephemeralContainers', 'automountServiceAccountToken', 'readOnlyRootFilesystem']) {
     assert.ok(gkeChecks.includes(field), field);
@@ -487,5 +488,37 @@ test('core metrics require both collector selectors and a separate port', { skip
   assert.equal(pod.containers[0].env.find(e => e.name === 'RUNBOOK_METRICS_LISTEN').value, '0.0.0.0:9090');
   assert.ok(resource(docs, 'Service', name).spec.ports.some(p => p.name === 'metrics' && p.port === 9090));
   metrics.port = 8080;
+  assert.throws(() => helm(values));
+});
+
+test('optional sandbox spares reserve isolated, immediately preemptible slots outside admission', { skip }, () => {
+  const values = structuredClone(native);
+  const name = 'pilot-runbook-spare';
+  assert.ok(render(values).every((doc) => !doc.metadata.name.endsWith('-spare')));
+  values.runner.sandbox.spareSlots = 2;
+  const docs = render(values);
+  const deployment = resource(docs, 'Deployment', name);
+  assert.equal(deployment.metadata.namespace, 'trusted');
+  assert.equal(deployment.spec.replicas, 2);
+  const { metadata, spec } = deployment.spec.template;
+  const priority = resource(docs, 'PriorityClass', spec.priorityClassName);
+  assert.equal(priority.value, -10);
+  assert.equal(priority.preemptionPolicy, 'Never');
+  assert.equal(spec.terminationGracePeriodSeconds, 0);
+  assert.equal(spec.runtimeClassName, 'runsc-isolated');
+  assert.equal(spec.automountServiceAccountToken, false);
+  assert.equal(spec.enableServiceLinks, false);
+  assert.equal(spec.volumes, undefined);
+  assert.equal(spec.containers.length, 1);
+  const [idle] = spec.containers;
+  assert.equal(idle.image, native.global.images.sandbox);
+  assert.equal(idle.env, undefined);
+  assert.equal(idle.envFrom, undefined);
+  assert.deepEqual(idle.resources.requests, { cpu: '500m', memory: '2Gi', 'ephemeral-storage': '1Gi' });
+  assert.deepEqual(idle.resources.requests, idle.resources.limits);
+  assert.deepEqual(resource(docs, 'NetworkPolicy', name).spec, {
+    podSelector: { matchLabels: metadata.labels }, policyTypes: ['Ingress', 'Egress'],
+  });
+  values.runner.sandbox.spareSlots = -1;
   assert.throws(() => helm(values));
 });

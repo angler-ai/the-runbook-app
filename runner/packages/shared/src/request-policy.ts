@@ -286,3 +286,25 @@ export function bodyAuthPlacement(raw: unknown, hosts: unknown, policy: RequestP
   if (paths.some((p) => paths.some((q) => p !== q && q.startsWith(p + '/')))) throw invalid();
   return { kind: 'json_body' as const, origin: raw.origin, method: raw.method, path: raw.path, pointer: raw.pointer, response_fields };
 }
+
+/**
+ * A reviewed connection test grants one separate read, never a run route.
+ * An omitted test historically hashes as GET /. Only allow that default
+ * when the policy itself permits it, including during a rolling upgrade.
+ */
+export function allowsManagedTest(policy: unknown, method: string, target: string, explicitPath: boolean): boolean {
+  if ((method !== 'GET' && method !== 'HEAD') || typeof target !== 'string' || !target.startsWith('/')) return false;
+  const url = new URL('https://probe.invalid' + target);
+  if (url.pathname + url.search !== target || !safePath.test(url.pathname) || url.pathname.includes('%')) return false;
+  const parts = url.pathname.split('/');
+  const matches = parseRequestPolicy(policy).routes.filter((rule) => {
+    const pattern = rule.path.split('/');
+    return rule.method === method && parts.length === pattern.length &&
+      pattern.every((part, i) => part === parts[i] || pathParameter.test(part));
+  });
+  // Even GET can be classified as a write. A test must never perform one.
+  if (matches.some((route) => route.effect !== 'read')) return false;
+  if (explicitPath) return true;
+  const [route] = matches;
+  return matches.length === 1 && route?.path === target && !route.query && !route.require_observed?.length;
+}

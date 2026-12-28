@@ -109,6 +109,8 @@ pub fn access(name: &str) -> Option<Access> {
         | "get_execution_report"
         | "get_function"
         | "get_function_invocation"
+        | "list_function_runs"
+        | "get_function_run"
         | "get_function_usage"
         | "get_git_proposal"
         | "get_git_review"

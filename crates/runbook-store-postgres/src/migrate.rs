@@ -93,6 +93,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0088_slack_replies.sql"),
     include_str!("../migrations/0089_run_metrics.sql"),
     include_str!("../migrations/0090_agent_everyday_actions.sql"),
+    include_str!("../migrations/0091_function_runs.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

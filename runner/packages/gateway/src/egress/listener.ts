@@ -597,6 +597,9 @@ export async function sandboxListener(options: {
     void control(req, res).catch(() => res.destroy());
   });
   listener.on('connect', (req, socket, head) => {
+    // Node hands over a CONNECT socket without its own error handler. Without
+    // one here, a sandbox that resets the connection ends the whole gateway.
+    socket.on('error', () => socket.destroy());
     void (async () => {
       try {
         if (context.function || Date.now() >= currentDeadline() || !secret.accepts(req.headers['proxy-authorization'])) {

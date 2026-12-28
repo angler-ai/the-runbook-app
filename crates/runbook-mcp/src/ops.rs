@@ -65,6 +65,15 @@ pub async fn list_runbooks<B: AsyncBackend + ?Sized>(
     Ok(b.call(call).await?.body)
 }
 
+/// Filter only the displayed page. Keep the server cursor even on an
+/// archived-only page, and leave slug resolution and sync unchanged.
+pub fn visible_runbooks(mut page: Value, include_archived: bool) -> Value {
+    if !include_archived && let Some(items) = page["items"].as_array_mut() {
+        items.retain(|item| item["archived"] != true);
+    }
+    page
+}
+
 /// The catalog entry with this slug, walking every page of the project.
 pub async fn find_by_slug<B: AsyncBackend + ?Sized>(
     b: &mut B,
@@ -445,7 +454,9 @@ pub fn without_source(mut view: Value) -> Value {
 /// same names and arguments as the async operations above.
 pub mod blocking {
     use super::Draft;
-    pub use super::{check_segment, expect_revision, is_runbook_id, without_source};
+    pub use super::{
+        check_segment, expect_revision, is_runbook_id, visible_runbooks, without_source,
+    };
     use crate::backend::{Backend, BackendError, Blocking, block_on};
     use serde_json::Value;
 

@@ -348,6 +348,7 @@ impl Backends for PostgresBackends {
                     .report_invocation(
                         claim,
                         runbook_core::webhooks::InvocationOutcome {
+                            exit_code: None,
                             outputs: Some(receipt.outputs),
                             failure: None,
                             retryable: false,
@@ -368,6 +369,7 @@ impl Backends for PostgresBackends {
                     .report_invocation(
                         claim,
                         runbook_core::webhooks::InvocationOutcome {
+                            exit_code: None,
                             outputs: None,
                             failure: Some(code.into()),
                             retryable: false,
@@ -462,6 +464,13 @@ impl Backends for PostgresBackends {
         self.webhooks()
             .record_invocation_cost(job, claim, runner, cost)
             .await
+    }
+    async fn function_runs(
+        &self,
+        scope: &TenantScope,
+        query: runbook_model::function_runs::FunctionRunQuery,
+    ) -> Result<Vec<runbook_model::function_runs::FunctionRunDetail>, StoreError> {
+        self.execution(scope.clone()).function_runs(query).await
     }
     async fn queue_function_test(
         &self,

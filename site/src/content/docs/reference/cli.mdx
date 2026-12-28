@@ -69,12 +69,12 @@ runbook metrics <COMMAND>
 
 **Commands**
 
-- [`summary`](#runbook-metrics-summary): Summarize marked outputs by day or month.
+- [`summary`](#runbook-metrics-summary): Use --bucket run for the last 24 hours (latest 500 per metric), or day/month with --from and --to.
 - [`values`](#runbook-metrics-values): Read the runs behind a metric point. Pass next as before to continue.
 
 ### `runbook metrics summary`
 
-Summarize marked outputs by day or month.
+Use --bucket run for the last 24 hours (latest 500 per metric), or day/month with --from and --to.
 
 ```text
 runbook metrics summary <RUNBOOK> [OPTIONS]
@@ -88,9 +88,9 @@ runbook metrics summary <RUNBOOK> [OPTIONS]
 
 - `--json`: Output JSON
 - `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
-- `--from <FROM>`: Inclusive date (YYYY-MM-DD). Required.
-- `--to <TO>`: Inclusive date (YYYY-MM-DD). Required.
-- `--bucket <BUCKET>`: Required. One of `day`, `month`.
+- `--bucket <BUCKET>`: Required. One of `day`, `month`, `run`.
+- `--from <FROM>`: Inclusive date (YYYY-MM-DD).
+- `--to <TO>`: Inclusive date (YYYY-MM-DD).
 - `--tz <TZ>`: Time zone for date boundaries (default UTC).
 - `--status <STATUS>`: Match any selected status. Repeatable. One of `succeeded`, `failed`, `cancelled`.
 - `--version <VERSION>`: Match any selected version number. Repeatable.
@@ -487,13 +487,13 @@ runbook run <COMMAND>
 **Commands**
 
 - [`archive`](#runbook-run-archive): Read an archived run.
-- [`document`](#runbook-run-document): Read the execution document.
+- [`document`](#runbook-run-document): Read the execution document. Header unstarted_steps contains display-only steps without IDs.
 - [`rerun-form`](#runbook-run-rerun-form): Read inputs for rerunning an execution.
 - [`continuation`](#runbook-run-continuation): Preview repeated work and get the source sequence.
 - [`continue`](#runbook-run-continue): Continue from the previewed source sequence.
 - [`comment`](#runbook-run-comment)
 - [`record-result`](#runbook-run-record-result): Amend a timed-out step without running it again. Human project admins.
-- [`test`](#runbook-run-test): Test a draft revision. Agents need everyday actions enabled. Functions require the browser.
+- [`test`](#runbook-run-test): Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.
 - [`start`](#runbook-run-start): Start an execution
 - [`get`](#runbook-run-get): Get an execution's details
 - [`list`](#runbook-run-list): List executions
@@ -528,7 +528,7 @@ runbook run archive <EXECUTION_ID> [OPTIONS]
 
 ### `runbook run document`
 
-Read the execution document.
+Read the execution document. Header unstarted_steps contains display-only steps without IDs.
 
 ```text
 runbook run document <EXECUTION_ID> [OPTIONS]
@@ -708,7 +708,7 @@ runbook run record-result <STEP_RUN_ID> [OPTIONS]
 
 ### `runbook run test`
 
-Test a draft revision. Agents need everyday actions enabled. Functions require the browser.
+Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.
 
 ```text
 runbook run test <RUNBOOK> [OPTIONS]
@@ -1554,18 +1554,18 @@ runbook org slack-app <COMMAND>
 
 **Commands**
 
-- [`list`](#runbook-org-slack-app-list): List Slack apps without credentials.
+- [`list`](#runbook-org-slack-app-list): List Slack app names, slugs, allowed projects and enabled state as a signed-in organization admin.
 - [`get`](#runbook-org-slack-app-get): Read Slack app settings.
 - [`manifest`](#runbook-org-slack-app-manifest): Read a Slack app manifest.
 - [`preview`](#runbook-org-slack-app-preview): Prepare a Slack manifest for a new app.
-- [`create`](#runbook-org-slack-app-create): Create from a private SlackAppRequest JSON file including credentials.
-- [`update`](#runbook-org-slack-app-update): Replace Slack app settings. Keep slug and api_app_id unchanged.
-- [`delete`](#runbook-org-slack-app-delete): Remove an unused Slack app.
-- [`test`](#runbook-org-slack-app-test): Verify the installed bot and scopes.
+- [`create`](#runbook-org-slack-app-create): Open Organization settings to manage Slack apps in the browser.
+- [`update`](#runbook-org-slack-app-update): Open Organization settings to manage Slack apps in the browser.
+- [`delete`](#runbook-org-slack-app-delete): Open Organization settings to manage Slack apps in the browser.
+- [`test`](#runbook-org-slack-app-test): Open Organization settings to manage Slack apps in the browser.
 
 #### `runbook org slack-app list`
 
-List Slack apps without credentials.
+List Slack app names, slugs, allowed projects and enabled state as a signed-in organization admin.
 
 ```text
 runbook org slack-app list [OPTIONS]
@@ -1628,7 +1628,7 @@ runbook org slack-app preview [OPTIONS]
 
 #### `runbook org slack-app create`
 
-Create from a private SlackAppRequest JSON file including credentials.
+Open Organization settings to manage Slack apps in the browser.
 
 ```text
 runbook org slack-app create [OPTIONS]
@@ -1637,65 +1637,42 @@ runbook org slack-app create [OPTIONS]
 **Options**
 
 - `--json`: Output JSON
-- `--org <ORG>`
-- `--file <FILE>`: Local JSON request file Required.
-- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 #### `runbook org slack-app update`
 
-Replace Slack app settings. Keep slug and api_app_id unchanged.
+Open Organization settings to manage Slack apps in the browser.
 
 ```text
-runbook org slack-app update <APP_ID> [OPTIONS]
+runbook org slack-app update [OPTIONS]
 ```
-
-**Arguments**
-
-- `APP_ID`: Required.
 
 **Options**
 
 - `--json`: Output JSON
-- `--org <ORG>`
-- `--file <FILE>`: Local JSON request file Required.
-- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 #### `runbook org slack-app delete`
 
-Remove an unused Slack app.
+Open Organization settings to manage Slack apps in the browser.
 
 ```text
-runbook org slack-app delete <APP_ID> [OPTIONS]
+runbook org slack-app delete [OPTIONS]
 ```
-
-**Arguments**
-
-- `APP_ID`: Required.
 
 **Options**
 
 - `--json`: Output JSON
-- `--yes`: Confirm this change Required.
-- `--org <ORG>`
-- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 #### `runbook org slack-app test`
 
-Verify the installed bot and scopes.
+Open Organization settings to manage Slack apps in the browser.
 
 ```text
-runbook org slack-app test <APP_ID> [OPTIONS]
+runbook org slack-app test [OPTIONS]
 ```
-
-**Arguments**
-
-- `APP_ID`: Required.
 
 **Options**
 
 - `--json`: Output JSON
-- `--org <ORG>`
-- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 ### `runbook org audit`
 
@@ -4599,6 +4576,7 @@ runbook list [OPTIONS]
 
 **Options**
 
+- `--include-archived`: Also show archived runbooks
 - `--project <PROJECT>`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
 - `--limit <LIMIT>`: Page limit (1-100)
 - `--cursor <CURSOR>`: Pagination cursor
@@ -4864,6 +4842,8 @@ runbook function <COMMAND>
 
 - [`policy`](#runbook-function-policy): Read function policy as a human project admin.
 - [`receipts`](#runbook-function-receipts)
+- [`runs`](#runbook-function-runs): List visible attempts with per-version metrics. Range 24h, 7d or 30d. Use a version number or draft and pass next_cursor as cursor.
+- [`run`](#runbook-function-run): Read one visible attempt, its input, output and logs using an ID from list_function_runs.
 - [`test`](#runbook-function-test): Editors test unpublished code in the browser.
 - [`push`](#runbook-function-push): Upload a .py or .ts file as a project function
 - [`list`](#runbook-function-list): List the current project function versions
@@ -4940,6 +4920,47 @@ Publishers resolve uncertain outcomes in the browser.
 ```text
 runbook function receipts resolve [OPTIONS]
 ```
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+
+### `runbook function runs`
+
+List visible attempts with per-version metrics. Range 24h, 7d or 30d. Use a version number or draft and pass next_cursor as cursor.
+
+```text
+runbook function runs <NAME> [OPTIONS]
+```
+
+**Arguments**
+
+- `NAME`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--project <PROJECT>`: Required. Environment: `RUNBOOK_PROJECT`.
+- `--range <RANGE>`
+- `--status <STATUS>`
+- `--version <VERSION>`
+- `--runbook <RUNBOOK>`
+- `--cursor <CURSOR>`
+- `--limit <LIMIT>`
+
+### `runbook function run`
+
+Read one visible attempt, its input, output and logs using an ID from list_function_runs.
+
+```text
+runbook function run <NAME> <RUN> [OPTIONS]
+```
+
+**Arguments**
+
+- `NAME`: Required.
+- `RUN`: Required.
 
 **Options**
 

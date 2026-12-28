@@ -91,6 +91,14 @@ impl AuthoringFactory for PostgresAuthoring {
 }
 impl AuthoringStore for PostgresAuthoringCatalog {
     type Catalog = PostgresExecutionStore;
+    async fn slack_issue(
+        &self,
+        app: &str,
+        follow_ups: bool,
+    ) -> Result<Option<SlackAppIssue>, StoreError> {
+        let c = self.store.pool.get().await.map_err(connection)?;
+        crate::schedules::slack_issue(c.client(), &self.store.scope, app, follow_ups).await
+    }
     async fn slack_conflicts(
         &self,
         candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],

@@ -127,6 +127,9 @@ pub struct ClaimSession {
 pub struct ClaimWrite {
     pub execution_id: ExecutionId,
     pub step_run_id: StepRunId,
+    /// Transient report metadata for the event insert, never part of a lease.
+    #[serde(skip)]
+    pub function_exit_code: Option<u8>,
     pub expected_generation: u64,
     pub claim_id: ClaimId,
     pub generation: u64,

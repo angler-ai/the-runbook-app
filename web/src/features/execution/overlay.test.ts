@@ -1,3 +1,4 @@
+import { buildChecklistSections, extractLeafItems } from './checklist';
 import { describe, expect, it } from 'vitest';
 import type { Outline } from '../../ui/types';
 import releaseTrainJson from '../../ui/graph/fixtures/release-train.outline.json';
@@ -120,7 +121,7 @@ describe('the graph overlay', () => {
     expect(failed.get('preflight_failed')?.dimmed).toBeUndefined();
     expect(failed.get('retro_notes')?.dimmed).toBeUndefined();
     // Never reached in a finished run.
-    expect(failed.get('canary')).toMatchObject({ dimmed: true, stateLabel: 'Not reached' });
+    expect(failed.get('canary')).toMatchObject({ dimmed: true, stateLabel: 'Not run' });
   });
 
   it('marks a step skipped by its condition', () => {
@@ -243,7 +244,7 @@ describe('the document', () => {
         [
           ['checks', ['changelog', 'migrations', 'freeze']],
           'build',
-          '(unreached: Tell the release channel preflight failed, halt_preflight, stop_after_preflight)',
+          '(upcoming: Tell the release channel preflight failed, halt_preflight, stop_after_preflight)',
         ],
       ],
       [
@@ -278,7 +279,7 @@ describe('the document', () => {
         ],
       ],
       '(upcoming: Post-deploy checks, Announce, shipped)',
-      '(unreached: Write the release notes summary)',
+      '(upcoming: Write the release notes summary)',
     ]);
   });
 
@@ -455,7 +456,7 @@ describe('review round 1: the document', () => {
     expect(preflight?.kind === 'step' && shape(preflight.children)).toEqual([
       ['checks', ['changelog', 'migrations', 'freeze']],
       'build',
-      '(unreached: Tell the release channel preflight failed, halt_preflight, stop_after_preflight)',
+      '(upcoming: Tell the release channel preflight failed, halt_preflight, stop_after_preflight)',
     ]);
   });
 
@@ -481,5 +482,62 @@ describe('review round 1: the document', () => {
     expect(rollout?.kind === 'step' && shape(rollout.children)).toEqual([
       '(empty: Deploy to ${{ region }}, Wait for ${{ region }} to settle)',
     ]);
+  });
+});
+
+describe('unreached steps', () => {
+  it.each(['running', 'failed', 'cancelled', 'succeeded'] as const)(
+    'resolves absent and pending records on a %s run',
+    (status) => {
+      const doc = midRollout();
+      doc.header.status = status;
+      const group: Outline = {
+        ...outline,
+        steps: [
+          {
+            id: 'work',
+            path: 'work',
+            kind: 'group',
+            children: [
+              { id: 'a', path: 'a', kind: 'task' },
+              { id: 'b', path: 'b', kind: 'task' },
+              { id: 'c', path: 'c', kind: 'task' },
+            ],
+          },
+        ],
+        finally: [],
+      };
+      doc.sections = ['work', 'a', 'b'].map((path, i) => ({
+        ...doc.sections[0]!,
+        path,
+        title: path,
+        step_run_id: path,
+        kind: i ? 'task' : 'group',
+        status: i === 0 ? 'ready' : i === 1 ? 'skipped' : 'pending',
+      }));
+      doc.header.steps = [];
+      const expected =
+        status === 'running' ? 'pending' : status === 'succeeded' ? 'skipped' : 'not_run';
+      const { nodes } = buildOverlay(group, doc, { names });
+      expect(nodes.get('a')?.state).toBe('skipped');
+      expect(nodes.get('b')?.state).toBe(expected);
+      expect(nodes.get('c')?.state).toBe(expected);
+      const rows = extractLeafItems(buildChecklistSections(doc, group));
+      expect(rows.map((row) => row.status)).toEqual(['skipped', expected, expected]);
+      expect(JSON.stringify(shape(documentItems(group, doc)))).toContain(
+        status === 'running'
+          ? 'upcoming: b, c'
+          : status === 'succeeded'
+            ? 'skipped: b, c'
+            : 'unreached: b, c',
+      );
+    },
+  );
+
+  it('treats a timeout that completed the run as terminal even with a stale status', () => {
+    const doc = midRollout();
+    doc.header.phase = 'completed';
+    doc.sections = [{ ...doc.sections[0]!, kind: 'task', status: 'pending' }];
+    expect(extractLeafItems(buildChecklistSections(doc, null))[0]?.status).toBe('not_run');
   });
 });

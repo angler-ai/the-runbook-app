@@ -99,6 +99,8 @@ pub struct DiffArgs {
 
 #[derive(Args, Debug)]
 pub struct ListArgs {
+    #[arg(long, help = "Also show archived runbooks")]
+    pub include_archived: bool,
     #[arg(long, env = "RUNBOOK_PROJECT", help = "Project ID or slug")]
     pub project: String,
     #[arg(
@@ -262,7 +264,10 @@ fn base_key(given: &Option<String>) -> Result<String, BackendError> {
 }
 
 fn list(b: &mut dyn Backend, a: &ListArgs) -> Result<i32, BackendError> {
-    let page = ops::list_runbooks(b, &a.project, a.limit, a.cursor.as_deref())?;
+    let page = ops::visible_runbooks(
+        ops::list_runbooks(b, &a.project, a.limit, a.cursor.as_deref())?,
+        a.include_archived,
+    );
     if a.json {
         print_json(&page);
         return Ok(0);
@@ -649,9 +654,10 @@ fn print_publication(runbook: &str, revision: u64, outcome: &Value) {
             print_diagnostics(review);
             for blocker in review["blockers"].as_array().into_iter().flatten() {
                 eprintln!(
-                    "{} {}",
+                    "{} {} {}",
                     blocker["code"].as_str().unwrap_or_default(),
-                    blocker["path"].as_str().unwrap_or_default()
+                    blocker["path"].as_str().unwrap_or_default(),
+                    blocker["message"].as_str().unwrap_or_default()
                 );
             }
         }

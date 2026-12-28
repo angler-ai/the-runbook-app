@@ -1,3 +1,4 @@
+import { sandboxStart } from '@runbook/runner-shared/sandbox-start';
 import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { exchangeId, providerRef } from '@runbook/runner-shared/gateway-operation';
 import { executeFunction } from './function.ts';
@@ -64,26 +65,66 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
       const rejected = (releaseId: string, tokenVersion: number, signal: AbortSignal) =>
         clients.request('vault', '/internal/oauth/rejected', { signal, timeoutMs: 20_000,
           body: { capability: ctx.capability(), release_id: releaseId, token_version: tokenVersion } });
+      const releases: string[] = [];
       for (const release of runner.credentials) {
         signal.throwIfAborted();
-        await clients.request('vault', '/internal/release', { body: { capability: ctx.capability(), ...release }, signal, timeoutMs: 25_000 });
+        const grant = await clients.request<{ release_id: string }>('vault', '/internal/release', {
+          body: { capability: ctx.capability(), ...release }, signal, timeoutMs: 25_000 });
+        releases.push(grant.release_id);
       }
       const id = sandboxIdForClaim(claims);
-      ctx.registerSandbox(id);
-      const sandbox = await clients.request<CreateSandboxResponse>('sandbox-ctl', '/internal/sandboxes', {
-        body: { capability: ctx.capability(), size: runner.size, image: runner.environment?.image ?? image }, signal,
-        timeoutMs: process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes' ? 320_000 : runner.environment ? 155_000 : 30_000,
-      });
-      if (sandbox.sandbox_id !== id) return failed('sandbox_identity_mismatch');
-      ctx.sandboxStarted();
+      let starting: Promise<void> | undefined;
+      const ensureSandbox = (active: AbortSignal) => starting ??= startSandbox(active);
+      async function startSandbox(active: AbortSignal) {
+        active.throwIfAborted();
+        ctx.registerSandbox(id);
+        try {
+          const sandbox = await clients.request<CreateSandboxResponse>('sandbox-ctl', '/internal/sandboxes', {
+            body: { capability: ctx.capability(), size: runner.size, image: runner.environment?.image ?? image }, signal: active,
+            timeoutMs: process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes' ? 320_000 : runner.environment ? 155_000 : 30_000,
+          });
+          active.throwIfAborted();
+          if (sandbox.sandbox_id !== id) throw new StepStopped('sandbox_identity_mismatch');
+          ctx.sandboxStarted();
+        } catch (error) {
+          ctx.signal.throwIfAborted();
+          if (error instanceof StepStopped) throw error;
+          if (active.aborted || (error instanceof Error && error.name === 'TimeoutError')) throw new StepStopped(sandboxStart.timeout);
+          if (error instanceof InternalError) {
+            if (error.status === 402) throw new StepStopped(error.budgetDetail ?? `limit:${error.level ?? 'unknown'}`);
+            if (error.code === 'sandbox.image_not_approved') throw new StepStopped('environment_image_not_approved');
+            if (error.code === 'sandbox.unavailable' && error.reason) throw new StepStopped(error.reason);
+            if (error.code === 'sandbox.runtime_attestation_failed') throw new StepStopped('The sandbox failed its runtime check.');
+          }
+          throw new StepStopped(sandboxStart.unavailable);
+        }
+      }
 
+      const operation = gatewayClaim(claims);
+      let session: string | undefined;
+      // The listener owns the exchange journal for keyed MCP writes.
+      if (runner.environment?.has_setup || (operation.keyed && !operation.readOnly)) {
+        await ensureSandbox(signal);
+      } else {
+        try {
+          const prepared = await clients.request<{ session: string }>('gateway', '/internal/claims/prepare', {
+            body: { capability: ctx.capability(), releases }, signal, timeoutMs: 12_000,
+          });
+          if (!prepared.session) throw new StepStopped('redaction_failed');
+          session = prepared.session;
+        } catch (error) {
+          // A rolling upgrade can still have a listener-only gateway.
+          if (!(error instanceof InternalError && error.status === 404)) throw error;
+          await ensureSandbox(signal);
+        }
+      }
       const transcript = transcriptWriter(async (role, value) => {
         await clients.request('gateway', '/internal/claims/transcript', {
-          body: { capability: ctx.capability(), step_run_id: ctx.stepRunId, role, value }, signal,
+          body: { capability: ctx.capability(), step_run_id: ctx.stepRunId, session, role, value }, signal,
         });
       }, observability.redaction, async (value, role) => {
         const response = await clients.request<{ value: unknown }>('gateway', '/internal/claims/redact', {
-          body: { capability: ctx.capability(), step_run_id: ctx.stepRunId, role, value }, signal,
+          body: { capability: ctx.capability(), step_run_id: ctx.stepRunId, session, role, value }, signal,
         }).catch(() => { throw new StepStopped('redaction_failed'); });
         if (!Object.hasOwn(response, 'value')) throw new StepStopped('redaction_failed');
         return response.value;
@@ -149,7 +190,7 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
         return { ...result, decision: { reason } };
       }
       if (!step) return failed('runner_step_unavailable');
-      const workspace = harness === 'v2' ? workspaceToolsV2(clients, ctx, id, toolMs, (value) => transcript.sanitize(value, 'tool')) : undefined;
+      const workspace = harness === 'v2' ? workspaceToolsV2(clients, ctx, id, toolMs, (value) => transcript.sanitize(value, 'tool'), ensureSandbox) : undefined;
       const progress = async (text: string) => {
         try {
           const safe = await transcript.sanitize(text, 'tool');
@@ -163,10 +204,9 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
       const checklistUpdate = checklistTool(clients, ctx, step.checklist, progress);
       const tools = [
         ...(workspace ? [...workspace.tools, checklistUpdate] :
-          workspaceTools(clients, ctx, id, toolMs, (content) => transcript.sanitize(content, 'tool'))),
+          workspaceTools(clients, ctx, id, toolMs, (content) => transcript.sanitize(content, 'tool')).map((tool) => ({ ...tool, prepare: ensureSandbox }))),
         ...runbookTools(clients, ctx),
       ];
-      const operation = gatewayClaim(claims);
       if (operation.keyed && !operation.readOnly) tools.push({
         name: 'record_operation_receipt',
         source: 'Runbook',
@@ -230,6 +270,9 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
         if (typeof system !== 'string' || typeof input !== 'string') return failed('redaction_failed');
         result = await runAgent({ ...common, input, system, record: transcript.record });
       }
+      // A failed controller may already have fenced the listener. Preserve
+      // the fixed startup failure even when no more transcript writes are safe.
+      if (starting) await starting;
       const { completed, ...outcome } = result;
       delete (outcome as { zeroToolCalls?: boolean }).zeroToolCalls;
       delete (outcome as { blockKind?: string }).blockKind;

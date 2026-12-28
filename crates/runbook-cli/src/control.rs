@@ -72,7 +72,9 @@ fn children(mut cmd: Command, prefix: &str) -> Command {
             continue;
         }
         let mut child = Command::new(name);
-        if name == "rerun-form" || route.tool == "get_runbook_metrics" {
+        if name == "rerun-form"
+            || matches!(route.tool, "get_runbook_metrics" | "list_function_runs")
+        {
             child = child.disable_version_flag(true);
         }
         if name != rest {
@@ -133,6 +135,9 @@ fn children(mut cmd: Command, prefix: &str) -> Command {
                 if route.tool == "get_runbook_metrics" {
                     arg = match key {
                         "runbook" => arg.help("Runbook slug or ID."),
+                        "bucket" if route.command == "metrics summary" => {
+                            arg.value_parser(["day", "month", "run"])
+                        }
                         "bucket" => arg.value_parser(["day", "month"]),
                         "status" => arg
                             .action(ArgAction::Append)
@@ -162,7 +167,7 @@ fn children(mut cmd: Command, prefix: &str) -> Command {
 fn confirm(r: &Route) -> bool {
     matches!(
         r.command,
-        "org slack-app delete" | "project clear-vars" | "runbook detach" | "sync cancel-proposal"
+        "project clear-vars" | "runbook detach" | "sync cancel-proposal"
     )
 }
 fn parse(prefix: &str, mut m: &ArgMatches) -> Result<Control, clap::Error> {
@@ -222,8 +227,10 @@ fn parse(prefix: &str, mut m: &ArgMatches) -> Result<Control, clap::Error> {
 impl Control {
     pub fn run(mut self, env: &Env) -> Exit<i32> {
         let route = self.route;
-        if route.method.is_empty() || self.args["edit"] == true {
-            let path = if self.args["edit"] == true {
+        if route.method.is_empty() || route.slack_browser_only() || self.args["edit"] == true {
+            let path = if route.slack_browser_only() {
+                "/settings/organization?tab=slack-apps".to_string()
+            } else if self.args["edit"] == true {
                 "/settings/organization?tab=security".to_string()
             } else {
                 route.expand(&self.args).map_err(usage)?
@@ -307,9 +314,39 @@ impl Control {
         if self.json {
             print_json(&reply.body)
         } else {
+            if matches!(route.tool, "list_function_runs" | "get_function_run") {
+                label_missing_measurements(&mut reply.body);
+            }
             println!("{:#}", reply.body);
         }
         Ok(OK)
+    }
+}
+
+// Only change the display of measurement fields. User inputs and outputs
+// may have identically named keys and must be shown exactly as returned.
+fn label_missing_measurements(body: &mut Value) {
+    let label = |row: &mut Value, fields: &[&str]| {
+        for key in fields {
+            if let Some(v) = row.get_mut(*key)
+                && v.is_null()
+            {
+                *v = json!("Not recorded");
+            }
+        }
+    };
+    if let Some(run) = body.get_mut("run") {
+        label(run, &["exit_code", "duration_ms"]);
+    }
+    if let Some(items) = body.get_mut("items").and_then(Value::as_array_mut) {
+        for row in items {
+            label(row, &["exit_code", "duration_ms"]);
+        }
+    }
+    if let Some(metrics) = body.get_mut("metrics").and_then(Value::as_array_mut) {
+        for row in metrics {
+            label(row, &["median_ms", "slowest_ms"]);
+        }
     }
 }
 

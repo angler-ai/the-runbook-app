@@ -814,3 +814,67 @@ fn metrics_is_read_only_and_forwards_repeated_filters_and_cursor() {
         "/v1/projects/default/runbooks/parity/metrics"
     );
 }
+
+#[test]
+fn function_runs_preserve_filters_and_refuse_hidden_detail() {
+    struct Queries {
+        calls: Vec<HttpCall>,
+    }
+    impl Backend for Queries {
+        fn caller(&mut self) -> runbook_mcp::backend::Caller {
+            runbook_mcp::backend::Caller::Agent
+        }
+        fn random_token(&mut self) -> Result<String, BackendError> {
+            Ok("nonce".into())
+        }
+        fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError> {
+            let list = call.path.ends_with("/runs");
+            self.calls.push(call);
+            if list {
+                Ok(reply(json!({"items":[],"metrics":[]})))
+            } else {
+                Err(BackendError::problem(404, "resource.not_found", "hidden"))
+            }
+        }
+    }
+    let mut b = Queries { calls: vec![] };
+    ok(&call_tool(
+        &mut b,
+        "list_function_runs",
+        &json!({"project":"ops","name":"notify","range":"24h","status":"failed","version":"2"}),
+    ));
+    assert_eq!(b.calls[0].path, "/v1/projects/ops/functions/notify/runs");
+    assert_eq!(b.calls[0].query.len(), 3);
+    assert_eq!(
+        call_tool(
+            &mut b,
+            "get_function_run",
+            &json!({"project":"ops","name":"notify","run":"inv_hidden-1"})
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        b.calls[1].path,
+        "/v1/projects/ops/functions/notify/runs/inv_hidden-1"
+    );
+}
+
+#[test]
+fn slack_list_only_exposes_the_login_summary() {
+    let mut b = fake(|_| {
+        reply(json!({"items":[{
+            "name":"Alerts","slug":"alerts","projects":[PRJ],"enabled":true,
+            "bot_token":"sensitive","new_field":"private"
+        }]}))
+    });
+    let result = call_tool(&mut b, "list_slack_apps", &json!({"org_id":ORG}));
+    ok(&result);
+    assert_eq!(b.calls[0].path, format!("/v1/orgs/{ORG}/slack-apps"));
+    let body = text(&result);
+    for allowed in ["Alerts", "alerts", PRJ, "enabled"] {
+        assert!(body.contains(allowed), "{body}");
+    }
+    for excluded in ["sensitive", "private", "new_field", "bot_token"] {
+        assert!(!body.contains(excluded), "{body}");
+    }
+}

@@ -66,6 +66,8 @@ runner:
     runtimeClass: gvisor
     approvedImages: []
     maxPods: 8
+    # Billed idle pods, each reserving one small sandbox.
+    spareSlots: 0
   anthropic:
     enabled: false
     platform: claude-api

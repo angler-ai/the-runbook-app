@@ -8,6 +8,14 @@ sidebar:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import Flow from '../../../components/Flow.astro';
 
+The run page and reports omit skipped top-level steps from both progress
+counts. Children of a skipped group and unselected branches show **Skipped**.
+When a run fails or is cancelled, unreached steps show **Not run**.
+In JSON, `unstarted_steps` on the execution or document header lists
+display-only entries. Insert each entry after `before_section` opened
+steps. These entries have no step-run IDs and accept no actions.
+JUnit represents them with a skipped element carrying the display label.
+
 Every action on a run is an **event**: a start, a claim, a heartbeat, a
 report, a decision, a signal, a take-over, a timer firing. Events are
 appended, never edited, and each records **who** caused it: a person, an

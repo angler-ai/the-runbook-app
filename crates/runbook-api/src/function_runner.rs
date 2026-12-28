@@ -381,7 +381,7 @@ fn operation_view(receipt: &OperationReceipt) -> Result<FunctionOperation, Error
     })
 }
 
-fn scrub_value(value: Value) -> Value {
+pub(crate) fn scrub_value(value: Value) -> Value {
     match value {
         Value::String(s) => Value::String(runbook_core::redact::redact_lines(vec![s]).join("\n")),
         Value::Array(items) => Value::Array(items.into_iter().map(scrub_value).collect()),
@@ -433,7 +433,9 @@ pub(crate) async fn report<B: Backends>(
         _ => return Err((503, "function.receipts_unavailable")),
     };
     if report.status == ReportStatus::Succeeded {
-        if r.body["function"]["exit_code"].as_i64() != Some(0) {
+        if !r.body["function"]["exit_code"].is_null()
+            && r.body["function"]["exit_code"].as_i64() != Some(0)
+        {
             return Err((422, "step.invalid_function_exit"));
         }
         let (_, task, _) = function_target(&work, sr).ok_or(FORBIDDEN)?;
@@ -464,9 +466,20 @@ pub(crate) async fn report<B: Backends>(
                 ReceiptState::Reserved | ReceiptState::Confirmed
             )
         });
-    runbook_core::grants::report_function(work, actor, &report, Some(replay), transient, receipt)
-        .await
-        .map_err(function_actor_error)?;
+    let code = r.body["function"]["exit_code"]
+        .as_u64()
+        .and_then(|n| u8::try_from(n).ok());
+    runbook_core::grants::report_function(
+        work,
+        actor,
+        &report,
+        Some(replay),
+        transient,
+        code,
+        receipt,
+    )
+    .await
+    .map_err(function_actor_error)?;
     Ok((200, Value::Null))
 }
 

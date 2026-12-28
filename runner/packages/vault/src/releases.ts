@@ -4,6 +4,7 @@ import { CoreError } from '@runbook/runner-shared/core-client';
 import { SOURCE_READ_CURSOR_BYTES } from '@runbook/runner-shared/contracts/function';
 import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { exchangeId, providerRef } from '@runbook/runner-shared/gateway-operation';
+import { hasTestPath } from './types/common.ts';
 import { GOOGLE_FIELD, GOOGLE_IDENTITY } from './types/google-identity.ts';
 import type { GoogleIdentity } from './google-identity.ts';
 import { currentSpan, identifier, inSpan, setLabels } from '@runbook/runner-shared/telemetry';
@@ -680,6 +681,7 @@ export class ReleaseService {
       );
       await this.d.gateway.push({
         release_id: releaseId, step_run_id: stepRunId, credential_id: credentialId, delivery, binding, material,
+        ...(delivery === 'proxy' && binding.request_policy !== undefined && hasTestPath(credential.config) && { explicit_test_path: true }),
         ...(google && { credential_type: GOOGLE_IDENTITY }), expires_at: new Date(expiry).toISOString(),
       });
       return { releaseId, binding, version };
@@ -740,7 +742,7 @@ export class ReleaseService {
     if (typeof body?.credential_id !== 'string' || !ID.test(body.credential_id)) bad('credential_id');
     const credential = await this.d.secrets.credential(body.credential_id);
     const impl = typeImpl(credential.type);
-    if (credential.type === 'secret' || credential.type === GOOGLE_IDENTITY) {
+    if (credential.type === 'api-key' || credential.type === 'secret' || credential.type === GOOGLE_IDENTITY) {
       impl.testRequest(this.d.secrets.binding(credential).binding, credential.config);
     }
     return this.withTestMaterial(credential.id, async ({ releaseId, binding, version }) => {
