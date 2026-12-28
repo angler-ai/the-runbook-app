@@ -29,8 +29,8 @@ describe('Kubernetes sandbox template', () => {
   });
   it('matches the volumes the GKE admission policy allows', () => {
     const source = readFileSync(new URL('../../../../deploy/terraform/gcp-gke/runner-sandboxes.tf', import.meta.url), 'utf8');
-    const line = /sandbox_mounts\s*=\s*\{(.*)\}/.exec(source)![1]!;
-    const allowed = [...line.matchAll(/(\w+) = \["([^"]+)", "([^"]+)"\]/g)].map(([, name, path, size]) => ({ name, path, size }));
+    const line = /sandbox_mounts\s*=\s*\{(.*?)\}/s.exec(source)![1]!;
+    const allowed = [...line.matchAll(/(\w+)\s*=\s*\["([^"]+)",\s*"([^"]+)"\]/g)].map(([, name, path, size]) => ({ name, path, size }));
     const pod = podTemplate('pod', 'rb-test', claims, 'registry.example/sandbox@sha256:' + 'a'.repeat(64), 'small', 4300);
     const mounts = pod.spec.containers[0]!.volumeMounts;
     const created = pod.spec.volumes.map(({ name, emptyDir }) => ({
